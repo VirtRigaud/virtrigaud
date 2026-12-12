@@ -96,7 +96,14 @@ EOF
   json_set /etc/virtrigaud/helper.json 'c["network"] = {"bridges": ["'"$BR"'"]}'
   json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"]["network"] = {"physnet": "'"$PHYSNET"'", "bridge": "'"$BR"'"}'
   for f in vrtg-helper-net.socket vrtg-helper-net.service; do install -m 0644 "$PKG/$f" "/etc/systemd/system/$f"; done
-  install -m 0755 -o root -g root "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper
+  # components.sh delivers the helper as a merged system extension, which
+  # makes /usr read-only: install only a helper that differs, and then
+  # re-run components.sh (it re-merges and re-pins the digests).
+  if ! cmp -s "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper; then
+    systemd-sysext unmerge >/dev/null 2>&1 || true
+    install -m 0755 -o root -g root "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper
+    log "helper installed; run components.sh $H again before the workload"
+  fi
   systemctl daemon-reload
   # Every helper reads helper.json at start and reports its digest: restart
   # them all, then the agent, which identifies the net role.
