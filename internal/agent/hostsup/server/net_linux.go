@@ -65,9 +65,9 @@ type netOps interface {
 	link(name string, index int32) (link, error)
 	// links reads every link.
 	links() ([]link, error)
-	// createTap makes a persistent TAP owned by owner; it fails when a
-	// device of the name exists.
-	createTap(name string, owner uint32) error
+	// createTap makes a persistent TAP owned by netlife.TapOwnerUID with no
+	// tun group; it fails when a device of the name exists.
+	createTap(name string) error
 	// set changes an existing link: its alias (when not empty), address,
 	// MTU and master.
 	set(index int32, alias string, mac []byte, mtu uint32, master int32) error
@@ -104,7 +104,7 @@ func (o realNetOps) links() (ls []link, err error) {
 	return ls, err
 }
 
-func (realNetOps) createTap(name string, owner uint32) error { return createTap(name, owner) }
+func (realNetOps) createTap(name string) error { return createTap(name, netlife.TapOwnerUID) }
 
 func (o realNetOps) set(index int32, alias string, mac []byte, mtu uint32, master int32) error {
 	return o.with(func(r *rtnl) error {
@@ -196,10 +196,24 @@ func isAgentTap(l link) bool {
 	return netlife.ValidTapName(l.Name) && l.Kind == iflaInfoKindTun && l.Tun.Type == tunTypeTap
 }
 
+// hasAgentShape reports a TAP made the way the helper makes every TAP:
+// persistent, one queue, no packet information, a virtio-net header, tun
+// owner netlife.TapOwnerUID and no tun group. Every verb checks it, so a
+// TAP whose ownership or flags were changed is never opened, set or
+// deleted.
+func hasAgentShape(l link) bool {
+	if guard.Off(guard.HelperNetTapShape) {
+		return true
+	}
+	t := l.Tun
+	return t.HasOwner && t.Owner == netlife.TapOwnerUID && !t.HasGroup && t.Persist && !t.MultiQueue && !t.PI && t.VnetHdr
+}
+
 // owns checks an existing TAP against the request's stamp. An unstamped TAP
-// is accepted only by TAP_ENSURE (adopt), and only when its owner is the
-// request's: a TAP the helper made but could not stamp before it stopped.
-func owns(l link, s netlife.Stamp, ensureOwner uint32) *netOutcome {
+// (one the helper made but did not stamp before it stopped) is accepted only
+// when adoptUnstamped is set (TAP_ENSURE, which stamps it): its name and
+// shape are then all that identify it.
+func owns(l link, s netlife.Stamp, adoptUnstamped bool) *netOutcome {
 	mismatch := func(why string) *netOutcome {
 		o := netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New(why))
 		return &o
@@ -207,11 +221,14 @@ func owns(l link, s netlife.Stamp, ensureOwner uint32) *netOutcome {
 	if !isAgentTap(l) {
 		return mismatch("the link is not a TAP of the agent's")
 	}
+	if !hasAgentShape(l) {
+		return mismatch("the TAP's owner, group or flags are not the ones the helper sets")
+	}
 	if guard.Off(guard.HelperNetStampRequired) {
 		return nil
 	}
 	if l.Alias == "" {
-		if ensureOwner != 0 && l.Tun.HasOwner && l.Tun.Owner == ensureOwner {
+		if adoptUnstamped {
 			return nil
 		}
 		return mismatch("the TAP carries no stamp")
@@ -258,6 +275,9 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	if !inVMRange(b.cfg, owner) && !guard.Off(guard.HelperNetOwnerRange) {
 		return netRefuse(pb.Status_OUT_OF_RANGE, role.ReasonRange, fmt.Errorf("owner uid %d is outside the VM uid range", owner))
 	}
+	if s.OwnerUID != owner {
+		return netRefuse(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("the stamp names another VM uid than the request"))
+	}
 	if !b.cfg.Network.HasBridge(bridge) && !guard.Off(guard.HelperNetBridgeConfigured) {
 		return netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the bridge is not a configured one"))
 	}
@@ -277,7 +297,7 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	l, err := b.ops.link(name, 0)
 	switch {
 	case errors.Is(err, errNoLink):
-		if err := b.ops.createTap(name, owner); err != nil {
+		if err := b.ops.createTap(name); err != nil {
 			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("create the TAP: %w", err))
 		}
 		if l, err = b.ops.link(name, 0); err != nil {
@@ -287,12 +307,15 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	case err != nil:
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 	default:
-		if bad := owns(l, s, owner); bad != nil {
+		if bad := owns(l, s, true); bad != nil {
 			return *bad
 		}
+		if have, err := netlife.ParseStamp(l.Alias); err == nil && have.OwnerUID != owner {
+			return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP is stamped for another VM uid"))
+		}
 	}
-	if !l.Tun.HasOwner || l.Tun.Owner != owner || l.Tun.MultiQueue || l.Tun.PI || !l.Tun.VnetHdr || !l.Tun.Persist {
-		return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP's owner or flags are not the attachment's"))
+	if !hasAgentShape(l) || !isAgentTap(l) {
+		return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP's owner, group or flags are not the ones the helper sets"))
 	}
 	alias := ""
 	if l.Alias == "" {
@@ -322,7 +345,7 @@ func (b *netBackend) existing(name, raw string) (l link, missing bool, bad *netO
 		o := netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 		return link{}, false, &o
 	}
-	if bad := owns(l, s, 0); bad != nil {
+	if bad := owns(l, s, false); bad != nil {
 		return link{}, false, bad
 	}
 	return l, false, nil

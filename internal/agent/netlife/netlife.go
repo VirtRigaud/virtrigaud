@@ -127,7 +127,7 @@ type Observed struct {
 	TapName string
 	// Stamp is its raw stamp ("" for none).
 	Stamp string
-	// OwnerUID is the TAP's owner.
+	// OwnerUID is the TAP's tun owner (TapOwnerUID for a TAP the agent made).
 	OwnerUID uint32
 	// Master is the bridge it is attached to ("" for none).
 	Master string

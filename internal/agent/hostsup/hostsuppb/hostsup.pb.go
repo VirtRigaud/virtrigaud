@@ -1828,7 +1828,8 @@ func (x *Relabel) GetC2() uint32 {
 }
 
 // TapEnsure makes the persistent TAP of an attachment (tap mode, no packet
-// information, a virtio-net header, one queue), owned by owner_uid, stamped,
+// information, a virtio-net header, one queue), with tun owner root and no
+// tun group (so only CAP_NET_ADMIN attaches a queue), stamped,
 // with the host-side MAC derived from guest_mac and the bridge's MTU,
 // enslaved to bridge, administratively down; or re-asserts all of it (except
 // its up or down state) on the attachment's existing TAP.
@@ -1839,7 +1840,8 @@ type TapEnsure struct {
 
 	Name  string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	Stamp string `protobuf:"bytes,2,opt,name=stamp,proto3" json:"stamp,omitempty"`
-	// owner_uid is the VM's uid, inside the configured VM uid range.
+	// owner_uid is the VM's uid, inside the configured VM uid range; the
+	// stamp must name the same uid. It is not the TAP's tun owner.
 	OwnerUid uint32 `protobuf:"varint,3,opt,name=owner_uid,json=ownerUid,proto3" json:"owner_uid,omitempty"`
 	// bridge is one of the bridges the helper configuration names.
 	Bridge string `protobuf:"bytes,4,opt,name=bridge,proto3" json:"bridge,omitempty"`
@@ -3075,7 +3077,8 @@ type TapInfo struct {
 
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// stamp is the TAP's interface alias ("" for none).
-	Stamp    string `protobuf:"bytes,2,opt,name=stamp,proto3" json:"stamp,omitempty"`
+	Stamp string `protobuf:"bytes,2,opt,name=stamp,proto3" json:"stamp,omitempty"`
+	// owner_uid is the TAP's tun owner (0, root, for a TAP of the helper's).
 	OwnerUid uint32 `protobuf:"varint,3,opt,name=owner_uid,json=ownerUid,proto3" json:"owner_uid,omitempty"`
 	// master is the bridge the TAP is enslaved to ("" for none).
 	Master  string `protobuf:"bytes,4,opt,name=master,proto3" json:"master,omitempty"`

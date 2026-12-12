@@ -248,19 +248,24 @@ message Relabel {
 
 // The net role's verbs. A TAP is named by netlife.TapName of the VM UID and
 // NIC its stamp names; the helper recomputes the name from the stamp and
-// refuses any other. The stamp ("vrtg1:<vm-uid>:<binding hex>:<nic>:<op
-// hex>") is the TAP's interface alias: an existing TAP is changed, opened or
-// deleted only when its stamp names the request's VM, NIC and binding.
+// refuses any other. The stamp ("vrtg1:<vm-uid>:<binding hex>:<nic>:<vm unix
+// uid>:<op hex>") is the TAP's interface alias: an existing TAP is changed,
+// opened or deleted only when its stamp names the request's VM, NIC and
+// binding, and only while it keeps the shape the helper gives every TAP (tun
+// owner root, no tun group, persistent, one queue, no packet information, a
+// virtio-net header).
 
 // TapEnsure makes the persistent TAP of an attachment (tap mode, no packet
-// information, a virtio-net header, one queue), owned by owner_uid, stamped,
+// information, a virtio-net header, one queue), with tun owner root and no
+// tun group (so only CAP_NET_ADMIN attaches a queue), stamped,
 // with the host-side MAC derived from guest_mac and the bridge's MTU,
 // enslaved to bridge, administratively down; or re-asserts all of it (except
 // its up or down state) on the attachment's existing TAP.
 message TapEnsure {
   string name = 1;
   string stamp = 2;
-  // owner_uid is the VM's uid, inside the configured VM uid range.
+  // owner_uid is the VM's uid, inside the configured VM uid range; the
+  // stamp must name the same uid. It is not the TAP's tun owner.
   uint32 owner_uid = 3;
   // bridge is one of the bridges the helper configuration names.
   string bridge = 4;
@@ -433,6 +438,7 @@ message TapInfo {
   string name = 1;
   // stamp is the TAP's interface alias ("" for none).
   string stamp = 2;
+  // owner_uid is the TAP's tun owner (0, root, for a TAP of the helper's).
   uint32 owner_uid = 3;
   // master is the bridge the TAP is enslaved to ("" for none).
   string master = 4;

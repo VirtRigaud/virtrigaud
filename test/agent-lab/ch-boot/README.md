@@ -107,7 +107,7 @@ the agent.
 ```sh
 ./network.sh setup
 ./network.sh workload ch-net     # one network; the guest takes 10.77.0.10/24
-./network.sh check ch-net        # TAP stamp, owner, bridge, host MAC; VMM caps; ping
+./network.sh check ch-net        # TAP stamp, tun owner, bridge, host MAC; VMM caps; ping
 ./network.sh restart-agent ch-net
 ./network.sh stop ch-net         # the TAP goes down
 ./network.sh start ch-net        # and up again
@@ -116,8 +116,8 @@ the agent.
 ```
 
 `check` recomputes the TAP name and the guest MAC from the VM UID the way the
-agent derives them and fails unless: the TAP is stamped for the VM, owned by
-the VMM's uid, enslaved to `vrtgbr0`, with the host MAC `fe:` and the guest
+agent derives them and fails unless: the TAP is stamped for the VM and the
+VMM's uid, its tun owner is root with no tun group, it is enslaved to `vrtgbr0`, with the host MAC `fe:` and the guest
 MAC's last five octets; the VMM holds a `/dev/net/tun` queue, no capability
 and the host's network namespace; and the guest answers a ping from
 `10.77.0.1` with the derived MAC. Evidence goes to `OUT` (default

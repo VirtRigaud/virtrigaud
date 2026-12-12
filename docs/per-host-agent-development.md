@@ -2945,8 +2945,12 @@ base32 characters of `sha256(<vm-uid>/net0)` (15 bytes): deterministic, so
 the agent finds it again from its record after a restart, and independent of
 the placement, so two placements of one VM cannot both hold a TAP on one
 host. The TAP is persistent, in TAP mode with a virtio-net header, one queue
-(no multi-queue), owned by the VM's uid, and stamped in its interface alias
-with `vrtg1:<vm-uid>:<binding hex>:<nic>:<op hex>`. Its host-side MAC is the
+(no multi-queue), and stamped in its interface alias with
+`vrtg1:<vm-uid>:<binding hex>:<nic>:<vm unix uid>:<op hex>`. Its tun owner
+is root and it has no tun group: the kernel then lets only root or a holder
+of `CAP_NET_ADMIN` attach a queue to it, never the VM's uid, so a VMM cannot
+open a second queue of its own TAP or of any other. The VM's uid is recorded
+in the stamp instead, where adoption and reconcile check it. Its host-side MAC is the
 guest MAC with the first octet `fe` (so the bridge never takes it as its own
 address), its MTU the bridge's, and it has no IPv6 address
 (`addrgenmode none`, where the host has IPv6).
@@ -3003,15 +3007,15 @@ namespace, with no IP traffic of its own (`IPAddressDeny=any`), only
 `AF_UNIX` and `AF_NETLINK` sockets and `/dev/net/tun` as its one device; it
 cannot reach PID 1. It reads and changes links over rtnetlink and makes TAPs
 with the tun ioctls (`TUNSETIFF` with `IFF_TUN_EXCL`, so it never attaches
-to an existing device, `TUNSETOWNER`, `TUNSETPERSIST`). Its verbs refuse:
+to an existing device, `TUNSETOWNER` root, `TUNSETPERSIST`). Its verbs refuse:
 
 | Status / reason | When |
 |-----------------|------|
 | `NOT_YET` / `network` | the helper configuration has no `network` section |
-| `BAD_REQUEST` / `invalid` | a stamp outside its grammar, a name that is not the one derived from the stamp, a guest MAC that is not locally administered unicast |
+| `BAD_REQUEST` / `invalid` | a stamp outside its grammar, a name that is not the one derived from the stamp, a stamp naming another VM uid than `TAP_ENSURE`'s, a guest MAC that is not locally administered unicast |
 | `OUT_OF_RANGE` / `range` | an owner uid outside the VM uid range |
 | `UNSUPPORTED_HOST` / `bridge` | a bridge the configuration does not name, or that the host does not have as a bridge |
-| `TARGET_MISMATCH` / `stamp` | the TAP exists and is not a single-queue TAP of the agent's, or its stamp names another VM, NIC or binding (an unstamped TAP is adopted only by `TAP_ENSURE` of its own owner) |
+| `TARGET_MISMATCH` / `stamp` | the TAP exists and is not a TAP of the shape the helper makes (tun owner root, no tun group, persistent, one queue, no packet information, a virtio-net header; every verb checks it), or its stamp names another VM, NIC, binding or VM uid (an unstamped TAP is adopted only by `TAP_ENSURE`) |
 | `LEAF_UNKNOWN` / `tap_missing` | `TAP_OPEN` or `TAP_SET_STATE` of a TAP that does not exist |
 | `LEAF_BUSY` / `tap_busy` | `TAP_OPEN` while the TAP's queue is held |
 
@@ -3023,7 +3027,7 @@ is unknown).
 `net-orphan-report-only`, `net-owner-checked`, `net-tap-fd-checked`,
 `net-activate-empty-allow`, `helper-net-tap-name-derived`,
 `helper-net-bridge-configured`, `helper-net-owner-range`,
-`helper-net-stamp-required`, `helper-net-tun-only`,
+`helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`,
 `ch-net-tenant-fields-refused`, `ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-release-before-uid` and
 `ch-net-deactivate-on-stop`; each makes a test fail when it is switched off

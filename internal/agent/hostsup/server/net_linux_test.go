@@ -91,7 +91,7 @@ func (f *fakeNet) links() ([]link, error) {
 	return out, nil
 }
 
-func (f *fakeNet) createTap(name string, owner uint32) error {
+func (f *fakeNet) createTap(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes = append(f.writes, "create "+name)
@@ -100,7 +100,7 @@ func (f *fakeNet) createTap(name string, owner uint32) error {
 	}
 	f.next++
 	f.ls[name] = &link{Index: f.next, Name: name, Kind: iflaInfoKindTun, MTU: 1500, MAC: []byte{0x52, 0, 0, 0, 0, 1},
-		Tun: tunInfo{HasOwner: true, Owner: owner, Type: tunTypeTap, VnetHdr: true, Persist: true}}
+		Tun: tunInfo{HasOwner: true, Owner: netlife.TapOwnerUID, Type: tunTypeTap, VnetHdr: true, Persist: true}}
 	return nil
 }
 
@@ -164,12 +164,12 @@ func netCfg(t *testing.T) *config.Config {
 func testAttachment(binding byte) netlife.Attachment {
 	id := netlife.AttachmentID{VMUID: netTestVM, NIC: netlife.FirstNIC}
 	return netlife.Attachment{ID: id, BindingID: bytes.Repeat([]byte{binding}, 16), OpID: bytes.Repeat([]byte{0xa0}, 16),
-		MAC: netlife.DeriveMAC(id), Physnet: "dev", OwnerUID: 0}
+		MAC: netlife.DeriveMAC(id), Physnet: "dev", OwnerUID: 1000001}
 }
 
 func ensureReq(c *config.Config, a netlife.Attachment) *pb.TapEnsure {
 	name, _ := a.TapName()
-	return &pb.TapEnsure{Name: name, Stamp: a.Stamp().String(), OwnerUid: c.VMUIDs.Base + 1, Bridge: netTestBridge, GuestMac: a.MAC}
+	return &pb.TapEnsure{Name: name, Stamp: a.Stamp().String(), OwnerUid: a.OwnerUID, Bridge: netTestBridge, GuestMac: a.MAC}
 }
 
 func TestNetEnsureCreatesStampedDownTap(t *testing.T) {
@@ -182,7 +182,7 @@ func TestNetEnsureCreatesStampedDownTap(t *testing.T) {
 		t.Fatalf("ensure: %v %s %v", o.status, o.reason, o.err)
 	}
 	ti := o.info
-	if ti.GetStamp() != r.Stamp || ti.GetOwnerUid() != r.OwnerUid || ti.GetMaster() != netTestBridge || ti.GetUp() ||
+	if ti.GetStamp() != r.Stamp || ti.GetOwnerUid() != netlife.TapOwnerUID || ti.GetMaster() != netTestBridge || ti.GetUp() ||
 		ti.GetMtu() != 1450 || !bytes.Equal(ti.GetMac(), netlife.HostMAC(a.MAC)) {
 		t.Fatalf("info %+v", ti)
 	}
@@ -218,6 +218,7 @@ func TestNetRefusals(t *testing.T) {
 		{"bad stamp", func(r *pb.TapEnsure) { r.Stamp = "eth0" }, pb.Status_BAD_REQUEST, role.ReasonInvalid},
 		{"owner outside the range", func(r *pb.TapEnsure) { r.OwnerUid = 1000 }, pb.Status_OUT_OF_RANGE, role.ReasonRange},
 		{"owner root", func(r *pb.TapEnsure) { r.OwnerUid = 0 }, pb.Status_OUT_OF_RANGE, role.ReasonRange},
+		{"stamp of another uid", func(r *pb.TapEnsure) { r.OwnerUid = 1000002 }, pb.Status_BAD_REQUEST, role.ReasonInvalid},
 		{"bridge not configured", func(r *pb.TapEnsure) { r.Bridge = "eth0" }, pb.Status_UNSUPPORTED_HOST, role.ReasonBridge},
 		{"global MAC", func(r *pb.TapEnsure) { r.GuestMac = []byte{0, 1, 2, 3, 4, 5} }, pb.Status_BAD_REQUEST, role.ReasonInvalid},
 	} {
@@ -276,20 +277,27 @@ func TestNetForeignTapNeverModified(t *testing.T) {
 	if len(f.writes) != 0 {
 		t.Fatalf("wrote %v", f.writes)
 	}
+	// A TAP stamped for the same placement but another VM uid is refused.
+	otherUID := mine
+	otherUID.OwnerUID = 1000002
+	if o := b.ensure(ensureReq(c, otherUID)); o.status != pb.Status_TARGET_MISMATCH {
+		t.Errorf("ensure of a TAP stamped for another uid: %v", o.status)
+	}
 	// An unstamped TAP of the name is refused to every verb but an ensure
-	// by its own owner (the helper stopped between create and stamp).
+	// (the helper stopped between create and stamp), and only while it has
+	// the shape the helper gives every TAP.
 	l := f.ls[name]
 	l.Alias = ""
-	if o := b.remove(&pb.TapDelete{Name: name, Stamp: mine.Stamp().String()}); o.status != pb.Status_TARGET_MISMATCH {
-		t.Errorf("delete unstamped: %v", o.status)
+	if o := b.setState(&pb.TapSetState{Name: name, Stamp: mine.Stamp().String(), Up: true}); o.status != pb.Status_TARGET_MISMATCH {
+		t.Errorf("set unstamped: %v", o.status)
 	}
-	l.Tun.Owner = c.VMUIDs.Base + 7
+	l.Tun.Owner = c.VMUIDs.Base + 1 // the VM's own uid as the tun owner
 	if o := b.ensure(ensureReq(c, mine)); o.status != pb.Status_TARGET_MISMATCH {
-		t.Errorf("ensure unstamped of another owner: %v", o.status)
+		t.Errorf("ensure unstamped of another tun owner: %v", o.status)
 	}
-	l.Tun.Owner = c.VMUIDs.Base + 1
+	l.Tun.Owner = netlife.TapOwnerUID
 	if o := b.ensure(ensureReq(c, mine)); o.status != pb.Status_OK || o.info.GetStamp() != mine.Stamp().String() {
-		t.Errorf("ensure unstamped of its owner: %v %+v", o.status, o.info)
+		t.Errorf("ensure unstamped of the agent's shape: %v %+v", o.status, o.info)
 	}
 	// A link of the name that is not a TAP (a tun device, a dummy).
 	l.Tun.Type = unix.IFF_TUN
@@ -480,5 +488,44 @@ func TestRtnlReadsLoopback(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("lo not in the dump of %d links", len(all))
+	}
+}
+
+// TestNetVerbsRecheckShape: TAP_OPEN, TAP_SET_STATE and TAP_DELETE check the
+// shape TAP_ENSURE gives a TAP: a stamped TAP whose tun owner, tun group or
+// flags were changed since is refused and never opened, set or deleted.
+func TestNetVerbsRecheckShape(t *testing.T) {
+	a := testAttachment(1)
+	name, _ := a.TapName()
+	st := a.Stamp().String()
+	for what, mod := range map[string]func(l *link){
+		"tun owner the VM uid": func(l *link) { l.Tun.Owner = 1000001 },
+		"no tun owner":         func(l *link) { l.Tun.HasOwner = false },
+		"a tun group":          func(l *link) { l.Tun.HasGroup = true },
+		"multi-queue":          func(l *link) { l.Tun.MultiQueue = true },
+		"packet information":   func(l *link) { l.Tun.PI = true },
+		"no vnet header":       func(l *link) { l.Tun.VnetHdr = false },
+		"not persistent":       func(l *link) { l.Tun.Persist = false },
+	} {
+		c, f := netCfg(t), newFakeNet()
+		b := &netBackend{cfg: c, ops: f}
+		if o := b.ensure(ensureReq(c, a)); o.status != pb.Status_OK {
+			t.Fatal(o.err)
+		}
+		mod(f.ls[name])
+		f.writes = nil
+		for verb, o := range map[string]netOutcome{
+			"ensure": b.ensure(ensureReq(c, a)),
+			"open":   b.open(&pb.TapOpen{Name: name, Stamp: st}),
+			"set":    b.setState(&pb.TapSetState{Name: name, Stamp: st, Up: true}),
+			"delete": b.remove(&pb.TapDelete{Name: name, Stamp: st}),
+		} {
+			if o.status != pb.Status_TARGET_MISMATCH || o.fd >= 0 {
+				t.Errorf("%s, %s: %v", what, verb, o.status)
+			}
+		}
+		if len(f.writes) != 0 {
+			t.Errorf("%s: wrote %v", what, f.writes)
+		}
 	}
 }

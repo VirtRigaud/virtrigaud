@@ -253,7 +253,7 @@ func TestNetworkCreatePowerDelete(t *testing.T) {
 	tap := n.tap(vm)
 	require.NotNil(t, tap)
 	assert.True(t, tap.up, "the TAP forwards once the VM booted")
-	assert.Equal(t, x.vmm.lastSpawn.UnixUID, tap.owner, "the TAP is owned by the VM's uid")
+	assert.Equal(t, x.vmm.lastSpawn.UnixUID, tap.stamp.OwnerUID, "the TAP is stamped with the VM's uid")
 	assert.Equal(t, b, tap.stamp.BindingID)
 	assert.Equal(t, vm, tap.stamp.VMUID)
 	p := x.vmm.proc(vm)

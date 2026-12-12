@@ -67,13 +67,13 @@ type ReconcilePlan struct {
 // It is pure: it reads nothing and changes nothing.
 //
 //   - A recorded attachment whose endpoint carries its stamp (same VM, NIC and
-//     binding) and is owned by its uid is adopted; its forwarding state is
+//     binding) and names its VM uid is adopted; its forwarding state is
 //     set to its VM's (Active).
 //   - A recorded attachment without an endpoint is made again, not
 //     forwarding (after a host reboot TAPs are gone); a running VM's is also
 //     reported as drift, since its VMM holds no queue of the new TAP.
 //   - A recorded attachment whose endpoint is stamped for another VM, NIC or
-//     binding, not stamped, or owned by another uid is a conflict: reported,
+//     binding, not stamped, or stamped for another VM uid is a conflict: reported,
 //     never modified.
 //   - A begun release removes the endpoint when it is the attachment's, and
 //     is done when there is none.
@@ -136,7 +136,7 @@ func Plan(desired []Desired, observed []Observed) ReconcilePlan {
 		if guard.Off(guard.NetOrphanReportOnly) {
 			if s, err := ParseStamp(o.Stamp); err == nil {
 				p.Actions = append(p.Actions, Action{Kind: ActRelease, Desired: Desired{Attachment: Attachment{
-					ID: s.ID(), BindingID: s.BindingID, OpID: s.OpID, OwnerUID: o.OwnerUID}}})
+					ID: s.ID(), BindingID: s.BindingID, OpID: s.OpID, OwnerUID: s.OwnerUID}}})
 			}
 		}
 	}
@@ -154,8 +154,8 @@ func owned(a Attachment, o Observed) string {
 		return "the endpoint carries no stamp of the agent's"
 	case !s.Owns(a.Stamp()):
 		return "the endpoint is stamped for another VM, NIC or binding"
-	case o.OwnerUID != a.OwnerUID && !guard.Off(guard.NetOwnerChecked):
-		return "the endpoint is owned by another uid"
+	case s.OwnerUID != a.OwnerUID && !guard.Off(guard.NetOwnerChecked):
+		return "the endpoint is stamped for another uid"
 	}
 	return ""
 }

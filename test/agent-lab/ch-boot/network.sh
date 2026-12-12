@@ -9,7 +9,7 @@
 #   network.sh workload [VM]
 #                                the VirtualMachine of the check: one network,
 #                                a static guest address on the lab bridge
-#   network.sh check [VM]        the TAP (name, stamp, owner uid, master, up,
+#   network.sh check [VM]        the TAP (name, stamp, root tun owner, master, up,
 #                                host MAC), the VMM (holds a tun queue, no
 #                                capability, no network namespace of its own),
 #                                the guest's MAC on the bridge and a ping
@@ -141,6 +141,7 @@ check)
     ip -d link show "$tap"
     echo "alias: $(cat "/sys/class/net/$tap/ifalias")"
     echo "owner: $(cat "/sys/class/net/$tap/owner")"
+    echo "group: $(cat "/sys/class/net/$tap/group")"
     echo "tun_flags: $(cat "/sys/class/net/$tap/tun_flags")"
     echo "master: $(basename "$(readlink "/sys/class/net/$tap/master")")"
     echo "operstate: $(cat "/sys/class/net/$tap/operstate")"
@@ -156,8 +157,11 @@ check)
   } > "$f" 2>&1
   cat "$f"
   vmmuid=$(awk '/^Uid:/ {print $2}' "/proc/$(pgrep -x cloud-hyperviso | head -n1)/status")
-  grep -q "^alias: vrtg1:$uid:" "$f" || fail "the TAP is not stamped for the VM"
-  grep -q "^owner: $vmmuid\$" "$f" || fail "the TAP is not owned by the VMM's uid $vmmuid"
+  grep -Eq "^alias: vrtg1:$uid:[0-9a-f]{32}:net0:$vmmuid:[0-9a-f]{32}\$" "$f" || fail "the TAP is not stamped for the VM and the VMM's uid $vmmuid"
+  # The tun owner is root and there is no tun group: only CAP_NET_ADMIN
+  # attaches a queue, never the VM's uid.
+  grep -q "^owner: 0\$" "$f" || fail "the TAP's tun owner is not root"
+  grep -q "^group: -1\$" "$f" || fail "the TAP has a tun group"
   grep -q "^master: $BR\$" "$f" || fail "the TAP is not on $BR"
   grep -q '^CapEff:	0000000000000000' "$f" || fail "the VMM holds a capability"
   grep -q '/dev/net/tun' "$f" || fail "the VMM holds no tun queue"

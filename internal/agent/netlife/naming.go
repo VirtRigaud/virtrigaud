@@ -47,6 +47,14 @@ const (
 	IDLen = 16
 	// FirstNIC is the name of a VM's first NIC.
 	FirstNIC = "net0"
+	// TapOwnerUID is the tun owner of every TAP the agent makes: root, with
+	// no tun group. The kernel then lets only root or a holder of
+	// CAP_NET_ADMIN attach a queue to it, never the VM's own uid: a VMM
+	// receives its queue already attached and cannot open another. The VM's
+	// uid is recorded in the stamp instead.
+	TapOwnerUID uint32 = 0
+	// maxUIDDigits bounds the decimal uid of a stamp.
+	maxUIDDigits = 10
 )
 
 var (
@@ -151,8 +159,8 @@ type Attachment struct {
 	MAC net.HardwareAddr
 	// Physnet is the physical network it attaches to.
 	Physnet string
-	// OwnerUID is the VM's unix uid: the TAP's owner, the only uid besides
-	// root that may attach a queue to it.
+	// OwnerUID is the VM's unix uid, recorded in the TAP's stamp (the
+	// TAP's tun owner is TapOwnerUID, never this uid).
 	OwnerUID uint32
 }
 
@@ -178,23 +186,26 @@ func (a Attachment) TapName() (string, error) { return TapName(a.ID) }
 
 // Stamp is a's stamp.
 func (a Attachment) Stamp() Stamp {
-	return Stamp{VMUID: a.ID.VMUID, NIC: a.ID.NIC, BindingID: a.BindingID, OpID: a.OpID}
+	return Stamp{VMUID: a.ID.VMUID, NIC: a.ID.NIC, BindingID: a.BindingID, OwnerUID: a.OwnerUID, OpID: a.OpID}
 }
 
 // Stamp is the ownership mark on an endpoint (a TAP's interface alias):
-// "vrtg1:<vm-uid>:<binding hex>:<nic>:<op hex>".
+// "vrtg1:<vm-uid>:<binding hex>:<nic>:<vm unix uid>:<op hex>".
 type Stamp struct {
 	// VMUID and NIC identify the attachment.
 	VMUID, NIC string
 	// BindingID is the owning placement.
 	BindingID []byte
+	// OwnerUID is the VM's unix uid (decimal in the stamp).
+	OwnerUID uint32
 	// OpID is the operation that made the endpoint.
 	OpID []byte
 }
 
 // String encodes the stamp.
 func (s Stamp) String() string {
-	return strings.Join([]string{StampVersion, s.VMUID, hex.EncodeToString(s.BindingID), s.NIC, hex.EncodeToString(s.OpID)}, ":")
+	return strings.Join([]string{StampVersion, s.VMUID, hex.EncodeToString(s.BindingID), s.NIC,
+		strconv.FormatUint(uint64(s.OwnerUID), 10), hex.EncodeToString(s.OpID)}, ":")
 }
 
 // ID is the stamp's attachment.
@@ -216,13 +227,14 @@ func ParseStamp(raw string) (Stamp, error) {
 		return Stamp{}, fmt.Errorf("%w: stamp too long", ErrInvalid)
 	}
 	parts := strings.Split(raw, ":")
-	if len(parts) != 5 || parts[0] != StampVersion {
+	if len(parts) != 6 || parts[0] != StampVersion {
 		return Stamp{}, fmt.Errorf("%w: not a stamp", ErrInvalid)
 	}
 	b, err1 := decodeID(parts[2])
-	op, err2 := decodeID(parts[4])
-	s := Stamp{VMUID: parts[1], NIC: parts[3], BindingID: b, OpID: op}
-	if err1 != nil || err2 != nil || !s.ID().Valid() {
+	op, err2 := decodeID(parts[5])
+	uid, err3 := decodeUID(parts[4])
+	s := Stamp{VMUID: parts[1], NIC: parts[3], BindingID: b, OwnerUID: uid, OpID: op}
+	if err1 != nil || err2 != nil || err3 != nil || !s.ID().Valid() {
 		return Stamp{}, fmt.Errorf("%w: stamp fields", ErrInvalid)
 	}
 	return s, nil
@@ -234,4 +246,16 @@ func decodeID(s string) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	return hex.DecodeString(s)
+}
+
+// decodeUID decodes a canonical decimal uid (no sign, no leading zero).
+func decodeUID(s string) (uint32, error) {
+	if s == "" || len(s) > maxUIDDigits || (len(s) > 1 && s[0] == '0') || strings.Trim(s, "0123456789") != "" {
+		return 0, ErrInvalid
+	}
+	v, err := strconv.ParseUint(s, 10, 32)
+	if err != nil {
+		return 0, ErrInvalid
+	}
+	return uint32(v), nil
 }

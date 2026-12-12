@@ -40,7 +40,8 @@ type TapInfo struct {
 	Name string
 	// Stamp is its raw stamp ("" for none).
 	Stamp string
-	// OwnerUID is its owner.
+	// OwnerUID is its tun owner (netlife.TapOwnerUID; the VM's uid is in
+	// the stamp).
 	OwnerUID uint32
 	// Master is the bridge it is enslaved to ("" for none).
 	Master string
@@ -77,7 +78,8 @@ func checkTap(ti *pb.TapInfo, name, stamp string) error {
 }
 
 // EnsureTap asks the net role to make or re-assert the attachment's TAP:
-// persistent, owned by owner, stamped with stamp, the host side of guestMAC,
+// persistent, owned by root (netlife.TapOwnerUID), stamped with stamp (which
+// names owner, the VM's uid), the host side of guestMAC,
 // enslaved to bridge. A new TAP is down; an existing one keeps its state.
 func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr) (TapInfo, error) {
 	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapEnsure{TapEnsure: &pb.TapEnsure{
@@ -90,8 +92,9 @@ func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32
 		return TapInfo{}, err
 	}
 	ti := resp.GetTap()
-	if ti.GetOwnerUid() != owner || ti.GetMaster() != bridge {
-		return TapInfo{}, fmt.Errorf("host helper net: the TAP's owner or bridge read back are not the requested: %w", ErrProtocol)
+	have, _ := netlife.ParseStamp(ti.GetStamp())
+	if ti.GetOwnerUid() != netlife.TapOwnerUID || have.OwnerUID != owner || ti.GetMaster() != bridge {
+		return TapInfo{}, fmt.Errorf("host helper net: the TAP's owner, stamped uid or bridge read back are not the requested: %w", ErrProtocol)
 	}
 	return tapInfo(ti), nil
 }

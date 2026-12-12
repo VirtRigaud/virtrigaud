@@ -83,6 +83,8 @@ type tunInfo struct {
 	// HasOwner reports an owner; Owner is it.
 	HasOwner bool
 	Owner    uint32
+	// HasGroup reports a tun group.
+	HasGroup bool
 	// Type is IFF_TUN or IFF_TAP.
 	Type uint8
 	// PI, VnetHdr, Persist and MultiQueue are the device's flags.
@@ -240,6 +242,7 @@ func parseTun(b []byte) (tunInfo, error) {
 	if v := as[unix.IFLA_TUN_OWNER]; len(v) == 4 {
 		t.HasOwner, t.Owner = true, binary.NativeEndian.Uint32(v)
 	}
+	_, t.HasGroup = as[unix.IFLA_TUN_GROUP]
 	if v := as[unix.IFLA_TUN_NUM_QUEUES]; len(v) == 4 {
 		t.Queues = binary.NativeEndian.Uint32(v)
 	}
@@ -398,8 +401,10 @@ func tunOpen(name string, flags uint16) (int, error) {
 	return fd, nil
 }
 
-// createTap makes a persistent TAP named name owned by owner: it fails when
-// a device of that name exists. A failure before TUNSETPERSIST leaves no
+// createTap makes a persistent TAP named name owned by owner, with no tun
+// group: it fails when a device of that name exists. With owner root (the
+// helper's choice) only root or a holder of CAP_NET_ADMIN can attach a
+// queue to it. A failure before TUNSETPERSIST leaves no
 // device (closing the only queue of a non-persistent TAP removes it).
 func createTap(name string, owner uint32) error {
 	fd, err := tunOpen(name, tapFlags|iffTunExcl)

@@ -191,8 +191,9 @@ func TestPlanConflictsNeverActedOn(t *testing.T) {
 	foreign := observedOf(testAttachment(testVM, 2), true) // same VM, another binding
 	unstamped := observedOf(testAttachment("55555555-5555-5555-5555-555555555555", 1), true)
 	unstamped.Stamp = ""
-	otherUID := observedOf(testAttachment("66666666-6666-6666-6666-666666666666", 1), true)
-	otherUID.OwnerUID = 4242
+	stampedOther := testAttachment("66666666-6666-6666-6666-666666666666", 1)
+	stampedOther.OwnerUID = 4242
+	otherUID := observedOf(stampedOther, true) // stamped for another VM uid
 	p := Plan([]Desired{
 		{Attachment: a},
 		{Attachment: testAttachment("55555555-5555-5555-5555-555555555555", 1), Releasing: true},
@@ -269,6 +270,26 @@ func TestRunPlan(t *testing.T) {
 	rep, err = RunPlan(context.Background(), r, p)
 	if err == nil || len(rep.Drift) == 0 || len(rep.Released) != 1 {
 		t.Fatalf("a failed action must be reported and not stop the others: %+v, %v", rep, err)
+	}
+}
+
+// The stamp carries the VM's uid in canonical decimal; any other form is
+// refused.
+func TestStampOwnerUID(t *testing.T) {
+	a := testAttachment(testVM, 1)
+	s, err := ParseStamp(a.Stamp().String())
+	if err != nil || s.OwnerUID != a.OwnerUID {
+		t.Fatalf("%+v %v", s, err)
+	}
+	b, op := strings.Repeat("01", IDLen), strings.Repeat("a0", IDLen)
+	for _, uid := range []string{"", "01", "-1", "+1", "4294967296", "12345678901", "1e3", " 1"} {
+		raw := strings.Join([]string{StampVersion, testVM, b, FirstNIC, uid, op}, ":")
+		if _, err := ParseStamp(raw); !errors.Is(err, ErrInvalid) {
+			t.Errorf("uid %q: %v", uid, err)
+		}
+	}
+	if s, err := ParseStamp(strings.Join([]string{StampVersion, testVM, b, FirstNIC, "0", op}, ":")); err != nil || s.OwnerUID != 0 {
+		t.Errorf("uid 0: %+v %v", s, err)
 	}
 }
 

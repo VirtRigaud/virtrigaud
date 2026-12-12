@@ -53,7 +53,7 @@ func TestClientNetVerbs(t *testing.T) {
 		amu.Lock()
 		st := answerStamp
 		amu.Unlock()
-		ti := &pb.TapInfo{Name: name, Stamp: st, OwnerUid: a.OwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp()}
+		ti := &pb.TapInfo{Name: name, Stamp: st, OwnerUid: netlife.TapOwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp()}
 		switch {
 		case req.GetTapList() != nil:
 			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: &pb.TapListResult{Taps: []*pb.TapInfo{ti}}}}
