@@ -128,6 +128,7 @@ the agent.
 ```sh
 ./network.sh setup
 ./network.sh workload ch-net     # one network; the guest takes 10.77.0.10/24
+IMAGE=lab-net ./network.sh workload ch-net   # the same on the lab image (VARIANT=net)
 ./network.sh check ch-net        # TAP stamp, tun owner, bridge, host MAC; VMM caps; ping
 ./network.sh restart-agent ch-net
 ./network.sh stop ch-net         # the TAP goes down

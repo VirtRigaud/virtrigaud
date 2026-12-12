@@ -40,6 +40,9 @@ BR=${BR:-vrtgbr0}
 PHYSNET=${PHYSNET:-dev}
 HOST_ADDR=${HOST_ADDR:-10.77.0.1/24}
 GUEST_ADDR=${GUEST_ADDR:-10.77.0.10}
+# IMAGE is the VMImage of the workload (default noble-raw; lab-net is the
+# lab image built for this test by VARIANT=net lab-image.sh).
+IMAGE=${IMAGE:-noble-raw}
 K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
 STATE=/var/lib/vrtg-agent-$H/cloudhypervisor-executor
 mkdir -p "$OUT"
@@ -126,8 +129,8 @@ workload)
   VM=${2:-ch-net}
   # The class and the image are workload.sh's (run it first; its own VM may
   # be deleted before this one is made).
-  $K -n "$PROVIDER_NS" get vmclass ch-small >/dev/null && $K -n "$PROVIDER_NS" get vmimage noble-raw >/dev/null ||
-    fail "run workload.sh first: the VMClass ch-small and the VMImage noble-raw are missing"
+  $K -n "$PROVIDER_NS" get vmclass ch-small >/dev/null && $K -n "$PROVIDER_NS" get vmimage "$IMAGE" >/dev/null ||
+    fail "run workload.sh first: the VMClass ch-small and the VMImage $IMAGE are missing"
   $K apply -f - <<EOF
 apiVersion: infra.virtrigaud.io/v1beta1
 kind: VirtualMachine
@@ -135,7 +138,7 @@ metadata: {name: $VM, namespace: $PROVIDER_NS}
 spec:
   providerRef: {name: $PROVIDER_NAME}
   classRef: {name: ch-small}
-  imageRef: {name: noble-raw}
+  imageRef: {name: $IMAGE}
   powerState: "On"
   networks:
     - name: '$PHYSNET'
