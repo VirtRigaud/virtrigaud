@@ -2899,6 +2899,37 @@ slice of networking: there are no VLANs, no second NIC, no MAC or IP
 authorisation and no anti-spoofing yet, so a guest on the bridge can send
 any frame. Use it only on disposable development hosts and isolated bridges.
 
+**What an unprotected bridge port exposes.** Nothing filters a guest's
+frames before they reach the bridge. A guest can therefore:
+
+- send with any source MAC or IP address, and poison other hosts' ARP
+  caches and IPv6 neighbour caches (ARP and ND spoofing);
+- answer as a DHCP server, or send IPv6 router advertisements, and so
+  redirect or capture other hosts' traffic;
+- send STP BPDUs and disturb the bridge's topology;
+- send 802.1Q-tagged frames, which reach other VLANs through a trunk uplink
+  while the bridge's `vlan_filtering` is off (VLAN hopping);
+- fill the bridge's forwarding database with made-up MACs (FDB exhaustion),
+  so the bridge floods every frame to every port;
+- reach every host service that listens on the bridge's own address.
+
+The administrator must therefore:
+
+- give the bridge no host address, or put a firewall in front of every host
+  service reachable on it;
+- set `accept_ra=0` on the bridge interface (`net.ipv6.conf.<bridge>.accept_ra`),
+  so a guest's router advertisement cannot configure the host;
+- connect no trunk uplink to the bridge (no uplink at all, or an access port);
+- keep STP off on the bridge.
+
+**What the agent can do with a queue.** `TAP_OPEN` hands the agent an
+attached queue of a VM's TAP, and the agent passes it to the VMM. Whoever
+holds such a queue reads and writes raw Ethernet frames on that bridge: the
+agent therefore has raw layer 2 access to every configured bridge (it asks
+for a TAP on any bridge `network.bridges` names). A compromised agent can do
+on those bridges everything a guest can, above. That is one more reason the
+bridges must be isolated development networks.
+
 **Enabling it on a host.** Three things, all by the administrator:
 
 1. Make the bridge (with its uplinks, addresses and VLAN settings, if any).

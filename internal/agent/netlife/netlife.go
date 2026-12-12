@@ -107,9 +107,11 @@ type PhysnetReadiness struct {
 	Reason string
 }
 
-// AllowSet is the traffic an Active attachment may send: the anti-spoofing
-// seam. No backend enforces one yet, so a non-empty set is refused rather
-// than silently not enforced (ErrNotSupported).
+// AllowSet is the seam for the traffic an Active attachment may send (the
+// future anti-spoofing). Nothing enforces it today: no backend filters a
+// guest's frames, and an Active attachment forwards whatever the guest
+// sends. A backend refuses a non-empty set (ErrNotSupported) so that no
+// caller believes it applied.
 type AllowSet struct {
 	// MACs are the source MACs the VM may use.
 	MACs []net.HardwareAddr
@@ -117,8 +119,8 @@ type AllowSet struct {
 	Prefixes []netip.Prefix
 }
 
-// Empty reports an allow-set that grants nothing beyond the attachment's own
-// MAC.
+// Empty reports an allow-set that names nothing (the only kind a backend
+// accepts today; it restricts nothing).
 func (a AllowSet) Empty() bool { return len(a.MACs) == 0 && len(a.Prefixes) == 0 }
 
 // Observed is one endpoint a backend found on the host.

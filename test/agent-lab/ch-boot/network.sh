@@ -75,7 +75,11 @@ setup)
   [ -f /etc/virtrigaud/helper.json ] && [ -f /etc/virtrigaud/storage.json ] || fail "run host-runtime.sh first"
   # The lab bridge: no uplink, one host address, made here only.
   if ! ip link show "$BR" >/dev/null 2>&1; then
-    ip link add "$BR" type bridge
+    # STP off, no IPv6 router advertisements accepted from a guest, no
+    # uplink. The host address is the lab's ping target only: nothing else
+    # may listen on it.
+    ip link add "$BR" type bridge stp_state 0
+    sysctl -qw "net.ipv6.conf.$BR.accept_ra=0" 2>/dev/null || true
     ip addr add "$HOST_ADDR" dev "$BR"
     ip link set "$BR" up
     log "bridge $BR made with $HOST_ADDR"
