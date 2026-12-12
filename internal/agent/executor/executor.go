@@ -100,6 +100,15 @@ const (
 // not perform its effect. Any other error leaves the effect in doubt.
 var ErrNotPerformed = errors.New("step not performed")
 
+// ErrNoCapacity is returned (wrapped) by Run, together with ErrNotPerformed,
+// when the step was refused because the host has no room for its effect now
+// (for example, the host's VM leaf cap is reached). It is a clean, retryable
+// failure: a step of an operation that has not begun a Once or Irreversible
+// step fails the operation clean with the store's capacity reason, so the
+// manager sends a new attempt after its backoff. Without ErrNotPerformed it
+// means nothing: the effect is then in doubt as for any other error.
+var ErrNoCapacity = errors.New("the host has no capacity for the step now")
+
 // ErrUnsupportedKind is returned (wrapped) by Plan for a kind the executor
 // does not implement.
 var ErrUnsupportedKind = errors.New("operation kind not supported by this executor")

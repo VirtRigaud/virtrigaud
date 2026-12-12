@@ -22,15 +22,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/helper"
@@ -47,9 +50,10 @@ const (
 )
 
 // chHelper is what the VMM adapter asks the vmm helper: the VM leaf's
-// creation with its uid, the VMM spawn, the leaf removal and the VMM scan.
-// *client.Client satisfies it.
+// creation with its uid, the VMM spawn, the leaf removal, the VMM scan and
+// the helper's identity. *client.Client satisfies it.
 type chHelper interface {
+	Identify(ctx context.Context, r role.Role) (*client.Identity, error)
 	CreateVMLeaf(ctx context.Context, gen uint64, name string, l client.LeafLimits, vmUID uint32) (client.LeafInfo, error)
 	Spawn(ctx context.Context, r client.SpawnRequest) (client.Started, error)
 	RemoveLeaf(ctx context.Context, gen uint64, k layout.Kind, name string) error
@@ -110,12 +114,49 @@ func (v *chVMM) EnsureLeaf(ctx context.Context, vmUID string, unixUID uint32, me
 	}
 	li, err := v.h.CreateVMLeaf(ctx, gen, vmUID, client.LeafLimits{MemoryMax: memoryMiB<<20 + chLeafOverheadBytes}, unixUID)
 	if err != nil {
+		if leafCapRefusal(err) {
+			// The host's VM leaf cap: no room now, a retryable refusal.
+			return fmt.Errorf("create the VM leaf: %w: %w", executor.ErrNoCapacity, err)
+		}
 		return fmt.Errorf("create the VM leaf: %w", err)
 	}
 	if li.VMUID != unixUID && !guard.Off(guard.CHLeafUIDBound) {
 		return fmt.Errorf("the VM leaf is bound to uid %d, not %d", li.VMUID, unixUID)
 	}
 	return nil
+}
+
+// leafCapRefusal reports whether err is the vmm helper's refusal of a new VM
+// leaf at its configured VM leaf cap (OUT_OF_RANGE/leaf_count), and nothing
+// else: an out-of-range uid (OUT_OF_RANGE/range) is not a capacity refusal.
+func leafCapRefusal(err error) bool {
+	if guard.Off(guard.CHLeafCapIsCapacity) {
+		return client.IsStatus(err, pb.Status_OUT_OF_RANGE, "")
+	}
+	return client.IsStatus(err, pb.Status_OUT_OF_RANGE, role.ReasonLeafCount)
+}
+
+// helperLost reports whether a SPAWN's err says the vmm helper was lost to
+// the call: the connection could not be made (no socket or no listener while
+// the helper restarts) or was reset or closed before the answer, or the
+// helper refused the spawn because it is restarting (its own binary changed,
+// or it drains). Any other refusal, a protocol or authentication error and a
+// timeout are not: the helper answered, or may still be working.
+func helperLost(err error) bool {
+	if client.IsStatus(err, pb.Status_LAUNCHER_UNVERIFIED, role.ReasonHelperChanged) ||
+		client.IsStatus(err, pb.Status_BUSY, role.ReasonDraining) {
+		return true
+	}
+	var se *client.StatusError
+	if errors.As(err, &se) && !guard.Off(guard.CHSpawnLostClassified) {
+		return false
+	}
+	for _, e := range []error{unix.ENOENT, unix.ECONNREFUSED, unix.ECONNRESET, unix.EPIPE, io.EOF, io.ErrUnexpectedEOF} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return guard.Off(guard.CHSpawnLostClassified)
 }
 
 // bindingDir returns the one directory that holds the root disk, the seed
@@ -181,6 +222,9 @@ func (v *chVMM) Spawn(ctx context.Context, s chexec.VMSpawn) (chexec.Process, er
 		Files: []int{int(s.APIListener.Fd()), dfd}, // #nosec G115 -- open descriptors
 	})
 	if err != nil {
+		if helperLost(err) {
+			return chexec.Process{}, fmt.Errorf("spawn the VMM: %w: %w", chexec.ErrHelperLost, err)
+		}
 		return chexec.Process{}, fmt.Errorf("spawn the VMM: %w", err)
 	}
 	// The executor identifies the VMM by (pid, start time) and finds it
@@ -281,6 +325,19 @@ func (v *chVMM) Find(ctx context.Context, vmUID string, unixUID uint32) (chexec.
 		return chexec.Process{}, false, fmt.Errorf("the leaf of VM %s is populated and the VMM scan overflowed", vmUID)
 	}
 	return chexec.Process{}, false, fmt.Errorf("the leaf of VM %s is populated but the VMM scan lists no process in it", vmUID)
+}
+
+// Probe implements chexec.VMM: the vmm helper identifies itself (its
+// protocol version, role and configuration digest are the ones the agent
+// started with) and the VM scope is verified.
+func (v *chVMM) Probe(ctx context.Context) error {
+	if _, err := v.h.Identify(ctx, role.VMM); err != nil {
+		return fmt.Errorf("identify the vmm helper: %w", err)
+	}
+	if _, err := v.fence.Generation(ctx); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Kill implements chexec.VMM: KILL_LEAF, then the agent's own read of the
