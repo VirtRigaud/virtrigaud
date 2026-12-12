@@ -2817,8 +2817,9 @@ that makes it. Three cases:
   drops a pipe by itself once its VMM has exited (the pipe hangs up).
 - **A full pipe** (the agent down for longer than 1 MiB of output takes):
   the VMM's writes fail with `EAGAIN` and never block. Cloud Hypervisor
-  v54.0 drops the byte of a failed serial write, so output past the
-  buffered 1 MiB is lost and the guest keeps running.
+  drops the byte of a failed serial write (rechecked on v55.0: its serial
+  port still writes each byte once and keeps none on failure), so output
+  past the buffered 1 MiB is lost and the guest keeps running.
 - **Without the store** (no notification socket, or a unit without
   `FileDescriptorStoreMax=`), the read ends live only in the agent: when it
   stops, the VMM's serial and log writes fail with `EPIPE`, never block, and
@@ -4793,7 +4794,7 @@ minutes).
 ### The cloud-hypervisor profile (development builds)
 
 The `cloud-hypervisor` profile (id 4, `PROFILE_CLOUD_HYPERVISOR`) runs the
-static Cloud Hypervisor v54.0 release binary as a VM's VMM: as the VM uid,
+static Cloud Hypervisor v55.0 release binary as a VM's VMM: as the VM uid,
 with the kvm group as its only supplementary group, no capability and no new
 privileges. Its only network device is a TAP queue the agent passes over the
 API socket (`vm.add-net`): the filter allows `TUNGETIFF`, `TUNSETIFF` (which
@@ -4809,8 +4810,8 @@ the VM scope's device policy does not list it) and makes no socket.
 by digest rather than built here. `hack/cloud-hypervisor-static.sh install
 <dir>` takes an already downloaded `cloud-hypervisor-static` and `CLOUDHV.fd`
 from `<dir>` (it fetches nothing), refuses either unless its SHA-256 is the
-pin (`4f4f98a3…c65b` for the binary, `f46ebc32…2b4e` for the firmware build
-`ch-13b4963ec4`), and installs `bin/cloud-hypervisor/54.0/cloud-hypervisor`
+pin (`ce7133bf…3a59` for the binary, `f46ebc32…2b4e` for the firmware build
+`ch-13b4963ec4`), and installs `bin/cloud-hypervisor/55.0/cloud-hypervisor`
 mode `0711` and `bin/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd` mode
 `0644`, each with a host-components manifest (source `upstream-release`).
 The artefact check requires the binary to be a static PIE and the firmware a
@@ -4818,7 +4819,7 @@ regular file of its mode, both with their manifest's digest, which must be
 the pin. When both are installed, `hack/launcher.sh` compiles their digests
 into the profile; a launcher built without them refuses every file for it. A
 host installs them, root-owned, at
-`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/54.0/cloud-hypervisor` and
+`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/55.0/cloud-hypervisor` and
 `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd`.
 
 **Descriptors.** 0 `/dev/null`, 1 the serial console (a pipe the agent
@@ -4843,12 +4844,13 @@ the path `vm.create` names.
 cloud-hypervisor --api-socket fd=3
 ```
 
-(Cloud Hypervisor v54.0's argument parser accepts `fd=` beside `path=`).
+(Cloud Hypervisor v55.0's argument parser accepts `fd=` beside `path=`).
 The two decimal parameters, `vcpus` (1 to 64) and `memory-mib` (128 to
 1,048,576), size the VMM's limits only; the agent names the same values in
 `vm.create`, with the disks by path inside the binding directory (raw), the
 firmware at its installed path, serial `Tty`, console `Off` and no network
-device (a NIC comes with `vm.add-net`). The filter denies io_uring and asynchronous I/O, whose probes fail,
+device (a NIC comes with `vm.add-net`; Cloud Hypervisor v55.0 refuses a
+`vm.create` body that names a network descriptor, `400` `MissingFds`). The filter denies io_uring and asynchronous I/O, whose probes fail,
 so the disks fall back to synchronous I/O.
 
 **Limits.** `RLIMIT_FSIZE` 16 TiB (the largest disk offset written),
@@ -4870,7 +4872,7 @@ lets anything be created, removed, renamed, linked, truncated, listed or
 executed beyond the workload, so the VM uid has no writable location at all
 (no `/tmp`, no `/dev/shm`); nothing else on the host can be opened.
 
-**Seccomp.** The allow-list is derived from Cloud Hypervisor v54.0's own
+**Seccomp.** The allow-list is derived from Cloud Hypervisor v55.0's own
 per-thread filters (its main, VMM, vCPU, HTTP API, signal and device
 threads), narrowed to this configuration: the read, write, positional and
 vectored file calls; `open` and `openat` (without `O_CREAT`, `O_TMPFILE`,
@@ -4878,7 +4880,11 @@ vectored file calls; `open` and `openat` (without `O_CREAT`, `O_TMPFILE`,
 flags, duplicate close-on-exec and take or test an open-file-description
 lock (the disk lock that keeps a second VMM off a disk); `ioctl` only the
 KVM requests a VM of this profile makes (no confidential-computing,
-migration, debugger or device-assignment request) and three terminal and
+migration, debugger or device-assignment request; guest memory is mapped
+with `KVM_SET_USER_MEMORY_REGION2`, which v55.0 uses unconditionally, while
+`KVM_CREATE_GUEST_MEMFD` stays denied, and neither the first region form
+`KVM_SET_USER_MEMORY_REGION` nor `KVM_GET_XSAVE`, which v55.0 no longer
+makes, is allowed), the five tun requests above, and three terminal and
 socket flags requests; `fallocate` only to punch holes; memory mapping never
 executable; threads only; `accept4`, `recvfrom`, `recvmsg` and `sendto` for
 the API connections, and no socket creation, binding or connection
@@ -4894,12 +4900,39 @@ another process runs on a core's SMT siblings beside them: `prctl`
 `PR_SCHED_CORE` with `PR_SCHED_CORE_CREATE` or `PR_SCHED_CORE_GET` for the
 calling thread (pid 0) and `PR_SCHED_CORE_SHARE_FROM`, thread scope only
 (never `PR_SCHED_CORE_SHARE_TO`, another task's cookie or a group scope).
-Cloud Hypervisor v54.0 creates one cookie per VM by default
+Cloud Hypervisor v55.0 creates one cookie per VM by default
 (`core_scheduling` `Vm`), and a vCPU thread whose cookie call fails (other
 than on a kernel without core scheduling) returns before it runs: without
 these calls no vCPU ever runs. Its signal thread needs a socket
 pair, which the filter denies, so the VMM ignores `SIGTERM`: it is stopped
-through its API or by its leaf's kill.
+through its API or by its leaf's kill. `vmm.shutdown` is idempotent on
+v55.0, and a VMM whose vCPU stop or thread join fails during its shutdown
+exits with status 1, possibly before it answers: the executor decides
+"stopped" from the VM's leaf being empty, never from that answer or the
+exit status, so such an exit is a stopped VM, not a failure.
+
+**Time zone.** Cloud Hypervisor v55.0's logger (jiff) probes
+`/etc/localtime` at start. No Landlock rule grants it, so the open is
+denied and the logger falls back to UTC: the VMM's log timestamps are UTC.
+This is benign and intended; the profile grants no path for it.
+
+**CH version policy.** The profile pins one Cloud Hypervisor release and is
+re-derived at every bump, never carried over: diff the old and new
+releases' `vmm/src/seccomp_filters.rs` and
+`virtio-devices/src/seccomp_filters.rs` (the per-thread syscalls and ioctls,
+which bound the allow-list), `vmm/src/vm_config.rs` (the configuration the
+agent sends), `vmm/src/api/http/http_endpoint.rs` (the API calls, their
+answers and descriptor passing), `net_util` (the tun requests on a passed
+TAP queue) and `hypervisor/src/kvm` (the KVM requests the VMM actually
+makes, which may be fewer than its own filter lists). Allow what the new
+release makes unconditionally for a VM of this profile, remove what it no
+longer makes, keep every confidential-computing, migration, debugger and
+device-assignment request denied, then update `CloudHypervisorVersion`, the
+release digest (`hack/cloud-hypervisor-static.sh`, the lab's
+`host-runtime.sh` and `components.sh`), the golden probes
+(`cloudHypervisorProbes`), and regenerate the launcher's compiled profiles
+(`go generate ./internal/agent/launcher/codegen`, then `launchergen
+-check`).
 
 **Launcher support.** The profile uses four launcher features the earlier
 profiles do not: an **asset** (a file the launcher opens from a compiled

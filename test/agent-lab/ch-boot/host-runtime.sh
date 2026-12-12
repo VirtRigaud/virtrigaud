@@ -3,8 +3,8 @@
 # per-host agent (development builds only):
 #   host-runtime.sh HOST PORT
 # It installs, root-owned at their compiled paths, the static Cloud
-# Hypervisor v54.0 binary and its firmware (both checked against the release
-# pins), the launcher and the host helper; creates a storage pool (an ext4
+# Hypervisor v55.0 binary and its firmware (both checked against the release
+# pins, and ch-remote against its own), the launcher and the host helper; creates a storage pool (an ext4
 # file system with project quotas, by default, on an LVM volume, so the
 # device has a stable identity); writes helper.json with VM leaves enabled and the
 # storage configuration with the cloudHypervisor section; installs the
@@ -50,10 +50,14 @@ VM_LEAF_MEMORY=2147483648
 
 # The pins of the profile (internal/agent/launcher/profile/cloudhypervisor.go
 # and hack/cloud-hypervisor-static.sh).
-CH_SHA256=4f4f98a3d661a40f3e5272627cc895a1b2e525f2f6bedf5f895f9cd21ba5c65b
+# CH_VERSION must match profile.CloudHypervisorVersion and components.sh.
+CH_VERSION=55.0
+CH_SHA256=ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59
+# ch-remote-static of the same release (components.sh delivers it).
+CHR_SHA256=2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69
 FW_SHA256=f46ebc32e6b32fb58b83e10e9bf89df5ea7f103b4f8fc3999b6557b513d62b4e
 RT=/usr/lib/virtrigaud/runtimes/cloud-hypervisor
-CH_BIN=$RT/54.0/cloud-hypervisor
+CH_BIN=$RT/$CH_VERSION/cloud-hypervisor
 CH_FW=$RT/firmware/ch-13b4963ec4/CLOUDHV.fd
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
@@ -71,8 +75,9 @@ SIGNER_UID=$(id -u virtrigaud-signer)
 # 2. Cloud Hypervisor and its firmware, root-owned, at the compiled paths
 #    (the path itself, never a symbolic link), checked against the pins.
 echo "$CH_SHA256  $LAB/dl/cloud-hypervisor-static" | sha256sum -c -
+echo "$CHR_SHA256  $LAB/dl/ch-remote-static" | sha256sum -c -
 echo "$FW_SHA256  $LAB/dl/CLOUDHV.fd" | sha256sum -c -
-install -d -m 0755 -o root -g root /usr/lib/virtrigaud "$RT" "$RT/54.0" "$RT/firmware" "$(dirname "$CH_FW")"
+install -d -m 0755 -o root -g root /usr/lib/virtrigaud "$RT" "$RT/$CH_VERSION" "$RT/firmware" "$(dirname "$CH_FW")"
 install -m 0711 -o root -g root "$LAB/dl/cloud-hypervisor-static" "$CH_BIN"
 install -m 0644 -o root -g root "$LAB/dl/CLOUDHV.fd" "$CH_FW"
 install -m 0755 -o root -g root "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper

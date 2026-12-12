@@ -14,10 +14,10 @@ cert-manager, the test PKI, the development manager, the clustered CH
 Provider), with the manager given host ledger keys so that it attests the
 agent (`HOST_LEDGER_KEYS=yes`), and on top of that (`host-runtime.sh`):
 
-- the static Cloud Hypervisor v54.0 binary and its firmware, root-owned, at
+- the static Cloud Hypervisor v55.0 binary and its firmware, root-owned, at
   the paths the launcher profile compiles in
-  (`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/...`), each checked against
-  the release pin;
+  (`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/55.0/...`), each checked
+  against the release pin (and `ch-remote-static` against its own);
 - `vrtg-launcher` (built with `hack/cloud-hypervisor-static.sh install` done
   first, so the cloud-hypervisor profile carries both digests) and
   `vrtg-helper` (built after it, so it pins the launcher);
@@ -56,10 +56,31 @@ CGO_ENABLED=0 go build -trimpath -tags virtrigaud_dev -o bin/enrol-lab ./test/ag
 The manager must carry a semantic version: a manager whose version is `dev`
 refuses a Host whose persisted ledger state names a minimum manager version.
 
-Copy `bin/*` to `$LAB/bin`, `cloud-hypervisor-static` and `CLOUDHV.fd` to
+Copy `bin/*` to `$LAB/bin`, `cloud-hypervisor-static`, `ch-remote-static` and `CLOUDHV.fd` to
 `$LAB/dl`, the repository's `config/`, `packaging/` and `test/agent-lab/` to
 `$LAB/repo/`, and a raw guest image (for example the Ubuntu 24.04 cloud image
 converted to raw) into the VM (`LAB` defaults to `/root/lab`).
+
+### Upgrading the testbed artefact (Cloud Hypervisor v55.0)
+
+The profile pins Cloud Hypervisor v55.0. A testbed whose `$LAB/dl` still
+holds v54.0 fails `host-runtime.sh` at its `sha256sum -c` check, before
+anything is installed. The lab run downloads the v55.0 release assets into
+the testbed's `dl/` and verifies them against the pinned SHA-256 values
+(`host-runtime.sh`, `internal/agent/launcher/profile/cloudhypervisor.go`),
+from <https://github.com/cloud-hypervisor/cloud-hypervisor/releases/tag/v55.0>:
+
+| Asset | SHA-256 |
+|-------|---------|
+| `cloud-hypervisor-static` (7,709,448 bytes) | `ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59` |
+| `ch-remote-static` | `2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69` |
+
+The firmware (`CLOUDHV.fd`, build `ch-13b4963ec4`) is unchanged. On the build
+machine, run `hack/cloud-hypervisor-static.sh install` again with the new
+binary, then rebuild the launcher and the helper (in that order, so each
+pins the new digests). The runtime directory moves to
+`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/55.0/`; the v54.0 directory
+is no longer used and may be removed with the test VM.
 
 ## Running
 
