@@ -166,8 +166,8 @@ bootable guest.
 
 `leakpar W SECONDS` runs W loops at once; each loop checks only its own
 VM's leftovers, and the host-wide check runs once every loop has ended.
-Keep W within the helper's `vmLeaves.maxVMLeaves`: a create beyond the cap
-is refused by the vmm helper.
+Keep W within the helper's `vmLeaves.maxVMLeaves` (`VM_LEAVES` of
+`host-runtime.sh`): a create beyond the cap is refused by the vmm helper.
 
 Long runs: every long phase has a wall-clock cap (`RUN_MAX_SECONDS`; the
 matrix defaults to 4 h, the leak mode to 10 h, `LEAK_MAX_SECONDS` still
