@@ -1,0 +1,84 @@
+# Reference unit of the VirtRigaud host helper role "net". Development
+# builds only: no release artefact ships the helpers or this unit.
+#
+# The net role makes, opens, sets up or down and deletes the VMs' TAP
+# devices, and attaches each to one of the bridges helper.json names
+# (network.bridges). The administrator makes those bridges beforehand; the
+# role never creates, changes or removes a bridge, an uplink, an address, a
+# route or a firewall rule, and changes no link it did not make (a TAP of the
+# agent's name shape, stamped with its owner). Without a network section
+# every TAP verb answers NOT_YET (network).
+#
+# It holds CAP_NET_ADMIN only and keeps it effective, in the host's network
+# namespace (PrivateNetwork=no: the TAPs and bridges live there), with no IP
+# traffic of its own (IPAddressDeny=any) and only AF_UNIX and AF_NETLINK
+# sockets. Its one device is /dev/net/tun (DevicePolicy=closed). It cannot
+# reach PID 1 or the system bus by path (TemporaryFileSystem=/run:ro).
+# It never takes a descriptor from the agent; TAP_OPEN answers one, a queue
+# of the VM's TAP, which the agent passes to the VM's VMM.
+#
+# Every helper makes itself non-dumpable at start, so no other helper role
+# can reach its /proc/<pid>/root. On a host without SELinux the roles do not
+# contain one another: each runs as root, and the split is defence in depth.
+[Unit]
+Description=VirtRigaud host helper (net) (development builds only)
+Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
+Requires=vrtg-agent-setup.service vrtg-helper-net.socket
+After=vrtg-agent-setup.service vrtg-helper-net.socket
+Before=vrtg-vm-shutdown.service
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/lib/virtrigaud/vrtg-helper serve --role=net
+Slice=vrtg.slice
+Restart=always
+RestartSec=2
+# Exit status 2 is a configuration or privilege error: restarting cannot fix
+# it.
+RestartPreventExitStatus=2
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=20000
+
+# Hardening. The helper runs as root (no User=) with exactly the bounding
+# set below; it checks at start that its bounding and permitted sets are its
+# role's, that nothing is inheritable or ambient and that no securebits are
+# set, and exits 2 otherwise.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+PrivateNetwork=no
+IPAddressDeny=any
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectProc=default
+ProcSubset=pid
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/systemd/notify
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug ptrace process_vm_readv process_vm_writev kcmp pidfd_getfd bpf perf_event_open @swap @reboot @module @raw-io kexec_load kexec_file_load
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+UMask=0077
+TasksMax=32
+MemoryMax=64M

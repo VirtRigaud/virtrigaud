@@ -110,8 +110,8 @@ func TestCapCheck(t *testing.T) {
 			name string
 			mod  func(*CapState)
 		}{
-			{"extra cap in bounding", func(s *CapState) { s.Bnd |= 1 << 12 }},
-			{"extra cap in permitted", func(s *CapState) { s.Prm |= 1 << 12; s.Eff |= 1 << 12 }},
+			{"extra cap in bounding", func(s *CapState) { s.Bnd |= extraCap(r) }},
+			{"extra cap in permitted", func(s *CapState) { s.Prm |= extraCap(r); s.Eff |= extraCap(r) }},
 			{"missing cap", func(s *CapState) { s.Bnd, s.Prm, s.Eff = s.Bnd&(s.Bnd-1), s.Prm&(s.Prm-1), s.Eff&(s.Eff-1) }},
 			{"inheritable set", func(s *CapState) { s.Inh = 1 << 7 }},
 			{"ambient set", func(s *CapState) { s.Amb = 1 << 7 }},
@@ -291,4 +291,13 @@ func TestParseStatus(t *testing.T) {
 	if _, err := ThreadsEffective(); err != nil {
 		t.Errorf("ThreadsEffective: %v", err)
 	}
+}
+
+// extraCap is a capability role r does not hold (CAP_NET_ADMIN, or for the
+// net role, which holds it, CAP_NET_RAW).
+func extraCap(r role.Role) uint64 {
+	if role.CapMask(r)&(1<<12) != 0 {
+		return 1 << 13
+	}
+	return 1 << 12
 }

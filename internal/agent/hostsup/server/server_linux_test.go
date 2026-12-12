@@ -219,6 +219,11 @@ func verbs() map[role.Verb]*pb.Request {
 		role.VerbSetProjectQuota: {Verb: &pb.Request_SetQuota{SetQuota: &pb.SetProjectQuota{}}},
 		role.VerbClearQuota:      {Verb: &pb.Request_ClearQuota{ClearQuota: &pb.ClearProjectQuota{}}},
 		role.VerbRelabel:         {Verb: &pb.Request_Relabel{Relabel: &pb.Relabel{}}},
+		role.VerbTapEnsure:       {Verb: &pb.Request_TapEnsure{TapEnsure: &pb.TapEnsure{}}},
+		role.VerbTapOpen:         {Verb: &pb.Request_TapOpen{TapOpen: &pb.TapOpen{}}},
+		role.VerbTapSetState:     {Verb: &pb.Request_TapSetState{TapSetState: &pb.TapSetState{}}},
+		role.VerbTapDelete:       {Verb: &pb.Request_TapDelete{TapDelete: &pb.TapDelete{}}},
+		role.VerbTapList:         {Verb: &pb.Request_TapList{TapList: &pb.TapList{}}},
 	}
 }
 
@@ -446,7 +451,7 @@ func TestServerNotImplemented(t *testing.T) {
 	for _, r := range role.All() {
 		h := start(t, r, nil)
 		for _, v := range role.VerbsOf(r) {
-			if v == role.VerbIdentify || isFSVerb(v) {
+			if v == role.VerbIdentify || isFSVerb(v) || isNetVerb(v) {
 				continue
 			}
 			expect(t, r.String()+" "+v.String(), h.call(t, v, nil), pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented)

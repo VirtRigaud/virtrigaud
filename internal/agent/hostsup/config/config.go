@@ -111,6 +111,53 @@ type Config struct {
 	// VMM runs with. Required with VMLeaves; it may not fall in the slot or
 	// VM uid ranges, whose ids are also the workloads' primary groups.
 	KVMGID uint32 `json:"kvmGID,omitempty"`
+	// Network configures the net role (development networking). Absent:
+	// the net role serves no TAP verb (NOT_YET network).
+	Network *Network `json:"network,omitempty"`
+}
+
+// Network is the net role's configuration: the bridges VMs may be attached
+// to. The administrator makes each bridge (and its uplinks, addresses and
+// VLAN settings) beforehand; the net role never creates, changes or removes
+// a bridge, and attaches TAPs to no other.
+type Network struct {
+	// Bridges are the names of the preconfigured bridges.
+	Bridges []string `json:"bridges"`
+}
+
+// MaxBridges bounds network.bridges.
+const MaxBridges = 8
+
+// bridgeNameRe is an interface name the net role accepts for a bridge: at
+// most 15 bytes of a conservative character set, never the agent's TAP
+// TAP name shape.
+var bridgeNameRe = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,14}$`)
+
+// tapShapeRe is the shape of a TAP name the agent makes (netlife.TapName):
+// never a bridge.
+var tapShapeRe = regexp.MustCompile(`^vr[a-z2-7]{13}$`)
+
+// HasBridge reports whether the configuration names bridge.
+func (n *Network) HasBridge(bridge string) bool {
+	return n != nil && slices.Contains(n.Bridges, bridge)
+}
+
+// validate checks the network section.
+func (n *Network) validate() error {
+	if n == nil {
+		return nil
+	}
+	if len(n.Bridges) == 0 || len(n.Bridges) > MaxBridges {
+		return invalid("network.bridges must name between 1 and %d bridges", MaxBridges)
+	}
+	seen := map[string]bool{}
+	for _, b := range n.Bridges {
+		if !bridgeNameRe.MatchString(b) || tapShapeRe.MatchString(b) || seen[b] {
+			return invalid("network.bridges: %q is not an interface name, has the shape of an agent TAP name, or is repeated", b)
+		}
+		seen[b] = true
+	}
+	return nil
 }
 
 // VMLeaves bounds the VM leaves.
@@ -181,6 +228,8 @@ type HelperLabels struct {
 	VMM string `json:"vmm"`
 	// FS is the filesystem role's label.
 	FS string `json:"fs"`
+	// Net is the net role's label (development networking; empty: none).
+	Net string `json:"net,omitempty"`
 }
 
 // Range is a range of ids: [Base, Base+Count). Count 0 is no range.
@@ -329,7 +378,7 @@ func (c *Config) Validate() error {
 	}
 	for name, l := range map[string]string{
 		"agent.selinuxLabel": c.Agent.SELinuxLabel, "helperLabels.scope": c.HelperLabels.Scope,
-		"helperLabels.vmm": c.HelperLabels.VMM, "helperLabels.fs": c.HelperLabels.FS,
+		"helperLabels.vmm": c.HelperLabels.VMM, "helperLabels.fs": c.HelperLabels.FS, "helperLabels.net": c.HelperLabels.Net,
 	} {
 		if !validLabel(l) {
 			return invalid("%s is not a security label", name)
@@ -356,6 +405,9 @@ func (c *Config) Validate() error {
 		return invalid("leaves: maxHelperLeaves, memoryMaxBytes and pidsMax must be positive")
 	}
 	if err := c.validateVMLeaves(); err != nil {
+		return err
+	}
+	if err := c.Network.validate(); err != nil {
 		return err
 	}
 	return c.validateVMScope()
@@ -556,7 +608,7 @@ func validLabel(l string) bool {
 }
 
 // LabelFor returns the configured label of a helper role by name ("scope",
-// "vmm", "fs"); "" for an unknown role.
+// "vmm", "fs", "net"); "" for an unknown role.
 func (h HelperLabels) LabelFor(role string) string {
 	switch role {
 	case "scope":
@@ -565,6 +617,8 @@ func (h HelperLabels) LabelFor(role string) string {
 		return h.VMM
 	case "fs":
 		return h.FS
+	case "net":
+		return h.Net
 	}
 	return ""
 }

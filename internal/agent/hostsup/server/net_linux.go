@@ -1,0 +1,488 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package server
+
+// The net role's verbs: TAP_ENSURE, TAP_OPEN, TAP_SET_STATE, TAP_DELETE and
+// TAP_LIST (development networking).
+//
+// The net role makes and keeps one kind of object: a persistent TAP (tap
+// mode, no packet information, a virtio-net header, one queue) whose name is
+// netlife.TapName of the VM UID and NIC its stamp names, owned by a uid of
+// the VM range, stamped with its owner in its interface alias, enslaved to a
+// bridge the configuration names. Every verb:
+//
+//  1. validates the request without any I/O: the configuration names a
+//     network; the stamp is in its grammar; the name is the one derived from
+//     the stamp (the agent never names an interface); for TAP_ENSURE the
+//     owner is in the VM uid range, the bridge is a configured one and the
+//     guest MAC is locally administered unicast;
+//  2. reads the named link: an existing one must be a tun device in TAP mode
+//     whose stamp names the request's VM, NIC and binding, or it is refused
+//     (TARGET_MISMATCH stamp) and never modified;
+//  3. acts, serialised with every other verb of the role, and reads back.
+//
+// The role never creates, changes or deletes a bridge, an uplink, an
+// address, a route or a filter, and touches no link it did not make: the
+// only writes are to TAPs of the agent's shape (N-1, N-7 of the networking
+// design).
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/wire"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+)
+
+// maxTapList bounds TAP_LIST's answer (the response's list bound).
+const maxTapList = wire.MaxResponseList
+
+// netOps are the net role's host calls; tests replace them.
+type netOps interface {
+	// link reads a link by name (index 0) or index; errNoLink when absent.
+	link(name string, index int32) (link, error)
+	// links reads every link.
+	links() ([]link, error)
+	// createTap makes a persistent TAP owned by owner; it fails when a
+	// device of the name exists.
+	createTap(name string, owner uint32) error
+	// set changes an existing link: its alias (when not empty), address,
+	// MTU and master.
+	set(index int32, alias string, mac []byte, mtu uint32, master int32) error
+	// setUp sets or clears IFF_UP.
+	setUp(index int32, up bool) error
+	// noIPv6 stops IPv6 address generation on the link.
+	noIPv6(index int32) error
+	// del deletes a link.
+	del(index int32) error
+	// openQueue attaches a new queue to the TAP and returns its
+	// descriptor.
+	openQueue(name string) (int, error)
+}
+
+// realNetOps are the host's rtnetlink and tun calls.
+type realNetOps struct{}
+
+func (realNetOps) with(fn func(r *rtnl) error) error {
+	r, err := openRtnl()
+	if err != nil {
+		return err
+	}
+	defer r.close()
+	return fn(r)
+}
+
+func (o realNetOps) link(name string, index int32) (l link, err error) {
+	err = o.with(func(r *rtnl) error { l, err = r.getLink(name, index); return err })
+	return l, err
+}
+
+func (o realNetOps) links() (ls []link, err error) {
+	err = o.with(func(r *rtnl) error { ls, err = r.links(); return err })
+	return ls, err
+}
+
+func (realNetOps) createTap(name string, owner uint32) error { return createTap(name, owner) }
+
+func (o realNetOps) set(index int32, alias string, mac []byte, mtu uint32, master int32) error {
+	return o.with(func(r *rtnl) error {
+		// The alias goes first and alone: a TAP is never left enslaved and
+		// unstamped by a failure halfway.
+		if alias != "" {
+			if err := r.change(index, 0, 0, attr(unix.IFLA_IFALIAS, []byte(alias))); err != nil {
+				return fmt.Errorf("set the alias: %w", err)
+			}
+		}
+		return r.change(index, 0, 0, attr(unix.IFLA_ADDRESS, mac), attr(unix.IFLA_MTU, u32(mtu)),
+			attr(unix.IFLA_MASTER, u32(uint32(master)))) // #nosec G115 -- an interface index
+	})
+}
+
+func (o realNetOps) setUp(index int32, up bool) error {
+	var flags uint32
+	if up {
+		flags = unix.IFF_UP
+	}
+	return o.with(func(r *rtnl) error { return r.change(index, flags, unix.IFF_UP) })
+}
+
+func (o realNetOps) noIPv6(index int32) error {
+	return o.with(func(r *rtnl) error { return r.change(index, 0, 0, addrGenModeNone()) })
+}
+
+func (o realNetOps) del(index int32) error {
+	return o.with(func(r *rtnl) error { return r.del(index) })
+}
+
+func (realNetOps) openQueue(name string) (int, error) { return tunOpen(name, tapFlags) }
+
+// netBackend serves the net role's verbs.
+type netBackend struct {
+	cfg *config.Config
+	ops netOps
+	// mu serialises the verbs: a TAP is checked and changed under it.
+	mu sync.Mutex
+}
+
+// netOutcome is one verb's closed outcome.
+type netOutcome struct {
+	status pb.Status
+	reason string
+	err    error
+	info   *pb.TapInfo
+	list   *pb.TapListResult
+	fd     int
+}
+
+func netRefuse(s pb.Status, reason string, err error) netOutcome {
+	return netOutcome{status: s, reason: reason, err: err, fd: -1}
+}
+
+func netOK() netOutcome { return netOutcome{status: pb.Status_OK, reason: role.ReasonNone, fd: -1} }
+
+// isNetVerb reports a net role verb.
+func isNetVerb(v role.Verb) bool {
+	switch v {
+	case role.VerbTapEnsure, role.VerbTapOpen, role.VerbTapSetState, role.VerbTapDelete, role.VerbTapList:
+		return true
+	}
+	return false
+}
+
+// checkStamp validates a request's name and stamp: the stamp is in its
+// grammar and the name is the one derived from it.
+func checkStamp(name, raw string) (netlife.Stamp, *netOutcome) {
+	s, err := netlife.ParseStamp(raw)
+	if err != nil {
+		o := netRefuse(pb.Status_BAD_REQUEST, role.ReasonInvalid, err)
+		return netlife.Stamp{}, &o
+	}
+	want, err := netlife.TapName(s.ID())
+	if err != nil || (name != want && !guard.Off(guard.HelperNetTapNameDerived)) || !netlife.ValidTapName(name) {
+		o := netRefuse(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("the TAP name is not the one derived from the stamp"))
+		return netlife.Stamp{}, &o
+	}
+	return s, nil
+}
+
+// isAgentTap reports a link that is a tun device in TAP mode with a name of
+// the agent's shape.
+func isAgentTap(l link) bool {
+	if guard.Off(guard.HelperNetTunOnly) {
+		return netlife.ValidTapName(l.Name)
+	}
+	return netlife.ValidTapName(l.Name) && l.Kind == iflaInfoKindTun && l.Tun.Type == tunTypeTap
+}
+
+// owns checks an existing TAP against the request's stamp. An unstamped TAP
+// is accepted only by TAP_ENSURE (adopt), and only when its owner is the
+// request's: a TAP the helper made but could not stamp before it stopped.
+func owns(l link, s netlife.Stamp, ensureOwner uint32) *netOutcome {
+	mismatch := func(why string) *netOutcome {
+		o := netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New(why))
+		return &o
+	}
+	if !isAgentTap(l) {
+		return mismatch("the link is not a TAP of the agent's")
+	}
+	if guard.Off(guard.HelperNetStampRequired) {
+		return nil
+	}
+	if l.Alias == "" {
+		if ensureOwner != 0 && l.Tun.HasOwner && l.Tun.Owner == ensureOwner {
+			return nil
+		}
+		return mismatch("the TAP carries no stamp")
+	}
+	have, err := netlife.ParseStamp(l.Alias)
+	if err != nil || !have.Owns(s) {
+		return mismatch("the TAP is stamped for another VM, NIC or binding")
+	}
+	return nil
+}
+
+// info reads a link back as a TapInfo.
+func (b *netBackend) info(l link) *pb.TapInfo {
+	ti := &pb.TapInfo{Name: l.Name, Stamp: l.Alias, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index}
+	if l.Tun.HasOwner {
+		ti.OwnerUid = l.Tun.Owner
+	}
+	if l.Master != 0 {
+		if m, err := b.ops.link("", l.Master); err == nil {
+			ti.Master = m.Name
+		}
+	}
+	return ti
+}
+
+// readBack reads a TAP after a change.
+func (b *netBackend) readBack(name string) netOutcome {
+	l, err := b.ops.link(name, 0)
+	if err != nil {
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("read the TAP back: %w", err))
+	}
+	o := netOK()
+	o.info = b.info(l)
+	return o
+}
+
+// ensure serves TAP_ENSURE.
+func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
+	s, bad := checkStamp(r.GetName(), r.GetStamp())
+	if bad != nil {
+		return *bad
+	}
+	owner, bridge := r.GetOwnerUid(), r.GetBridge()
+	if !inVMRange(b.cfg, owner) && !guard.Off(guard.HelperNetOwnerRange) {
+		return netRefuse(pb.Status_OUT_OF_RANGE, role.ReasonRange, fmt.Errorf("owner uid %d is outside the VM uid range", owner))
+	}
+	if !b.cfg.Network.HasBridge(bridge) && !guard.Off(guard.HelperNetBridgeConfigured) {
+		return netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the bridge is not a configured one"))
+	}
+	if !netlife.LocalUnicast(r.GetGuestMac()) {
+		return netRefuse(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New("the guest MAC is not locally administered unicast"))
+	}
+	br, err := b.ops.link(bridge, 0)
+	if errors.Is(err, errNoLink) || (err == nil && br.Kind != iflaInfoKindBridge) {
+		return netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the host has no bridge of the configured name"))
+	}
+	if err != nil {
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	name := r.GetName()
+	l, err := b.ops.link(name, 0)
+	switch {
+	case errors.Is(err, errNoLink):
+		if err := b.ops.createTap(name, owner); err != nil {
+			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("create the TAP: %w", err))
+		}
+		if l, err = b.ops.link(name, 0); err != nil {
+			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("read the new TAP: %w", err))
+		}
+		// A new TAP is down until it is activated.
+	case err != nil:
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+	default:
+		if bad := owns(l, s, owner); bad != nil {
+			return *bad
+		}
+	}
+	if !l.Tun.HasOwner || l.Tun.Owner != owner || l.Tun.MultiQueue || l.Tun.PI || !l.Tun.VnetHdr || !l.Tun.Persist {
+		return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP's owner or flags are not the attachment's"))
+	}
+	alias := ""
+	if l.Alias == "" {
+		alias = s.String()
+	}
+	if err := b.ops.set(l.Index, alias, netlife.HostMAC(r.GetGuestMac()), br.MTU, br.Index); err != nil {
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("set the TAP: %w", err))
+	}
+	// No IPv6 address on the host side of a VM's TAP. A host without IPv6
+	// refuses the attribute; nothing else depends on it.
+	_ = b.ops.noIPv6(l.Index)
+	return b.readBack(name)
+}
+
+// existing reads the request's TAP and checks its stamp; missing is true
+// for an absent TAP.
+func (b *netBackend) existing(name, raw string) (l link, missing bool, bad *netOutcome) {
+	s, bad := checkStamp(name, raw)
+	if bad != nil {
+		return link{}, false, bad
+	}
+	l, err := b.ops.link(name, 0)
+	if errors.Is(err, errNoLink) {
+		return link{}, true, nil
+	}
+	if err != nil {
+		o := netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+		return link{}, false, &o
+	}
+	if bad := owns(l, s, 0); bad != nil {
+		return link{}, false, bad
+	}
+	return l, false, nil
+}
+
+// open serves TAP_OPEN.
+func (b *netBackend) open(r *pb.TapOpen) netOutcome {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l, missing, bad := b.existing(r.GetName(), r.GetStamp())
+	switch {
+	case bad != nil:
+		return *bad
+	case missing:
+		return netRefuse(pb.Status_LEAF_UNKNOWN, role.ReasonTapMissing, errors.New("no such TAP"))
+	case l.Tun.Queues > 0:
+		return netRefuse(pb.Status_LEAF_BUSY, role.ReasonTapBusy, errors.New("the TAP's queue is held"))
+	}
+	fd, err := b.ops.openQueue(l.Name)
+	if errors.Is(err, unix.EBUSY) {
+		return netRefuse(pb.Status_LEAF_BUSY, role.ReasonTapBusy, err)
+	}
+	if err != nil {
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+	}
+	o := netOK()
+	o.info, o.fd = b.info(l), fd
+	return o
+}
+
+// setState serves TAP_SET_STATE.
+func (b *netBackend) setState(r *pb.TapSetState) netOutcome {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l, missing, bad := b.existing(r.GetName(), r.GetStamp())
+	switch {
+	case bad != nil:
+		return *bad
+	case missing:
+		return netRefuse(pb.Status_LEAF_UNKNOWN, role.ReasonTapMissing, errors.New("no such TAP"))
+	}
+	if l.Up != r.GetUp() {
+		if err := b.ops.setUp(l.Index, r.GetUp()); err != nil {
+			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+		}
+	}
+	return b.readBack(l.Name)
+}
+
+// remove serves TAP_DELETE: an absent TAP is deleted.
+func (b *netBackend) remove(r *pb.TapDelete) netOutcome {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l, missing, bad := b.existing(r.GetName(), r.GetStamp())
+	switch {
+	case bad != nil:
+		return *bad
+	case missing:
+		return netOK()
+	}
+	if err := b.ops.del(l.Index); err != nil && !errors.Is(err, unix.ENODEV) {
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+	}
+	return netOK()
+}
+
+// list serves TAP_LIST: every TAP of the agent's shape.
+func (b *netBackend) list() netOutcome {
+	ls, err := b.ops.links()
+	if err != nil {
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+	}
+	names := map[int32]string{}
+	for _, l := range ls {
+		names[l.Index] = l.Name
+	}
+	res := &pb.TapListResult{}
+	for _, l := range ls {
+		if !isAgentTap(l) {
+			continue
+		}
+		if len(res.Taps) == maxTapList {
+			res.Overflow = true
+			break
+		}
+		ti := &pb.TapInfo{Name: l.Name, Stamp: l.Alias, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, Master: names[l.Master]}
+		if l.Tun.HasOwner {
+			ti.OwnerUid = l.Tun.Owner
+		}
+		res.Taps = append(res.Taps, ti)
+	}
+	o := netOK()
+	o.list = res
+	return o
+}
+
+// inVMRange reports a uid of the configured VM uid range.
+func inVMRange(c *config.Config, uid uint32) bool {
+	r := c.VMUIDs
+	return r.Count > 0 && uid >= r.Base && uint64(uid) < uint64(r.Base)+uint64(r.Count)
+}
+
+// initNet builds the net role's backend.
+func (s *Server) initNet() {
+	if s.o.Role != role.Net {
+		return
+	}
+	ops := s.o.netOps
+	if ops == nil {
+		ops = realNetOps{}
+	}
+	s.net = &netBackend{cfg: s.o.Config, ops: ops}
+}
+
+// dispatchNet answers a net role verb.
+func (s *Server) dispatchNet(x *exchange) (pb.Status, string, *pb.Response) {
+	if s.net == nil {
+		return pb.Status_NOT_IMPLEMENTED, role.ReasonNotImplemented, nil
+	}
+	if s.o.Config.Network == nil {
+		return pb.Status_NOT_YET, role.ReasonNetwork, nil
+	}
+	var o netOutcome
+	switch x.verb {
+	case role.VerbTapEnsure:
+		o = s.net.ensure(x.req.GetTapEnsure())
+		x.rec.Target = x.req.GetTapEnsure().GetName()
+	case role.VerbTapOpen:
+		o = s.net.open(x.req.GetTapOpen())
+		x.rec.Target = x.req.GetTapOpen().GetName()
+	case role.VerbTapSetState:
+		o = s.net.setState(x.req.GetTapSetState())
+		x.rec.Target = x.req.GetTapSetState().GetName()
+	case role.VerbTapDelete:
+		o = s.net.remove(x.req.GetTapDelete())
+		x.rec.Target = x.req.GetTapDelete().GetName()
+	case role.VerbTapList:
+		o = s.net.list()
+	}
+	// Only a name of the agent's shape is recorded.
+	if !netlife.ValidTapName(x.rec.Target) {
+		x.rec.Target = ""
+	}
+	if o.status != pb.Status_OK {
+		if o.fd >= 0 {
+			_ = unix.Close(o.fd)
+		}
+		s.o.Log.Info("net verb refused", "role", s.o.Role.String(), "verb", x.verb.String(),
+			"status", o.status.String(), "reason", o.reason, "target", x.rec.Target, "error", fmt.Sprint(o.err))
+		return o.status, o.reason, nil
+	}
+	if o.fd >= 0 {
+		x.respFDs = []int{o.fd}
+	}
+	switch {
+	case o.info != nil:
+		return o.status, o.reason, &pb.Response{Result: &pb.Response_Tap{Tap: o.info}}
+	case o.list != nil:
+		return o.status, o.reason, &pb.Response{Result: &pb.Response_Taps{Taps: o.list}}
+	}
+	return o.status, o.reason, nil
+}

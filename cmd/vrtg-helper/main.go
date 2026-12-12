@@ -74,7 +74,7 @@ import (
 const usage = `usage: vrtg-helper <command> [flags]
 
 commands:
-  serve --role=scope|vmm|fs [--config=PATH]   serve a host helper role (systemd socket activation)
+  serve --role=scope|vmm|fs|net [--config=PATH] serve a host helper role (systemd socket activation)
   anchor                                     the VM scope's anchor (started by the scope role only)
   version                                    print the version
 `
@@ -140,7 +140,7 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 	limitRuntime(server.MaxProcs)
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	roleName := fs.String("role", "", "the helper role: scope, vmm or fs")
+	roleName := fs.String("role", "", "the helper role: scope, vmm, fs or net")
 	cfgPath := fs.String("config", "", "the helper configuration (default: "+hsconfig.EtcPath+", else "+hsconfig.ImagePath+")")
 	if err := fs.Parse(args); err != nil {
 		return exitConfig
@@ -151,7 +151,7 @@ func serveCommand(args []string, stderr io.Writer, log logr.Logger) int {
 	}
 	r := role.Parse(*roleName)
 	if r == role.Unknown {
-		_, _ = fmt.Fprintf(stderr, "--role=%q is not scope, vmm or fs\n", *roleName)
+		_, _ = fmt.Fprintf(stderr, "--role=%q is not scope, vmm, fs or net\n", *roleName)
 		return exitConfig
 	}
 	// A build with cgo cannot clear the effective capability set on every

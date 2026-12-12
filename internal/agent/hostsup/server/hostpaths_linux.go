@@ -120,6 +120,10 @@ func RoleHostPaths(r role.Role) []HostPath {
 			HostPath{Path: DefaultPasswdPath},
 			HostPath{Path: DefaultGroupPath},
 		)
+	case role.Net:
+		// The tun clone device, to make a TAP and open its queue; links
+		// are read and changed over rtnetlink, never through /sys.
+		return append(common, HostPath{Path: tunDevice})
 	}
 	return common
 }
