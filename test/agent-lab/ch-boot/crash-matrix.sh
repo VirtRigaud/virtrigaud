@@ -7,6 +7,9 @@
 #                                             one cell
 #   crash-matrix.sh leak [N]                  N create/delete cycles (default
 #                                             1000), then the leftover check
+#   crash-matrix.sh leakpar W SECONDS         W create/delete loops at once
+#                                             for SECONDS, then the leftover
+#                                             check
 #   crash-matrix.sh check                     the leftover check alone
 #   crash-matrix.sh image FILE NAME           serve FILE on the loopback image
 #                                             server and create VMImage NAME
@@ -60,6 +63,16 @@
 # between state polls, default 1), STOP_ON_FAIL (yes), KILL_DELAY (0),
 # ALLOW_UNKNOWN (reasons, space separated, default none).
 #
+# Long runs. Every long phase has a wall-clock cap: RUN_MAX_SECONDS (matrix
+# default 14400, leak default 36000; LEAK_MAX_SECONDS still caps a leak run;
+# leakpar takes its own SECONDS); no new cell or cycle starts after it, and
+# each wait inside one is bounded by CONVERGE_TIMEOUT. OUT/progress.txt is
+# rewritten at least every minute while a phase runs (phase, iteration,
+# completed, failures, time). The completed count is recorded in
+# summary.tsv also when the run is stopped (TERM, INT) or times out. Each
+# run writes OUT/manifest-<time>.txt with the commit under test (RUN_COMMIT,
+# set it), the installed binaries' digests and the agent's reported version.
+#
 # Run as root INSIDE A DISPOSABLE TEST VM only. It kills services and
 # deletes VirtualMachines; it never runs against a shared host or cluster.
 # Nothing secret is recorded (no user data, no keys).
@@ -91,6 +104,8 @@ LEAK_STOP_ON_FAIL=${LEAK_STOP_ON_FAIL:-yes}
 # LEAK_MAX_SECONDS, when set, starts no new cycle after that many seconds
 # (a time-capped run reports the cycles it completed, not N).
 LEAK_MAX_SECONDS=${LEAK_MAX_SECONDS:-}
+RUN_MAX_SECONDS=${RUN_MAX_SECONDS:-}
+RUN_COMMIT=${RUN_COMMIT:-}
 
 K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
 AGENT=vrtg-agent-$H
@@ -341,11 +356,18 @@ no_subdir() { [ ! -d "$1" ] || [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -type d
 
 # check_clean is the leftover check: with UID, for that VM; without, for
 # every VM (nothing at all may be left).
+# With CHECK_VM_ONLY=yes and a UID, only that VM's leftovers are checked
+# (its VMM included); host-wide items (any VMM or launcher process, staging
+# files) are left out, as other VMs may be in flight (leakpar).
 check_clean() { # [UID]
   local u=${1:-} bad=0 f
   item() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; bad=1; fi; }
-  item "no VMM process" '! pgrep -x cloud-hyperviso >/dev/null'
-  item "no launcher process" '! pgrep -x vrtg-launcher >/dev/null'
+  if [ -n "$u" ] && [ "${CHECK_VM_ONLY:-no}" = yes ]; then
+    item "no VMM process of the VM" "! grep -qs 'vrtg-vms.scope/vms/$u\$' \$(pgrep -x cloud-hyperviso | sed 's|.*|/proc/&/cgroup|') /dev/null"
+  else
+    item "no VMM process" '! pgrep -x cloud-hyperviso >/dev/null'
+    item "no launcher process" '! pgrep -x vrtg-launcher >/dev/null'
+  fi
   if [ -n "$u" ]; then
     item "no VM leaf" "[ ! -e '$SCOPE/vms/$u' ]"
     item "no runtime directory" "[ ! -e '$RT/$u' ]"
@@ -362,7 +384,7 @@ check_clean() { # [UID]
     item "no lab VirtualMachine" "[ -z \"\$($K -n '$PROVIDER_NS' get vm -l virtrigaud.io/lab=crash-matrix -o name 2>/dev/null)\" ]"
     item "no binding files" "[ -z \"\$(entries '$POOL/vms')\" ]"
   fi
-  item "no staging files" "empty_dir '$POOL/staging'"
+  [ -n "$u" ] && [ "${CHECK_VM_ONLY:-no}" = yes ] || item "no staging files" "empty_dir '$POOL/staging'"
   f=$(find "$POOL/trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
   echo "INFO trash entries: $f"
   return $bad
@@ -387,6 +409,73 @@ record() { # CELL TRIGGERED CONVERGE RESULT NOTES
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$4" "$5" >> "$SUMMARY"
   log "$1: $4 (triggered: $2, converge: $3 s) $5"
 }
+
+# ---- long-run bookkeeping ---------------------------------------------------------
+
+RUN_START=$(date +%s)
+PHASE=""; COMPLETED=0; FAILURES=0; ITERATION=0; HEARTBEAT_PID=""
+
+# progress records where a phase is: one line per writer (KEY, default
+# main), rewritten in place; the heartbeat folds them into progress.txt.
+progress() { # [KEY]
+  local key=${1:-main}
+  printf 'time=%s phase=%s iteration=%s completed=%s failures=%s\n' \
+    "$(date -u +%FT%TZ)" "$PHASE" "$ITERATION" "$COMPLETED" "$FAILURES" > "$OUT/.progress-$key.tmp" &&
+    mv -f "$OUT/.progress-$key.tmp" "$OUT/.progress.$key"
+}
+
+heartbeat_once() {
+  { echo "heartbeat=$(date -u +%FT%TZ) pid=$$ run_started=$(date -u -d "@$RUN_START" +%FT%TZ) commit=${RUN_COMMIT:-unset}"
+    cat "$OUT"/.progress.* 2>/dev/null || true; } > "$OUT/progress.txt.tmp" && mv -f "$OUT/progress.txt.tmp" "$OUT/progress.txt"
+}
+
+heartbeat_start() {
+  heartbeat_once
+  ( while kill -0 $$ 2>/dev/null; do sleep 60; heartbeat_once; done ) &
+  HEARTBEAT_PID=$!
+}
+
+heartbeat_stop() {
+  [ -n "$HEARTBEAT_PID" ] && kill "$HEARTBEAT_PID" 2>/dev/null
+  HEARTBEAT_PID=""
+  heartbeat_once
+}
+
+# over reports whether the phase's wall-clock cap (seconds since START) is
+# reached.
+over() { # START CAP
+  [ -n "$2" ] && [ "$2" != 0 ] && [ $(($(date +%s) - $1)) -ge "$2" ]
+}
+
+manifest() { # MODE ARGS...
+  local f="$OUT/manifest-$(date -u +%m%d-%H%M%S).txt" b
+  {
+    echo "mode: $*"
+    echo "started: $(date -u +%FT%TZ)"
+    echo "commit under test: ${RUN_COMMIT:-unset (set RUN_COMMIT)}"
+    echo "agent reported version: $($K -n "$PROVIDER_NS" get host "$H" -o jsonpath='{.status.agentInventory.components[?(@.name=="virtrigaud-agent")].observedVersion}' 2>/dev/null)"
+    echo "kernel: $(uname -r)"
+    for b in /usr/lib/virtrigaud/vrtg-agent /usr/lib/virtrigaud/vrtg-helper /usr/lib/virtrigaud/vrtg-launcher /usr/bin/cloud-hypervisor; do
+      [ -e "$b" ] && echo "sha256 $(sha256sum "$b" | cut -d' ' -f1) $b"
+    done
+    echo "knobs: CONVERGE_TIMEOUT=$CONVERGE_TIMEOUT RUN_MAX_SECONDS=${RUN_MAX_SECONDS:-} LEAK_MAX_SECONDS=${LEAK_MAX_SECONDS:-} IMAGE=$IMAGE EXCLUDE_UIDS=$EXCLUDE_UIDS"
+  } > "$f"
+  log "manifest $f (commit ${RUN_COMMIT:-unset})"
+}
+
+# interrupted records the completed count when the run is stopped.
+interrupted() {
+  trap - TERM INT
+  disarm
+  [ -n "${LEAKPAR_PIDS:-}" ] && kill $LEAKPAR_PIDS 2>/dev/null
+  [ -n "${LEAKPAR_DIR:-}" ] && COMPLETED=$(cat "$LEAKPAR_DIR"/cycles-*.tsv 2>/dev/null | grep -c .)
+  PHASE="$PHASE (interrupted)"
+  progress
+  heartbeat_stop
+  record "${PHASE}" - - INTERRUPTED "completed $COMPLETED, failures $FAILURES before the stop"
+  exit 130
+}
+trap interrupted TERM INT
 
 # ---- one cell -----------------------------------------------------------------
 
@@ -483,16 +572,31 @@ cleanup_vm() {
 }
 
 matrix() {
-  local op step target phase rc=0
+  local op step target phase rc=0 start cap=${RUN_MAX_SECONDS:-14400}
+  start=$(secs); PHASE=matrix
+  manifest matrix; heartbeat_start; progress
   for op in $OPS; do
     for step in $(plan "$op"); do
       [ -z "$STEPS" ] || case " $STEPS " in *" $step "*) ;; *) continue ;; esac
       for target in $TARGETS; do
         for phase in $PHASES; do
-          if ! cell "$op" "$step" "$target" "$phase"; then
+          if over "$start" "$cap"; then
+            log "matrix: wall-clock cap of $cap s reached after $COMPLETED cells"
+            record matrix - - TIMEOUT "completed $COMPLETED cells, failures $FAILURES"
+            heartbeat_stop
+            return 1
+          fi
+          ITERATION="$op/$step/$target/$phase"; progress
+          cell "$op" "$step" "$target" "$phase"
+          local crc=$?
+          COMPLETED=$((COMPLETED + 1))
+          [ $crc = 0 ] || FAILURES=$((FAILURES + 1))
+          progress
+          if [ $crc != 0 ]; then
             rc=1
             if [ "$STOP_ON_FAIL" = yes ]; then
               log "stopping at the first failed cell (STOP_ON_FAIL=yes)"
+              heartbeat_stop
               return 1
             fi
           fi
@@ -500,8 +604,9 @@ matrix() {
       done
     done
   done
-  log "matrix done; results in $SUMMARY"
+  log "matrix done ($COMPLETED cells, $FAILURES failed); results in $SUMMARY"
   check_clean | tee "$OUT/final-clean.txt"
+  heartbeat_stop
   return $rc
 }
 
@@ -513,16 +618,19 @@ leak() { # [N]
   mkdir -p "$dir"
   since=$(ts)
   log "leak test: $n cycles, results in $dir"
-  check_clean > "$dir/clean-before.txt" 2>&1 || { log "not clean before the run: $(grep FAIL "$dir/clean-before.txt" | tr '\n' ' ')"; return 1; }
+  PHASE=leak
+  manifest leak "$n"; heartbeat_start; progress
+  local cap=${LEAK_MAX_SECONDS:-${RUN_MAX_SECONDS:-36000}}
+  check_clean > "$dir/clean-before.txt" 2>&1 || { log "not clean before the run: $(grep FAIL "$dir/clean-before.txt" | tr '\n' ' ')"; heartbeat_stop; return 1; }
   sample > "$dir/samples.tsv"
   printf 'cycle\tcreate_s\toff_s\tdelete_s\tresult\n' > "$dir/cycles.tsv"
   start=$(secs)
   for i in $(seq 1 "$n"); do
-    if [ -n "$LEAK_MAX_SECONDS" ] && [ $(($(secs) - start)) -ge "$LEAK_MAX_SECONDS" ]; then
-      log "time cap of $LEAK_MAX_SECONDS s reached after $ncyc cycles"
+    if over "$start" "$cap"; then
+      log "time cap of $cap s reached after $COMPLETED completed cycles"
       break
     fi
-    ncyc=$i
+    ncyc=$i; ITERATION=$i; progress
     name=$PREFIX-leak-$i
     local r=PASS c=- o=- d=-
     t0=$(secs)
@@ -535,12 +643,15 @@ leak() { # [N]
     fi
     t0=$(secs)
     $K -n "$PROVIDER_NS" delete vm "$name" --wait=false >/dev/null
-    if wait_gone "$name" "$CONVERGE_TIMEOUT"; then d=$(($(secs) - t0)); else r="FAIL delete"; fi
+    if wait_gone "$name" "$CONVERGE_TIMEOUT"; then d=$(($(secs) - t0)); elif [ "$r" = PASS ]; then r="FAIL delete"; else r="$r; FAIL delete"; fi
     if [ "$r" = PASS ]; then
       sleep 1
       check_clean "$uid" > "$dir/clean-$i.txt" 2>&1 && rm -f "$dir/clean-$i.txt" || r="FAIL leftovers"
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$c" "$o" "$d" "$r" >> "$dir/cycles.tsv"
+    COMPLETED=$i
+    [ "$r" = PASS ] || FAILURES=$((FAILURES + 1))
+    progress
     if [ "$r" != PASS ]; then
       fails=$((fails + 1))
       log "cycle $i: $r"
@@ -561,10 +672,75 @@ leak() { # [N]
   unknowns "$since" > "$dir/unknowns.txt"
   [ -s "$dir/unknowns.txt" ] && fails=$((fails + 1))
   journalctl -u "$AGENT" -o cat --no-pager --since "$since" | grep -E '"level":"(ERROR|WARN)"' > "$dir/agent-errors.log"
-  log "leak test: $ncyc of $n cycles in $(($(secs) - start)) s, $fails failures"
-  record "leak/$ncyc-of-$n" - - "$([ "$fails" = 0 ] && echo PASS || echo FAIL)" "cycles in $dir/cycles.tsv; $fails failures; outcome_unknown: $(wc -l < "$dir/unknowns.txt"); samples first/last: $(head -1 "$dir/samples.tsv" | cut -f2) / $(tail -1 "$dir/samples.tsv" | cut -f2)"
+  log "leak test: $COMPLETED of $n cycles completed in $(($(secs) - start)) s, $fails failures"
+  heartbeat_stop
+  record "leak/$COMPLETED-of-$n" - - "$([ "$fails" = 0 ] && echo PASS || echo FAIL)" "cycles in $dir/cycles.tsv; $fails failures; outcome_unknown: $(wc -l < "$dir/unknowns.txt"); samples first/last: $(head -1 "$dir/samples.tsv" | cut -f2) / $(tail -1 "$dir/samples.tsv" | cut -f2)"
   cat "$dir/clean-after.txt"
   [ "$fails" = 0 ]
+}
+
+# leakpar runs W leak loops at once (concurrency W) for SECONDS: each loop
+# creates, powers off and deletes its own VMs and checks each one's
+# leftovers; the global leftover check runs once every loop has ended (a
+# global check while other loops run would see their VMs).
+leakpar() { # W SECONDS
+  local w=${1:?workers} secs_=${2:?seconds} dir since start k pids=""
+  dir=$OUT/leakpar-$(date -u +%m%d-%H%M%S)
+  mkdir -p "$dir"
+  since=$(ts)
+  PHASE="leakpar/$w"; LEAKPAR_DIR=$dir
+  manifest leakpar "$w" "$secs_"; heartbeat_start; progress
+  check_clean > "$dir/clean-before.txt" 2>&1 || { log "not clean before the run: $(grep FAIL "$dir/clean-before.txt" | tr '\n' ' ')"; return 1; }
+  sample > "$dir/samples.tsv"
+  start=$(secs)
+  log "leakpar: $w loops for $secs_ s, results in $dir"
+  for k in $(seq 1 "$w"); do
+    leakloop "$k" "$start" "$secs_" "$dir" &
+    pids="$pids $!"
+  done
+  LEAKPAR_PIDS=$pids
+  for k in $pids; do wait "$k"; done
+  LEAKPAR_PIDS=""
+  sample >> "$dir/samples.tsv"
+  local done_ fails
+  done_=$(cat "$dir"/cycles-*.tsv | grep -c .)
+  fails=$(cat "$dir"/cycles-*.tsv | grep -vc 'PASS$')
+  check_clean > "$dir/clean-after.txt" 2>&1 || fails=$((fails + 1))
+  unknowns "$since" > "$dir/unknowns.txt"
+  [ -s "$dir/unknowns.txt" ] && fails=$((fails + 1))
+  COMPLETED=$done_; FAILURES=$fails; progress; heartbeat_stop
+  log "leakpar: $done_ cycles over $w loops in $(($(secs) - start)) s, $fails failures"
+  record "leakpar/$w-loops/$done_-cycles" - - "$([ "$fails" = 0 ] && echo PASS || echo FAIL)" "cycles in $dir/cycles-*.tsv; $fails failures; outcome_unknown: $(wc -l < "$dir/unknowns.txt")"
+  cat "$dir/clean-after.txt"
+  [ "$fails" = 0 ]
+}
+
+# leakloop is one loop of leakpar: cycles until the time is up.
+leakloop() { # K START SECONDS DIR
+  local k=$1 i=0 name uid r c o d t0
+  while [ $(($(secs) - $2)) -lt "$3" ]; do
+    i=$((i + 1))
+    name=$PREFIX-par$k-$i
+    r=PASS c=- o=- d=-
+    t0=$(secs)
+    apply_vm "$name" On
+    uid=$(vm_uid "$name")
+    if wait_state "$name" Running/On "$CONVERGE_TIMEOUT"; then c=$(($(secs) - t0)); else r="FAIL create ($(vm_state "$name"))"; fi
+    if [ "$r" = PASS ]; then
+      t0=$(secs); set_power "$name" Off
+      if wait_state "$name" Stopped/Off "$CONVERGE_TIMEOUT"; then o=$(($(secs) - t0)); else r="FAIL power-off ($(vm_state "$name"))"; fi
+    fi
+    t0=$(secs)
+    $K -n "$PROVIDER_NS" delete vm "$name" --wait=false >/dev/null
+    if wait_gone "$name" "$CONVERGE_TIMEOUT"; then d=$(($(secs) - t0)); else r="$r; FAIL delete"; fi
+    if [ "$r" = PASS ]; then
+      sleep 1
+      CHECK_VM_ONLY=yes check_clean "$uid" > "$4/clean-$k-$i.txt" 2>&1 && rm -f "$4/clean-$k-$i.txt" || r="FAIL leftovers"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$k" "$i" "$c" "$o" "$d" "$r" >> "$4/cycles-$k.tsv"
+    ITERATION=$i; COMPLETED=$i; [ "$r" = PASS ] || FAILURES=$((FAILURES + 1)); progress "loop$k"
+    [ "$r" = PASS ] || { log "loop $k cycle $i: $r"; cleanup_vm "$name"; }
+  done
 }
 
 # ---- an image for the leak test ---------------------------------------------------
@@ -597,6 +773,7 @@ case "${1:-}" in
 matrix) matrix ;;
 cell) shift; cell "$@" ;;
 leak) shift; leak "$@" ;;
+leakpar) shift; leakpar "$@" ;;
 check) check_clean ;;
 image) shift; image "$@" ;;
 *) sed -n '2,15p' "$0"; exit 2 ;;
