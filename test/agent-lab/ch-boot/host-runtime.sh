@@ -41,6 +41,12 @@ VG=vrtglab
 VMUID_BASE=${VMUID_BASE:-1000000}
 VMUID_COUNT=${VMUID_COUNT:-1024}
 IMAGE_PORT=${IMAGE_PORT:-8088}
+# VM_LEAVES: how many VMs may run at once (the helper's VM leaves, each with
+# a 2 GiB memory ceiling; the VM scope's memory budget is VM_LEAVES x 2 GiB,
+# which the test VM must have to spare). Default 2; parallel lab loops need
+# one leaf per concurrent VM.
+VM_LEAVES=${VM_LEAVES:-2}
+VM_LEAF_MEMORY=2147483648
 
 # The pins of the profile (internal/agent/launcher/profile/cloudhypervisor.go
 # and hack/cloud-hypervisor-static.sh).
@@ -129,7 +135,7 @@ cat > /etc/virtrigaud/helper.json <<EOF
   "leaves": {"maxHelperLeaves": 20, "memoryMaxBytes": 2684354560, "pidsMax": 64},
   "slots": 16,
   "vmScope": {"stateMount": "/", "stateFSUUID": "$STATE_FSUUID"},
-  "vmLeaves": {"maxVMLeaves": 2, "memoryMaxBytes": 2147483648, "pidsMax": 512, "hostMemoryBytes": 4294967296},
+  "vmLeaves": {"maxVMLeaves": $VM_LEAVES, "memoryMaxBytes": $VM_LEAF_MEMORY, "pidsMax": 512, "hostMemoryBytes": $((VM_LEAVES * VM_LEAF_MEMORY))},
   "kvmGID": $KVM_GID
 }
 EOF
