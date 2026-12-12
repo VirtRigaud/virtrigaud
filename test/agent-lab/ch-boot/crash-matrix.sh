@@ -7,6 +7,9 @@
 #                                             one cell
 #   crash-matrix.sh leak [N]                  N create/delete cycles (default
 #                                             1000), then the leftover check
+#   crash-matrix.sh leakpar W SECONDS         W create/delete loops at once
+#                                             for SECONDS, then the leftover
+#                                             check
 #   crash-matrix.sh check                     the leftover check alone
 #   crash-matrix.sh image FILE NAME           serve FILE on the loopback image
 #                                             server and create VMImage NAME
@@ -535,7 +538,7 @@ leak() { # [N]
     fi
     t0=$(secs)
     $K -n "$PROVIDER_NS" delete vm "$name" --wait=false >/dev/null
-    if wait_gone "$name" "$CONVERGE_TIMEOUT"; then d=$(($(secs) - t0)); else r="FAIL delete"; fi
+    if wait_gone "$name" "$CONVERGE_TIMEOUT"; then d=$(($(secs) - t0)); elif [ "$r" = PASS ]; then r="FAIL delete"; else r="$r; FAIL delete"; fi
     if [ "$r" = PASS ]; then
       sleep 1
       check_clean "$uid" > "$dir/clean-$i.txt" 2>&1 && rm -f "$dir/clean-$i.txt" || r="FAIL leftovers"
@@ -565,6 +568,64 @@ leak() { # [N]
   record "leak/$ncyc-of-$n" - - "$([ "$fails" = 0 ] && echo PASS || echo FAIL)" "cycles in $dir/cycles.tsv; $fails failures; outcome_unknown: $(wc -l < "$dir/unknowns.txt"); samples first/last: $(head -1 "$dir/samples.tsv" | cut -f2) / $(tail -1 "$dir/samples.tsv" | cut -f2)"
   cat "$dir/clean-after.txt"
   [ "$fails" = 0 ]
+}
+
+# leakpar runs W leak loops at once (concurrency W) for SECONDS: each loop
+# creates, powers off and deletes its own VMs and checks each one's
+# leftovers; the global leftover check runs once every loop has ended (a
+# global check while other loops run would see their VMs).
+leakpar() { # W SECONDS
+  local w=${1:?workers} secs_=${2:?seconds} dir since start k pids=""
+  dir=$OUT/leakpar-$(date -u +%m%d-%H%M%S)
+  mkdir -p "$dir"
+  since=$(ts)
+  check_clean > "$dir/clean-before.txt" 2>&1 || { log "not clean before the run: $(grep FAIL "$dir/clean-before.txt" | tr '\n' ' ')"; return 1; }
+  sample > "$dir/samples.tsv"
+  start=$(secs)
+  log "leakpar: $w loops for $secs_ s, results in $dir"
+  for k in $(seq 1 "$w"); do
+    leakloop "$k" "$start" "$secs_" "$dir" &
+    pids="$pids $!"
+  done
+  for k in $pids; do wait "$k"; done
+  sample >> "$dir/samples.tsv"
+  local done_ fails
+  done_=$(cat "$dir"/cycles-*.tsv | grep -c .)
+  fails=$(cat "$dir"/cycles-*.tsv | grep -vc 'PASS$')
+  check_clean > "$dir/clean-after.txt" 2>&1 || fails=$((fails + 1))
+  unknowns "$since" > "$dir/unknowns.txt"
+  [ -s "$dir/unknowns.txt" ] && fails=$((fails + 1))
+  log "leakpar: $done_ cycles over $w loops in $(($(secs) - start)) s, $fails failures"
+  record "leakpar/$w-loops/$done_-cycles" - - "$([ "$fails" = 0 ] && echo PASS || echo FAIL)" "cycles in $dir/cycles-*.tsv; $fails failures; outcome_unknown: $(wc -l < "$dir/unknowns.txt")"
+  cat "$dir/clean-after.txt"
+  [ "$fails" = 0 ]
+}
+
+# leakloop is one loop of leakpar: cycles until the time is up.
+leakloop() { # K START SECONDS DIR
+  local k=$1 i=0 name uid r c o d t0
+  while [ $(($(secs) - $2)) -lt "$3" ]; do
+    i=$((i + 1))
+    name=$PREFIX-par$k-$i
+    r=PASS c=- o=- d=-
+    t0=$(secs)
+    apply_vm "$name" On
+    uid=$(vm_uid "$name")
+    if wait_state "$name" Running/On "$CONVERGE_TIMEOUT"; then c=$(($(secs) - t0)); else r="FAIL create ($(vm_state "$name"))"; fi
+    if [ "$r" = PASS ]; then
+      t0=$(secs); set_power "$name" Off
+      if wait_state "$name" Stopped/Off "$CONVERGE_TIMEOUT"; then o=$(($(secs) - t0)); else r="FAIL power-off ($(vm_state "$name"))"; fi
+    fi
+    t0=$(secs)
+    $K -n "$PROVIDER_NS" delete vm "$name" --wait=false >/dev/null
+    if wait_gone "$name" "$CONVERGE_TIMEOUT"; then d=$(($(secs) - t0)); else r="$r; FAIL delete"; fi
+    if [ "$r" = PASS ]; then
+      sleep 1
+      check_clean "$uid" > "$4/clean-$k-$i.txt" 2>&1 && rm -f "$4/clean-$k-$i.txt" || r="FAIL leftovers"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$k" "$i" "$c" "$o" "$d" "$r" >> "$4/cycles-$k.tsv"
+    [ "$r" = PASS ] || { log "loop $k cycle $i: $r"; cleanup_vm "$name"; }
+  done
 }
 
 # ---- an image for the leak test ---------------------------------------------------
@@ -597,6 +658,7 @@ case "${1:-}" in
 matrix) matrix ;;
 cell) shift; cell "$@" ;;
 leak) shift; leak "$@" ;;
+leakpar) shift; leakpar "$@" ;;
 check) check_clean ;;
 image) shift; image "$@" ;;
 *) sed -n '2,15p' "$0"; exit 2 ;;
