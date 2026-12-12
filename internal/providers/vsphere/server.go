@@ -2812,7 +2812,9 @@ func (p *Provider) createVirtualMachine(ctx context.Context, finder *find.Finder
 			// Add TPM device - this requires vSphere 6.7+ and hardware version 14+
 			tpmDevice := &types.VirtualTPM{
 				VirtualDevice: types.VirtualDevice{
-					Key: -1, // Auto-assign key
+					// Temporary key, unique in this spec: the network adapter
+					// and the SCSI controller below use -1, the disk -2.
+					Key: -3,
 					DeviceInfo: &types.Description{
 						Label:   "TPM",
 						Summary: "Trusted Platform Module",
@@ -2906,13 +2908,12 @@ func (p *Provider) createVirtualMachine(ctx context.Context, finder *find.Finder
 			},
 		}
 
-		// Add network device to configuration
-		configSpec.DeviceChange = []types.BaseVirtualDeviceConfigSpec{
-			&types.VirtualDeviceConfigSpec{
-				Operation: types.VirtualDeviceConfigSpecOperationAdd,
-				Device:    networkDevice,
-			},
-		}
+		// Add network device to configuration, keeping the devices already in
+		// it (the vTPM)
+		configSpec.DeviceChange = append(configSpec.DeviceChange, &types.VirtualDeviceConfigSpec{
+			Operation: types.VirtualDeviceConfigSpecOperationAdd,
+			Device:    networkDevice,
+		})
 	}
 
 	cloneSpec.Config = configSpec

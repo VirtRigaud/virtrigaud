@@ -34,13 +34,20 @@ import (
 	"time"
 )
 
+// ErrAPITokenRequired is NewClient's answer to a Config without a complete API
+// token, the only way the client authenticates to the PVE API. It names no
+// configured value, so it can be shown in a status.
+var ErrAPITokenRequired = errors.New("a Proxmox VE API token is required: " +
+	"set token_id (user@realm!tokenid) and token_secret in the Provider's credentials Secret; " +
+	"username and password login is not supported")
+
 // Config holds the PVE API client configuration
 type Config struct {
-	Endpoint           string
+	Endpoint string
+	// TokenID ("user@realm!tokenid") and TokenSecret are the PVE API token.
+	// Both are required: the client has no username and password login.
 	TokenID            string
 	TokenSecret        string
-	Username           string
-	Password           string
 	InsecureSkipVerify bool
 	CABundle           []byte
 	NodeSelector       []string
@@ -75,7 +82,8 @@ const DefaultTaskTimeout = 5 * time.Minute
 // NodeCacheTTL is how long ListNodes reuses the cluster's node names.
 const NodeCacheTTL = time.Minute
 
-// NewClient creates a new PVE API client
+// NewClient creates a new PVE API client. It returns ErrAPITokenRequired when
+// the Config has no complete API token.
 func NewClient(config *Config) (*Client, error) {
 	if config.Endpoint == "" {
 		return nil, fmt.Errorf("PVE_ENDPOINT environment variable is required. " +
@@ -83,16 +91,8 @@ func NewClient(config *Config) (*Client, error) {
 			"See docs/providers/proxmox.md for complete configuration instructions")
 	}
 
-	// Validate authentication credentials
-	hasPasswordAuth := config.Username != "" && config.Password != ""
-	hasTokenAuth := config.TokenID != "" && config.TokenSecret != ""
-
-	if !hasPasswordAuth && !hasTokenAuth {
-		return nil, fmt.Errorf("proxmox authentication credentials are required. " +
-			"Provide either:\n" +
-			"  • Username/Password: Set PVE_USERNAME and PVE_PASSWORD environment variables\n" +
-			"  • API Token: Set PVE_TOKEN_ID and PVE_TOKEN_SECRET environment variables (recommended)\n" +
-			"See docs/providers/proxmox.md for detailed setup instructions")
+	if config.TokenID == "" || config.TokenSecret == "" {
+		return nil, ErrAPITokenRequired
 	}
 
 	baseURL, err := url.Parse(config.Endpoint)
@@ -338,10 +338,8 @@ func (c *Client) request(ctx context.Context, method, path string, body interfac
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	// Set authentication headers
-	if c.config.TokenID != "" && c.config.TokenSecret != "" {
-		req.Header.Set("Authorization", fmt.Sprintf("PVEAPIToken=%s=%s", c.config.TokenID, c.config.TokenSecret))
-	}
+	// Authenticate with the API token (NewClient requires one)
+	req.Header.Set("Authorization", fmt.Sprintf("PVEAPIToken=%s=%s", c.config.TokenID, c.config.TokenSecret))
 
 	// Set content type
 	if body != nil {
@@ -1001,12 +999,9 @@ func (c *Client) ListActiveTasks(ctx context.Context, node string) ([]ActiveTask
 }
 
 // Identity is the PVE user the client acts as, as PVE records it on the tasks
-// it starts: the API token id ("user@realm!token") or the user name.
+// it starts: the API token id ("user@realm!token").
 func (c *Client) Identity() string {
-	if c.config.TokenID != "" {
-		return c.config.TokenID
-	}
-	return c.config.Username
+	return c.config.TokenID
 }
 
 // ClusterResourceTypeQEMU is the /cluster/resources "type" of a QEMU VM (the
