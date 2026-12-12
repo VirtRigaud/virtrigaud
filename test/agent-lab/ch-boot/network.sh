@@ -170,7 +170,13 @@ check)
     grep -E '^(Uid|Gid|Groups|CapEff|CapPrm|CapBnd|NoNewPrivs|Seccomp|Seccomp_filters):' "/proc/$pid/status"
     echo "netns: $(readlink /proc/$pid/ns/net) (host: $(readlink /proc/1/ns/net))"
     echo "VMM processes: $(pgrep -x cloud-hyperviso | tr '\n' ' ')(checked pid $pid, $(ls "/proc/$pid/fd" | wc -l) descriptors)"
-    echo "VMM tun queues:"; ls -l "/proc/$pid/fd" | grep /dev/net/tun || true
+    # A queue is a descriptor whose fdinfo names the TAP (iff). Its path is
+    # the opener's (the net helper's private /dev): once that helper
+    # restarts, the link reads /net/tun, the queue is unchanged.
+    echo "VMM tun queues:"
+    for fd in /proc/$pid/fdinfo/*; do
+      grep -qs "^iff:[[:space:]]*$tap\$" "$fd" && echo "queue fd ${fd##*/} -> $(readlink "/proc/$pid/fd/${fd##*/}") iff $tap"
+    done
     echo "VM record:"; cat "$STATE/vms/$uid.json"; echo
   } > "$f" 2>&1
   cat "$f"
@@ -182,7 +188,7 @@ check)
   grep -q "^group: -1\$" "$f" || fail "the TAP has a tun group"
   grep -q "^master: $BR\$" "$f" || fail "the TAP is not on $BR"
   grep -q '^CapEff:	0000000000000000' "$f" || fail "the VMM holds a capability"
-  grep -q '/dev/net/tun' "$f" || fail "the VMM holds no tun queue"
+  grep -q "^queue fd .* iff $tap\$" "$f" || fail "the VMM holds no queue of $tap"
   [ "$(awk '/^address:/ {print $2}' "$f")" = "fe:${mac#02:}" ] || fail "the TAP's host MAC is not fe: and the guest MAC"
   for _ in $(seq 1 90); do ping -c1 -W1 "$GUEST_ADDR" >/dev/null 2>&1 && break; sleep 2; done
   ping -c3 -W2 "$GUEST_ADDR" | tee -a "$f" || fail "the guest does not answer on $GUEST_ADDR"
