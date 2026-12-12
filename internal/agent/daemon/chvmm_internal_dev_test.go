@@ -21,6 +21,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,10 +32,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/helper"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/vmmfence"
@@ -50,6 +54,11 @@ type fakeCHHelper struct {
 	scanErr   error
 	scans     int
 	removeErr error
+	// identifyErr fails IDENTIFY; identified counts the calls and
+	// identifyRole is the role the last one asked.
+	identifyErr  error
+	identified   int
+	identifyRole role.Role
 
 	gotLeaf struct {
 		gen    uint64
@@ -66,6 +75,15 @@ type fakeCHHelper struct {
 	// stdoutFlags and stderrFlags are the standard streams' status flags at
 	// the spawn.
 	stdoutFlags, stderrFlags int
+}
+
+func (f *fakeCHHelper) Identify(_ context.Context, r role.Role) (*client.Identity, error) {
+	f.identified++
+	f.identifyRole = r
+	if f.identifyErr != nil {
+		return nil, f.identifyErr
+	}
+	return &client.Identity{Role: r.String()}, nil
 }
 
 func (f *fakeCHHelper) CreateVMLeaf(_ context.Context, gen uint64, name string, l client.LeafLimits, uid uint32) (client.LeafInfo, error) {
@@ -393,4 +411,87 @@ func TestCHVMMSpawnKeepsOutputsNonblocking(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotZero(t, x.h.stdoutFlags&unix.O_NONBLOCK, "the serial write end stays non-blocking")
 	assert.NotZero(t, x.h.stderrFlags&unix.O_NONBLOCK, "the log write end stays non-blocking")
+}
+
+// The vmm helper's refusal of a new VM leaf at its VM leaf cap
+// (OUT_OF_RANGE/leaf_count) is a capacity refusal (executor.ErrNoCapacity),
+// which the executor turns into a clean, retryable failure; no other
+// refusal is, an out-of-range uid (OUT_OF_RANGE/range) included.
+func TestCHVMMLeafCapIsCapacity(t *testing.T) {
+	x := newCHHarness(t)
+	ctx := context.Background()
+	x.h.leafErr = &client.StatusError{Status: pb.Status_OUT_OF_RANGE, Reason: role.ReasonLeafCount}
+	err := x.v.EnsureLeaf(ctx, "vm-a", 300001, 1024)
+	assert.ErrorIs(t, err, executor.ErrNoCapacity)
+	assert.ErrorIs(t, err, x.h.leafErr)
+	for _, other := range []error{
+		&client.StatusError{Status: pb.Status_OUT_OF_RANGE, Reason: role.ReasonRange},
+		&client.StatusError{Status: pb.Status_TARGET_MISMATCH, Reason: role.ReasonTarget},
+		&client.StatusError{Status: pb.Status_INTERNAL, Reason: role.ReasonInternal},
+		io.EOF,
+	} {
+		x.h.leafErr = other
+		err := x.v.EnsureLeaf(ctx, "vm-a", 300001, 1024)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, executor.ErrNoCapacity, "%v", other)
+	}
+}
+
+// A SPAWN lost to the vmm helper (no socket or no listener while it
+// restarts, a connection reset or closed before the answer, a refusal
+// because it restarts) is reported as ErrHelperLost; any other refusal, a
+// timeout or a protocol error is not.
+func TestCHVMMSpawnLostClassified(t *testing.T) {
+	x := newCHHarness(t)
+	sp := x.spawnFiles(t)
+	lost := []error{
+		fmt.Errorf("host helper vmm: %w", &net.OpError{Op: "dial", Net: "unixpacket", Err: os.NewSyscallError("connect", unix.ENOENT)}),
+		fmt.Errorf("host helper vmm: %w", &net.OpError{Op: "dial", Net: "unixpacket", Err: os.NewSyscallError("connect", unix.ECONNREFUSED)}),
+		fmt.Errorf("host helper vmm: recv: %w", unix.ECONNRESET),
+		fmt.Errorf("host helper vmm: %w", unix.EPIPE),
+		fmt.Errorf("host helper vmm: %w", io.EOF),
+		&client.StatusError{Status: pb.Status_LAUNCHER_UNVERIFIED, Reason: role.ReasonHelperChanged},
+		&client.StatusError{Status: pb.Status_BUSY, Reason: role.ReasonDraining},
+	}
+	for _, e := range lost {
+		x.h.spawnErr = e
+		_, err := x.v.Spawn(context.Background(), sp)
+		assert.ErrorIs(t, err, chexec.ErrHelperLost, "%v", e)
+		assert.ErrorIs(t, err, e)
+	}
+	notLost := []error{
+		&client.StatusError{Status: pb.Status_SPAWN_FAILED, Reason: role.ReasonExec},
+		&client.StatusError{Status: pb.Status_LEAF_BUSY, Reason: role.ReasonLeafPopulated},
+		&client.StatusError{Status: pb.Status_LAUNCHER_UNVERIFIED, Reason: role.ReasonLauncherDigest},
+		&client.StatusError{Status: pb.Status_BUSY, Reason: role.ReasonRateLimited},
+		// A refusal is an answer, whatever error text it is wrapped with.
+		fmt.Errorf("%w: %w", &client.StatusError{Status: pb.Status_INTERNAL, Reason: role.ReasonInternal}, io.EOF),
+		context.DeadlineExceeded,
+		client.ErrProtocol,
+		client.ErrUnauthenticated,
+	}
+	for _, e := range notLost {
+		x.h.spawnErr = e
+		_, err := x.v.Spawn(context.Background(), sp)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, chexec.ErrHelperLost, "%v", e)
+	}
+}
+
+// Probe asks the vmm helper to identify itself and needs a verified scope;
+// it changes nothing.
+func TestCHVMMProbe(t *testing.T) {
+	x := newCHHarness(t)
+	ctx := context.Background()
+	require.NoError(t, x.v.Probe(ctx))
+	assert.Equal(t, 1, x.h.identified)
+	assert.Equal(t, role.VMM, x.h.identifyRole)
+	x.h.identifyErr = client.ErrConfig
+	assert.ErrorIs(t, x.v.Probe(ctx), client.ErrConfig)
+	x.h.identifyErr = nil
+	x.f.genErr = vmmfence.ErrUnknown
+	assert.ErrorIs(t, x.v.Probe(ctx), vmmfence.ErrUnknown)
+	assert.Empty(t, x.f.killed)
+	assert.Empty(t, x.h.gotRemove)
+	assert.Zero(t, x.h.gotSpawn.VM)
 }

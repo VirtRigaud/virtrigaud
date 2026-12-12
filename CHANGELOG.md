@@ -5,6 +5,35 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-18 17:00] - A helper restart during a Create's spawn and a host at its VM leaf cap no longer leave the VM Failed (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: The `launch` step spawns again, under the same step intent and witness, when the spawn was lost to the vmm helper (`ErrHelperLost`) and the discard then killed the leaf and found no VMM in it. Before each retry it waits until the helper answers again (`Probe`), with a backoff from the poll interval doubling up to 5 s, and verifies the binding afresh. Retries are bounded by `Options.SpawnRetries` (default 3, at most 10) and the whole wait by `Options.SpawnRetryWait` (default 30 s, at most 2 min). When they run out the step is not performed, as before. A spawn that may have run (the kill not confirmed, a VMM still found) is never retried and stays in doubt. The `boot` step's relaunch uses the same rule. With a NIC (#616), a retry follows only a SPAWN lost before `vm.create`, so before any TAP queue is opened. The attempt that succeeds prepares the TAP (found, never made twice), passes a new queue with `vm.add-net` and checks `vm.info`. Each discard sets the TAP down and the boot sets it up again. A launch whose retries run out releases its TAPs as before.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: The `prepare-storage` step creates the VM leaf before it prepares the binding, so before the once-only `launch` intent. A refusal at the vmm helper's VM leaf cap now ends the Create `FAILED_CLEAN` with reason `host_capacity`, and the manager retries it. The NIC intent is recorded only by `launch`, so the refusal leaves no NIC record and no TAP. Before, it ended `FAILED_DIRTY` and the VM stayed Failed. When this run made the uid claim and the step is not performed, the step removes the leaf before it releases the claim. A failed removal leaves the step in doubt.
+- `internal/agent/daemon/chvmm_dev.go`: The VMM adapter reports `OUT_OF_RANGE/leaf_count` from `CREATE_LEAF` as `executor.ErrNoCapacity`. It reports a SPAWN lost to a missing socket or listener, a reset or closed connection, `LAUNCHER_UNVERIFIED/helper_changed` or `BUSY/draining` as `ErrHelperLost`. It adds `Probe`, which runs `IDENTIFY` on the vmm role and checks for a verified scope.
+
+### Added
+- `internal/agent/executor/executor.go`: `ErrNoCapacity`. Wrapped together with `ErrNotPerformed`, it marks a clean, retryable refusal for lack of room on the host.
+- `internal/agent/opstore/steps.go`: Outcome reason `host_capacity`. It is written only for a capacity refusal that came before any once-only or irreversible step began. A dirty failure keeps `not_performed`.
+- `internal/agent/executor/cloudhypervisor/vmm.go`: `ErrHelperLost` and `VMM.Probe`.
+- `internal/k8s/conditions.go`, `internal/controller/virtualmachine_operation_identity.go`: Ready reason `OperationHostAtCapacity`. A Create that failed clean with `host_capacity` shows the host and the time of the next attempt. The attempt's `outcomeReason` records `host_capacity`. The next attempt is sent after the usual backoff.
+- `internal/agent/internal/guard/guard.go`: Mutation guards `capacity-reason-clean-only`, `ch-prepare-reserves-leaf`, `ch-prepare-removes-own-leaf`, `ch-spawn-retry-confirmed-empty`, `ch-spawn-retry-helper-lost`, `ch-spawn-retry-awaits-helper`, `ch-leaf-cap-is-capacity` and `ch-spawn-lost-classified`. Each one is killed by a test.
+- Tests: spawn retry after a lost SPAWN (before and after the VMM started), no retry without a confirmed kill or for another failure, retries exhausted, bounded helper wait, leaf cap as a clean failure that succeeds once a leaf is freed, the same with a NIC (one TAP, and one VMM holding the one queue opened for it, on a Create and on a power on; no TAP after a cap refusal or exhausted retries), leaf removal after a prepare that was not performed, the adapter's classification and probe, the store's capacity reason, and the manager's retry with `OperationHostAtCapacity`.
+
+### Changed
+- `docs/per-host-agent-development.md`: The `host_capacity` outcome reason, the leaf created at `prepare-storage`, the spawn retry and its at-most-once argument, the new guards, and the known limits (an orphan claim's leaf, and placement that ignores the VM leaf cap).
+- `docs/operation-grants-manager.md`: `OperationHostAtCapacity`.
+
+### Why
+In the nested lab, two failures left a VM Failed for good, and the user had to delete and recreate it. One was a vmm helper restart during a Create's SPAWN. The other was a third concurrent Create on a host whose VM leaf cap is 2. A crash at any step must converge, and a full host must apply backpressure, not fail the VM.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-18 15:00] - Cloud Hypervisor v55.0 for the cloud-hypervisor profile, with its seccomp KVM rules re-derived (development builds only)
 **Author:** @wrkode (William Rizzo)
 

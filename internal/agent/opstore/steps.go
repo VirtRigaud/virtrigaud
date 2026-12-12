@@ -60,6 +60,12 @@ const (
 	// ReasonNotPerformed: the executor reported the step definitely not
 	// performed.
 	ReasonNotPerformed = "not_performed"
+	// ReasonHostCapacity: the executor reported the step definitely not
+	// performed because the host had no room for it (executor.ErrNoCapacity)
+	// before any Once or Irreversible step of the operation began. The
+	// operation fails clean; the manager sends a new attempt after its
+	// backoff.
+	ReasonHostCapacity = "host_capacity"
 	// ReasonRunFailed: the operation's run failed repeatedly on errors that
 	// are neither a quarantine nor a stop, and was given up (ResolveUnknown).
 	ReasonRunFailed = "run_failed"
@@ -545,7 +551,7 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 		return false, ctx.Err()
 	}
 	if errors.Is(runErr, executor.ErrNotPerformed) {
-		return true, s.fail(ctx, rec, ReasonNotPerformed)
+		return true, s.fail(ctx, rec, notPerformedReason(rec, runErr))
 	}
 	reason := ReasonEffectError
 	if deadlineHit {
@@ -610,6 +616,19 @@ func (s *Store) markDone(ctx context.Context, rec *pb.OpRecord, i int, evidence 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.saveOp(ctx, rec, nil)
+}
+
+// notPerformedReason is the reason of a step that runErr reports definitely
+// not performed: ReasonHostCapacity for a capacity refusal of an operation
+// that has not begun a Once or Irreversible step (its failure is clean),
+// ReasonNotPerformed otherwise. A dirty failure never carries the capacity
+// reason: ReasonNotPerformed is the only reason a dirty failure is released
+// with (holdsVM), and the capacity reason promises a clean retry.
+func notPerformedReason(rec *pb.OpRecord, runErr error) string {
+	if errors.Is(runErr, executor.ErrNoCapacity) && (!rec.GetIrrev() || guard.Off(guard.CapacityReasonCleanOnly)) {
+		return ReasonHostCapacity
+	}
+	return ReasonNotPerformed
 }
 
 // fail ends the operation as a definite failure: dirty when irrev is set. A

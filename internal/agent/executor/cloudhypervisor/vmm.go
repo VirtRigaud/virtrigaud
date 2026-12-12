@@ -29,6 +29,14 @@ import (
 // back to anything else.
 var ErrNoVMM = errors.New("cloudhypervisor: no VMM implementation is configured")
 
+// ErrHelperLost is returned (wrapped) by a VMM's Spawn whose call was lost to
+// the helper that spawns: its connection was lost (refused, reset, closed
+// before the answer) or the helper refused the spawn because it is
+// restarting. Whether a VMM started is unknown: the executor kills the leaf
+// and confirms it empty before it decides anything, and spawns again only
+// then (once the helper answers again, Probe).
+var ErrHelperLost = errors.New("cloudhypervisor: the VMM helper was lost during the spawn")
+
 // Process identifies one VMM process: its pid and its start time (in clock
 // ticks since boot, field 22 of /proc/<pid>/stat), so that a recycled pid is
 // never taken for it.
@@ -108,12 +116,18 @@ type VMM interface {
 	// EnsureLeaf creates the VM's leaf, or re-limits an existing one, for
 	// a VM of memoryMiB, and binds unixUID (the VM record's uid, inside the
 	// VM uid range) to it; a leaf bound to another uid is refused. It
-	// starts nothing.
+	// starts nothing. A refusal because the host's VM leaf cap is reached
+	// (the leaf did not exist and there is no room for it) wraps
+	// executor.ErrNoCapacity; an existing leaf is never refused for it.
 	EnsureLeaf(ctx context.Context, vmUID string, unixUID uint32, memoryMiB uint64) error
 	// Spawn starts the VM's VMM in its leaf, running as s.UnixUID. It
 	// refuses when a process already lives in the leaf: at most one VMM
-	// per VM.
+	// per VM. A call lost to the helper (a lost connection, a helper
+	// restart) wraps ErrHelperLost.
 	Spawn(ctx context.Context, s VMSpawn) (Process, error)
+	// Probe reports whether the helper that spawns answers (nil) and is the
+	// one the agent was started with. It starts, kills and changes nothing.
+	Probe(ctx context.Context) error
 	// Find reports the VM's VMM process, also after an agent or helper
 	// restart (adoption). found is false only when the leaf is positively
 	// empty or absent. unixUID is the uid the VM claims (0: none): a

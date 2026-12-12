@@ -47,6 +47,7 @@ func (stubVMM) Find(context.Context, string, uint32) (chexec.Process, bool, erro
 }
 func (stubVMM) Kill(context.Context, string) error   { return nil }
 func (stubVMM) Remove(context.Context, string) error { return nil }
+func (stubVMM) Probe(context.Context) error          { return nil }
 
 // killOnlyHelper is a vmm helper without the VM leaf verbs.
 type killOnlyHelper struct{ vmmHelper }

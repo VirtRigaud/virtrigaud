@@ -94,6 +94,20 @@ const (
 	DefaultPoll         = 200 * time.Millisecond
 	// DefaultSerialTrimEvery is the period of the serial output trim.
 	DefaultSerialTrimEvery = time.Second
+	// DefaultSpawnRetries is how many more times a launch spawns a VMM
+	// whose spawn was lost to the helper (ErrHelperLost) and whose leaf was
+	// then confirmed empty.
+	DefaultSpawnRetries = 3
+	// DefaultSpawnRetryWait bounds the whole wait of a launch for the
+	// helper to answer again across its spawn retries.
+	DefaultSpawnRetryWait = 30 * time.Second
+	// MaxSpawnRetries bounds Options.SpawnRetries.
+	MaxSpawnRetries = 10
+	// MaxSpawnRetryWait bounds Options.SpawnRetryWait.
+	MaxSpawnRetryWait = 2 * time.Minute
+	// spawnRetryBackoffMax caps one wait between two probes of the helper;
+	// the first wait is Poll, and each next one doubles.
+	spawnRetryBackoffMax = 5 * time.Second
 
 	defaultVCPUs     = 1
 	defaultMemoryMiB = 1024
@@ -144,6 +158,14 @@ type Options struct {
 	SocketWait, BootWait, ShutdownWait, PowerOffWait, LockWait, Poll time.Duration
 	// SerialTrimEvery is the period of RunMaintenance's trim.
 	SerialTrimEvery time.Duration
+	// SpawnRetries is how many more times a launch spawns after a spawn
+	// lost to the helper whose leaf was confirmed empty (zero means
+	// DefaultSpawnRetries, at most MaxSpawnRetries; negative means none).
+	SpawnRetries int
+	// SpawnRetryWait bounds a launch's whole wait for the helper across
+	// its spawn retries (zero means DefaultSpawnRetryWait, at most
+	// MaxSpawnRetryWait).
+	SpawnRetryWait time.Duration
 	// Client bounds the API calls.
 	Client ClientOptions
 }
@@ -161,6 +183,15 @@ func (o *Options) defaults() {
 	set(&o.LockWait, DefaultLockWait)
 	set(&o.Poll, DefaultPoll)
 	set(&o.SerialTrimEvery, DefaultSerialTrimEvery)
+	set(&o.SpawnRetryWait, DefaultSpawnRetryWait)
+	o.SpawnRetryWait = min(o.SpawnRetryWait, MaxSpawnRetryWait)
+	switch {
+	case o.SpawnRetries == 0:
+		o.SpawnRetries = DefaultSpawnRetries
+	case o.SpawnRetries < 0:
+		o.SpawnRetries = 0
+	}
+	o.SpawnRetries = min(o.SpawnRetries, MaxSpawnRetries)
 	if o.MaxVCPUs == 0 {
 		o.MaxVCPUs = DefaultMaxVCPUs
 	}
@@ -592,9 +623,17 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	return fmt.Errorf("%w: unknown step %q", executor.ErrNotPerformed, step.Name)
 }
 
-// runPrepare claims the VM's uid and prepares its binding.
+// runPrepare claims the VM's uid, creates the VM's leaf and prepares its
+// binding.
+//
+// The leaf is created here, before the once-only launch step's intent, so
+// that the host's VM leaf cap is met while a refusal is still a clean
+// failure: a Create refused at the cap (executor.ErrNoCapacity) ends
+// FailedClean, the manager sends a new attempt after its backoff, and the
+// leaf it holds from here on is never refused by the cap again (the launch
+// re-limits it).
 func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step executor.Step) error {
-	s, j, _, err := e.attached()
+	s, j, v, err := e.attached()
 	if err != nil {
 		return err
 	}
@@ -603,11 +642,12 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		return err
 	}
 	var spec *binding.BindingSpec
-	var serr error
+	var serr, lerr error
 	claimed := false
 	b := hex.EncodeToString(op.BindingID)
 	if op.Payload != nil {
-		if _, _, err := e.shape(op); err != nil {
+		_, mem, err := e.shape(op)
+		if err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
 		_, _, had, err := e.rec.claimOf(op.VMUID)
@@ -620,18 +660,31 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		}
 		claimed = !had
 		spec, serr = fakestorage.BindingSpec(op, e.o.Pool, uid)
+		lerr = e.reserveLeaf(ctx, v, op.VMUID, uid, mem)
 	}
-	err = s.PrepareBinding(ctx, ref, spec)
-	if serr != nil && binding.ReasonOf(err) == binding.ReasonNoRequest {
-		err = fmt.Errorf("%w: %w", executor.ErrNotPerformed, serr)
+	err = lerr
+	if err == nil {
+		err = s.PrepareBinding(ctx, ref, spec)
+		if serr != nil && binding.ReasonOf(err) == binding.ReasonNoRequest {
+			err = fmt.Errorf("%w: %w", executor.ErrNotPerformed, serr)
+		}
 	}
 	if errors.Is(err, executor.ErrNotPerformed) && (claimed || guard.Off(guard.CHPrepareReleasesOwnClaim)) {
 		// Nothing of the binding remains, and the uid was claimed by this
-		// run: release it, or the clean failure that follows (which
-		// forgets the placement, and after which the manager sends no
-		// Delete) would leave it claimed for ever. A claim that was
-		// already there is never released here: it may be a launched
-		// placement's.
+		// run: remove the leaf made for it and release it, or the clean
+		// failure that follows (which forgets the placement, and after
+		// which the manager sends no Delete) would leave them for ever (a
+		// leaf counts against the host's VM leaf cap). A claim that was
+		// already there, and its leaf, are never released here: they may
+		// be a launched placement's. The leaf goes before the claim (as in
+		// forget), and the helper removes it only while it is empty.
+		if claimed && !guard.Off(guard.CHPrepareRemovesOwnLeaf) {
+			if rerr := v.Remove(ctx, op.VMUID); rerr != nil {
+				// The leaf (and so the claim) is left: report the step in
+				// doubt rather than hide them.
+				return fmt.Errorf("cloudhypervisor: remove the VM leaf of a binding not prepared (%v): %w", err, rerr)
+			}
+		}
 		if rerr := e.rec.release(op.VMUID, b); rerr != nil {
 			// The claim is left: report the step in doubt (no longer
 			// definitely not performed) rather than hide the claim.
@@ -639,6 +692,20 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		}
 	}
 	return err
+}
+
+// reserveLeaf creates (or re-limits) vm's leaf for its claimed uid at the
+// prepare step. Every failure is reported not performed (runPrepare removes
+// a leaf the call may have made, with the claim it was made for); a cap
+// refusal keeps executor.ErrNoCapacity.
+func (e *Executor) reserveLeaf(ctx context.Context, v VMM, vm string, uid uint32, memoryMiB uint64) error {
+	if guard.Off(guard.CHPrepareReservesLeaf) {
+		return nil
+	}
+	if err := v.EnsureLeaf(ctx, vm, uid, memoryMiB); err != nil {
+		return fmt.Errorf("%w: the VM leaf: %w", executor.ErrNotPerformed, err)
+	}
+	return nil
 }
 
 // classJSON is the part of the Create request's class this executor reads.
@@ -720,11 +787,10 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 	if err := e.rec.write(op.VMUID, rec); err != nil {
 		return err
 	}
-	h, err := s.Boot(ctx, op.VMUID, op.BindingID, uid)
+	h, err := e.bootSpawn(ctx, s, v, op, &rec)
 	if err != nil {
-		return err
-	}
-	if err := e.spawnCreate(ctx, v, op.OpID, op.VMUID, &rec, h); err != nil {
+		// A launch that did not happen (after every spawn retry) releases
+		// the TAPs it may have made; one not released leaves it in doubt.
 		if errors.Is(err, executor.ErrNotPerformed) {
 			return e.releaseLaunchNICs(ctx, op.VMUID, err)
 		}
@@ -732,6 +798,91 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 	}
 	e.putHeld(op.VMUID, &held{op: append([]byte(nil), op.OpID...), h: h})
 	return nil
+}
+
+// spawnLost is the failure of a spawnCreate whose spawn was lost to the
+// helper (ErrHelperLost): err is what the discard returned for it.
+type spawnLost struct{ err error }
+
+func (l *spawnLost) Error() string { return l.err.Error() }
+func (l *spawnLost) Unwrap() error { return l.err }
+
+// respawnable reports whether a failed spawnCreate may be spawned again: its
+// spawn was lost to the helper (a lost connection or a helper restart) and
+// its discard then killed the leaf and found no VMM in it, so the step's
+// effect is definitely not there (errors.Is ErrNotPerformed). A spawn that
+// may have run (the kill not confirmed, a VMM still found, any error that
+// leaves the effect in doubt) is never spawned again.
+func respawnable(err error) bool {
+	var l *spawnLost
+	if !errors.As(err, &l) && !guard.Off(guard.CHSpawnRetryHelperLost) {
+		return false
+	}
+	return errors.Is(err, executor.ErrNotPerformed) || guard.Off(guard.CHSpawnRetryConfirmedEmpty)
+}
+
+// bootSpawn verifies op's binding for a boot, then spawns and creates its VM
+// (spawnCreate), and returns the boot handle the VMM holds.
+//
+// A spawn lost to the helper whose leaf the discard then confirmed empty
+// (respawnable) is spawned again, under the same step intent and witness
+// (the same Run), once the helper answers again (awaitHelper): at most
+// SpawnRetries more times, waiting at most SpawnRetryWait in all. Each
+// retry verifies the binding afresh (the failed attempt's handle was
+// dropped by its discard). When the retries or the wait run out, the last
+// failure is returned: not performed. At most one VM is ever created: a
+// retry follows only a spawn whose VMM, if one started, was confirmed gone
+// before it was ever sent vm.create, and every other failure is returned
+// as it is.
+//
+// The VM's NICs (rec.NICs, recorded before the first spawn) are left as
+// they are between attempts: a retried spawn was lost before vm.create, so
+// no TAP queue was passed to its VMM. The attempt that reaches vm.create
+// runs addNICs for its own VMM (the TAP found or made once, a new queue,
+// vm.add-net, the vm.info check); each discard sets the TAPs down, and the
+// boot sets them up again before vm.boot. The caller releases the TAPs of a
+// launch that did not happen.
+func (e *Executor) bootSpawn(ctx context.Context, s Storage, v VMM, op executor.Operation, rec *vmRecord) (BootHandle, error) {
+	deadline := time.Now().Add(e.o.SpawnRetryWait)
+	wait := e.o.Poll
+	for retry := 0; ; retry++ {
+		h, err := s.Boot(ctx, op.VMUID, op.BindingID, rec.UnixUID)
+		if err != nil {
+			return nil, err
+		}
+		err = e.spawnCreate(ctx, v, op.OpID, op.VMUID, rec, h)
+		if err == nil {
+			return h, nil
+		}
+		if retry >= e.o.SpawnRetries || !respawnable(err) {
+			return nil, err
+		}
+		if werr := e.awaitHelper(ctx, v, deadline, &wait); werr != nil {
+			return nil, fmt.Errorf("%w (%v)", err, werr)
+		}
+	}
+}
+
+// awaitHelper waits until v's helper answers (Probe), probing after a wait
+// that starts at *wait and doubles up to spawnRetryBackoffMax. It fails
+// once the next wait would pass deadline, or when ctx ends.
+func (e *Executor) awaitHelper(ctx context.Context, v VMM, deadline time.Time, wait *time.Duration) error {
+	for {
+		if time.Now().Add(*wait).After(deadline) {
+			return errors.New("cloudhypervisor: the VMM helper did not answer again within the spawn retry wait")
+		}
+		t := time.NewTimer(*wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+		*wait = min(2**wait, spawnRetryBackoffMax)
+		if err := v.Probe(ctx); err == nil || guard.Off(guard.CHSpawnRetryAwaitsHelper) {
+			return nil
+		}
+	}
 }
 
 // spawnCreate spawns vm's VMM for rec on the verified files of h, records
@@ -780,7 +931,11 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 	sp.OpID, sp.APIListener, sp.Serial, sp.Log = append([]byte(nil), opID...), api, serial, vlog
 	p, err := v.Spawn(ctx, sp)
 	if err != nil {
-		return e.discard(ctx, v, vm, h, fmt.Errorf("spawn the VMM: %w", err))
+		derr := e.discard(ctx, v, vm, h, fmt.Errorf("spawn the VMM: %w", err))
+		if errors.Is(err, ErrHelperLost) {
+			return &spawnLost{err: derr}
+		}
+		return derr
 	}
 	rec.PID, rec.StartTime = p.PID, p.StartTime
 	if err := e.rec.write(vm, *rec); err != nil {
@@ -954,11 +1109,8 @@ func (e *Executor) ensureBooted(ctx context.Context, op executor.Operation) erro
 		// The VMM is gone; it holds nothing any more.
 		hd.h.Abort()
 	}
-	h, err := s.Boot(ctx, vm, op.BindingID, rec.UnixUID)
+	h, err := e.bootSpawn(ctx, s, v, op, &rec)
 	if err != nil {
-		return err
-	}
-	if err := e.spawnCreate(ctx, v, op.OpID, vm, &rec, h); err != nil {
 		return err
 	}
 	return e.bootHeld(ctx, v, vm, h)

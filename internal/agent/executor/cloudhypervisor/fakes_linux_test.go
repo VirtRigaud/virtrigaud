@@ -100,8 +100,22 @@ type fakeVMM struct {
 	addNetFail   bool // vm.add-net answers 500
 	shutdownLost bool // vmm.shutdown exits the VMM before it answers (v55: a fatal vCPU stop or thread join during shutdown exits 1)
 	addNets      int  // vm.add-net calls
-	lastSpawn    ch.VMSpawn
-	lastSocket   string
+	// lostSpawns is how many more spawns are lost to the helper
+	// (ErrHelperLost) before any process starts; lostAfterStart makes them
+	// start the VMM first (the answer is lost, the VMM runs).
+	lostSpawns     int
+	lostAfterStart bool
+	// probeFails is how many more Probe calls fail (the helper is still
+	// down); probes counts the calls.
+	probeFails int
+	probes     int
+	// leafCap, when positive, is the host's VM leaf cap: EnsureLeaf of a new
+	// leaf beyond it is refused with executor.ErrNoCapacity.
+	leafCap int
+	// leafCalls counts EnsureLeaf calls.
+	leafCalls  int
+	lastSpawn  ch.VMSpawn
+	lastSocket string
 }
 
 func newFakeVMM(t *testing.T) *fakeVMM {
@@ -113,10 +127,25 @@ var _ ch.VMM = (*fakeVMM)(nil)
 func (f *fakeVMM) EnsureLeaf(_ context.Context, vm string, uid uint32, mem uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.leafCalls++
 	if uid == 0 {
 		return errors.New("fake: no VM uid")
 	}
+	if _, ok := f.leaves[vm]; !ok && f.leafCap > 0 && len(f.leaves) >= f.leafCap {
+		return fmt.Errorf("fake: create the VM leaf: %w: OUT_OF_RANGE (leaf_count)", executor.ErrNoCapacity)
+	}
 	f.leaves[vm] = mem
+	return nil
+}
+
+func (f *fakeVMM) Probe(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.probes++
+	if f.probeFails > 0 {
+		f.probeFails--
+		return errors.New("fake: the helper does not answer")
+	}
 	return nil
 }
 
@@ -126,6 +155,13 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 	f.attempts++
 	if f.failSpawn {
 		return ch.Process{}, errors.New("fake: the helper connection closed during SPAWN")
+	}
+	lost := f.lostSpawns > 0
+	if lost {
+		f.lostSpawns--
+		if !f.lostAfterStart {
+			return ch.Process{}, fmt.Errorf("fake: SPAWN: %w: %w", ch.ErrHelperLost, io.EOF)
+		}
 	}
 	if _, ok := f.leaves[s.VMUID]; !ok {
 		return ch.Process{}, errors.New("fake: no leaf")
@@ -181,6 +217,10 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 	f.procs[s.VMUID] = p
 	f.spawns++
 	f.lastSpawn = s
+	if lost {
+		// The VMM started; its answer was lost with the helper.
+		return ch.Process{}, fmt.Errorf("fake: SPAWN: %w: %w", ch.ErrHelperLost, io.EOF)
+	}
 	return ch.Process{PID: p.pid, StartTime: uint64(p.pid) * 7}, nil
 }
 

@@ -1755,6 +1755,22 @@ const (
 	BusyReleaseNeedsTombstone Name = "busy-release-needs-tombstone"
 	// CHPrepareReleasesOwnClaim: a prepare-storage step that was not performed releases only the uid claim it made itself, never one that was already there.
 	CHPrepareReleasesOwnClaim Name = "ch-prepare-releases-own-claim"
+	// CapacityReasonCleanOnly: a capacity refusal ends an operation with the retryable capacity reason only while no Once or Irreversible step began (a clean failure); a dirty failure keeps reason not_performed.
+	CapacityReasonCleanOnly Name = "capacity-reason-clean-only"
+	// CHPrepareReservesLeaf: a Create's prepare-storage step creates the VM leaf (the helper's leaf cap) before the once-only launch step's intent, so a cap refusal is a clean failure.
+	CHPrepareReservesLeaf Name = "ch-prepare-reserves-leaf"
+	// CHPrepareRemovesOwnLeaf: a prepare-storage step that was not performed removes the VM leaf of the uid claim it made itself before it releases the claim, and reports the step in doubt when the removal fails.
+	CHPrepareRemovesOwnLeaf Name = "ch-prepare-removes-own-leaf"
+	// CHSpawnRetryConfirmedEmpty: a launch spawns again only after the failed spawn's leaf was killed and a find saw it empty (the discard reported the spawn not performed).
+	CHSpawnRetryConfirmedEmpty Name = "ch-spawn-retry-confirmed-empty"
+	// CHSpawnRetryHelperLost: a launch spawns again only after a spawn that failed on a lost helper connection or a helper restart, never after any other spawn failure.
+	CHSpawnRetryHelperLost Name = "ch-spawn-retry-helper-lost"
+	// CHSpawnRetryAwaitsHelper: a launch spawns again only once the helper answers again, within the bounded wait.
+	CHSpawnRetryAwaitsHelper Name = "ch-spawn-retry-awaits-helper"
+	// CHLeafCapIsCapacity: the VMM adapter reports the vmm helper's leaf cap refusal (OUT_OF_RANGE/leaf_count) as a capacity refusal, and no other refusal.
+	CHLeafCapIsCapacity Name = "ch-leaf-cap-is-capacity"
+	// CHSpawnLostClassified: the VMM adapter reports a spawn as lost to the helper only for a lost connection or a helper restart, never for another refusal.
+	CHSpawnLostClassified Name = "ch-spawn-lost-classified"
 )
 
 // The guards of the clock-floor reset at the host (development builds).
@@ -2054,6 +2070,8 @@ func All() []Name {
 		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
 		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking, CHDrainEAGAINRetried, VMMProcExitRaceSkipped,
 		DirtyHeldUnlessNotPerformed, BusyReleaseNeedsTombstone, CHPrepareReleasesOwnClaim,
+		CapacityReasonCleanOnly, CHPrepareReservesLeaf, CHPrepareRemovesOwnLeaf, CHSpawnRetryConfirmedEmpty,
+		CHSpawnRetryHelperLost, CHSpawnRetryAwaitsHelper, CHLeafCapIsCapacity, CHSpawnLostClassified,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
