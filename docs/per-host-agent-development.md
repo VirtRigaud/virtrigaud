@@ -1004,6 +1004,7 @@ secret, a path or an address.
 | Reason | State | Means |
 |--------|-------|-------|
 | `not_performed` | `FAILED_CLEAN`, or `FAILED_DIRTY` after an irreversible step | The executor reported a step definitely not performed. A `FAILED_DIRTY` with this reason does not hold the VM. |
+| `host_capacity` | `FAILED_CLEAN` only | The executor reported a step definitely not performed because the host had no room for it now (`executor.ErrNoCapacity`; the Cloud Hypervisor executor: the vmm helper's VM leaf cap), before any once-only or irreversible step began. The manager shows `Ready=False/OperationHostAtCapacity` and sends a new attempt after its backoff. The same refusal after a once-only or irreversible step began is `not_performed` (guard `capacity-reason-clean-only`). |
 | `step_deadline` | `FAILED_CLEAN`, `FAILED_DIRTY` or `OUTCOME_UNKNOWN` | A step ran past its deadline; inspection found its effect absent (a failure) or could not decide (unknown). |
 | `effect_error` | as `step_deadline` | A step failed in a way that left its effect in doubt, and inspection decided as above. |
 | `witness_no_effect` | `OUTCOME_UNKNOWN` | A once-only step's witness exists and inspection did not find its effect: it is never run again. |
@@ -2725,20 +2726,60 @@ above 256 KiB.
 | Reboot | `reboot`, `wait-running` |
 | Graceful shutdown | `shutdown` |
 
-- `prepare-storage` claims the VM's unix uid and prepares the binding. When
-  the binding is definitely not prepared (no space, an image failure), the
-  step releases a uid claim it made itself, so the clean failure that
-  follows leaves nothing on the host; a claim that was already there is
-  kept.
+- `prepare-storage` claims the VM's unix uid, creates the VM's leaf
+  (`CREATE_LEAF` kind VM, which binds the uid to it in the vmm helper) and
+  prepares the binding, in that order. The leaf is created here, before the
+  once-only `launch` step's intent, because the vmm helper caps the VM
+  leaves (`vmLeaves.maxVMLeaves`): a Create beyond the cap is refused
+  (`OUT_OF_RANGE/leaf_count`) while its failure is still clean, so it ends
+  `FAILED_CLEAN` with reason `host_capacity` and the manager retries it
+  after its backoff (`Ready=False/OperationHostAtCapacity`), instead of a
+  launch failure that would leave the VM Failed. The leaf a Create holds is
+  never refused by the cap again: `launch` re-limits it. When the leaf or
+  the binding is definitely not made (the cap, no space, an image failure),
+  the step removes the leaf and releases the uid claim, when it made the
+  claim itself, so the clean failure that follows leaves nothing on the
+  host; a claim that was already there, and its leaf, are kept. A leaf that
+  cannot be removed keeps the claim and leaves the step in doubt. Guards:
+  `ch-prepare-reserves-leaf`, `ch-prepare-removes-own-leaf`.
 - `launch` writes the VM record, verifies the binding for a boot (the
   storage API's `Boot`), spawns the VMM, waits for `vmm.ping` and sends
   `vm.create`. It refuses, having done nothing, while a VMM of the VM is
   found. A failure after the spawn kills the VMM; once the leaf is seen
-  empty, the step reports that it did nothing. This includes a helper
-  killed during the spawn. The Create then fails dirty, because its
-  binding, uid claim, leaf and runtime directory are on the host, but it
-  does not hold the VM: the VM's Delete is admitted and removes them all. A
-  VMM not confirmed gone keeps holding the VM.
+  empty, the step reports that it did nothing. The Create then fails dirty,
+  because its binding, uid claim, leaf and runtime directory are on the
+  host, but it does not hold the VM: the VM's Delete is admitted and
+  removes them all. A VMM not confirmed gone keeps holding the VM.
+- **A SPAWN lost to the vmm helper is spawned again.** When the spawn's
+  call was lost to the helper (its socket or listener missing while it
+  restarts, the connection reset or closed before the answer, or a
+  `LAUNCHER_UNVERIFIED/helper_changed` or `BUSY/draining` refusal of a
+  helper about to restart: `ErrHelperLost`), and the discard above then
+  killed the leaf and found no VMM in it, `launch` waits until the helper
+  identifies itself again (`IDENTIFY` on the vmm role, with the same
+  protocol version and configuration digest, and a verified scope), probing
+  after a wait that starts at the poll interval and doubles up to 5 s, then
+  verifies the binding afresh and spawns again, in the same run: under the
+  same step intent and witness. At most `SpawnRetries` (default 3, at most
+  10) more spawns, and at most `SpawnRetryWait` (default 30 s, at most
+  2 min) of waiting in all; when they run out the step is not performed, as
+  before. A spawn that may have run (the kill not confirmed, a VMM still
+  found, a find that fails) is never spawned again: it stays in doubt and
+  goes to inspection, and the boot handle keeps the binding locked. Any
+  other spawn failure (the helper answered with another refusal, a timeout,
+  a protocol error) is not retried either. The `boot` step's relaunch (after
+  an agent restart, and power on) uses the same rule. Guards:
+  `ch-spawn-retry-confirmed-empty`, `ch-spawn-retry-helper-lost`,
+  `ch-spawn-retry-awaits-helper`, `ch-spawn-lost-classified`,
+  `ch-leaf-cap-is-capacity`.
+
+  At most once: the step's effect is a VM created by `vm.create`. A retry
+  follows only a spawn whose leaf the agent killed and then read empty, so
+  any VMM that spawn started is gone, and it was never sent `vm.create` (the
+  agent sends it only after a spawn answers) and never opened a disk (Cloud
+  Hypervisor opens them at `vm.boot`). The witness and the step intent are
+  the same ones: after a crash during a retry, recovery inspects the step by
+  the operation's launch identity as before and never runs it again.
 - `boot` sends `vm.boot`, waits until the VMM holds a lock on every
   verified file (`ConfirmLocked`), then releases the binding lock.
   Cloud Hypervisor opens the disks at `vm.boot`, not at `vm.create`, and the
@@ -2859,8 +2900,12 @@ a switch between this executor and any other.
 `ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked`,
 `ch-firmware-root-owned`, `ch-reboot-confirms-held`,
 `ch-path-parents-private`, `ch-leaf-uid-bound`, `ch-spawn-pool-gated`,
-`ch-find-populated-unknown` and `ch-firmware-profile-path`, each with a test
-that fails when it is switched off.
+`ch-find-populated-unknown`, `ch-firmware-profile-path`,
+`ch-prepare-reserves-leaf`, `ch-prepare-removes-own-leaf`,
+`ch-spawn-retry-confirmed-empty`, `ch-spawn-retry-helper-lost`,
+`ch-spawn-retry-awaits-helper`, `ch-leaf-cap-is-capacity`,
+`ch-spawn-lost-classified` and `capacity-reason-clean-only`, each with a
+test that fails when it is switched off.
 
 **Unconfirmed boots.** While a boot handle of a VM is kept (its lock
 confirmation did not finish, or a failed VMM could not be confirmed gone),
@@ -2883,7 +2928,16 @@ even after the step's deadline, bounded by 10 s.
 - uid claims whose VM record is gone are not collected. A clean Create
   failure releases a claim its own run made, but a run that resumes after
   an agent restart finds the claim already there and keeps it, so a claim
-  can still be left behind in that case.
+  can still be left behind in that case, with the VM leaf `prepare-storage`
+  made for it (which counts against the VM leaf cap). The same holds when
+  the step's own leaf removal fails: the step is in doubt, but its
+  inspection decides on the binding alone, so the Create can still end
+  clean. A new attempt of the same placement (the manager reuses the binding
+  id) takes the claim and the leaf over; a VM released without one leaves
+  them.
+- Placement does not know the VM leaf cap: the scheduler can pick a host
+  that is at its cap, and the Create is then refused there (`host_capacity`)
+  and retried on the same host after the backoff until a leaf is freed.
 - A boot handle kept by a failed launch is held in memory until a kill of
   the VM confirms it gone; nothing collects it otherwise.
 - One VM record that cannot be read fails the scans of every VM (Describe of

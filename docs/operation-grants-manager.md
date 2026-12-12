@@ -827,7 +827,11 @@ hand) and delete it. Do not remove or edit `status.operationAttempts` to retry: 
 itself held as `OperationStateLost`.
 
 A not-performed outcome is not a hold: the VM reports `Ready=False/OperationRetryBackoff`
-until the next attempt is sent, and `OperationInProgress` while an attempt is in flight.
+until the next attempt is sent, and `OperationInProgress` while an attempt is in flight. A
+Create the host failed clean for capacity (outcome reason `host_capacity`, for example the
+per-host agent's VM leaf cap) reports `Ready=False/OperationHostAtCapacity` instead, with the
+host and the time of the next attempt, and is retried the same way; the reason is also on
+the attempt's `status.operationAttempts[].outcomeReason`.
 
 ## Known limits
 
