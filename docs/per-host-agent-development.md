@@ -2740,7 +2740,10 @@ above 256 KiB.
   the step removes the leaf and releases the uid claim, when it made the
   claim itself, so the clean failure that follows leaves nothing on the
   host; a claim that was already there, and its leaf, are kept. A leaf that
-  cannot be removed keeps the claim and leaves the step in doubt. Guards:
+  cannot be removed keeps the claim and leaves the step in doubt. The NIC
+  intent is recorded later, by `launch`, so a cap refusal at this step
+  leaves no NIC record and no TAP: the network backend is never asked
+  anything. Guards:
   `ch-prepare-reserves-leaf`, `ch-prepare-removes-own-leaf`.
 - `launch` writes the VM record, verifies the binding for a boot (the
   storage API's `Boot`), spawns the VMM, waits for `vmm.ping` and sends
@@ -2780,6 +2783,20 @@ above 256 KiB.
   Hypervisor opens them at `vm.boot`). The witness and the step intent are
   the same ones: after a crash during a retry, recovery inspects the step by
   the operation's launch identity as before and never runs it again.
+
+  With a NIC: the NIC intent is recorded in the VM record before the first
+  spawn, and stays recorded across the retries (nothing is released between
+  them). A retry only follows a lost SPAWN, which comes before `vm.create`
+  and so before the NIC is prepared and its queue opened: no queue was ever
+  passed to a VMM that is retried away (a VMM killed by a discard closes
+  whatever it held). Each attempt that reaches `vm.create` runs the whole
+  NIC path for its own VMM: `Prepare` finds the TAP when it exists (a power
+  on, a relaunch) and never makes a second one, a new queue is opened and
+  passed with `vm.add-net`, the agent's copy is closed, and `vm.info` must
+  show exactly the recorded NIC. Each discard sets the TAP down; the boot
+  sets it up again right before `vm.boot`. When the retries run out, the
+  launch releases its TAPs as for any launch that did not happen, or is in
+  doubt when it cannot.
 - `boot` sends `vm.boot`, waits until the VMM holds a lock on every
   verified file (`ConfirmLocked`), then releases the binding lock.
   Cloud Hypervisor opens the disks at `vm.boot`, not at `vm.create`, and the

@@ -834,6 +834,14 @@ func respawnable(err error) bool {
 // retry follows only a spawn whose VMM, if one started, was confirmed gone
 // before it was ever sent vm.create, and every other failure is returned
 // as it is.
+//
+// The VM's NICs (rec.NICs, recorded before the first spawn) are left as
+// they are between attempts: a retried spawn was lost before vm.create, so
+// no TAP queue was passed to its VMM. The attempt that reaches vm.create
+// runs addNICs for its own VMM (the TAP found or made once, a new queue,
+// vm.add-net, the vm.info check); each discard sets the TAPs down, and the
+// boot sets them up again before vm.boot. The caller releases the TAPs of a
+// launch that did not happen.
 func (e *Executor) bootSpawn(ctx context.Context, s Storage, v VMM, op executor.Operation, rec *vmRecord) (BootHandle, error) {
 	deadline := time.Now().Add(e.o.SpawnRetryWait)
 	wait := e.o.Poll
