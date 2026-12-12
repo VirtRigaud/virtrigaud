@@ -420,13 +420,13 @@ PHASE=""; COMPLETED=0; FAILURES=0; ITERATION=0; HEARTBEAT_PID=""
 progress() { # [KEY]
   local key=${1:-main}
   printf 'time=%s phase=%s iteration=%s completed=%s failures=%s\n' \
-    "$(date -u +%FT%TZ)" "$PHASE" "$ITERATION" "$COMPLETED" "$FAILURES" > "$OUT/.progress.$key.tmp" &&
-    mv -f "$OUT/.progress.$key.tmp" "$OUT/.progress.$key"
+    "$(date -u +%FT%TZ)" "$PHASE" "$ITERATION" "$COMPLETED" "$FAILURES" > "$OUT/.progress-$key.tmp" &&
+    mv -f "$OUT/.progress-$key.tmp" "$OUT/.progress.$key"
 }
 
 heartbeat_once() {
   { echo "heartbeat=$(date -u +%FT%TZ) pid=$$ run_started=$(date -u -d "@$RUN_START" +%FT%TZ) commit=${RUN_COMMIT:-unset}"
-    cat "$OUT"/.progress.* 2>/dev/null; } > "$OUT/.progress.txt.tmp" && mv -f "$OUT/.progress.txt.tmp" "$OUT/progress.txt"
+    cat "$OUT"/.progress.* 2>/dev/null || true; } > "$OUT/progress.txt.tmp" && mv -f "$OUT/progress.txt.tmp" "$OUT/progress.txt"
 }
 
 heartbeat_start() {
