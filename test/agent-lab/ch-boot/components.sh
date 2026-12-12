@@ -21,7 +21,8 @@ PROVIDER_NS=${PROVIDER_NS:-infra}
 K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
 EXT=/var/lib/extensions
 MAN=/etc/virtrigaud/host-components.d
-CH_VERSION=54.0
+# Must match host-runtime.sh and profile.CloudHypervisorVersion.
+CH_VERSION=55.0
 DEV_VERSION=${DEV_VERSION:-0.4.2}
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 digest() { echo "sha256:$(sha256sum "$1" | cut -d' ' -f1)"; }

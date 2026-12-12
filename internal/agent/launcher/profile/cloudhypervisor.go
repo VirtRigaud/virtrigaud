@@ -17,7 +17,7 @@ limitations under the License.
 package profile
 
 // The cloud-hypervisor profile runs the VMM of one VM: the static Cloud
-// Hypervisor v54.0 release binary, as the VM's own uid, with the kvm group
+// Hypervisor v55.0 release binary, as the VM's own uid, with the kvm group
 // as its only supplementary group, no capability and no new privileges, in
 // the VM's leaf. The VM is configured through the VMM's HTTP API (vm.create
 // then vm.boot), never on its command line, which carries only the API
@@ -75,7 +75,7 @@ package profile
 // only narrow it, per thread.
 
 // CloudHypervisorVersion is the Cloud Hypervisor release the profile runs.
-const CloudHypervisorVersion = "54.0"
+const CloudHypervisorVersion = "55.0"
 
 // CloudHypervisorPath is where a host installs the static release binary
 // (mode 0711).
@@ -94,8 +94,8 @@ const CloudHypervisorFirmwarePath = "/usr/lib/virtrigaud/runtimes/cloud-hypervis
 // write for any other file.
 const (
 	// CloudHypervisorReleaseSHA256 is the SHA-256 of the static
-	// cloud-hypervisor v54.0 x86_64 release binary.
-	CloudHypervisorReleaseSHA256 = "4f4f98a3d661a40f3e5272627cc895a1b2e525f2f6bedf5f895f9cd21ba5c65b"
+	// cloud-hypervisor v55.0 x86_64 release binary.
+	CloudHypervisorReleaseSHA256 = "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59"
 	// CloudHypervisorFirmwareSHA256 is the SHA-256 of the pinned CLOUDHV.fd.
 	CloudHypervisorFirmwareSHA256 = "f46ebc32e6b32fb58b83e10e9bf89df5ea7f103b4f8fc3999b6557b513d62b4e"
 )
@@ -165,20 +165,28 @@ const (
 )
 
 // KVMIoctls are the KVM ioctl requests the profile allows (x86_64): the
-// requests Cloud Hypervisor v54.0's own KVM rules allow on its VMM and vCPU
+// requests Cloud Hypervisor v55.0's own KVM rules allow on its VMM and vCPU
 // threads, without the confidential-computing (SEV, guest_memfd, memory
-// attributes, the second memory region form), migration and snapshot
-// (dirty log, nested state), debugger (guest debug, translate),
-// device-assignment (device creation) and non-x86 (one-reg) requests, which
-// a VM of this profile never makes. The values are the kernel's uapi
-// numbers as CH v54.0 spells them.
+// attributes), migration and snapshot (dirty log, nested state), debugger
+// (guest debug, translate), device-assignment (device creation) and non-x86
+// (one-reg) requests, which a VM of this profile never makes. The values are
+// the kernel's uapi numbers as CH v55.0 spells them.
+//
+// Cloud Hypervisor v55.0 maps guest memory with the second memory region
+// form (KVM_SET_USER_MEMORY_REGION2) unconditionally, so the profile allows
+// it; the form carries guest_memfd fields, but creating a guest_memfd
+// (KVM_CREATE_GUEST_MEMFD) stays denied, so a region can name none. It no
+// longer makes the first form (KVM_SET_USER_MEMORY_REGION) or reads the
+// legacy xsave area (KVM_GET_XSAVE: it requires KVM_CAP_XSAVE2 and uses
+// KVM_GET_XSAVE2), so the profile denies both although CH's own vCPU rules
+// still list KVM_GET_XSAVE.
 var KVMIoctls = map[string]uint64{
 	// /dev/kvm.
 	"KVM_GET_API_VERSION": 0xae00, "KVM_CREATE_VM": 0xae01, "KVM_GET_MSR_INDEX_LIST": 0xc004ae02,
 	"KVM_CHECK_EXTENSION": 0xae03, "KVM_GET_VCPU_MMAP_SIZE": 0xae04, "KVM_GET_SUPPORTED_CPUID": 0xc008ae05,
 	"KVM_GET_MSR_FEATURE_INDEX_LIST": 0xc004ae0a,
 	// The VM.
-	"KVM_CREATE_VCPU": 0xae41, "KVM_SET_USER_MEMORY_REGION": 0x4020ae46, "KVM_SET_TSS_ADDR": 0xae47,
+	"KVM_CREATE_VCPU": 0xae41, "KVM_SET_USER_MEMORY_REGION2": 0x40a0ae49, "KVM_SET_TSS_ADDR": 0xae47,
 	"KVM_SET_IDENTITY_MAP_ADDR": 0x4008ae48, "KVM_CREATE_IRQCHIP": 0xae60, "KVM_SET_GSI_ROUTING": 0x4008ae6a,
 	"KVM_IRQFD": 0x4020ae76, "KVM_CREATE_PIT2": 0x4040ae77, "KVM_IOEVENTFD": 0x4040ae79,
 	"KVM_SET_CLOCK": 0x4030ae7b, "KVM_GET_CLOCK": 0x8030ae7c, "KVM_ENABLE_CAP": 0x4068aea3,
@@ -190,13 +198,13 @@ var KVMIoctls = map[string]uint64{
 	"KVM_SET_LAPIC": 0x4400ae8f, "KVM_SET_CPUID2": 0x4008ae90, "KVM_GET_CPUID2": 0xc008ae91,
 	"KVM_GET_MP_STATE": 0x8004ae98, "KVM_SET_MP_STATE": 0x4004ae99, "KVM_NMI": 0xae9a,
 	"KVM_GET_VCPU_EVENTS": 0x8040ae9f, "KVM_SET_VCPU_EVENTS": 0x4040aea0, "KVM_SET_TSC_KHZ": 0xaea2,
-	"KVM_GET_TSC_KHZ": 0xaea3, "KVM_GET_XSAVE": 0x9000aea4, "KVM_SET_XSAVE": 0x5000aea5,
+	"KVM_GET_TSC_KHZ": 0xaea3, "KVM_SET_XSAVE": 0x5000aea5,
 	"KVM_GET_XCRS": 0x8188aea6, "KVM_SET_XCRS": 0x4188aea7, "KVM_KVMCLOCK_CTRL": 0xaead,
 	"KVM_GET_XSAVE2": 0x9000aecf,
 }
 
 // TunIoctls are the tun requests the profile allows on a TAP queue the agent
-// passed (x86_64 values): the ones Cloud Hypervisor v54.0 makes on an fd
+// passed (x86_64 values): the ones Cloud Hypervisor v55.0 makes on an fd
 // backed NIC (Tap::from_tap_fd, set_vnet_hdr_size, set_offload,
 // associate_taps), as its own virtio-net and VMM thread rules allow them.
 var TunIoctls = map[string]uint64{
@@ -229,7 +237,7 @@ func sortUint64(a []uint64) {
 }
 
 // cloudHypervisorAllow is the VMM's allow-list: the calls Cloud Hypervisor
-// v54.0 makes for a VM of this profile, derived from its own per-thread
+// v55.0 makes for a VM of this profile, derived from its own per-thread
 // seccomp rules (main, VMM, vCPU, HTTP API, signal handler, block and
 // entropy device threads) narrowed to this configuration, plus what the
 // Rust standard library and musl do at start (poll on the standard
@@ -259,7 +267,7 @@ func sortUint64(a []uint64) {
 //   - clone only for threads (the policy), seccomp and prctl only to stack
 //     the VMM's own filters (StackedFilter), and prctl PR_SCHED_CORE for the
 //     vCPU threads' core scheduling cookie (CoreScheduling: Cloud Hypervisor
-//     v54.0 creates one per VM by default, and a vCPU thread whose cookie
+//     v55.0 creates one per VM by default, and a vCPU thread whose cookie
 //     fails other than for a kernel without core scheduling never runs).
 func cloudHypervisorAllow() []Rule {
 	low32 := func(arg uint8, v uint64) Match { return Match{{Arg: arg, Value: v, Mask: 0xffffffff, Low32: true}} }
@@ -363,11 +371,12 @@ func cloudHypervisorProbes() []Probe {
 		v("kvm-run", "ioctl", Allow, 20, KVMIoctls["KVM_RUN"]),
 		v("kvm-create-vm", "ioctl", Allow, 10, KVMIoctls["KVM_CREATE_VM"]),
 		v("kvm-run-high-padding", "ioctl", Allow, 20, 0xffffffff00000000|KVMIoctls["KVM_RUN"]),
-		v("kvm-set-user-memory-region", "ioctl", Allow, 11, KVMIoctls["KVM_SET_USER_MEMORY_REGION"]),
+		v("kvm-set-user-memory-region2", "ioctl", Allow, 11, KVMIoctls["KVM_SET_USER_MEMORY_REGION2"]),
 		v("kvm-irqfd", "ioctl", Allow, 11, KVMIoctls["KVM_IRQFD"]),
 		v("tcgets", "ioctl", Allow, 1, TCGETS),
 		v("fionbio", "ioctl", Allow, 3, FIONBIO),
-		deny("kvm-set-user-memory-region2", "ioctl", 11, 0x40a0ae49),
+		deny("kvm-set-user-memory-region", "ioctl", 11, 0x4020ae46),
+		deny("kvm-get-xsave", "ioctl", 20, 0x9000aea4),
 		deny("kvm-create-guest-memfd", "ioctl", 11, 0xc040aed4),
 		deny("kvm-get-dirty-log", "ioctl", 11, 0x4010ae42),
 		deny("kvm-create-device", "ioctl", 11, 0xc00caee0),

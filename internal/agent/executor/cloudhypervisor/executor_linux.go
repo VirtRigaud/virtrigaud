@@ -1084,7 +1084,11 @@ func (e *Executor) kill(ctx context.Context, vm string) error {
 }
 
 // powerOff asks the VMM to shut down and exit, waits for it, bounded by
-// PowerOffWait, then kills what remains.
+// PowerOffWait, then kills what remains. Stopped means the VM's leaf is
+// empty: the answer to vmm.shutdown and the VMM's exit status are never
+// consulted, so a Cloud Hypervisor v55.0 VMM that exits 1 during its
+// shutdown (a failed vCPU stop or thread join), even before it answers, is
+// stopped, not failed.
 func (e *Executor) powerOff(ctx context.Context, vm string) error {
 	v, err := e.vmmOnly()
 	if err != nil {

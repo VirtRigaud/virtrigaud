@@ -22,8 +22,8 @@
 #                                     pin
 #   hack/cloud-hypervisor-static.sh path | manifest | firmware-path | firmware-manifest
 #
-# The pins are the Cloud Hypervisor v54.0 release's static x86_64 binary
-#   https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v54.0/cloud-hypervisor-static
+# The pins are the Cloud Hypervisor v55.0 release's static x86_64 binary
+#   https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static
 # and the CloudHv EDK II firmware build ch-13b4963ec4 (CLOUDHV.fd), as the
 # profile names them (internal/agent/launcher/profile/cloudhypervisor.go,
 # where artefactcheck reads them): when both are installed, hack/launcher.sh
@@ -38,7 +38,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
-CH_VERSION="54.0"
+CH_VERSION="55.0"
 FIRMWARE_TAG="ch-13b4963ec4"
 OUT="${REPO_ROOT}/bin/cloud-hypervisor"
 ARTEFACT="${OUT}/${CH_VERSION}/cloud-hypervisor"

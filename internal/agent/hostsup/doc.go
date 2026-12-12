@@ -26,7 +26,7 @@ limitations under the License.
 // Host prerequisites. helper.json enables VM leaves (vmLeaves, with the cap
 // on VM leaves, the largest memory.max and pids.max of one) and names
 // kvmGID, the group of /dev/kvm; without both every VM verb answers NOT_YET
-// leaf_kind_vm. The static Cloud Hypervisor v54.0 release binary is
+// leaf_kind_vm. The static Cloud Hypervisor v55.0 release binary is
 // installed root-owned, mode 0711, at profile.CloudHypervisorPath and its
 // firmware root-owned, mode 0644, at profile.CloudHypervisorFirmwarePath;
 // the launcher was built with both digests (hack/cloud-hypervisor-static.sh,
@@ -73,7 +73,7 @@ limitations under the License.
 //  5. The API socket: the agent's own AF_UNIX stream socket, already bound
 //     (in a directory only it can reach) and already listening
 //     (VMSpawn.APIListener). The agent passes the listening descriptor; the
-//     VMM serves it as is (--api-socket fd=3: Cloud Hypervisor v54.0 wraps
+//     VMM serves it as is (--api-socket fd=3: Cloud Hypervisor v55.0 wraps
 //     the inherited descriptor without binding it) and never binds, listens,
 //     creates or removes a socket path: the launcher's filter denies bind
 //     and leaves listen unlisted, so a second listen() that would reset the
