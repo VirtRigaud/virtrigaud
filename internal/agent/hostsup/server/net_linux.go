@@ -331,8 +331,9 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 }
 
 // existing reads the request's TAP and checks its stamp; missing is true
-// for an absent TAP.
-func (b *netBackend) existing(name, raw string) (l link, missing bool, bad *netOutcome) {
+// for an absent TAP. adoptUnstamped accepts an unstamped TAP of the agent's
+// shape, as TAP_ENSURE does.
+func (b *netBackend) existing(name, raw string, adoptUnstamped bool) (l link, missing bool, bad *netOutcome) {
 	s, bad := checkStamp(name, raw)
 	if bad != nil {
 		return link{}, false, bad
@@ -345,7 +346,7 @@ func (b *netBackend) existing(name, raw string) (l link, missing bool, bad *netO
 		o := netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 		return link{}, false, &o
 	}
-	if bad := owns(l, s, false); bad != nil {
+	if bad := owns(l, s, adoptUnstamped); bad != nil {
 		return link{}, false, bad
 	}
 	return l, false, nil
@@ -355,7 +356,7 @@ func (b *netBackend) existing(name, raw string) (l link, missing bool, bad *netO
 func (b *netBackend) open(r *pb.TapOpen) netOutcome {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	l, missing, bad := b.existing(r.GetName(), r.GetStamp())
+	l, missing, bad := b.existing(r.GetName(), r.GetStamp(), false)
 	switch {
 	case bad != nil:
 		return *bad
@@ -380,7 +381,7 @@ func (b *netBackend) open(r *pb.TapOpen) netOutcome {
 func (b *netBackend) setState(r *pb.TapSetState) netOutcome {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	l, missing, bad := b.existing(r.GetName(), r.GetStamp())
+	l, missing, bad := b.existing(r.GetName(), r.GetStamp(), false)
 	switch {
 	case bad != nil:
 		return *bad
@@ -395,11 +396,14 @@ func (b *netBackend) setState(r *pb.TapSetState) netOutcome {
 	return b.readBack(l.Name)
 }
 
-// remove serves TAP_DELETE: an absent TAP is deleted.
+// remove serves TAP_DELETE: an absent TAP is deleted. An unstamped TAP of
+// the agent's shape whose name is the request's (the helper stopped between
+// making it and stamping it) is deleted too, by the rule TAP_ENSURE adopts
+// it with: otherwise a launch that failed there could never release it.
 func (b *netBackend) remove(r *pb.TapDelete) netOutcome {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	l, missing, bad := b.existing(r.GetName(), r.GetStamp())
+	l, missing, bad := b.existing(r.GetName(), r.GetStamp(), true)
 	switch {
 	case bad != nil:
 		return *bad

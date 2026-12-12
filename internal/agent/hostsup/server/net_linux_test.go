@@ -529,3 +529,26 @@ func TestNetVerbsRecheckShape(t *testing.T) {
 		}
 	}
 }
+
+// TestNetDeleteUnstamped: a TAP the helper made but did not stamp (it
+// stopped in between) is deleted by TAP_DELETE of its name, by the rule
+// TAP_ENSURE adopts it with; one of another shape is not.
+func TestNetDeleteUnstamped(t *testing.T) {
+	c, f := netCfg(t), newFakeNet()
+	b := &netBackend{cfg: c, ops: f}
+	a := testAttachment(1)
+	name, _ := a.TapName()
+	// The selector of a release names the VM, NIC and binding only.
+	sel := netlife.Stamp{VMUID: a.ID.VMUID, NIC: a.ID.NIC, BindingID: a.BindingID, OpID: make([]byte, 16)}.String()
+	if err := f.createTap(name); err != nil {
+		t.Fatal(err)
+	}
+	f.ls[name].Tun.HasGroup = true
+	if o := b.remove(&pb.TapDelete{Name: name, Stamp: sel}); o.status != pb.Status_TARGET_MISMATCH || f.ls[name] == nil {
+		t.Fatalf("an unstamped TAP of another shape: %v", o.status)
+	}
+	f.ls[name].Tun.HasGroup = false
+	if o := b.remove(&pb.TapDelete{Name: name, Stamp: sel}); o.status != pb.Status_OK || f.ls[name] != nil {
+		t.Fatalf("an unstamped TAP of the agent's shape: %v", o.status)
+	}
+}
