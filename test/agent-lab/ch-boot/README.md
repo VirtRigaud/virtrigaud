@@ -164,6 +164,19 @@ state directory size. The executor copies the image for every VM, so a
 small raw image keeps a cycle short; the VMM reports Running without a
 bootable guest.
 
+`leakpar W SECONDS` runs W loops at once; each loop checks only its own
+VM's leftovers, and the host-wide check runs once every loop has ended.
+Keep W within the helper's `vmLeaves.maxVMLeaves`: a create beyond the cap
+is refused by the vmm helper.
+
+Long runs: every long phase has a wall-clock cap (`RUN_MAX_SECONDS`; the
+matrix defaults to 4 h, the leak mode to 10 h, `LEAK_MAX_SECONDS` still
+applies), `OUT/progress.txt` is rewritten every minute with the phase,
+iteration, completed count, failures and time, a TERM or INT records the
+completed count before exiting, and each run writes
+`OUT/manifest-<time>.txt` with the commit under test (set `RUN_COMMIT`), the
+installed binaries' digests and the agent's reported version.
+
 Results go to `OUT` (default `/root/ev-crash`): `summary.tsv`, and per cell
 or leak run the agent, helper and manager journals and the checks.
 
