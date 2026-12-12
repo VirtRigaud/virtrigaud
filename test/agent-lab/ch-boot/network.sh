@@ -169,6 +169,7 @@ check)
     pid=$(pgrep -x cloud-hyperviso | head -n1)
     grep -E '^(Uid|Gid|Groups|CapEff|CapPrm|CapBnd|NoNewPrivs|Seccomp|Seccomp_filters):' "/proc/$pid/status"
     echo "netns: $(readlink /proc/$pid/ns/net) (host: $(readlink /proc/1/ns/net))"
+    echo "VMM processes: $(pgrep -x cloud-hyperviso | tr '\n' ' ')(checked pid $pid, $(ls "/proc/$pid/fd" | wc -l) descriptors)"
     echo "VMM tun queues:"; ls -l "/proc/$pid/fd" | grep /dev/net/tun || true
     echo "VM record:"; cat "$STATE/vms/$uid.json"; echo
   } > "$f" 2>&1
@@ -207,9 +208,14 @@ restart-agent)
   VM=${2:-ch-net}
   uid=$(vm_uid "$VM"); tap=$(tap_name "$uid")
   before=$(cat "/sys/class/net/$tap/ifindex")
+  since="@$(date +%s)"
   systemctl restart "vrtg-agent-$H.service"
-  sleep 5
-  journalctl -u "vrtg-agent-$H.service" --since -1min --no-pager | grep -E 'VM network' | tee "$OUT/restart-agent.txt"
+  # The reconcile runs once the agent is attested again (about 40 s here).
+  for _ in $(seq 1 90); do
+    journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -q 'VM network reconciled' && break
+    sleep 2
+  done
+  journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -E 'VM network' | tee "$OUT/restart-agent.txt"
   grep -q '"adopted":1' "$OUT/restart-agent.txt" || grep -q 'adopted=1' "$OUT/restart-agent.txt" || fail "the TAP was not adopted"
   [ "$(cat "/sys/class/net/$tap/ifindex")" = "$before" ] || fail "the TAP was made again"
   ping -c3 -W2 "$GUEST_ADDR" >/dev/null || fail "the guest stopped answering across the agent restart"
