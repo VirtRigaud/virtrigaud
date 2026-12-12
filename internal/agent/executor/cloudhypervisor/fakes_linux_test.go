@@ -58,6 +58,14 @@ type fakeProc struct {
 	locks   []*os.File
 	exited  bool
 	reboots int
+	// nets are the NICs vm.add-net added, with the descriptors received.
+	nets []fakeNIC
+}
+
+// fakeNIC is one vm.add-net the fake VMM accepted.
+type fakeNIC struct {
+	cfg ch.NetConfig
+	fds []*os.File
 }
 
 // fakeVMM is the VMM interface over fake VMMs. Fault knobs are set by the
@@ -88,6 +96,9 @@ type fakeVMM struct {
 	failCreate   bool // vm.create answers 500
 	failSpawn    bool // the spawn fails with no process started (the helper died during it)
 	noLock       bool // vm.boot takes no disk lock
+	addNetDrop   bool // vm.add-net answers 204 and keeps nothing
+	addNetFail   bool // vm.add-net answers 500
+	addNets      int  // vm.add-net calls
 	lastSpawn    ch.VMSpawn
 	lastSocket   string
 }
@@ -157,9 +168,15 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 		_ = serial.Close()
 		return ch.Process{}, err
 	}
+	uln, ok := ln.(*net.UnixListener)
+	if !ok {
+		_ = serial.Close()
+		return ch.Process{}, errors.New("fake: the API listener is not a unix listener")
+	}
 	f.lastSocket = ln.Addr().String()
-	p.srv = &http.Server{Handler: f.handler(p)} // #nosec G112 -- a test server on a unix socket
-	go func() { _ = p.srv.Serve(ln) }()
+	p.srv = &http.Server{Handler: f.handler(p), // #nosec G112 -- a test server on a unix socket
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, fdConnKey{}, c) }}
+	go func() { _ = p.srv.Serve(fdListener{uln}) }()
 	f.procs[s.VMUID] = p
 	f.spawns++
 	f.lastSpawn = s
@@ -283,8 +300,65 @@ func (f *fakeVMM) exit(p *fakeProc) {
 	}
 	p.locks = nil
 	_ = p.serial.Close()
+	for _, n := range p.nets {
+		for _, f := range n.fds {
+			_ = f.Close()
+		}
+	}
 	p.mu.Unlock()
 	go func() { _ = p.srv.Close() }()
+}
+
+// fdConnKey keys the accepted connection in a request's context.
+type fdConnKey struct{}
+
+// fdListener accepts connections that keep the descriptors received with
+// their data, as cloud-hypervisor's HTTP server does (SCM_RIGHTS).
+type fdListener struct{ *net.UnixListener }
+
+// Accept implements net.Listener.
+func (l fdListener) Accept() (net.Conn, error) {
+	c, err := l.AcceptUnix()
+	if err != nil {
+		return nil, err
+	}
+	return &fdConn{UnixConn: c}, nil
+}
+
+// fdConn is a connection that collects received descriptors.
+type fdConn struct {
+	*net.UnixConn
+	mu  sync.Mutex
+	fds []*os.File
+}
+
+// Read implements net.Conn.
+func (c *fdConn) Read(b []byte) (int, error) {
+	oob := make([]byte, unix.CmsgSpace(4*4))
+	n, oobn, _, _, err := c.ReadMsgUnix(b, oob)
+	if oobn > 0 {
+		if msgs, perr := unix.ParseSocketControlMessage(oob[:oobn]); perr == nil {
+			for _, m := range msgs {
+				if fds, perr := unix.ParseUnixRights(&m); perr == nil {
+					c.mu.Lock()
+					for _, fd := range fds {
+						c.fds = append(c.fds, os.NewFile(uintptr(fd), "received"))
+					}
+					c.mu.Unlock()
+				}
+			}
+		}
+	}
+	return n, err
+}
+
+// take returns and forgets the received descriptors.
+func (c *fdConn) take() []*os.File {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := c.fds
+	c.fds = nil
+	return out
 }
 
 func (f *fakeVMM) proc(vm string) *fakeProc {
@@ -368,6 +442,47 @@ func (f *fakeVMM) handler(p *fakeProc) http.Handler {
 			return
 		}
 		p.cfg, p.state = b, ch.StateCreated
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("PUT /api/v1/vm.add-net", func(w http.ResponseWriter, r *http.Request) {
+		conn, _ := r.Context().Value(fdConnKey{}).(*fdConn)
+		var files []*os.File
+		if conn != nil {
+			files = conn.take()
+		}
+		var drop, fail bool
+		knob(func() bool { f.addNets++; drop, fail = f.addNetDrop, f.addNetFail; return false })
+		var nc ch.NetConfig
+		b, _ := io.ReadAll(r.Body)
+		if fail || json.Unmarshal(b, &nc) != nil || len(files) != 1 || nc.NumQueues != 2*len(files) {
+			for _, f := range files {
+				_ = f.Close()
+			}
+			http.Error(w, "add-net refused", http.StatusInternalServerError)
+			return
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.state != ch.StateCreated || drop {
+			for _, f := range files {
+				_ = f.Close()
+			}
+			if drop {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		p.nets = append(p.nets, fakeNIC{cfg: nc, fds: files})
+		var cfg map[string]json.RawMessage
+		_ = json.Unmarshal(p.cfg, &cfg)
+		var nets []ch.NetConfig
+		for _, n := range p.nets {
+			nets = append(nets, n.cfg)
+		}
+		cfg["net"], _ = json.Marshal(nets)
+		p.cfg, _ = json.Marshal(cfg)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("PUT /api/v1/vm.boot", func(w http.ResponseWriter, _ *http.Request) {

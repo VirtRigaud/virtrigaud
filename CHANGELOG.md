@@ -5,6 +5,33 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-18 11:00] - The first NIC of a Cloud Hypervisor VM: a TAP on a preconfigured Linux bridge through a net host helper (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/netlife/`: A backend-neutral network attachment lifecycle for the per-host agent: an attachment is a VM's NIC owned by one placement, with Prepare, Attach, Activate, Deactivate, Release, Reconcile and List. TAP names are derived from the VM UID and the NIC (`vr` and 13 base32 characters), every TAP is stamped with its VM, NIC, placement and operation, and guest MACs are derived (locally administered unicast). A pure reconcile planner adopts, recreates (down) or finishes the release of recorded attachments, and only reports TAPs of another placement or owner and orphans.
+- `internal/agent/netlife/linuxbridge/`: The Linux bridge backend over the net helper. Activate refuses any allow-set, since no anti-spoofing is enforced yet.
+- `internal/agent/hostsup/role/net.go`, `internal/agent/hostsup/server/net_linux.go`, `internal/agent/hostsup/server/rtnl_linux.go`, `internal/agent/hostsup/client/net_linux.go`, `internal/agent/hostsup/hostsuppb/hostsup.proto`: A fourth host helper role, `net`, with `CAP_NET_ADMIN` only. Its verbs are `TAP_ENSURE`, `TAP_OPEN` (one queue descriptor in the answer), `TAP_SET_STATE`, `TAP_DELETE` and `TAP_LIST`. It acts only on single-queue TAPs whose name is derived from the request's stamp, with tun owner root and no tun group (so only `CAP_NET_ADMIN` attaches a queue, never the VM's uid, which is recorded in the stamp), on a bridge that `helper.json` names (`network.bridges`). Every verb rechecks that shape. It refuses, and never modifies, a TAP stamped for another VM, NIC, placement or VM uid; an unstamped TAP of its shape is adopted by `TAP_ENSURE` and released by `TAP_DELETE`. `TAP_OPEN` checks the name the kernel attached the queue to and reads the TAP again afterwards. IPv6 address generation is stopped on a TAP before it is enslaved. Links are changed over a minimal rtnetlink client; the role never touches a bridge, uplink, address, route or filter.
+- `packaging/systemd/vrtg-helper-net.service`, `packaging/systemd/vrtg-helper-net.socket`: The net role's reference units. They run in the host network namespace with no IP traffic, `AF_UNIX` and `AF_NETLINK` only, `/dev/net/tun` as the only device, and cut off from PID 1. The agent's unit does not pull them in.
+- `internal/agent/executor/cloudhypervisor/network_linux.go`, `internal/agent/daemon/network_dev.go`: The cloudhypervisor executor gives a VM one virtio-net NIC when its Create names one network and the storage configuration has a `cloudHypervisor.network` section (`physnet`, `bridge`). The NIC is recorded in the VM record first. A launch first releases the NICs an earlier launch recorded and it does not ask for. After `vm.create`, its TAP is prepared, the agent proves the descriptor is that TAP's attached queue (`TUNGETIFF`), and the queue is passed to the VMM with `vm.add-net` by `SCM_RIGHTS`, then checked in `vm.info`. The TAP is set forwarding before `vm.boot`, and stops forwarding on power-off, shutdown and kill. The forget step releases it before the VM's record and uid claim are removed. At agent start, the recorded NICs are reconciled.
+- `test/agent-lab/ch-boot/network.sh`: A nested-lab script, not run yet. Inside the disposable test VM only, it makes a lab bridge, enables the net helper, and checks the TAP's stamp, owner, bridge and host MAC, the VMM's tun queue and empty capability set, the guest's MAC, a ping, and TAP state across stop, start, agent restart and delete.
+
+### Changed
+- `internal/agent/launcher/profile/cloudhypervisor.go`, `cmd/vrtg-launcher/profiles_gen.h`, `internal/agent/launcher/golden/cloud-hypervisor*-v1.json`: The cloud-hypervisor filter allows the five tun requests Cloud Hypervisor v54.0 makes on a passed TAP queue (`TUNGETIFF`, `TUNSETIFF`, `TUNSETVNETHDRSZ`, `TUNSETOFFLOAD`, `TUNSETQUEUE`). Every other tun and interface request is still denied, and the VMM still opens no `/dev/net/tun` and makes no socket. The header and golden files were regenerated with `go generate`.
+- `internal/agent/executor/cloudhypervisor/`: A Create's networks are decoded strictly (only the members of the manager's network attachment, none twice in any case). A Create whose networks name a MAC, bridge, network, portgroup, VLAN, PCI slot or non-virtio model, a physical network other than the host's, more than one network, or a network on a host without one, is refused as not performed. Before, every network was ignored.
+- `internal/agent/hostsup/config/config.go`, `internal/agent/config/storage_dev.go`: New optional `network` section in `helper.json`, `helperLabels.net`, and `cloudHypervisor.network` in the storage configuration.
+- `internal/agent/internal/guard/guard.go`: Twenty-one mutation guards for the new checks (`net-*`, `helper-net-*`, `ch-net-*`).
+- `docs/per-host-agent-development.md`, `test/agent-lab/ch-boot/README.md`: VM networking, the net role and the lab script, with the layer 2 exposures of an unprotected bridge port, what the administrator must set up against them, and the agent's raw layer 2 access to every configured bridge.
+
+### Why
+This is the first working NIC. It keeps the VMM unprivileged by passing it an open TAP queue, keeps ownership in stamps so restarts adopt and cleanup stays safe, and keeps the lifecycle backend-neutral so an Open vSwitch backend can follow. VLANs, multiple NICs, MAC and IP authorisation and anti-spoofing come later.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only
+- [ ] Documentation only
+
 ## [2026-12-18 13:00] - A faster nested Cloud Hypervisor lab loop: a small lab image, serial readiness polls, fixtures and a measurement script (test tooling only)
 **Author:** @wrkode (William Rizzo)
 

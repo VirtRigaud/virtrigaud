@@ -150,6 +150,8 @@ type Options struct {
 	drainMax time.Duration
 	// vmmBackend, in tests, replaces the vmm backend built from VMM.
 	vmmBackend *vmmBackend
+	// netOps, in tests, replaces the net role's host calls.
+	netOps netOps
 }
 
 // Server is a running helper server.
@@ -172,6 +174,8 @@ type Server struct {
 	// scope and vmm serve the VM scope and leaf verbs of their roles.
 	scope *scopeBackend
 	vmm   *vmmBackend
+	// net serves the net role's TAP verbs.
+	net *netBackend
 	// restart is set when the vmm role drained after a change of its
 	// binary or launcher: Serve then returns ErrRestart.
 	restart atomic.Bool
@@ -222,6 +226,7 @@ func New(o Options) (*Server, error) {
 		closeQ: make(chan int, closeQueue), activity: make(chan struct{}, 1),
 	}
 	s.initVM()
+	s.initNet()
 	return s, nil
 }
 
@@ -620,6 +625,9 @@ func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
 	}
 	if isFSVerb(x.verb) {
 		return s.dispatchFS(x)
+	}
+	if isNetVerb(x.verb) {
+		return s.dispatchNet(x)
 	}
 	if status, reason, resp, ok := s.dispatchVM(x); ok {
 		return status, reason, resp

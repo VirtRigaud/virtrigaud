@@ -101,7 +101,28 @@ type CloudHypervisorConfig struct {
 	MaxMemoryMiB uint64 `json:"maxMemoryMiB,omitempty"`
 	// SerialMaxBytes bounds a VM's serial output; zero is 1 MiB.
 	SerialMaxBytes int64 `json:"serialMaxBytes,omitempty"`
+	// Network gives VMs one NIC on a preconfigured Linux bridge through
+	// the net host helper (absent: a Create that asks for a network is
+	// refused).
+	Network *CloudHypervisorNetwork `json:"network,omitempty"`
 }
+
+// CloudHypervisorNetwork is the host's one physical network for VM NICs
+// (development builds only).
+type CloudHypervisorNetwork struct {
+	// Physnet names the physical network.
+	Physnet string `json:"physnet"`
+	// Bridge is its preconfigured Linux bridge; the helper configuration
+	// (network.bridges) must name it too.
+	Bridge string `json:"bridge"`
+}
+
+// physnetRE is a physical network's name; bridgeRE an interface name the
+// net helper accepts for a bridge (its own rule, checked again there).
+var (
+	physnetRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+	bridgeRE  = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,14}$`)
+)
 
 // DefaultCloudHypervisorRuntimeDir is the default runtime directory of the
 // cloudhypervisor executor, under the agent's runtime directory.
@@ -187,6 +208,8 @@ func ParseStorageConfig(data []byte) (*StorageConfig, error) {
 			return nil, errors.New("storage configuration: cloudHypervisor.runtimeDir must be a clean absolute path")
 		case chc.SerialMaxBytes < 0 || chc.SerialMaxBytes > maxSerialMaxBytes:
 			return nil, fmt.Errorf("storage configuration: cloudHypervisor.serialMaxBytes must be between 0 and %d", maxSerialMaxBytes)
+		case chc.Network != nil && (!physnetRE.MatchString(chc.Network.Physnet) || !bridgeRE.MatchString(chc.Network.Bridge)):
+			return nil, errors.New("storage configuration: cloudHypervisor.network needs a physnet name and a bridge interface name")
 		}
 	}
 	return &sc, nil

@@ -87,7 +87,7 @@ func identifyHelpers(ctx context.Context, id helperIdentifier, log logr.Logger) 
 // identifyAll is identifyHelpers that also returns each role's identity.
 func identifyAll(ctx context.Context, id helperIdentifier, log logr.Logger) (map[role.Role]*client.Identity, error) {
 	out := map[role.Role]*client.Identity{}
-	for _, r := range role.All() {
+	for _, r := range role.Required() {
 		got, err := id.Identify(ctx, r)
 		if err != nil {
 			return nil, fmt.Errorf("%s: host helper %s: %w", client.Reason(err), r, err)

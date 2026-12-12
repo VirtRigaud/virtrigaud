@@ -1,0 +1,164 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package client
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"golang.org/x/sys/unix"
+
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+)
+
+func netAttachment(binding byte) netlife.Attachment {
+	id := netlife.AttachmentID{VMUID: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", NIC: netlife.FirstNIC}
+	return netlife.Attachment{ID: id, BindingID: bytes.Repeat([]byte{binding}, 16), OpID: bytes.Repeat([]byte{0xa0}, 16),
+		MAC: netlife.DeriveMAC(id), Physnet: "dev", OwnerUID: 1000001}
+}
+
+// TestClientNetVerbs: every TAP verb goes to the net role; an answer about
+// another TAP, or one stamped for another binding, is a protocol error.
+func TestClientNetVerbs(t *testing.T) {
+	a := netAttachment(1)
+	name, _ := a.TapName()
+	stamp := a.Stamp().String()
+	var amu sync.Mutex
+	answerStamp := stamp
+	rc := &recorder{resp: func(r role.Role, req *pb.Request) *pb.Response {
+		if r != role.Net {
+			return &pb.Response{Status: pb.Status_VERB_NOT_IN_ROLE, Reason: role.ReasonVerbNotInRole}
+		}
+		amu.Lock()
+		st := answerStamp
+		amu.Unlock()
+		ti := &pb.TapInfo{Name: name, Stamp: st, OwnerUid: netlife.TapOwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp()}
+		switch {
+		case req.GetTapList() != nil:
+			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: &pb.TapListResult{Taps: []*pb.TapInfo{ti}}}}
+		case req.GetTapDelete() != nil:
+			return &pb.Response{Status: pb.Status_OK}
+		}
+		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Tap{Tap: ti}}
+	}}
+	c := vmClient(t, rc)
+	ctx := context.Background()
+	ti, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC)
+	if err != nil || ti.Name != name || ti.Master != "vrtgbr0" {
+		t.Fatalf("ensure: %+v %v", ti, err)
+	}
+	if got := rc.last(role.Net).GetTapEnsure(); got.GetBridge() != "vrtgbr0" || !bytes.Equal(got.GetGuestMac(), a.MAC) || got.GetOwnerUid() != a.OwnerUID {
+		t.Errorf("request %+v", got)
+	}
+	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "br-other", a.MAC); !errors.Is(err, ErrProtocol) {
+		t.Errorf("another bridge read back: %v", err)
+	}
+	if ti, err := c.SetTapState(ctx, name, stamp, true); err != nil || !ti.Up {
+		t.Errorf("set: %+v %v", ti, err)
+	}
+	if err := c.DeleteTap(ctx, name, stamp); err != nil {
+		t.Error(err)
+	}
+	if l, err := c.ListTaps(ctx); err != nil || len(l) != 1 {
+		t.Errorf("list: %v %v", l, err)
+	}
+	amu.Lock()
+	answerStamp = netAttachment(2).Stamp().String()
+	amu.Unlock()
+	if _, err := c.SetTapState(ctx, name, stamp, true); !errors.Is(err, ErrProtocol) {
+		t.Errorf("an answer stamped for another binding: %v", err)
+	}
+}
+
+// TestClientOpenTapChecksDescriptor: a TAP_OPEN answer must carry exactly one
+// tun queue; a pipe is refused and closed.
+func TestClientOpenTapChecksDescriptor(t *testing.T) {
+	a := netAttachment(1)
+	name, _ := a.TapName()
+	stamp := a.Stamp().String()
+	var mu sync.Mutex
+	var sendFn func() int
+	setSend := func(fn func() int) { mu.Lock(); sendFn = fn; mu.Unlock() }
+	send := func() int { mu.Lock(); defer mu.Unlock(); return sendFn() }
+	f := startFakeFDs(t, func(r role.Role, req *pb.Request, fds []int) (*pb.Response, []int) {
+		ti := &pb.TapInfo{Name: name, Stamp: stamp}
+		return &pb.Response{RequestId: req.GetRequestId(), Status: pb.Status_OK, Result: &pb.Response_Tap{Tap: ti}}, []int{send()}
+	})
+	uid0, label := rootServer("")
+	c := New(Options{Dir: f.dir, ExpectedDigest: digest, ServerUID: uid0, ServerLabel: label})
+	setSend(func() int {
+		var p [2]int
+		if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
+			t.Error(err)
+			return -1
+		}
+		_ = unix.Close(p[1])
+		return p[0]
+	})
+	if _, err := c.OpenTap(context.Background(), name, stamp); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a pipe as a TAP queue: %v", err)
+	}
+	// /dev/net/tun opened without TUNSETIFF is a tun descriptor attached
+	// to no TAP (TUNGETIFF answers EBADFD from the real kernel): refused.
+	setSend(func() int {
+		fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return -1
+		}
+		return fd
+	})
+	if fd := send(); fd < 0 {
+		t.Skip("no /dev/net/tun here")
+	} else {
+		_ = unix.Close(fd)
+	}
+	if _, err := c.OpenTap(context.Background(), name, stamp); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("an unattached tun descriptor: %v", err)
+	}
+	// An attached queue (TUNGETIFF stubbed, as attaching needs
+	// CAP_NET_ADMIN): accepted only for this TAP with an agent TAP's flags.
+	orig := tunGetIff
+	t.Cleanup(func() { tunGetIff = orig })
+	for what, tc := range map[string]struct {
+		name  string
+		flags uint16
+		ok    bool
+	}{
+		"this TAP":    {name, tapQueueFlags, true},
+		"another TAP": {"vraaaaaaaaaaaaa", tapQueueFlags, false},
+		"multi-queue": {name, tapQueueFlags | unix.IFF_MULTI_QUEUE, false},
+		"no vnet hdr": {name, tapQueueFlags &^ unix.IFF_VNET_HDR, false},
+		"tun mode":    {name, tapQueueFlags&^unix.IFF_TAP | unix.IFF_TUN, false},
+		"not persist": {name, tapQueueFlags &^ unix.IFF_PERSIST, false},
+	} {
+		tunGetIff = func(int) (string, uint16, error) { return tc.name, tc.flags, nil }
+		file, err := c.OpenTap(context.Background(), name, stamp)
+		if tc.ok != (err == nil) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if file != nil {
+			_ = file.Close()
+		}
+	}
+}

@@ -1,0 +1,233 @@
+//go:build virtrigaud_dev
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package netlife is the per-host agent's backend-neutral network attachment
+// lifecycle (development builds only).
+//
+// An attachment is one VM NIC on one host: it is identified by the VM UID and
+// the NIC's name (AttachmentID) and owned by one placement (binding) at a
+// time. A backend (the Linux bridge today; Open vSwitch later) realises it
+// through the same states:
+//
+//	Absent --Prepare--> Prepared --Attach--> Attached --Activate--> Active
+//	   ^                    |                    |                     |
+//	   +------Release-------+--------------------+-----Deactivate<-----+
+//
+// Prepare creates the host-side endpoint (a TAP) in a non-forwarding state
+// and stamps it with its owner (Stamp); Attach connects it to the physical
+// network (a preconfigured bridge); Activate lets it forward; Deactivate
+// stops forwarding without removing it; Release removes it. Every one is
+// idempotent and acts only on an endpoint whose stamp names the same VM, NIC
+// and binding: an endpoint stamped for another binding, or not stamped, is
+// reported and never modified. Reconcile, after an agent restart, re-asserts
+// what the agent's records name (Plan) and reports everything else; it never
+// removes an endpoint no record names.
+//
+// The lifecycle is driven by VM operations only (the executor's steps), and
+// Reconcile and List are the only calls made without one.
+//
+// Not here yet (seams only): VLAN segmentation, more than one NIC, MAC and IP
+// authorisation (AllowSet is accepted and must be empty) and anti-spoofing,
+// multi-queue endpoints, and migration (PrepareIncoming).
+package netlife
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+)
+
+// EndpointKind is how the VMM receives its host-side endpoint.
+type EndpointKind string
+
+// The endpoint kinds.
+const (
+	// EndpointTapFD: the agent passes the VMM open TAP queue descriptors
+	// (cloud-hypervisor vm.add-net with SCM_RIGHTS); the VMM needs no
+	// network privilege.
+	EndpointTapFD EndpointKind = "tap-fd"
+	// EndpointTapNamed: the VMM opens a pre-created persistent TAP by name.
+	// Not used yet (a seam for live migration).
+	EndpointTapNamed EndpointKind = "tap-named"
+)
+
+// Endpoint is what Prepare answers: how the VMM gets the attachment.
+type Endpoint struct {
+	// Kind is the endpoint's kind.
+	Kind EndpointKind
+	// TapName is the host-side TAP's name (TapName of the attachment).
+	TapName string
+	// Queues is the number of queue pairs (1: no multi-queue).
+	Queues int
+}
+
+// Capabilities are what a backend can realise: the generic set every backend
+// reports, and backend-specific extensions.
+type Capabilities struct {
+	// Segmentation lists the segmentation modes ("access", "trunk"); empty:
+	// untagged only.
+	Segmentation []string
+	// MTUMax is the largest MTU (0: the physical network's own).
+	MTUMax uint32
+	// Multiqueue reports multi-queue endpoints.
+	Multiqueue bool
+	// EndpointKinds lists the endpoint kinds the backend produces.
+	EndpointKinds []EndpointKind
+	// AntiSpoof lists the anti-spoofing guarantees ("l2", "ipv4", ...);
+	// empty: none.
+	AntiSpoof []string
+	// Extensions are backend-specific capabilities ("ovs.mirror", ...).
+	Extensions []string
+}
+
+// PhysnetReadiness is one physical network's readiness on the host.
+type PhysnetReadiness struct {
+	// Physnet is the physical network's name.
+	Physnet string
+	// Ready reports that attachments can be made on it.
+	Ready bool
+	// Reason explains a physical network that is not ready.
+	Reason string
+}
+
+// AllowSet is the seam for the traffic an Active attachment may send (the
+// future anti-spoofing). Nothing enforces it today: no backend filters a
+// guest's frames, and an Active attachment forwards whatever the guest
+// sends. A backend refuses a non-empty set (ErrNotSupported) so that no
+// caller believes it applied.
+type AllowSet struct {
+	// MACs are the source MACs the VM may use.
+	MACs []net.HardwareAddr
+	// Prefixes are the source addresses the VM may use.
+	Prefixes []netip.Prefix
+}
+
+// Empty reports an allow-set that names nothing (the only kind a backend
+// accepts today; it restricts nothing).
+func (a AllowSet) Empty() bool { return len(a.MACs) == 0 && len(a.Prefixes) == 0 }
+
+// Observed is one endpoint a backend found on the host.
+type Observed struct {
+	// TapName is the endpoint's name.
+	TapName string
+	// Stamp is its raw stamp ("" for none).
+	Stamp string
+	// OwnerUID is the TAP's tun owner (TapOwnerUID for a TAP the agent made).
+	OwnerUID uint32
+	// Master is the bridge it is attached to ("" for none).
+	Master string
+	// Up reports an administratively up endpoint.
+	Up bool
+	// MAC is its host-side MAC.
+	MAC net.HardwareAddr
+}
+
+// Desired is one attachment the agent's records name, for Reconcile.
+type Desired struct {
+	// Attachment is the attachment.
+	Attachment Attachment
+	// Active reports that its VM runs: the endpoint should forward.
+	Active bool
+	// Releasing reports an attachment whose release was begun: Reconcile
+	// finishes it.
+	Releasing bool
+}
+
+// Finding is an endpoint Reconcile reports and leaves as it is.
+type Finding struct {
+	// TapName is the endpoint's name.
+	TapName string
+	// Detail explains the finding (no request content).
+	Detail string
+}
+
+// Report is what a Reconcile did and found.
+type Report struct {
+	// Adopted are recorded attachments found whole on the host.
+	Adopted []AttachmentID
+	// Recreated are recorded attachments whose endpoint was missing and was
+	// made again, not forwarding.
+	Recreated []AttachmentID
+	// Released are attachments whose begun release was finished.
+	Released []AttachmentID
+	// Activated and Deactivated are attachments whose forwarding state was
+	// set to their VM's.
+	Activated, Deactivated []AttachmentID
+	// Conflicts are endpoints with a recorded attachment's name but another
+	// owner (another binding, another uid, no stamp): never modified.
+	Conflicts []Finding
+	// Orphans are endpoints with the agent's prefix that no record names:
+	// never modified.
+	Orphans []Finding
+	// Drift are recorded attachments the agent could not bring to their
+	// desired state (a running VM whose endpoint was missing: its VMM is not
+	// connected to the endpoint made again).
+	Drift []Finding
+}
+
+// Backend realises attachments on one host. Every method that changes the
+// host is idempotent and acts only on an endpoint whose stamp names the
+// request's VM, NIC and binding.
+type Backend interface {
+	// Name is the backend's name ("linuxbridge").
+	Name() string
+	// Capabilities reports what the backend can realise.
+	Capabilities() Capabilities
+	// CheckReadiness reports each configured physical network's readiness.
+	CheckReadiness(ctx context.Context) []PhysnetReadiness
+	// Prepare creates a's endpoint, stamped and not forwarding, or finds it
+	// already so. An endpoint stamped for another binding is refused
+	// (ErrConflict).
+	Prepare(ctx context.Context, a Attachment) (Endpoint, error)
+	// Attach connects a's endpoint to its physical network.
+	Attach(ctx context.Context, a Attachment) error
+	// Activate lets the endpoint forward. allow must be empty until a
+	// backend enforces one (ErrNotSupported).
+	Activate(ctx context.Context, id AttachmentID, binding []byte, allow AllowSet) error
+	// Deactivate stops the endpoint forwarding; it stays in place.
+	Deactivate(ctx context.Context, id AttachmentID, binding []byte) error
+	// Release removes the endpoint; an absent one is released.
+	Release(ctx context.Context, id AttachmentID, binding []byte) error
+	// Reconcile brings the recorded attachments back after an agent or host
+	// restart (Plan) and reports the rest. It never removes an endpoint no
+	// record names.
+	Reconcile(ctx context.Context, desired []Desired) (Report, error)
+	// List reports every endpoint with the agent's prefix on the host.
+	List(ctx context.Context) ([]Observed, error)
+}
+
+// EndpointOpener is a backend whose endpoints are passed to the VMM as open
+// descriptors (EndpointTapFD).
+type EndpointOpener interface {
+	// OpenEndpoint opens a's prepared endpoint's queues for the VMM. The
+	// caller owns the files and closes them once the VMM holds its copies.
+	OpenEndpoint(ctx context.Context, a Attachment) ([]*os.File, error)
+}
+
+var (
+	// ErrConflict refuses an endpoint stamped for another VM, NIC or
+	// binding, or not stamped: it is never modified.
+	ErrConflict = errors.New("netlife: the endpoint belongs to another attachment")
+	// ErrNotSupported refuses what the backend cannot realise (a non-empty
+	// allow-set, multi-queue).
+	ErrNotSupported = errors.New("netlife: not supported by this backend")
+	// ErrInvalid refuses an attachment outside its grammar.
+	ErrInvalid = errors.New("netlife: invalid attachment")
+)

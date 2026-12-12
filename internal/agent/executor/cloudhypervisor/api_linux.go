@@ -19,6 +19,7 @@ limitations under the License.
 package cloudhypervisor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -27,7 +28,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,14 +146,40 @@ type ConsoleConfig struct {
 	Mode string `json:"mode"`
 }
 
+// NetConfig is one virtio-net device: the part of cloud-hypervisor's
+// NetConfig the agent sets (vm.add-net) and reads back (vm.info). The TAP
+// queue travels as a descriptor with vm.add-net (SCM_RIGHTS), never in the
+// body: no tap name, no host MAC, no MTU, no IP, so the VMM changes nothing
+// on the host interface.
+type NetConfig struct {
+	// ID names the device (the agent's NIC name).
+	ID string `json:"id"`
+	// MAC is the guest MAC.
+	MAC string `json:"mac"`
+	// NumQueues is twice the queue pairs: 2 for the one queue of a TAP.
+	NumQueues int `json:"num_queues"`
+	// QueueSize is each queue's size.
+	QueueSize int `json:"queue_size"`
+}
+
+// The virtio-net device's shape: one queue pair of the default size.
+const (
+	// NetNumQueues is NetConfig.NumQueues for one TAP queue.
+	NetNumQueues = 2
+	// NetQueueSize is NetConfig.QueueSize.
+	NetQueueSize = 256
+)
+
 // VMConfig is the part of cloud-hypervisor's VmConfig the agent sets. Every
-// field not named here keeps cloud-hypervisor's default; there is no net
-// field, so the VM has no network device.
+// field not named here keeps cloud-hypervisor's default. Net is never sent
+// with vm.create (cloud-hypervisor drops descriptors there); each NIC is
+// added before vm.boot with vm.add-net, and Net is read back from vm.info.
 type VMConfig struct {
 	CPUs    CPUsConfig    `json:"cpus"`
 	Memory  MemoryConfig  `json:"memory"`
 	Payload PayloadConfig `json:"payload"`
 	Disks   []DiskConfig  `json:"disks"`
+	Net     []NetConfig   `json:"net,omitempty"`
 	Serial  ConsoleConfig `json:"serial"`
 	Console ConsoleConfig `json:"console"`
 }
@@ -176,6 +205,7 @@ type Ping struct {
 // every call by a timeout and every response by MaxResponseBytes.
 type Client struct {
 	hc             *http.Client
+	dial           func(ctx context.Context) (net.Conn, error)
 	requestTimeout time.Duration
 	bootTimeout    time.Duration
 }
@@ -260,20 +290,21 @@ func NewClient(socketPath string, o ClientOptions) (*Client, error) {
 		o.BootTimeout = DefaultBootTimeout
 	}
 	want := *o.Peer
+	dial := func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		c, err := d.DialContext(ctx, "unix", socketPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkPeer(c, &want); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		return c, nil
+	}
 	tr := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			c, err := d.DialContext(ctx, "unix", socketPath)
-			if err != nil {
-				return nil, err
-			}
-			if err := checkPeer(c, &want); err != nil {
-				_ = c.Close()
-				return nil, err
-			}
-			return c, nil
-		},
+		Proxy:                  nil,
+		DialContext:            func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
 		DisableKeepAlives:      true,
 		DisableCompression:     true,
 		MaxResponseHeaderBytes: maxHeaderBytes,
@@ -282,6 +313,7 @@ func NewClient(socketPath string, o ClientOptions) (*Client, error) {
 		hc: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
+		dial:           dial,
 		requestTimeout: o.RequestTimeout, bootTimeout: o.BootTimeout,
 	}, nil
 }
@@ -387,6 +419,75 @@ func (c *Client) Reboot(ctx context.Context) error {
 // ShutdownVMM calls vmm.shutdown: the VMM shuts its VM down and exits.
 func (c *Client) ShutdownVMM(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "vmm.shutdown", c.requestTimeout, nil, nil)
+}
+
+// AddNet calls vm.add-net with cfg and passes files (the device's TAP
+// queues) with the request by SCM_RIGHTS, the only way cloud-hypervisor
+// takes a network descriptor (descriptors named in a JSON body are
+// dropped). It runs on its own connection to the same socket, with the same
+// peer check and bounds as every other call. The caller keeps and closes
+// files: the VMM holds its own copies once the call answered.
+func (c *Client) AddNet(ctx context.Context, cfg NetConfig, files []*os.File) error {
+	const call = "vm.add-net"
+	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("cloudhypervisor: encode %s: %w", call, err)
+	}
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return fmt.Errorf("cloudhypervisor: %s: %w", call, err)
+	}
+	defer func() { _ = conn.Close() }()
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return fmt.Errorf("cloudhypervisor: %s: not a unix connection", call)
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = uc.SetDeadline(dl)
+	}
+	req := []byte("PUT /api/v1/" + call + " HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\n" +
+		"Content-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\nConnection: close\r\n\r\n")
+	req = append(req, body...)
+	fds := make([]int, 0, len(files))
+	for _, f := range files {
+		// Without (*os.File).Fd, which would change the shared open file
+		// description's blocking mode under the VMM.
+		raw, err := f.SyscallConn()
+		if err != nil {
+			return fmt.Errorf("cloudhypervisor: %s: %w", call, err)
+		}
+		if err := raw.Control(func(fd uintptr) { fds = append(fds, int(fd)) }); err != nil { // #nosec G115 -- a descriptor
+			return fmt.Errorf("cloudhypervisor: %s: %w", call, err)
+		}
+	}
+	// The whole request and its descriptors go in one message: the VMM
+	// attaches the descriptors received with a request to that request.
+	n, oobn, err := uc.WriteMsgUnix(req, unix.UnixRights(fds...), nil)
+	if err == nil && (n != len(req) || (len(fds) > 0 && oobn == 0)) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return fmt.Errorf("cloudhypervisor: %s: send: %w", call, err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(uc, maxHeaderBytes+MaxResponseBytes+1)), nil)
+	if err != nil {
+		return fmt.Errorf("cloudhypervisor: %s: read: %w", call, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("cloudhypervisor: read %s: %w", call, err)
+	}
+	if len(data) > MaxResponseBytes && !guard.Off(guard.CHResponseBounded) {
+		return fmt.Errorf("%w: %s", ErrResponseTooLarge, call)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent:
+		return nil
+	}
+	return &StatusError{Call: call, Code: resp.StatusCode, Text: printable(data)}
 }
 
 // Info calls vm.info. A VMM without a VM answers ErrNotCreated.

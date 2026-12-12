@@ -2597,7 +2597,8 @@ goes through a named durability point and that no `flock` is used.
 ### Cloud Hypervisor executor (development builds)
 
 `--executor=cloudhypervisor` runs real Cloud Hypervisor VMs on the agent's
-local storage: one host, no networking, development builds on Linux only
+local storage: one host, at most one NIC on a preconfigured Linux bridge
+(see [VM networking](#vm-networking-development-builds)), development builds on Linux only
 (package `internal/agent/executor/cloudhypervisor`). It needs
 `--dev-storage-config` with a `cloudHypervisor` section and
 `--dev-host-helper=storage`: the VMMs start through the host helpers, and
@@ -2706,7 +2707,8 @@ only. The agent sends the whole VM configuration with `vm.create`: vCPUs
 (boot and maximum equal), memory, the firmware payload, the root disk (raw,
 read-write), the data disks, the NoCloud seed (raw, read-only), serial
 output to the VMM's standard output (`Tty`), no console and no network
-device. The API client dials only the socket derived from the VM UID under
+device; a NIC is added afterwards with `vm.add-net` (see
+[VM networking](#vm-networking-development-builds)). The API client dials only the socket derived from the VM UID under
 the runtime directory (`<runtimeDir>/<vm-uid>/api/api.sock`, at most 107
 bytes), keeps no connection, follows no redirect, bounds every call by a
 timeout (5 s, 30 s for `vm.create` and `vm.boot`) and refuses a response
@@ -2886,8 +2888,199 @@ even after the step's deadline, bounded by 10 s.
 - One VM record that cannot be read fails the scans of every VM (Describe of
   others is unaffected, but the trace scan and the stop of all VMs are).
 
-**Not implemented yet.** Reconfigure and online grow; networking; a
-cluster-wide uid allocator.
+**Not implemented yet.** Reconfigure and online grow; a cluster-wide uid
+allocator. Networking is limited to the first NIC (below).
+
+### VM networking (development builds)
+
+A Cloud Hypervisor VM can have one virtio-net NIC, attached through a TAP to
+one Linux bridge the host's administrator made beforehand. This is the first
+slice of networking: there are no VLANs, no second NIC, no MAC or IP
+authorisation and no anti-spoofing yet, so a guest on the bridge can send
+any frame. Use it only on disposable development hosts and isolated bridges.
+
+**What an unprotected bridge port exposes.** Nothing filters a guest's
+frames before they reach the bridge. A guest can therefore:
+
+- send with any source MAC or IP address, and poison other hosts' ARP
+  caches and IPv6 neighbour caches (ARP and ND spoofing);
+- answer as a DHCP server, or send IPv6 router advertisements, and so
+  redirect or capture other hosts' traffic;
+- send STP BPDUs and disturb the bridge's topology;
+- send 802.1Q-tagged frames, which reach other VLANs through a trunk uplink
+  while the bridge's `vlan_filtering` is off (VLAN hopping);
+- fill the bridge's forwarding database with made-up MACs (FDB exhaustion),
+  so the bridge floods every frame to every port;
+- reach every host service that listens on the bridge's own address.
+
+The administrator must therefore:
+
+- give the bridge no host address, or put a firewall in front of every host
+  service reachable on it;
+- set `accept_ra=0` on the bridge interface (`net.ipv6.conf.<bridge>.accept_ra`),
+  so a guest's router advertisement cannot configure the host;
+- connect no trunk uplink to the bridge (no uplink at all, or an access port);
+- keep STP off on the bridge.
+
+**What the agent can do with a queue.** `TAP_OPEN` hands the agent an
+attached queue of a VM's TAP, and the agent passes it to the VMM. Whoever
+holds such a queue reads and writes raw Ethernet frames on that bridge: the
+agent therefore has raw layer 2 access to every configured bridge (it asks
+for a TAP on any bridge `network.bridges` names). A compromised agent can do
+on those bridges everything a guest can, above. That is one more reason the
+bridges must be isolated development networks.
+
+**Enabling it on a host.** Three things, all by the administrator:
+
+1. Make the bridge (with its uplinks, addresses and VLAN settings, if any).
+   VirtRigaud never creates, changes or removes a bridge, an uplink, an
+   address, a route or a firewall rule.
+2. Name it in the helper configuration and enable the `net` helper's socket
+   (`systemctl enable --now vrtg-helper-net.socket`; the agent's unit does
+   not pull it in):
+
+   ```json
+   { "network": { "bridges": ["vrtgbr0"] } }
+   ```
+
+   `bridges` holds one to eight interface names (at most 15 characters,
+   `^[a-z][a-z0-9_.-]{0,14}$`, never of the agent's TAP name shape). The
+   section is part of the configuration digest the agent compares at
+   `IDENTIFY`.
+3. Name the physical network and its bridge in the storage configuration's
+   `cloudHypervisor` section:
+
+   ```json
+   { "cloudHypervisor": { "firmware": "...", "network": { "physnet": "dev", "bridge": "vrtgbr0" } } }
+   ```
+
+   The agent then identifies the `net` role at start (only then: a host
+   without a `network` section never asks it) and refuses to start when the
+   helper configuration does not name the bridge too.
+
+**What a Create asks for.** The Create request's `networks_json` (the
+manager's list of `spec.networks`) is decoded strictly: an array of objects
+with the members of the manager's network attachment and no other, no member
+named twice (in any case), nothing after the array. No entry, `[]` or
+`null` makes no NIC. One entry makes one NIC on the host's physical network;
+its name must be empty or that physical network's name (`dev` in the
+example), so a VirtualMachine names it in `spec.networks[].name`. Every
+field that would choose something on the host is refused, not ignored: an entry with a MAC, a bridge, a network name, a portgroup, a VLAN,
+a PCI slot or a NIC model other than `virtio`, or a second entry, fails the
+launch as not performed. So does a network on a host without a `network`
+section. The static IP, prefix, gateway and DNS fields are the guest's
+business (cloud-init) and are not checked or enforced.
+
+**The NIC.** Its name is `net0`. Its MAC is derived from the VM UID and the
+NIC name (locally administered unicast, `02:` and 40 bits of a SHA-256), so it
+stays the same across restarts and relaunches; it is recorded in the VM
+record and not reported to the manager yet. Its TAP is named `vr` and 13
+base32 characters of `sha256(<vm-uid>/net0)` (15 bytes): deterministic, so
+the agent finds it again from its record after a restart, and independent of
+the placement, so two placements of one VM cannot both hold a TAP on one
+host. The TAP is persistent, in TAP mode with a virtio-net header, one queue
+(no multi-queue), and stamped in its interface alias with
+`vrtg1:<vm-uid>:<binding hex>:<nic>:<vm unix uid>:<op hex>`. Its tun owner
+is root and it has no tun group: the kernel then lets only root or a holder
+of `CAP_NET_ADMIN` attach a queue to it, never the VM's uid, so a VMM cannot
+open a second queue of its own TAP or of any other. The VM's uid is recorded
+in the stamp instead, where adoption and reconcile check it. Its host-side MAC is the
+guest MAC with the first octet `fe` (so the bridge never takes it as its own
+address), its MTU the bridge's, and it has no IPv6 address: `addrgenmode
+none` is set before the TAP is enslaved or ever up (a host without IPv6
+refuses it; the helper logs that), and every TAP answer reports the mode.
+
+**How the VMM gets it.** Cloud Hypervisor takes a network descriptor only
+with `vm.add-net` by `SCM_RIGHTS` (descriptors named in a `vm.create` body are
+dropped, and `--net fd=` on the command line needs a command-line VM). So,
+after `vm.create` and before `vm.boot`, the agent asks the `net` helper to
+make (or find) the TAP and to open one queue of it (`TAP_OPEN`; the helper
+checks that the kernel attached the queue to the TAP of that name and reads
+the TAP again afterwards, refusing one whose index, stamp or shape changed),
+proves that the descriptor is that TAP's attached queue (a character device
+10:200 whose `TUNGETIFF` answers the TAP's name and exactly the flags tap, no
+packet information, virtio-net header, persistent; a queue attached to
+nothing answers `EBADFD` and is refused), and sends it with
+`vm.add-net` `{"id":"net0","mac":...,"num_queues":2,"queue_size":256}` on its
+API connection; then `vm.info` must show exactly that NIC and MAC, or the VMM
+is discarded. The VMM never opens `/dev/net/tun`, makes no socket and holds no
+capability: it cannot create a network device or attach to another TAP. The
+cloud-hypervisor profile allows the five tun requests it makes on a passed
+queue (see [The cloud-hypervisor profile](#the-cloud-hypervisor-profile-development-builds));
+its MTU query needs a socket, which is denied, so the VMM advertises no MTU
+and the guest uses 1500.
+
+**Lifecycle.** The executor drives a backend-neutral attachment lifecycle
+(`internal/agent/netlife`) whose first backend is the Linux bridge
+(`internal/agent/netlife/linuxbridge`):
+
+| Step | When | Effect |
+|------|------|--------|
+| Intent | the Create's launch step, before anything is made | first the NICs an earlier launch recorded and this one does not ask for are released (a failure fails the launch in doubt and keeps them recorded); then the NIC (name, MAC, physical network, launch op) in the VM record |
+| Prepare and Attach | after `vm.create`, at every (re)launch | the stamped TAP on the bridge, down (`TAP_ENSURE`) |
+| Endpoint | right after | one queue opened (`TAP_OPEN`) and passed with `vm.add-net` |
+| Activate | right before `vm.boot` | the TAP up (`TAP_SET_STATE`) |
+| Deactivate | after a power-off, a graceful shutdown, a kill or a discarded launch | the TAP down |
+| Release | the Delete's forget step, before the VM record and uid claim | the TAP deleted (`TAP_DELETE`) |
+
+Every call names the TAP by the VM, the NIC and the placement; the helper
+acts only on a TAP whose stamp names the same three, and refuses (and never
+modifies) any other. A launch that was not performed releases its TAP, or
+reports itself in doubt when it cannot. The forget step marks the NIC
+releasing in the VM record first and stops, keeping the record and the uid
+claim, while a TAP is not released: a uid is never claimed again while a TAP
+it owns exists.
+
+**Recovery.** At start, after the storage recovery and before the operation
+store's, the agent reconciles the network from its VM records: a recorded
+TAP that exists with its stamp and owner is adopted and set up or down to
+match its VM; a missing one (after a host reboot) is made again, down, and a
+running VM's missing TAP is reported as drift (its VMM holds no queue of the
+new one until the VM restarts); a begun release is finished. A TAP with the
+agent's name shape that no record names, or that is stamped for another
+placement or owned by another uid, is logged as an orphan or a conflict and
+never touched. The report is logged (`VM network reconciled`, one `VM
+network finding` per finding).
+
+**The `net` helper.** It holds `CAP_NET_ADMIN` only, in the host's network
+namespace, with no IP traffic of its own (`IPAddressDeny=any`), only
+`AF_UNIX` and `AF_NETLINK` sockets and `/dev/net/tun` as its one device; it
+cannot reach PID 1. It reads and changes links over rtnetlink and makes TAPs
+with the tun ioctls (`TUNSETIFF` with `IFF_TUN_EXCL`, so it never attaches
+to an existing device, `TUNSETOWNER` root, `TUNSETPERSIST`). Its verbs refuse:
+
+| Status / reason | When |
+|-----------------|------|
+| `NOT_YET` / `network` | the helper configuration has no `network` section |
+| `BAD_REQUEST` / `invalid` | a stamp outside its grammar, a name that is not the one derived from the stamp, a stamp naming another VM uid than `TAP_ENSURE`'s, a guest MAC that is not locally administered unicast |
+| `OUT_OF_RANGE` / `range` | an owner uid outside the VM uid range |
+| `UNSUPPORTED_HOST` / `bridge` | a bridge the configuration does not name, or that the host does not have as a bridge |
+| `TARGET_MISMATCH` / `stamp` | the TAP exists and is not a TAP of the shape the helper makes (tun owner root, no tun group, persistent, one queue, no packet information, a virtio-net header; every verb checks it), or its stamp names another VM, NIC, binding or VM uid (an unstamped TAP of the helper's shape is accepted only by `TAP_ENSURE`, which stamps it, and by `TAP_DELETE`, so a TAP the helper made but did not stamp can always be released) |
+| `LEAF_UNKNOWN` / `tap_missing` | `TAP_OPEN` or `TAP_SET_STATE` of a TAP that does not exist |
+| `LEAF_BUSY` / `tap_busy` | `TAP_OPEN` while the TAP's queue is held |
+
+`TAP_LIST` answers every tun device in TAP mode with the agent's name shape
+(at most 256; more is an overflow, and a TAP missing from an overflowed list
+is unknown).
+
+**Mutation guards.** `net-mac-local-unicast`, `net-stamp-match`,
+`net-orphan-report-only`, `net-owner-checked`, `net-tap-fd-checked`,
+`net-activate-empty-allow`, `helper-net-tap-name-derived`,
+`helper-net-bridge-configured`, `helper-net-owner-range`,
+`helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
+`ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-add-net-verified`,
+`ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid` and
+`ch-net-deactivate-on-stop`; each makes a test fail when it is switched off
+(`hack/agent-mutation.sh`).
+
+**Not implemented yet.** VLAN segmentation (access and trunk), more than one
+NIC, multi-queue TAPs, a manager-supplied or tenant MAC (and reporting the
+MAC in the VM's status), MAC and IP authorisation and anti-spoofing (the
+backend refuses any allow-set at activation rather than claim one), per-NIC
+status, an Open vSwitch backend, named TAPs for live migration, removal of
+orphaned TAPs through a fenced operation, and a lab-validated run (the
+nested lab script `test/agent-lab/ch-boot/network.sh` is written but has not
+been run).
 
 ### Per-binding project quotas and labels (development builds)
 
@@ -3262,14 +3455,16 @@ nothing that starts a process.
 The agent holds no privilege and never will: it cannot create a cgroup, start
 a process under another user, signal a process it does not own, set a quota or
 relabel a file. Work that needs privilege goes to small root helpers that the
-agent asks over local sockets. One binary, `vrtg-helper`, serves three roles,
-each from its own unit and socket:
+agent asks over local sockets. One binary, `vrtg-helper`, serves four roles,
+each from its own unit and socket (the `net` role only on hosts with VM
+networking):
 
 | Role | Unit and socket | Verbs | Capabilities (bounding = permitted) | Reaches PID 1 |
 |------|-----------------|-------|-------------------------------------|---------------|
 | `scope` | `vrtg-helper-scope.{service,socket}` | `IDENTIFY`, `ENSURE_SCOPE`, `SCOPE_STATUS` | `CAP_SETUID CAP_SETGID` (not effective) | yes: it keeps the VM scope through systemd |
 | `vmm` | `vrtg-helper-vmm.{service,socket}` | `IDENTIFY`, `CREATE_LEAF`, `KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF`, `RESERVE_SLOT`, `SPAWN`, `WAIT`, `SCAN_VMM` | `CAP_SETUID CAP_SETGID CAP_SETPCAP` (not effective) | no: `/run` is hidden (`TemporaryFileSystem=/run:ro`) |
 | `fs` | `vrtg-helper-fs.{service,socket}` | `IDENTIFY`, `SET_PROJECT_QUOTA`, `CLEAR_PROJECT_QUOTA`, `RELABEL` | `CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH` | no: `/run` is hidden |
+| `net` | `vrtg-helper-net.{service,socket}` | `IDENTIFY`, `TAP_ENSURE`, `TAP_OPEN`, `TAP_SET_STATE`, `TAP_DELETE`, `TAP_LIST` (see [VM networking](#vm-networking-development-builds)) | `CAP_NET_ADMIN` | no: `/run` is hidden |
 
 **This version serves every verb of the table**: `IDENTIFY`, the `fs` role's
 verbs (see [Filesystem role](#filesystem-role)), the `scope` role's
@@ -4599,8 +4794,16 @@ minutes).
 
 The `cloud-hypervisor` profile (id 4, `PROFILE_CLOUD_HYPERVISOR`) runs the
 static Cloud Hypervisor v54.0 release binary as a VM's VMM: as the VM uid,
-with the kvm group as its only supplementary group, no capability, no new
-privileges, and no network device.
+with the kvm group as its only supplementary group, no capability and no new
+privileges. Its only network device is a TAP queue the agent passes over the
+API socket (`vm.add-net`): the filter allows `TUNGETIFF`, `TUNSETIFF` (which
+the kernel answers `EEXIST` on an attached queue), `TUNSETVNETHDRSZ`,
+`TUNSETOFFLOAD` and `TUNSETQUEUE` (which it answers `EINVAL` on a
+single-queue TAP), and denies every other tun request (persist, owner,
+group, link type, carrier, filters, steering, send buffer, interface index)
+and every interface request (`SIOCSIFHWADDR`, `SIOCSIFFLAGS`, `SIOCSIFMTU`,
+the bridge requests); the VMM opens no `/dev/net/tun` (no Landlock rule, and
+the VM scope's device policy does not list it) and makes no socket.
 
 **The artefacts.** The binary and its firmware are upstream releases, pinned
 by digest rather than built here. `hack/cloud-hypervisor-static.sh install
@@ -4645,7 +4848,7 @@ The two decimal parameters, `vcpus` (1 to 64) and `memory-mib` (128 to
 1,048,576), size the VMM's limits only; the agent names the same values in
 `vm.create`, with the disks by path inside the binding directory (raw), the
 firmware at its installed path, serial `Tty`, console `Off` and no network
-device. The filter denies io_uring and asynchronous I/O, whose probes fail,
+device (a NIC comes with `vm.add-net`). The filter denies io_uring and asynchronous I/O, whose probes fail,
 so the disks fall back to synchronous I/O.
 
 **Limits.** `RLIMIT_FSIZE` 16 TiB (the largest disk offset written),
@@ -5041,7 +5244,7 @@ extension) and install as:
 | `multi-user.target.d/virtrigaud-agent.conf` | `/usr/lib/systemd/system/multi-user.target.d/virtrigaud-agent.conf` |
 | `virtrigaud-agent.sysusers.conf` | `/usr/lib/sysusers.d/virtrigaud-agent.conf` |
 | `virtrigaud-agent.tmpfiles.conf` | `/usr/lib/tmpfiles.d/virtrigaud-agent.conf` |
-| `vrtg.slice`, `vrtg-helper-{scope,vmm,fs}.socket`, `vrtg-helper-{scope,vmm,fs}.service` (development builds only; see [Host helpers](#host-helpers-development-builds)) | `/usr/lib/systemd/system/` |
+| `vrtg.slice`, `vrtg-helper-{scope,vmm,fs,net}.socket`, `vrtg-helper-{scope,vmm,fs,net}.service` (development builds only; see [Host helpers](#host-helpers-development-builds); the `net` socket is enabled only on hosts with VM networking) | `/usr/lib/systemd/system/` |
 | `packaging/helper/helper.json` (development sample, outside this directory) | `/usr/share/virtrigaud/helper.json` or `/etc/virtrigaud/helper.json` |
 
 Every unit that filters system calls sets `SystemCallErrorNumber=EPERM`: a

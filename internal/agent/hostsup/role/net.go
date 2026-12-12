@@ -1,0 +1,57 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package role
+
+import pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
+
+// The reasons of the net role's verbs.
+const (
+	// ReasonNetwork: the helper configuration names no bridge, so the net
+	// role serves no TAP verb (NOT_YET).
+	ReasonNetwork = "network"
+	// ReasonBridge: the requested bridge is not one the configuration names,
+	// or the host has no bridge of that name (UNSUPPORTED_HOST).
+	ReasonBridge = "bridge"
+	// ReasonStamp: the TAP exists and its stamp does not name the request's
+	// VM, NIC and binding, or it is not a TAP of the agent's (TARGET_MISMATCH).
+	// It is never modified.
+	ReasonStamp = "stamp"
+	// ReasonTapMissing: the TAP to open or set does not exist (LEAF_UNKNOWN).
+	ReasonTapMissing = "tap_missing"
+	// ReasonTapBusy: the TAP's one queue is held already, by a VMM or a
+	// descriptor not yet passed to one (LEAF_BUSY).
+	ReasonTapBusy = "tap_busy"
+)
+
+// netReasons extends the closed reason sets with the net role's.
+var netReasons = map[pb.Status][]string{
+	pb.Status_NOT_YET:          {ReasonNetwork},
+	pb.Status_UNSUPPORTED_HOST: {ReasonBridge},
+	pb.Status_TARGET_MISMATCH:  {ReasonStamp},
+	pb.Status_LEAF_UNKNOWN:     {ReasonTapMissing},
+	pb.Status_LEAF_BUSY:        {ReasonTapBusy},
+}
+
+func init() {
+	for s, rs := range netReasons {
+		reasons[s] = append(reasons[s], rs...)
+	}
+}
+
+// MaxTapResponseFDs is the number of descriptors a TAP_OPEN answer carries:
+// one queue (multi-queue TAPs are not made yet).
+const MaxTapResponseFDs = 1

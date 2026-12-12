@@ -27,7 +27,7 @@ import (
 )
 
 // TestRoleTableComplete: every member of Request.verb is a known verb in
-// exactly one role (IDENTIFY in all three); the scope role alone holds the
+// exactly one role (IDENTIFY in all four); the scope role alone holds the
 // scope verbs; the control lane, state-changing and rate-limited sets are
 // as designed; every status has a closed reason set of short reasons.
 func TestRoleTableComplete(t *testing.T) {
@@ -50,7 +50,7 @@ func TestRoleTableComplete(t *testing.T) {
 		}
 		want := 1
 		if v == VerbIdentify {
-			want = 3
+			want = len(All())
 		}
 		if n != want {
 			t.Errorf("%s served by %d roles, want %d", v, n, want)
@@ -60,6 +60,7 @@ func TestRoleTableComplete(t *testing.T) {
 		Scope: {VerbIdentify, VerbEnsureScope, VerbScopeStatus},
 		VMM:   {VerbIdentify, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbSpawn, VerbScanVMM, VerbReserveSlot, VerbWait},
 		FS:    {VerbIdentify, VerbSetProjectQuota, VerbClearQuota, VerbRelabel},
+		Net:   {VerbIdentify, VerbTapEnsure, VerbTapOpen, VerbTapSetState, VerbTapDelete, VerbTapList},
 	}
 	for r, verbs := range want {
 		got := VerbsOf(r)
@@ -87,7 +88,8 @@ func TestRoleTableComplete(t *testing.T) {
 	if !slices.Equal(control, []Verb{VerbIdentify, VerbEnsureScope, VerbScopeStatus, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf}) {
 		t.Errorf("control lane = %v", control)
 	}
-	if !slices.Equal(changing, []Verb{VerbEnsureScope, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbSpawn, VerbReserveSlot, VerbSetProjectQuota, VerbClearQuota, VerbRelabel}) {
+	if !slices.Equal(changing, []Verb{VerbEnsureScope, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbSpawn, VerbReserveSlot, VerbSetProjectQuota, VerbClearQuota, VerbRelabel,
+		VerbTapEnsure, VerbTapOpen, VerbTapSetState, VerbTapDelete}) {
 		t.Errorf("state-changing = %v", changing)
 	}
 	if !slices.Equal(limited, Verbs()) {
@@ -126,13 +128,13 @@ func TestRoleTableComplete(t *testing.T) {
 // only the filesystem role keeps its capabilities effective; only the vmm
 // role takes descriptors.
 func TestRoleCapabilities(t *testing.T) {
-	if CapMask(Scope) != 1<<6|1<<7 || CapMask(VMM) != 1<<6|1<<7|1<<8 || CapMask(FS) != 1<<2|1<<3|1<<21 || CapMask(Unknown) != 0 {
-		t.Errorf("masks: scope %#x vmm %#x fs %#x", CapMask(Scope), CapMask(VMM), CapMask(FS))
+	if CapMask(Scope) != 1<<6|1<<7 || CapMask(VMM) != 1<<6|1<<7|1<<8 || CapMask(FS) != 1<<2|1<<3|1<<21 || CapMask(Net) != 1<<12 || CapMask(Unknown) != 0 {
+		t.Errorf("masks: scope %#x vmm %#x fs %#x net %#x", CapMask(Scope), CapMask(VMM), CapMask(FS), CapMask(Net))
 	}
-	if KeepsEffective(Scope) || KeepsEffective(VMM) || !KeepsEffective(FS) {
-		t.Error("only the filesystem role keeps an effective set")
+	if KeepsEffective(Scope) || KeepsEffective(VMM) || !KeepsEffective(FS) || !KeepsEffective(Net) {
+		t.Error("only the filesystem and net roles keep an effective set")
 	}
-	if MaxFDs(Scope) != 0 || MaxFDs(FS) != 0 || MaxFDs(VMM) == 0 {
+	if MaxFDs(Scope) != 0 || MaxFDs(FS) != 0 || MaxFDs(Net) != 0 || MaxFDs(VMM) == 0 {
 		t.Error("only the vmm role (SPAWN) takes descriptors")
 	}
 	for _, r := range All() {

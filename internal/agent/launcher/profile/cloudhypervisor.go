@@ -51,7 +51,21 @@ package profile
 //	   change it in place
 //
 // The VMM also opens /dev/kvm read-write and /dev/urandom read-only (the
-// entropy device) by path: those are its only Landlock path rules. The two
+// entropy device) by path: those are its only Landlock path rules.
+//
+// A VM's NIC is a TAP queue the agent passes over the API socket (vm.add-net
+// with SCM_RIGHTS, received by the API thread's recvmsg) after vm.create: the
+// VMM never opens /dev/net/tun (no Landlock rule), holds no capability and
+// makes no socket, so it can neither create nor attach to a network device.
+// On the passed queue it reads the device (TUNGETIFF), sets the virtio-net
+// header size and offloads, re-asserts the TAP flags (TUNSETIFF, which the
+// kernel answers EEXIST on an attached queue) and attaches or detaches the
+// queue (TUNSETQUEUE, which the kernel answers EINVAL on a single-queue
+// TAP). Every other tun request (persist, owner, group, link type, carrier,
+// filters, steering, send buffer, interface index) and every interface
+// request through the queue (SIOCSIFHWADDR and the rest) is denied. Its MTU
+// query needs a socket, which is denied: the VMM then does not advertise an
+// MTU and the guest uses 1500. The two
 // typed parameters (the vCPU count and the memory size in MiB, which the
 // agent repeats in vm.create) size the VMM's limits only.
 //
@@ -181,11 +195,23 @@ var KVMIoctls = map[string]uint64{
 	"KVM_GET_XSAVE2": 0x9000aecf,
 }
 
+// TunIoctls are the tun requests the profile allows on a TAP queue the agent
+// passed (x86_64 values): the ones Cloud Hypervisor v54.0 makes on an fd
+// backed NIC (Tap::from_tap_fd, set_vnet_hdr_size, set_offload,
+// associate_taps), as its own virtio-net and VMM thread rules allow them.
+var TunIoctls = map[string]uint64{
+	"TUNGETIFF": 0x800454d2, "TUNSETIFF": 0x400454ca, "TUNSETVNETHDRSZ": 0x400454d8,
+	"TUNSETOFFLOAD": 0x400454d0, "TUNSETQUEUE": 0x400454d9,
+}
+
 // chIoctls are every ioctl request the profile allows, sorted for a stable
-// filter: KVMIoctls, TCGETS, FIONBIO and FIOCLEX.
+// filter: KVMIoctls, TunIoctls, TCGETS, FIONBIO and FIOCLEX.
 func chIoctls() []uint64 {
-	out := make([]uint64, 0, len(KVMIoctls)+3)
+	out := make([]uint64, 0, len(KVMIoctls)+len(TunIoctls)+3)
 	for _, v := range KVMIoctls {
+		out = append(out, v)
+	}
+	for _, v := range TunIoctls {
 		out = append(out, v)
 	}
 	out = append(out, TCGETS, FIONBIO, FIOCLEX)
@@ -223,8 +249,8 @@ func sortUint64(a []uint64) {
 //   - fcntl only to read and set descriptor and status flags, duplicate
 //     close-on-exec, and take or test an open file description lock (the
 //     disk image lock that keeps a second VMM off a disk);
-//   - ioctl only the KVM requests above and three terminal and socket
-//     flags requests;
+//   - ioctl only the KVM requests above, the five tun requests on a passed
+//     TAP queue (TunIoctls) and three terminal and socket flags requests;
 //   - fallocate only FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE (discard): no
 //     mode allocates or grows a file;
 //   - no io_uring or asynchronous I/O (the disks are synchronous), no
@@ -348,8 +374,27 @@ func cloudHypervisorProbes() []Probe {
 		deny("kvm-set-guest-debug", "ioctl", 20, 0x4048ae9b),
 		deny("kvm-memory-encrypt-op", "ioctl", 11, 0xc008aeba),
 		deny("tiocsti", "ioctl", 1, 0x5412),
-		deny("tunsetiff", "ioctl", 7, 0x400454ca),
-		deny("siocsifhwaddr", "ioctl", 7, 0x8924),
+		v("tungetiff", "ioctl", Allow, 30, TunIoctls["TUNGETIFF"]),
+		v("tunsetiff-attached-queue", "ioctl", Allow, 30, TunIoctls["TUNSETIFF"]),
+		v("tunsetvnethdrsz", "ioctl", Allow, 30, TunIoctls["TUNSETVNETHDRSZ"]),
+		v("tunsetoffload", "ioctl", Allow, 30, TunIoctls["TUNSETOFFLOAD"]),
+		v("tunsetqueue", "ioctl", Allow, 30, TunIoctls["TUNSETQUEUE"]),
+		v("tunsetoffload-high-padding", "ioctl", Allow, 30, 0xffffffff00000000|TunIoctls["TUNSETOFFLOAD"]),
+		deny("tunsetpersist", "ioctl", 30, 0x400454cb),
+		deny("tunsetowner", "ioctl", 30, 0x400454cc),
+		deny("tunsetgroup", "ioctl", 30, 0x400454ce),
+		deny("tunsetlink", "ioctl", 30, 0x400454cd),
+		deny("tunsetcarrier", "ioctl", 30, 0x400454e2),
+		deny("tunsettxfilter", "ioctl", 30, 0x400454d1),
+		deny("tunattachfilter", "ioctl", 30, 0x401054d5),
+		deny("tunsetsteeringebpf", "ioctl", 30, 0x800454e0),
+		deny("tunsetfilterebpf", "ioctl", 30, 0x800454e1),
+		deny("tunsetsndbuf", "ioctl", 30, 0x400454d4),
+		deny("tunsetifindex", "ioctl", 30, 0x400454da),
+		deny("siocsifhwaddr", "ioctl", 30, 0x8924),
+		deny("siocsifflags", "ioctl", 30, 0x8914),
+		deny("siocsifmtu", "ioctl", 30, 0x8922),
+		deny("siocbraddif", "ioctl", 30, 0x89a2),
 		deny("ficlone", "ioctl", 4, 0x40049409),
 		v("write-eventfd", "write", Allow, 40, 0, 8),
 		v("write-report-fd", "write", Allow, ReportFD, 0, 0),

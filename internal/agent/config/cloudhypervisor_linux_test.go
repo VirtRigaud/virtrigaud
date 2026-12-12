@@ -107,3 +107,24 @@ func TestCloudHypervisorSection(t *testing.T) {
 		}
 	}
 }
+
+// The network section names a physical network and its bridge; anything
+// else is refused.
+func TestCloudHypervisorNetworkSection(t *testing.T) {
+	sc, err := config.ParseStorageConfig([]byte(withCH(`{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"vrtgbr0"}}`)))
+	if err != nil || sc.CloudHypervisor.Network == nil || sc.CloudHypervisor.Network.Physnet != "dev" || sc.CloudHypervisor.Network.Bridge != "vrtgbr0" {
+		t.Fatalf("%+v %v", sc, err)
+	}
+	for name, sec := range map[string]string{
+		"no physnet":     `{"firmware":"/fw.bin","network":{"bridge":"br0"}}`,
+		"no bridge":      `{"firmware":"/fw.bin","network":{"physnet":"dev"}}`,
+		"bad physnet":    `{"firmware":"/fw.bin","network":{"physnet":"Dev Net","bridge":"br0"}}`,
+		"bad bridge":     `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br/0"}}`,
+		"long bridge":    `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"abcdefghijklmnop"}}`,
+		"unknown member": `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","vlan":5}}`,
+	} {
+		if _, err := config.ParseStorageConfig([]byte(withCH(sec))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

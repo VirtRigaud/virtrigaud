@@ -71,8 +71,13 @@ message Request {
     SetProjectQuota set_quota = 30;
     ClearProjectQuota clear_quota = 31;
     Relabel relabel = 32;
+    TapEnsure tap_ensure = 33;
+    TapOpen tap_open = 34;
+    TapSetState tap_set_state = 35;
+    TapDelete tap_delete = 36;
+    TapList tap_list = 37;
   }
-  reserved 21 to 29, 33 to 49;
+  reserved 21 to 29, 38 to 49;
 }
 
 // LeafKind is the kind of a leaf cgroup under the VM scope.
@@ -241,6 +246,57 @@ message Relabel {
   uint32 c2 = 4;
 }
 
+// The net role's verbs. A TAP is named by netlife.TapName of the VM UID and
+// NIC its stamp names; the helper recomputes the name from the stamp and
+// refuses any other. The stamp ("vrtg1:<vm-uid>:<binding hex>:<nic>:<vm unix
+// uid>:<op hex>") is the TAP's interface alias: an existing TAP is changed,
+// opened or deleted only when its stamp names the request's VM, NIC and
+// binding, and only while it keeps the shape the helper gives every TAP (tun
+// owner root, no tun group, persistent, one queue, no packet information, a
+// virtio-net header).
+
+// TapEnsure makes the persistent TAP of an attachment (tap mode, no packet
+// information, a virtio-net header, one queue), with tun owner root and no
+// tun group (so only CAP_NET_ADMIN attaches a queue), stamped,
+// with the host-side MAC derived from guest_mac and the bridge's MTU,
+// enslaved to bridge, administratively down; or re-asserts all of it (except
+// its up or down state) on the attachment's existing TAP.
+message TapEnsure {
+  string name = 1;
+  string stamp = 2;
+  // owner_uid is the VM's uid, inside the configured VM uid range; the
+  // stamp must name the same uid. It is not the TAP's tun owner.
+  uint32 owner_uid = 3;
+  // bridge is one of the bridges the helper configuration names.
+  string bridge = 4;
+  // guest_mac is the guest's MAC: 6 bytes, locally administered unicast.
+  bytes guest_mac = 5;
+}
+
+// TapOpen opens one queue of the attachment's TAP and answers it as a file
+// descriptor, for the agent to pass to the VMM.
+message TapOpen {
+  string name = 1;
+  string stamp = 2;
+}
+
+// TapSetState sets the attachment's TAP administratively up (forwarding) or
+// down.
+message TapSetState {
+  string name = 1;
+  string stamp = 2;
+  bool up = 3;
+}
+
+// TapDelete deletes the attachment's TAP; an absent TAP is deleted.
+message TapDelete {
+  string name = 1;
+  string stamp = 2;
+}
+
+// TapList lists every TAP with the agent's prefix.
+message TapList {}
+
 // Status is the closed outcome of a request.
 enum Status {
   STATUS_UNSPECIFIED = 0;
@@ -281,6 +337,8 @@ message Response {
     WaitResult wait = 14;
     ScanResult scan = 15;
     SlotInfo slot = 16;
+    TapInfo tap = 17;
+    TapListResult taps = 18;
   }
 }
 
@@ -373,4 +431,30 @@ message SlotInfo {
   uint32 slot_uid = 1;
   bytes reservation_id = 2;
   int64 expires_unix = 3;
+}
+
+// TapInfo describes one TAP, as read back after the verb.
+message TapInfo {
+  string name = 1;
+  // stamp is the TAP's interface alias ("" for none).
+  string stamp = 2;
+  // owner_uid is the TAP's tun owner (0, root, for a TAP of the helper's).
+  uint32 owner_uid = 3;
+  // master is the bridge the TAP is enslaved to ("" for none).
+  string master = 4;
+  bool up = 5;
+  bytes mac = 6;
+  uint32 mtu = 7;
+  int32 ifindex = 8;
+  // addr_gen_mode is the TAP's IPv6 address generation mode plus one (2:
+  // none, as the helper sets it); 0 when the link reports no IPv6.
+  uint32 addr_gen_mode = 9;
+}
+
+// TapListResult is the answer to TAP_LIST.
+message TapListResult {
+  repeated TapInfo taps = 1;
+  // overflow: more TAPs than taps holds; a TAP missing from taps is then
+  // unknown, never absent.
+  bool overflow = 2;
 }

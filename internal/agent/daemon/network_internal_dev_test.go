@@ -1,0 +1,102 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"testing"
+
+	"github.com/go-logr/logr"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
+	hsconfig "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+)
+
+// fakeNetHelper answers IDENTIFY for the net role and nothing else.
+type fakeNetHelper struct {
+	identified []role.Role
+	idErr      error
+}
+
+func (f *fakeNetHelper) Identify(_ context.Context, r role.Role) (*client.Identity, error) {
+	f.identified = append(f.identified, r)
+	if f.idErr != nil {
+		return nil, f.idErr
+	}
+	return &client.Identity{Role: r.String()}, nil
+}
+
+func (f *fakeNetHelper) EnsureTap(context.Context, string, string, uint32, string, net.HardwareAddr) (client.TapInfo, error) {
+	return client.TapInfo{}, errors.New("not used")
+}
+func (f *fakeNetHelper) OpenTap(context.Context, string, string) (*os.File, error) {
+	return nil, errors.New("not used")
+}
+func (f *fakeNetHelper) SetTapState(context.Context, string, string, bool) (client.TapInfo, error) {
+	return client.TapInfo{}, errors.New("not used")
+}
+func (f *fakeNetHelper) DeleteTap(context.Context, string, string) error {
+	return errors.New("not used")
+}
+func (f *fakeNetHelper) ListTaps(context.Context) ([]client.TapInfo, error) {
+	return nil, nil
+}
+
+// The network backend is built only for a storage configuration with a
+// network section, only on a bridge the helper configuration names too, and
+// only after the net role identified.
+func TestNewNetBackend(t *testing.T) {
+	ctx := context.Background()
+	withNet := &config.StorageConfig{CloudHypervisor: &config.CloudHypervisorConfig{
+		Network: &config.CloudHypervisorNetwork{Physnet: "dev", Bridge: "vrtgbr0"}}}
+	f := &fakeNetHelper{}
+	h := &hostHelpers{cfg: &hsconfig.Config{Network: &hsconfig.Network{Bridges: []string{"vrtgbr0"}}}, net: f, log: logr.Discard()}
+
+	if b, _, err := h.newNetBackend(ctx, &config.StorageConfig{CloudHypervisor: &config.CloudHypervisorConfig{}}); b != nil || err != nil {
+		t.Fatalf("no network section: %v %v", b, err)
+	}
+	if len(f.identified) != 0 {
+		t.Fatal("the net role was identified without a network section")
+	}
+	b, physnet, err := h.newNetBackend(ctx, withNet)
+	if err != nil || b == nil || physnet != "dev" || len(f.identified) != 1 || f.identified[0] != role.Net {
+		t.Fatalf("backend %v %q %v, identified %v", b, physnet, err, f.identified)
+	}
+	other := &hostHelpers{cfg: &hsconfig.Config{Network: &hsconfig.Network{Bridges: []string{"br-other"}}}, net: f, log: logr.Discard()}
+	if _, _, err := other.newNetBackend(ctx, withNet); err == nil {
+		t.Error("a bridge the helper configuration does not name")
+	}
+	none := &hostHelpers{cfg: &hsconfig.Config{}, net: f, log: logr.Discard()}
+	if _, _, err := none.newNetBackend(ctx, withNet); err == nil {
+		t.Error("a helper configuration without a network section")
+	}
+	bad := &hostHelpers{cfg: h.cfg, net: &fakeNetHelper{idErr: client.ErrConfig}, log: logr.Discard()}
+	if _, _, err := bad.newNetBackend(ctx, withNet); !errors.Is(err, client.ErrConfig) {
+		t.Errorf("a net role that does not identify: %v", err)
+	}
+	var nilHelpers *hostHelpers
+	if _, _, err := nilHelpers.newNetBackend(ctx, withNet); err == nil {
+		t.Error("no host helpers")
+	}
+}

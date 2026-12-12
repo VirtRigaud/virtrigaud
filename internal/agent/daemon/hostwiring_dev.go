@@ -69,7 +69,10 @@ type hostHelpers struct {
 	scope scopeHelper
 	fs    fsHelper
 	vmm   vmmHelper
-	log   logr.Logger
+	// net is the net role (VM networking), identified only when the
+	// storage configuration asks for a network.
+	net netHelper
+	log logr.Logger
 	// identified is set once every role answered IDENTIFY; the watcher's
 	// first pass, and every storage request, come after it.
 	identified bool
@@ -300,5 +303,5 @@ func scopeJournalOptions(mode string, o journal.Options) journal.Options {
 // newHostHelpers builds the wiring of --dev-host-helper=storage from the
 // helper configuration and its client.
 func newHostHelpers(hc *hsconfig.Config, c *client.Client, log logr.Logger) *hostHelpers {
-	return &hostHelpers{cfg: hc, scope: c, fs: c, vmm: c, log: log.WithName("host-helpers")}
+	return &hostHelpers{cfg: hc, scope: c, fs: c, vmm: c, net: c, log: log.WithName("host-helpers")}
 }

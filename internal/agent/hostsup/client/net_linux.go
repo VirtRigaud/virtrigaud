@@ -1,0 +1,229 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+
+	"golang.org/x/sys/unix"
+
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/wire"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+)
+
+// TapInfo is a TAP as the net role read it back.
+type TapInfo struct {
+	// Name is the TAP's name.
+	Name string
+	// Stamp is its raw stamp ("" for none).
+	Stamp string
+	// OwnerUID is its tun owner (netlife.TapOwnerUID; the VM's uid is in
+	// the stamp).
+	OwnerUID uint32
+	// Master is the bridge it is enslaved to ("" for none).
+	Master string
+	// Up reports an administratively up TAP.
+	Up bool
+	// MAC is its host-side MAC.
+	MAC net.HardwareAddr
+	// MTU is its MTU.
+	MTU uint32
+	// Index is its interface index.
+	Index int32
+	// AddrGenMode is its IPv6 address generation mode plus one (2: none);
+	// 0 when it reports no IPv6.
+	AddrGenMode uint32
+}
+
+func tapInfo(ti *pb.TapInfo) TapInfo {
+	return TapInfo{Name: ti.GetName(), Stamp: ti.GetStamp(), OwnerUID: ti.GetOwnerUid(), Master: ti.GetMaster(), Up: ti.GetUp(),
+		MAC: append(net.HardwareAddr(nil), ti.GetMac()...), MTU: ti.GetMtu(), Index: ti.GetIfindex(), AddrGenMode: ti.GetAddrGenMode()}
+}
+
+// checkTap refuses an answer about another TAP than name, or one whose stamp
+// does not own the request's.
+func checkTap(ti *pb.TapInfo, name, stamp string) error {
+	if ti == nil || ti.GetName() != name {
+		return fmt.Errorf("host helper net: an answer about another TAP: %w", ErrProtocol)
+	}
+	want, err := netlife.ParseStamp(stamp)
+	if err != nil {
+		return err
+	}
+	have, err := netlife.ParseStamp(ti.GetStamp())
+	if err != nil || !have.Owns(want) {
+		return fmt.Errorf("host helper net: the TAP read back is not the attachment's: %w", ErrProtocol)
+	}
+	return nil
+}
+
+// EnsureTap asks the net role to make or re-assert the attachment's TAP:
+// persistent, owned by root (netlife.TapOwnerUID), stamped with stamp (which
+// names owner, the VM's uid), the host side of guestMAC,
+// enslaved to bridge. A new TAP is down; an existing one keeps its state.
+func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr) (TapInfo, error) {
+	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapEnsure{TapEnsure: &pb.TapEnsure{
+		Name: name, Stamp: stamp, OwnerUid: owner, Bridge: bridge, GuestMac: guestMAC,
+	}}})
+	if err != nil {
+		return TapInfo{}, err
+	}
+	if err := checkTap(resp.GetTap(), name, stamp); err != nil {
+		return TapInfo{}, err
+	}
+	ti := resp.GetTap()
+	have, _ := netlife.ParseStamp(ti.GetStamp())
+	if ti.GetOwnerUid() != netlife.TapOwnerUID || have.OwnerUID != owner || ti.GetMaster() != bridge {
+		return TapInfo{}, fmt.Errorf("host helper net: the TAP's owner, stamped uid or bridge read back are not the requested: %w", ErrProtocol)
+	}
+	return tapInfo(ti), nil
+}
+
+// tunMajor and tunMinor are the tun clone device's numbers (misc 10, 200).
+const (
+	tunMajor = 10
+	tunMinor = 200
+)
+
+// tapQueueFlags are the TUNGETIFF flags of a queue of an agent TAP: tap
+// mode, no packet information, a virtio-net header, persistent, never
+// multi-queue.
+const tapQueueFlags = unix.IFF_TAP | unix.IFF_NO_PI | unix.IFF_VNET_HDR | unix.IFF_PERSIST
+
+// tunGetIff runs TUNGETIFF on fd: the name and flags of the TAP the queue is
+// attached to. A queue attached to no device answers EBADFD.
+var tunGetIff = func(fd int) (string, uint16, error) {
+	ifr, err := unix.NewIfreq("")
+	if err != nil {
+		return "", 0, err
+	}
+	if err := unix.IoctlIfreq(fd, unix.TUNGETIFF, ifr); err != nil {
+		return "", 0, err
+	}
+	return ifr.Name(), ifr.Uint16(), nil
+}
+
+// checkTapQueue proves that fd is a queue attached to the TAP name: a
+// character device of the tun driver (10:200) whose TUNGETIFF answers that
+// name and exactly the flags of an agent TAP. A descriptor of another
+// device, a queue attached to nothing (EBADFD) or to another TAP, or one
+// of other flags is refused.
+func checkTapQueue(fd int, name string) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(st.Rdev) != tunMajor || unix.Minor(st.Rdev) != tunMinor {
+		return errors.New("not a tun descriptor")
+	}
+	got, flags, err := tunGetIff(fd)
+	if errors.Is(err, unix.EBADFD) {
+		return errors.New("the queue is attached to no TAP")
+	}
+	if err != nil {
+		return fmt.Errorf("TUNGETIFF: %w", err)
+	}
+	if got != name {
+		return errors.New("the queue is attached to another TAP")
+	}
+	if flags != tapQueueFlags {
+		return fmt.Errorf("the TAP's flags %#x are not an agent TAP's", flags)
+	}
+	return nil
+}
+
+// OpenTap asks the net role for one queue of the attachment's TAP. The
+// caller owns the file; it passes it to the VMM and closes its copy. The
+// descriptor must be a tun queue attached to that very TAP, with an agent
+// TAP's flags (checkTapQueue), or it is closed and refused.
+func (c *Client) OpenTap(ctx context.Context, name, stamp string) (*os.File, error) {
+	resp, fds, err := c.callFDs(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapOpen{TapOpen: &pb.TapOpen{Name: name, Stamp: stamp}}},
+		nil, role.MaxTapResponseFDs)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkTap(resp.GetTap(), name, stamp); err != nil {
+		wire.CloseFDs(fds)
+		return nil, err
+	}
+	if len(fds) != 1 {
+		wire.CloseFDs(fds)
+		return nil, fmt.Errorf("host helper net: TAP_OPEN answered %d descriptors: %w", len(fds), ErrProtocol)
+	}
+	if err := checkTapQueue(fds[0], name); err != nil && !guard.Off(guard.NetTapFDChecked) {
+		wire.CloseFDs(fds)
+		return nil, fmt.Errorf("host helper net: the descriptor is not a queue of TAP %s (%v): %w", name, err, ErrProtocol)
+	}
+	return os.NewFile(uintptr(fds[0]), "tap:"+name), nil // #nosec G115 -- a descriptor
+}
+
+// SetTapState sets the attachment's TAP up (forwarding) or down.
+func (c *Client) SetTapState(ctx context.Context, name, stamp string, up bool) (TapInfo, error) {
+	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapSetState{TapSetState: &pb.TapSetState{Name: name, Stamp: stamp, Up: up}}})
+	if err != nil {
+		return TapInfo{}, err
+	}
+	if err := checkTap(resp.GetTap(), name, stamp); err != nil {
+		return TapInfo{}, err
+	}
+	if resp.GetTap().GetUp() != up {
+		return TapInfo{}, fmt.Errorf("host helper net: the TAP's state read back is not the requested: %w", ErrProtocol)
+	}
+	return tapInfo(resp.GetTap()), nil
+}
+
+// DeleteTap deletes the attachment's TAP; an absent TAP is deleted.
+func (c *Client) DeleteTap(ctx context.Context, name, stamp string) error {
+	_, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapDelete{TapDelete: &pb.TapDelete{Name: name, Stamp: stamp}}})
+	return err
+}
+
+// ErrTapListOverflow is a TAP list larger than an answer holds: a TAP
+// missing from it is unknown, never absent.
+var ErrTapListOverflow = errors.New("host helper net: more TAPs than one answer holds")
+
+// ListTaps lists every TAP of the agent's shape.
+func (c *Client) ListTaps(ctx context.Context) ([]TapInfo, error) {
+	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapList{TapList: &pb.TapList{}}})
+	if err != nil {
+		return nil, err
+	}
+	res := resp.GetTaps()
+	if res == nil {
+		return nil, fmt.Errorf("host helper net: TAP_LIST answered no list: %w", ErrProtocol)
+	}
+	if res.GetOverflow() {
+		return nil, ErrTapListOverflow
+	}
+	out := make([]TapInfo, 0, len(res.GetTaps()))
+	for _, ti := range res.GetTaps() {
+		if !netlife.ValidTapName(ti.GetName()) {
+			return nil, fmt.Errorf("host helper net: a listed TAP of another shape: %w", ErrProtocol)
+		}
+		out = append(out, tapInfo(ti))
+	}
+	return out, nil
+}

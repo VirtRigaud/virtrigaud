@@ -1,0 +1,257 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package linuxbridge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"os"
+	"testing"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+)
+
+// fakeHelper is an in-memory net helper with the role's ownership rule.
+type fakeHelper struct {
+	taps  map[string]*client.TapInfo
+	calls []string
+}
+
+func newFakeHelper() *fakeHelper { return &fakeHelper{taps: map[string]*client.TapInfo{}} }
+
+func (f *fakeHelper) owned(name, stamp string) (*client.TapInfo, error) {
+	t := f.taps[name]
+	if t == nil {
+		return nil, nil
+	}
+	want, _ := netlife.ParseStamp(stamp)
+	have, err := netlife.ParseStamp(t.Stamp)
+	if err != nil || !have.Owns(want) {
+		return nil, &client.StatusError{Status: pb.Status_TARGET_MISMATCH, Reason: role.ReasonStamp}
+	}
+	return t, nil
+}
+
+func (f *fakeHelper) EnsureTap(_ context.Context, name, stamp string, owner uint32, bridge string, mac net.HardwareAddr) (client.TapInfo, error) {
+	f.calls = append(f.calls, "ensure "+name)
+	t, err := f.owned(name, stamp)
+	if err != nil {
+		return client.TapInfo{}, err
+	}
+	if t == nil {
+		t = &client.TapInfo{Name: name, Stamp: stamp, OwnerUID: owner}
+		f.taps[name] = t
+	}
+	t.Master, t.MAC = bridge, netlife.HostMAC(mac)
+	return *t, nil
+}
+
+func (f *fakeHelper) OpenTap(_ context.Context, name, stamp string) (*os.File, error) {
+	f.calls = append(f.calls, "open "+name)
+	t, err := f.owned(name, stamp)
+	if err != nil {
+		return nil, err
+	}
+	if t == nil {
+		return nil, &client.StatusError{Status: pb.Status_LEAF_UNKNOWN, Reason: role.ReasonTapMissing}
+	}
+	return os.Open(os.DevNull)
+}
+
+func (f *fakeHelper) SetTapState(_ context.Context, name, stamp string, up bool) (client.TapInfo, error) {
+	f.calls = append(f.calls, "state "+name)
+	t, err := f.owned(name, stamp)
+	if err != nil {
+		return client.TapInfo{}, err
+	}
+	if t == nil {
+		return client.TapInfo{}, &client.StatusError{Status: pb.Status_LEAF_UNKNOWN, Reason: role.ReasonTapMissing}
+	}
+	t.Up = up
+	return *t, nil
+}
+
+func (f *fakeHelper) DeleteTap(_ context.Context, name, stamp string) error {
+	f.calls = append(f.calls, "delete "+name)
+	t, err := f.owned(name, stamp)
+	if err != nil || t == nil {
+		return err
+	}
+	delete(f.taps, name)
+	return nil
+}
+
+func (f *fakeHelper) ListTaps(context.Context) ([]client.TapInfo, error) {
+	var out []client.TapInfo
+	for _, t := range f.taps {
+		out = append(out, *t)
+	}
+	return out, nil
+}
+
+func att(vm string, binding byte) netlife.Attachment {
+	id := netlife.AttachmentID{VMUID: vm, NIC: netlife.FirstNIC}
+	return netlife.Attachment{ID: id, BindingID: bytes.Repeat([]byte{binding}, 16), OpID: bytes.Repeat([]byte{0xa0}, 16),
+		MAC: netlife.DeriveMAC(id), Physnet: "dev", OwnerUID: 1000001}
+}
+
+const vm1 = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+
+func newBackend(t *testing.T, f *fakeHelper) *Backend {
+	t.Helper()
+	b, err := New(f, map[string]string{"dev": "vrtgbr0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestNewRefuses(t *testing.T) {
+	for _, m := range []map[string]string{nil, {"Dev": "br0"}, {"dev": ""}, {"dev": "vrabcdefghijklm"}} {
+		if _, err := New(newFakeHelper(), m); err == nil {
+			t.Errorf("New(%v) accepted", m)
+		}
+	}
+	if _, err := New(nil, map[string]string{"dev": "br0"}); err == nil {
+		t.Error("New without a helper")
+	}
+}
+
+func TestLifecycle(t *testing.T) {
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	ctx := context.Background()
+	a := att(vm1, 1)
+	ep, err := b.Prepare(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, _ := a.TapName()
+	if ep.Kind != netlife.EndpointTapFD || ep.TapName != name || ep.Queues != 1 || f.taps[name].Up || f.taps[name].Master != "vrtgbr0" {
+		t.Fatalf("endpoint %+v tap %+v", ep, f.taps[name])
+	}
+	files, err := b.OpenEndpoint(ctx, a)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("open: %v %v", files, err)
+	}
+	_ = files[0].Close()
+	if err := b.Activate(ctx, a.ID, a.BindingID, netlife.AllowSet{}); err != nil || !f.taps[name].Up {
+		t.Fatalf("activate: %v", err)
+	}
+	// A re-prepare (a relaunch) leaves the TAP not forwarding.
+	if _, err := b.Prepare(ctx, a); err != nil || f.taps[name].Up {
+		t.Fatalf("re-prepare: %v up=%v", err, f.taps[name].Up)
+	}
+	if err := b.Deactivate(ctx, a.ID, a.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Release(ctx, a.ID, a.BindingID); err != nil || f.taps[name] != nil {
+		t.Fatalf("release: %v", err)
+	}
+	// Absent: released and not forwarding.
+	if err := b.Release(ctx, a.ID, a.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Deactivate(ctx, a.ID, a.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Activate(ctx, a.ID, a.BindingID, netlife.AllowSet{}); err == nil {
+		t.Fatal("activating an absent TAP")
+	}
+}
+
+func TestActivateRefusesAllowSet(t *testing.T) {
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	a := att(vm1, 1)
+	if _, err := b.Prepare(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	err := b.Activate(context.Background(), a.ID, a.BindingID, netlife.AllowSet{MACs: []net.HardwareAddr{a.MAC}})
+	if !errors.Is(err, netlife.ErrNotSupported) {
+		t.Fatalf("activate with an allow-set: %v", err)
+	}
+	name, _ := a.TapName()
+	if f.taps[name].Up {
+		t.Fatal("a TAP was activated with an allow-set nothing enforces")
+	}
+}
+
+func TestConflictsAndUnknownPhysnet(t *testing.T) {
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	ctx := context.Background()
+	if _, err := b.Prepare(ctx, att(vm1, 1)); err != nil {
+		t.Fatal(err)
+	}
+	other := att(vm1, 2)
+	if _, err := b.Prepare(ctx, other); !errors.Is(err, netlife.ErrConflict) {
+		t.Errorf("prepare: %v", err)
+	}
+	if err := b.Release(ctx, other.ID, other.BindingID); !errors.Is(err, netlife.ErrConflict) {
+		t.Errorf("release: %v", err)
+	}
+	if _, err := b.OpenEndpoint(ctx, other); !errors.Is(err, netlife.ErrConflict) {
+		t.Errorf("open: %v", err)
+	}
+	x := att("11111111-2222-3333-4444-555555555555", 1)
+	x.Physnet = "prod"
+	if _, err := b.Prepare(ctx, x); !errors.Is(err, netlife.ErrInvalid) {
+		t.Errorf("an unknown physical network: %v", err)
+	}
+}
+
+func TestReconcile(t *testing.T) {
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	ctx := context.Background()
+	running, stopped, gone := att(vm1, 1), att("22222222-2222-2222-2222-222222222222", 1), att("33333333-3333-3333-3333-333333333333", 1)
+	for _, a := range []netlife.Attachment{running, stopped} {
+		if _, err := b.Prepare(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sn, _ := stopped.TapName()
+	f.taps[sn].Up = true // left forwarding by a stop the agent did not finish
+	orphan := att("44444444-4444-4444-4444-444444444444", 9)
+	if _, err := b.Prepare(ctx, orphan); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := b.Reconcile(ctx, []netlife.Desired{{Attachment: running, Active: true}, {Attachment: stopped}, {Attachment: gone}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn, _ := running.TapName()
+	gn, _ := gone.TapName()
+	on, _ := orphan.TapName()
+	if !f.taps[rn].Up || f.taps[sn].Up || f.taps[gn] == nil || f.taps[gn].Up || f.taps[on] == nil {
+		t.Fatalf("taps after reconcile: %+v", f.taps)
+	}
+	if len(rep.Adopted) != 2 || len(rep.Recreated) != 1 || len(rep.Orphans) != 1 || len(rep.Activated) != 1 || len(rep.Deactivated) != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	if r := b.CheckReadiness(ctx); len(r) != 1 || !r[0].Ready || r[0].Physnet != "dev" {
+		t.Errorf("readiness %+v", r)
+	}
+}

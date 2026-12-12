@@ -31,6 +31,9 @@ limitations under the License.
 //     directly.
 //   - fs: project quotas and relabelling under the configured pools. Its unit
 //     hides /run too.
+//   - net: the VMs' TAP devices on the configured bridges (development
+//     networking). It holds CAP_NET_ADMIN only, takes no descriptor, and its
+//     unit hides /run too.
 //
 // On a host without SELinux the roles do not contain one another: each runs
 // as root, and the split is defence in depth. The split's purpose is that
@@ -58,6 +61,8 @@ const (
 	VMM
 	// FS sets project quotas and labels.
 	FS
+	// Net makes, opens, sets and deletes the VMs' TAP devices.
+	Net
 )
 
 // Role names, as in unit names, socket names and IDENTIFY.
@@ -65,10 +70,15 @@ const (
 	NameScope = "scope"
 	NameVMM   = "vmm"
 	NameFS    = "fs"
+	NameNet   = "net"
 )
 
 // All lists the roles.
-func All() []Role { return []Role{Scope, VMM, FS} }
+func All() []Role { return []Role{Scope, VMM, FS, Net} }
+
+// Required lists the roles every agent that runs on the host helpers needs.
+// The net role is needed only by an agent configured with VM networking.
+func Required() []Role { return []Role{Scope, VMM, FS} }
 
 // String is the role's name.
 func (r Role) String() string {
@@ -79,6 +89,8 @@ func (r Role) String() string {
 		return NameVMM
 	case FS:
 		return NameFS
+	case Net:
+		return NameNet
 	}
 	return "unknown"
 }
@@ -113,12 +125,18 @@ const (
 	VerbSetProjectQuota Verb = 30
 	VerbClearQuota      Verb = 31
 	VerbRelabel         Verb = 32
+	VerbTapEnsure       Verb = 33
+	VerbTapOpen         Verb = 34
+	VerbTapSetState     Verb = 35
+	VerbTapDelete       Verb = 36
+	VerbTapList         Verb = 37
 )
 
 // Verbs lists every verb.
 func Verbs() []Verb {
 	return []Verb{VerbIdentify, VerbEnsureScope, VerbScopeStatus, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers,
-		VerbRemoveLeaf, VerbSpawn, VerbScanVMM, VerbReserveSlot, VerbWait, VerbSetProjectQuota, VerbClearQuota, VerbRelabel}
+		VerbRemoveLeaf, VerbSpawn, VerbScanVMM, VerbReserveSlot, VerbWait, VerbSetProjectQuota, VerbClearQuota, VerbRelabel,
+		VerbTapEnsure, VerbTapOpen, VerbTapSetState, VerbTapDelete, VerbTapList}
 }
 
 // verbNames are the verbs' names for logs.
@@ -127,6 +145,8 @@ var verbNames = map[Verb]string{
 	VerbCreateLeaf: "CREATE_LEAF", VerbKillLeaf: "KILL_LEAF", VerbKillHelpers: "KILL_HELPERS",
 	VerbRemoveLeaf: "REMOVE_LEAF", VerbSpawn: "SPAWN", VerbScanVMM: "SCAN_VMM", VerbReserveSlot: "RESERVE_SLOT",
 	VerbWait: "WAIT", VerbSetProjectQuota: "SET_PROJECT_QUOTA", VerbClearQuota: "CLEAR_PROJECT_QUOTA", VerbRelabel: "RELABEL",
+	VerbTapEnsure: "TAP_ENSURE", VerbTapOpen: "TAP_OPEN", VerbTapSetState: "TAP_SET_STATE", VerbTapDelete: "TAP_DELETE",
+	VerbTapList: "TAP_LIST",
 }
 
 // String is the verb's name.
@@ -160,6 +180,7 @@ var verbRole = map[Verb]Role{
 	VerbCreateLeaf: VMM, VerbKillLeaf: VMM, VerbKillHelpers: VMM, VerbRemoveLeaf: VMM, VerbSpawn: VMM,
 	VerbScanVMM: VMM, VerbReserveSlot: VMM, VerbWait: VMM,
 	VerbSetProjectQuota: FS, VerbClearQuota: FS, VerbRelabel: FS,
+	VerbTapEnsure: Net, VerbTapOpen: Net, VerbTapSetState: Net, VerbTapDelete: Net, VerbTapList: Net,
 }
 
 // Serves reports whether role r serves verb v. IDENTIFY is served by every
@@ -197,6 +218,7 @@ const (
 	CapSetgid        Capability = 6
 	CapSetuid        Capability = 7
 	CapSetpcap       Capability = 8
+	CapNetAdmin      Capability = 12
 	CapSysAdmin      Capability = 21
 )
 
@@ -209,6 +231,8 @@ func Caps(r Role) []Capability {
 		return []Capability{CapSetgid, CapSetuid, CapSetpcap}
 	case FS:
 		return []Capability{CapDACReadSearch, CapFowner, CapSysAdmin}
+	case Net:
+		return []Capability{CapNetAdmin}
 	}
 	return nil
 }
@@ -223,10 +247,10 @@ func CapMask(r Role) uint64 {
 }
 
 // KeepsEffective reports whether role r uses its capabilities directly and
-// keeps them effective. The scope and vmm roles clear their effective set
-// at start: they keep the capabilities permitted only to hand them to the
-// processes they start.
-func KeepsEffective(r Role) bool { return r == FS }
+// keeps them effective (the fs and net roles). The scope and vmm roles clear
+// their effective set at start: they keep the capabilities permitted only to
+// hand them to the processes they start.
+func KeepsEffective(r Role) bool { return r == FS || r == Net }
 
 // ControlLane reports whether v may use the connections reserved for
 // control verbs: the verbs that keep the fence and the scope reachable while
@@ -329,7 +353,7 @@ var EnsureScopeRate = Rate{PerSec: 1, Burst: 5}
 // limit changes nothing; it is answered BUSY and counted in the summary.
 func RateLimit(v Verb) (Rate, bool) {
 	switch v {
-	case VerbIdentify, VerbScopeStatus, VerbScanVMM:
+	case VerbIdentify, VerbScopeStatus, VerbScanVMM, VerbTapList:
 		return Rate{PerSec: 10, Burst: 20}, true
 	case VerbWait:
 		return Rate{PerSec: 20, Burst: 40}, true
@@ -349,7 +373,8 @@ func RateLimit(v Verb) (Rate, bool) {
 func StateChanging(v Verb) bool {
 	switch v {
 	case VerbEnsureScope, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbReserveSlot,
-		VerbSpawn, VerbSetProjectQuota, VerbClearQuota, VerbRelabel:
+		VerbSpawn, VerbSetProjectQuota, VerbClearQuota, VerbRelabel,
+		VerbTapEnsure, VerbTapOpen, VerbTapSetState, VerbTapDelete:
 		return true
 	}
 	return false
