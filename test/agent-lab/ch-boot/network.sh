@@ -109,9 +109,15 @@ EOF
   # them all, then the agent, which identifies the net role.
   systemctl restart vrtg-helper-scope.service vrtg-helper-vmm.service vrtg-helper-fs.service 2>/dev/null || true
   systemctl enable --now vrtg-helper-net.socket
+  since="@$(date +%s)"
   systemctl restart "vrtg-agent-$H.service"
-  sleep 3
-  journalctl -u "vrtg-agent-$H.service" --since -1min --no-pager | grep -E 'VM network|net' | tee "$OUT/setup-agent.txt" || true
+  # The agent attaches the network once its storage is up (about a minute
+  # in a nested lab).
+  for _ in $(seq 1 90); do
+    journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -q 'VM network attached' && break
+    sleep 2
+  done
+  journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -E 'VM network' | tee "$OUT/setup-agent.txt" || true
   grep -q 'VM network attached' "$OUT/setup-agent.txt" || fail "the agent did not attach the VM network"
   ip -d link show "$BR" > "$OUT/setup-bridge.txt"
   log "setup done" ;;
@@ -137,7 +143,7 @@ spec:
     cloudInit:
       inline: |
         #cloud-config
-        runcmd:
+        bootcmd:
           - [sh, -c, 'i=\$(ls /sys/class/net | grep -v "^lo\$" | head -n1); ip link set "\$i" up; ip addr add $GUEST_ADDR/24 dev "\$i"; echo "VRTG-CH-NET iface=\$i mac=\$(cat /sys/class/net/\$i/address) addr=$GUEST_ADDR" > /dev/ttyS0']
 EOF
   log "VirtualMachine $PROVIDER_NS/$VM created with one network" ;;

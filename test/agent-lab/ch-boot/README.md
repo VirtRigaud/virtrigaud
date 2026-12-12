@@ -118,8 +118,10 @@ the agent.
 `check` recomputes the TAP name and the guest MAC from the VM UID the way the
 agent derives them and fails unless: the TAP is stamped for the VM and the
 VMM's uid, its tun owner is root with no tun group, it is enslaved to `vrtgbr0`, with the host MAC `fe:` and the guest
-MAC's last five octets; the VMM holds a `/dev/net/tun` queue, no capability
-and the host's network namespace; and the guest answers a ping from
+MAC's last five octets; the VMM holds a `/dev/net/tun` queue and no
+capability (it runs in the vmm helper's private network namespace: the
+TAP is reached only through the queue it was handed); and the guest
+configures its address at every boot and answers a ping from
 `10.77.0.1` with the derived MAC. Evidence goes to `OUT` (default
 `/root/ev-net`).
 
