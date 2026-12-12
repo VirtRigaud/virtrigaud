@@ -196,6 +196,10 @@ type Executor struct {
 	// log reports the output drains' waits and ends (discards before
 	// AttachOutputs).
 	log logr.Logger
+	// net is the network backend and physnet the physical network every
+	// NIC attaches to (nil: no network; AttachNetwork).
+	net     Network
+	physnet string
 }
 
 var (
@@ -701,7 +705,13 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 	} else if found && !guard.Off(guard.CHLaunchRefusesLive) {
 		return fmt.Errorf("%w: a VMM of VM %s already runs", executor.ErrNotPerformed, op.VMUID)
 	}
-	rec := vmRecord{Binding: b, UnixUID: uid, VCPUs: vcpus, MemoryMiB: mem, LaunchOp: hex.EncodeToString(op.OpID)}
+	nics, err := e.nicIntent(op)
+	if err != nil {
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
+	// The NICs are recorded before anything of them is made: a TAP is
+	// always found again from the VM's record.
+	rec := vmRecord{Binding: b, UnixUID: uid, VCPUs: vcpus, MemoryMiB: mem, LaunchOp: hex.EncodeToString(op.OpID), NICs: nics}
 	if err := e.rec.write(op.VMUID, rec); err != nil {
 		return err
 	}
@@ -710,6 +720,9 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 		return err
 	}
 	if err := e.spawnCreate(ctx, v, op.OpID, op.VMUID, &rec, h); err != nil {
+		if errors.Is(err, executor.ErrNotPerformed) {
+			return e.releaseLaunchNICs(ctx, op.VMUID, err)
+		}
 		return err
 	}
 	e.putHeld(op.VMUID, &held{op: append([]byte(nil), op.OpID...), h: h})
@@ -779,13 +792,17 @@ func (e *Executor) spawnCreate(ctx context.Context, v VMM, opID []byte, vm strin
 	if err := c.Create(ctx, cfg); err != nil {
 		return e.discard(ctx, v, vm, h, err)
 	}
+	if err := e.addNICs(ctx, c, vm, rec); err != nil {
+		return e.discard(ctx, v, vm, h, err)
+	}
 	return nil
 }
 
 // config builds the VM's configuration and spawn request from rec and the
 // verified files: the root disk (raw, read-write) first, then the data
 // disks, then the seed (raw, read-only); serial output to the VMM's
-// standard output, no console, no network.
+// standard output, no console. The NICs are not in it: each is added with
+// vm.add-net after vm.create (addNICs).
 func (e *Executor) config(vm string, rec *vmRecord, disks []binding.Attachment) (VMConfig, VMSpawn, error) {
 	var root, seed *binding.Attachment
 	var data []binding.Attachment
@@ -852,6 +869,9 @@ func (e *Executor) discard(ctx context.Context, v VMM, vm string, h BootHandle, 
 		return errors.Join(cause, err)
 	}
 	h.Abort()
+	// No queue of its TAPs is held any more; they stop forwarding too
+	// (best effort: a TAP without a queue carries nothing).
+	_ = e.stopForwarding(context.WithoutCancel(ctx), vm)
 	return fmt.Errorf("%w: %w", executor.ErrNotPerformed, cause)
 }
 
@@ -946,6 +966,10 @@ func (e *Executor) bootHeld(ctx context.Context, v VMM, vm string, h BootHandle)
 		return e.discard(ctx, v, vm, h, err)
 	}
 	defer c.Close()
+	// The NICs forward from the boot on (the VMM holds their queues).
+	if err := e.setForwarding(ctx, vm, true); err != nil {
+		return e.discard(ctx, v, vm, h, err)
+	}
 	if err := c.Boot(ctx); err != nil {
 		return e.discard(ctx, v, vm, h, err)
 	}
@@ -1033,7 +1057,10 @@ func (e *Executor) powerButton(ctx context.Context, vm string, strict bool) erro
 	if errors.Is(err, ErrShutdownTimeout) && !strict {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return e.stopForwarding(ctx, vm)
 }
 
 // kill kills vm's leaf, confirms it empty and drops any kept boot handle.
@@ -1048,7 +1075,7 @@ func (e *Executor) kill(ctx context.Context, vm string) error {
 	if hd := e.takeHeld(vm); hd != nil {
 		hd.h.Abort()
 	}
-	return nil
+	return e.stopForwarding(ctx, vm)
 }
 
 // powerOff asks the VMM to shut down and exit, waits for it, bounded by
@@ -1128,6 +1155,16 @@ func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 		return err
 	} else if ok && c.Binding != b {
 		return fmt.Errorf("%w: VM %s holds its uid for another placement", executor.ErrNotPerformed, vm)
+	}
+	// The TAPs go first: each is owned by the VM's uid, which must never be
+	// claimed again while one exists. A TAP not released stops the step,
+	// which keeps the record and the claim and is retried.
+	if rec, ok, err := e.rec.read(vm); err != nil {
+		return err
+	} else if ok {
+		if err := e.releaseNICs(ctx, vm, &rec); err != nil && !guard.Off(guard.CHNetReleaseBeforeUID) {
+			return err
+		}
 	}
 	dir, _, _, err := e.paths(vm)
 	if err != nil {

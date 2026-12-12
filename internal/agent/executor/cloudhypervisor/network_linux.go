@@ -1,0 +1,403 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cloudhypervisor
+
+// A VM's network (development builds only): at most one virtio-net NIC, on
+// the host's one configured physical network (a preconfigured Linux bridge),
+// through the agent's backend-neutral attachment lifecycle (netlife).
+//
+//   - Intent: the launch step records the NIC (its name, its MAC derived
+//     from the VM UID, the physical network, the launch operation) in the VM
+//     record before it makes anything.
+//   - Prepare: after vm.create, the NIC's TAP is made (or found) stamped
+//     with the VM, the NIC and the placement, owned by the VM's uid, on the
+//     bridge, down; one queue is opened through the net helper and passed to
+//     the VMM with vm.add-net (SCM_RIGHTS); vm.info must then show exactly
+//     the recorded NIC with its MAC. A launch that did not happen releases
+//     the TAP again.
+//   - Activate: right before vm.boot the TAP is set up.
+//   - Deactivate: once a VM stopped (power button, power-off, kill) its
+//     TAPs are set down.
+//   - Release: the forget step of a Delete deletes every TAP of the VM, and
+//     only then removes the VM's record and its uid claim, so a uid is never
+//     claimed again while a TAP it owns exists.
+//   - Recovery: at agent start ReconcileNetwork re-asserts every recorded
+//     NIC (a missing TAP is made again, down), sets each TAP's forwarding
+//     state to its VM's, finishes begun releases, and reports TAPs of other
+//     placements and orphans without touching them.
+//
+// The Create request's networks carry nothing the executor honours: a
+// network names the host's physical network, and a MAC, a bridge, a network
+// name, a VLAN or a NIC model (other than virtio) is refused rather than
+// ignored, and so is a second network.
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+)
+
+// Network is the executor's network backend: the attachment lifecycle and
+// the opening of tap-fd endpoints.
+type Network interface {
+	netlife.Backend
+	netlife.EndpointOpener
+}
+
+// MaxNICs is the number of NICs a VM may have.
+const MaxNICs = 1
+
+// nicRecord is one NIC in a VM record.
+type nicRecord struct {
+	// Name is the agent's NIC name (netlife.NICName).
+	Name string `json:"name"`
+	// MAC is the guest MAC.
+	MAC string `json:"mac"`
+	// Physnet is the physical network.
+	Physnet string `json:"physnet"`
+	// Op is the hexadecimal op_id that recorded the NIC (its TAP's stamp).
+	Op string `json:"op"`
+	// Releasing marks a NIC whose release was begun.
+	Releasing bool `json:"releasing,omitempty"`
+}
+
+// AttachNetwork gives the executor its network backend and the physical
+// network every NIC attaches to. Without one, a Create that asks for a
+// network is refused.
+func (e *Executor) AttachNetwork(b Network, physnet string) error {
+	if b == nil || !netlife.ValidPhysnet(physnet) {
+		return errors.New("cloudhypervisor: a network backend and a valid physical network are required")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.net, e.physnet = b, physnet
+	return nil
+}
+
+// network returns the backend and physical network (nil: none).
+func (e *Executor) network() (Network, string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.net, e.physnet
+}
+
+// networkJSON is an entry of the Create request's networks_json (the
+// manager's NetworkAttachment, encoded without tags): the fields the
+// executor checks.
+type networkJSON struct {
+	Name          string
+	Portgroup     string
+	NetworkName   string
+	Bridge        string
+	VLAN          int32
+	Model         string
+	MacAddress    string
+	PCISlotNumber *int32
+}
+
+// nicIntent returns the NICs a Create asks for: none, or one on the host's
+// physical network with its derived MAC.
+func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
+	var req providerv1.CreateRequest
+	if err := proto.Unmarshal(op.Payload, &req); err != nil {
+		return nil, fmt.Errorf("%w: does not decode", errRequest)
+	}
+	raw := strings.TrimSpace(req.GetNetworksJson())
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	var nets []networkJSON
+	if err := json.Unmarshal([]byte(raw), &nets); err != nil {
+		return nil, fmt.Errorf("%w: networks do not decode", errRequest)
+	}
+	if len(nets) == 0 {
+		return nil, nil
+	}
+	if !guard.Off(guard.CHNetTenantFieldsRefused) {
+		if len(nets) > MaxNICs {
+			return nil, fmt.Errorf("%w: %d networks, at most %d is supported", errRequest, len(nets), MaxNICs)
+		}
+		n := nets[0]
+		if n.MacAddress != "" || n.Bridge != "" || n.NetworkName != "" || n.Portgroup != "" || n.VLAN != 0 || n.PCISlotNumber != nil ||
+			(n.Model != "" && n.Model != "virtio") {
+			return nil, fmt.Errorf("%w: a network names a MAC, bridge, network, VLAN, slot or model, which this executor does not honour", errRequest)
+		}
+	}
+	b, physnet := e.network()
+	if b == nil {
+		return nil, fmt.Errorf("%w: a network is requested and this host has none configured", errRequest)
+	}
+	id := netlife.AttachmentID{VMUID: op.VMUID, NIC: netlife.NICName(0)}
+	if !id.Valid() {
+		return nil, fmt.Errorf("%w: the VM UID", errRequest)
+	}
+	return []nicRecord{{Name: id.NIC, MAC: netlife.DeriveMAC(id).String(), Physnet: physnet, Op: hex.EncodeToString(op.OpID)}}, nil
+}
+
+// attachment is the lifecycle's attachment of n, a NIC of vm's record rec.
+func attachment(vm string, rec *vmRecord, n nicRecord) (netlife.Attachment, error) {
+	binding, err1 := hex.DecodeString(rec.Binding)
+	op, err2 := hex.DecodeString(n.Op)
+	mac, err3 := net.ParseMAC(n.MAC)
+	a := netlife.Attachment{ID: netlife.AttachmentID{VMUID: vm, NIC: n.Name}, BindingID: binding, OpID: op, MAC: mac,
+		Physnet: n.Physnet, OwnerUID: rec.UnixUID}
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return netlife.Attachment{}, fmt.Errorf("cloudhypervisor: the NIC record of VM %s: %w", vm, err)
+	}
+	if err := a.Validate(); err != nil {
+		return netlife.Attachment{}, fmt.Errorf("cloudhypervisor: the NIC record of VM %s: %w", vm, err)
+	}
+	return a, nil
+}
+
+// errNoNetwork is a recorded NIC on an executor without a network backend.
+var errNoNetwork = errors.New("cloudhypervisor: the VM has a NIC and the executor no network backend")
+
+// addNICs prepares every recorded NIC of vm, passes its TAP queue to the
+// VMM (vm.add-net) and checks that the VMM holds exactly the recorded NICs.
+// It runs after vm.create and before vm.boot.
+func (e *Executor) addNICs(ctx context.Context, c *Client, vm string, rec *vmRecord) error {
+	var want []nicRecord
+	for _, n := range rec.NICs {
+		if !n.Releasing {
+			want = append(want, n)
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	b, _ := e.network()
+	if b == nil {
+		return errNoNetwork
+	}
+	for _, n := range want {
+		a, err := attachment(vm, rec, n)
+		if err != nil {
+			return err
+		}
+		if _, err := b.Prepare(ctx, a); err != nil {
+			return fmt.Errorf("cloudhypervisor: prepare NIC %s: %w", n.Name, err)
+		}
+		files, err := b.OpenEndpoint(ctx, a)
+		if err != nil {
+			return fmt.Errorf("cloudhypervisor: open NIC %s: %w", n.Name, err)
+		}
+		err = c.AddNet(ctx, NetConfig{ID: n.Name, MAC: n.MAC, NumQueues: NetNumQueues * len(files), QueueSize: NetQueueSize}, files)
+		closeFiles(files)
+		if err != nil {
+			return fmt.Errorf("cloudhypervisor: add NIC %s: %w", n.Name, err)
+		}
+	}
+	if guard.Off(guard.CHNetAddNetVerified) {
+		return nil
+	}
+	info, err := c.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("cloudhypervisor: read the NICs back: %w", err)
+	}
+	if len(info.Config.Net) != len(want) {
+		return fmt.Errorf("cloudhypervisor: the VMM holds %d NICs, %d were added", len(info.Config.Net), len(want))
+	}
+	for i, n := range want {
+		got := info.Config.Net[i]
+		if got.ID != n.Name || !strings.EqualFold(got.MAC, n.MAC) {
+			return fmt.Errorf("cloudhypervisor: the VMM's NIC %d is not the recorded one", i)
+		}
+	}
+	return nil
+}
+
+func closeFiles(fs []*os.File) {
+	for _, f := range fs {
+		_ = f.Close()
+	}
+}
+
+// setForwarding sets every recorded NIC of vm forwarding (up) or not. A VM
+// without a record or without NICs has nothing to set.
+func (e *Executor) setForwarding(ctx context.Context, vm string, up bool) error {
+	rec, ok, err := e.rec.read(vm)
+	if err != nil || !ok || len(rec.NICs) == 0 {
+		return err
+	}
+	b, _ := e.network()
+	if b == nil {
+		return errNoNetwork
+	}
+	var errs []error
+	for _, n := range rec.NICs {
+		if n.Releasing {
+			continue
+		}
+		a, err := attachment(vm, &rec, n)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if up {
+			err = b.Activate(ctx, a.ID, a.BindingID, netlife.AllowSet{})
+		} else {
+			err = b.Deactivate(ctx, a.ID, a.BindingID)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("cloudhypervisor: set NIC %s forwarding=%v: %w", n.Name, up, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// stopForwarding stops vm's NICs forwarding once its VM no longer runs.
+func (e *Executor) stopForwarding(ctx context.Context, vm string) error {
+	if guard.Off(guard.CHNetDeactivateOnStop) {
+		return nil
+	}
+	return e.setForwarding(ctx, vm, false)
+}
+
+// releaseNICs deletes every NIC of vm's record rec: each is first marked
+// releasing (durably), then released; the record keeps only the NICs whose
+// release failed. It returns the first failure (the caller keeps the VM's
+// record and uid claim).
+func (e *Executor) releaseNICs(ctx context.Context, vm string, rec *vmRecord) error {
+	if len(rec.NICs) == 0 {
+		return nil
+	}
+	b, _ := e.network()
+	if b == nil {
+		return errNoNetwork
+	}
+	changed := false
+	for i := range rec.NICs {
+		if !rec.NICs[i].Releasing {
+			rec.NICs[i].Releasing, changed = true, true
+		}
+	}
+	if changed {
+		if err := e.rec.write(vm, *rec); err != nil {
+			return err
+		}
+	}
+	var left []nicRecord
+	var errs []error
+	for _, n := range rec.NICs {
+		a, err := attachment(vm, rec, n)
+		if err == nil {
+			err = b.Release(ctx, a.ID, a.BindingID)
+		}
+		if err != nil {
+			left = append(left, n)
+			errs = append(errs, fmt.Errorf("cloudhypervisor: release NIC %s: %w", n.Name, err))
+		}
+	}
+	rec.NICs = left
+	if err := e.rec.write(vm, *rec); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// releaseLaunchNICs undoes a launch that did not happen: vm's TAPs are
+// released, or the launch is reported in doubt.
+func (e *Executor) releaseLaunchNICs(ctx context.Context, vm string, cause error) error {
+	if guard.Off(guard.CHNetLaunchReleases) {
+		return cause
+	}
+	rec, ok, err := e.rec.read(vm)
+	if err == nil && ok {
+		err = e.releaseNICs(context.WithoutCancel(ctx), vm, &rec)
+	}
+	if err != nil {
+		// Not "not performed" any more: a TAP of the launch may remain.
+		return fmt.Errorf("cloudhypervisor: release the NICs of a launch that did not happen (%v): %w", cause, err)
+	}
+	return cause
+}
+
+// ReconcileNetwork is the network's recovery at agent start: every recorded
+// NIC is re-asserted (a missing TAP is made again, not forwarding), its
+// forwarding state set to its VM's, begun releases finished; TAPs of other
+// placements and TAPs no record names are reported and never touched. A VM
+// whose state cannot be read is left out (reported as drift).
+func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error) {
+	b, _ := e.network()
+	if b == nil {
+		return netlife.Report{}, nil
+	}
+	v, err := e.vmmOnly()
+	if err != nil {
+		return netlife.Report{}, err
+	}
+	all, err := e.rec.all()
+	if err != nil {
+		return netlife.Report{}, err
+	}
+	var desired []netlife.Desired
+	var skipped []netlife.Finding
+	for vm, rec := range all {
+		if len(rec.NICs) == 0 {
+			continue
+		}
+		st, err := e.read(ctx, v, vm)
+		if err != nil {
+			skipped = append(skipped, netlife.Finding{Detail: "the state of VM " + vm + " is unknown: its NICs were not reconciled"})
+			continue
+		}
+		for _, n := range rec.NICs {
+			a, err := attachment(vm, &rec, n)
+			if err != nil {
+				skipped = append(skipped, netlife.Finding{Detail: err.Error()})
+				continue
+			}
+			desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing})
+		}
+	}
+	rep, err := b.Reconcile(ctx, desired)
+	rep.Drift = append(rep.Drift, skipped...)
+	// Finished releases leave the records.
+	done := map[netlife.AttachmentID]bool{}
+	for _, id := range rep.Released {
+		done[id] = true
+	}
+	var errs []error
+	for vm, rec := range all {
+		var left []nicRecord
+		for _, n := range rec.NICs {
+			if !done[netlife.AttachmentID{VMUID: vm, NIC: n.Name}] {
+				left = append(left, n)
+			}
+		}
+		if len(left) != len(rec.NICs) {
+			rec.NICs = left
+			errs = append(errs, e.rec.write(vm, rec))
+		}
+	}
+	return rep, errors.Join(append(errs, err)...)
+}

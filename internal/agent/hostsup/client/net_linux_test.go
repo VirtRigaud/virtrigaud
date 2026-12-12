@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -90,14 +91,17 @@ func TestClientOpenTapChecksDescriptor(t *testing.T) {
 	a := netAttachment(1)
 	name, _ := a.TapName()
 	stamp := a.Stamp().String()
-	var send func() int
+	var mu sync.Mutex
+	var sendFn func() int
+	setSend := func(fn func() int) { mu.Lock(); sendFn = fn; mu.Unlock() }
+	send := func() int { mu.Lock(); defer mu.Unlock(); return sendFn() }
 	f := startFakeFDs(t, func(r role.Role, req *pb.Request, fds []int) (*pb.Response, []int) {
 		ti := &pb.TapInfo{Name: name, Stamp: stamp}
 		return &pb.Response{RequestId: req.GetRequestId(), Status: pb.Status_OK, Result: &pb.Response_Tap{Tap: ti}}, []int{send()}
 	})
 	uid0, label := rootServer("")
 	c := New(Options{Dir: f.dir, ExpectedDigest: digest, ServerUID: uid0, ServerLabel: label})
-	send = func() int {
+	setSend(func() int {
 		var p [2]int
 		if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
 			t.Error(err)
@@ -105,19 +109,19 @@ func TestClientOpenTapChecksDescriptor(t *testing.T) {
 		}
 		_ = unix.Close(p[1])
 		return p[0]
-	}
+	})
 	if _, err := c.OpenTap(context.Background(), name, stamp); !errors.Is(err, ErrProtocol) {
 		t.Fatalf("a pipe as a TAP queue: %v", err)
 	}
 	// /dev/net/tun opened without TUNSETIFF is a tun descriptor that
 	// creates nothing.
-	send = func() int {
+	setSend(func() int {
 		fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 		if err != nil {
 			return -1
 		}
 		return fd
-	}
+	})
 	if fd := send(); fd < 0 {
 		t.Skip("no /dev/net/tun here")
 	} else {

@@ -1,0 +1,118 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/go-logr/logr"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife/linuxbridge"
+)
+
+// netHelper is the net role the Linux bridge backend asks, and its
+// identification.
+type netHelper interface {
+	linuxbridge.Helper
+	Identify(ctx context.Context, r role.Role) (*client.Identity, error)
+}
+
+var _ netHelper = (*client.Client)(nil)
+
+// networkExecutor is an executor with VM networking (the cloudhypervisor
+// executor).
+type networkExecutor interface {
+	AttachNetwork(b chexec.Network, physnet string) error
+	ReconcileNetwork(ctx context.Context) (netlife.Report, error)
+}
+
+// newNetBackend returns the Linux bridge backend of the storage
+// configuration's network section over the net helper, after it identified
+// (the net role is identified only by an agent configured with a network),
+// or nil when the section is absent. The helper configuration (the agent's
+// own reading of it) must name the bridge too.
+func (h *hostHelpers) newNetBackend(ctx context.Context, sc *config.StorageConfig) (*linuxbridge.Backend, string, error) {
+	if sc == nil || sc.CloudHypervisor == nil || sc.CloudHypervisor.Network == nil {
+		return nil, "", nil
+	}
+	n := sc.CloudHypervisor.Network
+	switch {
+	case h == nil || h.net == nil:
+		return nil, "", errors.New("the VM network needs the host helpers")
+	case !h.cfg.Network.HasBridge(n.Bridge):
+		return nil, "", fmt.Errorf("the helper configuration does not name bridge %q in network.bridges", n.Bridge)
+	}
+	id, err := h.net.Identify(ctx, role.Net)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: host helper %s: %w", client.Reason(err), role.Net, err)
+	}
+	h.log.Info("host helper identified", "role", id.Role, "version", id.HelperVersion, "protocol", id.ProtocolVersion,
+		"seccomp_filters", id.SeccompFilters)
+	b, err := linuxbridge.New(h.net, map[string]string{n.Physnet: n.Bridge})
+	if err != nil {
+		return nil, "", err
+	}
+	return b, n.Physnet, nil
+}
+
+// attachNetwork gives a network executor its backend (none without a network
+// section).
+func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error {
+	nx, ok := s.exec.(networkExecutor)
+	if !ok {
+		return nil
+	}
+	b, physnet, err := s.helpers.newNetBackend(ctx, s.sc)
+	if err != nil || b == nil {
+		return err
+	}
+	if err := nx.AttachNetwork(b, physnet); err != nil {
+		return err
+	}
+	s.netAttached = true
+	log.Info("VM network attached", "backend", b.String())
+	return nil
+}
+
+// reconcileNetwork is the network's recovery at start: it re-asserts every
+// recorded NIC and reports what it found. Its failures are logged; it
+// never removes a TAP no record names.
+func (s *agentStorage) reconcileNetwork(ctx context.Context, log logr.Logger) {
+	nx, ok := s.exec.(networkExecutor)
+	if !ok || !s.netAttached {
+		return
+	}
+	rep, err := nx.ReconcileNetwork(ctx)
+	log.Info("VM network reconciled", "adopted", len(rep.Adopted), "recreated", len(rep.Recreated), "released", len(rep.Released),
+		"activated", len(rep.Activated), "deactivated", len(rep.Deactivated), "conflicts", len(rep.Conflicts),
+		"orphans", len(rep.Orphans), "drift", len(rep.Drift))
+	for _, f := range append(append(append([]netlife.Finding(nil), rep.Conflicts...), rep.Orphans...), rep.Drift...) {
+		log.Info("VM network finding", "tap", f.TapName, "detail", f.Detail)
+	}
+	if err != nil {
+		log.Error(err, "the VM network reconcile did not finish; it runs again at the next start")
+	}
+}

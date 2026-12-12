@@ -137,6 +137,8 @@ type agentStorage struct {
 	// helpers are the identified host helpers (--dev-host-helper=storage),
 	// nil otherwise.
 	helpers *hostHelpers
+	// netAttached is set once the executor has its network backend.
+	netAttached bool
 
 	locks    *fsx.Root
 	pools    *pool.Manager
@@ -403,6 +405,9 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	if err := s.exec.AttachStorage(s.bindings, j); err != nil {
 		return fmt.Errorf("attach the storage to the executor: %w", err)
 	}
+	if err := s.attachNetwork(ctx, log.WithName("network")); err != nil {
+		return fmt.Errorf("the VM network: %w", err)
+	}
 	pm.SetGrowResumer(s.bindings.ResumeGrow)
 	for _, ps := range pm.Status() {
 		if ps.Reason != pool.ReasonRecovering {
@@ -414,6 +419,9 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		}
 	}
 	pm.RecoveryDone()
+	// The network's recovery, before the operation store's: no step of a
+	// VM runs while its NICs are reconciled.
+	s.reconcileNetwork(ctx, log.WithName("network"))
 	sctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	s.stop = stop
 	rep := newStorageReporter(s.sc, pm, s.cache, j, time.Now, log.WithName("report"))

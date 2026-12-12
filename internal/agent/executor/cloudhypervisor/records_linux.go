@@ -64,6 +64,9 @@ type vmRecord struct {
 	// VM; zero before the spawn answered.
 	PID       int32  `json:"pid,omitempty"`
 	StartTime uint64 `json:"startTime,omitempty"`
+	// NICs are the VM's NICs (at most MaxNICs), recorded by the launch
+	// before any of their TAPs is made.
+	NICs []nicRecord `json:"nics,omitempty"`
 }
 
 // uidClaim is the content of a uid claim file.

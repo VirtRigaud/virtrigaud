@@ -119,7 +119,9 @@ limitations under the License.
 //     inside the binding directory (the root disk raw read-write, data disks
 //     raw read-write, the seed raw readonly; image_type raw; io_uring and
 //     asynchronous I/O may be disabled, the filter denies them anyway),
-//     serial Tty (written to the VMM's standard output), console Off, no net,
+//     serial Tty (written to the VMM's standard output), console Off, no net
+//     (a NIC is added afterwards with vm.add-net, its TAP queue from the net
+//     role's TAP_OPEN passed by SCM_RIGHTS; see the net role's units),
 //     rng left at its default (/dev/urandom). Then vm.boot. Landlock lets the
 //     VMM read and write existing files beneath the binding directory only
 //     (and /dev/kvm, /dev/urandom and the firmware); it can create, remove or

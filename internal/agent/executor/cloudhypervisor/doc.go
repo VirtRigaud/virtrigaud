@@ -18,25 +18,30 @@ limitations under the License.
 
 // Package cloudhypervisor is the per-host agent's executor of real
 // cloud-hypervisor VMs on the agent's local storage (development builds
-// only, Linux only, one host, no networking).
+// only, Linux only, one host, at most one NIC on a preconfigured bridge).
 //
 // The VM's configuration is sent over the cloud-hypervisor REST API
 // (vm.create) and never on the command line: the VMM is started with its API
 // socket only, through the VMM interface, and the agent builds the whole
 // VmConfig (vCPUs, memory, firmware, the raw root disk, the read-only seed,
-// the serial output, no console and no network) from the verified request.
+// the serial output, no console) from the verified request. A NIC is added
+// after vm.create with vm.add-net, its TAP queue passed by SCM_RIGHTS (see
+// network_linux.go): the VMM holds no network privilege.
 // One typed struct is easier to bound and check than an argv plan, and the
 // configuration stays fully determined by the agent.
 //
 // Plans:
 //
 //   - Create: prepare-storage (reversible), launch (Once: verify the binding
-//     for a boot, spawn the VMM, vm.create), boot (vm.boot, then the check
+//     for a boot, record the NIC, spawn the VMM, vm.create, the NIC's TAP
+//     prepared and its queue added), boot (the TAP set forwarding, vm.boot,
+//     then the check
 //     that the VMM locked the verified inodes, then the binding lock is
 //     released), wait-running (bounded).
 //   - Delete: stop (power button, bounded wait), kill (Irreversible: the
 //     VM's leaf is killed and seen empty), storage-delete (Irreversible),
-//     forget (the VM record, its uid claim and its runtime directory).
+//     forget (the VM's TAPs, then the VM record, its uid claim and its
+//     runtime directory).
 //   - Power on: boot, wait-running. Power off: power-off (vmm.shutdown,
 //     then a kill). Reboot: reboot, wait-running. Graceful shutdown:
 //     shutdown (power button; a guest that does not stop in time fails the
