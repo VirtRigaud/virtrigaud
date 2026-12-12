@@ -53,9 +53,12 @@
 # Filters and knobs (environment): OPS, TARGETS (default agent vmm manager),
 # PHASES (default start), STEPS (only these step names), IMAGE (default
 # noble-raw), CONVERGE_TIMEOUT (600), TRIGGER_TIMEOUT (900), WAIT_GUEST
-# (seconds a delete cell lets the guest boot before the delete, default 60),
-# STOP_ON_FAIL (yes), KILL_DELAY (0), ALLOW_UNKNOWN (reasons, space
-# separated, default none).
+# (the longest a delete cell lets the guest boot before the delete, default
+# 60), GUEST_MARKER (the serial line that ends that wait early, default
+# VRTG-LAB-READY: the lab image's readiness unit, or the cell's cloud-init
+# bootcmd on any other image; empty waits WAIT_GUEST in full), POLL (seconds
+# between state polls, default 1), STOP_ON_FAIL (yes), KILL_DELAY (0),
+# ALLOW_UNKNOWN (reasons, space separated, default none).
 #
 # Run as root INSIDE A DISPOSABLE TEST VM only. It kills services and
 # deletes VirtualMachines; it never runs against a shared host or cluster.
@@ -72,6 +75,8 @@ IMAGE_PORT=${IMAGE_PORT:-8088}
 CONVERGE_TIMEOUT=${CONVERGE_TIMEOUT:-600}
 TRIGGER_TIMEOUT=${TRIGGER_TIMEOUT:-900}
 WAIT_GUEST=${WAIT_GUEST:-60}
+GUEST_MARKER=${GUEST_MARKER-VRTG-LAB-READY}
+POLL=${POLL:-1}
 STOP_ON_FAIL=${STOP_ON_FAIL:-yes}
 KILL_DELAY=${KILL_DELAY:-0}
 ALLOW_UNKNOWN=${ALLOW_UNKNOWN:-}
@@ -97,6 +102,8 @@ SCOPE=/sys/fs/cgroup/vrtg.slice/vrtg-vms.scope
 VMM_UIDS=/var/lib/virtrigaud-helper-vmm/vm-uids.json
 WWW=/srv/lab-www
 PREFIX=crash
+# shellcheck source=lab-lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lab-lib.sh"
 SUMMARY=$OUT/summary.tsv
 mkdir -p "$OUT"
 [ -f "$SUMMARY" ] || printf 'time\tcell\ttriggered\tconverge_s\tresult\tnotes\n' > "$SUMMARY"
@@ -153,6 +160,8 @@ spec:
     cloudInit:
       inline: |
         #cloud-config
+        bootcmd:
+          - [sh, -c, 'echo "VRTG-LAB-READY source=bootcmd" > /dev/ttyS0']
         final_message: "VRTG-CRASH cloud-init finished"
 EOF
 }
@@ -165,7 +174,7 @@ wait_state() { # NAME WANT TIMEOUT
   local end=$(($(secs) + $3))
   while [ "$(secs)" -lt "$end" ]; do
     [ "$(vm_state "$1")" = "$2" ] && return 0
-    sleep 2
+    sleep "$POLL"
   done
   return 1
 }
@@ -174,7 +183,7 @@ wait_gone() { # NAME TIMEOUT
   local end=$(($(secs) + $2))
   while [ "$(secs)" -lt "$end" ]; do
     $K -n "$PROVIDER_NS" get vm "$1" >/dev/null 2>&1 || return 0
-    sleep 2
+    sleep "$POLL"
   done
   return 1
 }
@@ -399,7 +408,7 @@ cell() { # OP STEP TARGET [PHASE]
       set_power "$name" Off
       wait_state "$name" Stopped/Off "$CONVERGE_TIMEOUT" || { record "$op/$step/$target/$phase" no - FAIL "precondition: the VM did not reach Stopped/Off"; cleanup_vm "$name"; return 1; }
     fi
-    [ "$op" = delete ] && sleep "$WAIT_GUEST"
+    [ "$op" = delete ] && wait_guest "$name"
   fi
 
   # The operation, with the trigger armed from just before it.
@@ -457,6 +466,15 @@ cell() { # OP STEP TARGET [PHASE]
   $K -n "$PROVIDER_NS" get events --field-selector "involvedObject.name=$name" > "$dir/events.txt" 2>&1
   record "$op/$step/$target/$phase" "$trig" "$conv" "$result" "${notes#; }"
   [ "$result" != FAIL ]
+}
+
+# wait_guest lets the guest boot before a delete: until GUEST_MARKER shows
+# on its serial console, at most WAIT_GUEST seconds (a fixed wait when
+# GUEST_MARKER is empty).
+wait_guest() { # NAME
+  if [ -z "$GUEST_MARKER" ]; then sleep "$WAIT_GUEST"; return; fi
+  wait_marker "$(vm_uid "$1")" "$GUEST_MARKER" "$WAIT_GUEST" >/dev/null ||
+    log "$1: no $GUEST_MARKER line within $WAIT_GUEST s; deleting anyway"
 }
 
 cleanup_vm() {
@@ -555,9 +573,9 @@ image() { # FILE NAME
   local f=${1:?raw image file} name=${2:?VMImage name} base sum
   base=$(basename "$f")
   install -d -m 0755 "$WWW/images"
-  [ -f "$WWW/images/$base" ] || cp --sparse=always "$f" "$WWW/images/$base"
+  [ -f "$WWW/images/$base" ] || ln "$f" "$WWW/images/$base" 2>/dev/null || cp --sparse=always "$f" "$WWW/images/$base"
   chmod 0644 "$WWW/images/$base"
-  sum=$(sha256sum "$WWW/images/$base" | cut -d' ' -f1)
+  sum=$(cached_sha256 "$WWW/images/$base")
   curl -fsI "http://127.0.0.1:$IMAGE_PORT/images/$base" >/dev/null || { echo "the loopback image server does not serve $base (run workload.sh first)" >&2; return 1; }
   $K apply -f - >/dev/null <<EOF
 apiVersion: infra.virtrigaud.io/v1beta1

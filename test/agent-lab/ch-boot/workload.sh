@@ -18,6 +18,8 @@ IMAGE_PORT=${IMAGE_PORT:-8088}
 WWW=/srv/lab-www
 K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
+# shellcheck source=lab-lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lab-lib.sh"
 
 install -d -m 0755 "$WWW" "$WWW/images"
 name=$(basename "$IMG")
@@ -25,8 +27,10 @@ if [ ! -f "$WWW/images/$name" ]; then
   ln "$IMG" "$WWW/images/$name" 2>/dev/null || cp --sparse=always "$IMG" "$WWW/images/$name"
 fi
 chmod 0644 "$WWW/images/$name"
-sum=$(sha256sum "$WWW/images/$name" | cut -d' ' -f1)
-cat > /etc/systemd/system/vrtg-lab-images.service <<EOF
+sum=$(cached_sha256 "$WWW/images/$name")
+unit=/etc/systemd/system/vrtg-lab-images.service
+old=$(cat "$unit" 2>/dev/null || true)
+cat > "$unit" <<EOF
 [Unit]
 Description=Lab image server (loopback only)
 [Service]
@@ -37,8 +41,12 @@ ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
 EOF
-systemctl daemon-reload
-systemctl restart vrtg-lab-images
+# The server is a fixture kept across phases: restarted only when its unit
+# changed or it does not run.
+if [ "$old" != "$(cat "$unit")" ] || ! systemctl is-active -q vrtg-lab-images; then
+  systemctl daemon-reload
+  systemctl restart vrtg-lab-images
+fi
 for _ in $(seq 1 20); do curl -fsI "http://127.0.0.1:$IMAGE_PORT/images/$name" >/dev/null && break; sleep 0.5; done
 log "image $name sha256 $sum served at http://127.0.0.1:$IMAGE_PORT/images/$name"
 

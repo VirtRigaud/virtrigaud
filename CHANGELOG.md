@@ -5,6 +5,41 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-18 13:00] - A faster nested Cloud Hypervisor lab loop: a small lab image, serial readiness polls, fixtures and a measurement script (test tooling only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `test/agent-lab/ch-boot/lab-image.sh`, `test/agent-lab/ch-boot/lab-image-table.py`: Build a small, sparse raw lab image inside the test VM from the noble raw image, after checking it against its pinned sha256. The script uses a loop device and offline edits; it needs no `virt-customize` or `qemu-nbd` and runs nothing from the image. Changes in the image:
+  - cloud-init uses `datasource_list: [NoCloud, None]` and has `growpart` and `resize_rootfs` turned off.
+  - In the `min` variant, cloud-init network config is disabled and `systemd-networkd-wait-online` is masked. The `net` variant, for the NIC test, keeps networking with a bounded wait.
+  - snapd seeding, timers and multipathd are masked.
+  - A `vrtg-lab-ready.service` unit runs after `basic.target` and writes `VRTG-LAB-READY` with the guest's uptime to `ttyS0`.
+  - Optional pruning removes files a virtio guest does not need.
+  - `fstrim` runs, and the root filesystem, its partition and the file are shrunk. Every GPT identifier is kept.
+- `test/agent-lab/ch-boot/measure.sh`: Measure created→Running, the Create plan's step durations (from the agent's step lines), Running→marker, the guest's uptime at the marker and at cloud-init's final message, delete time and full cycle time. It also has `summary` (warm and cold cycles apart) and `compare` of a run before and after a change.
+- `test/agent-lab/ch-boot/lab-lib.sh`: Shared helpers. One caches an image's digest. The other polls a VM's serial output for a marker.
+
+### Changed
+- `test/agent-lab/ch-boot/crash-matrix.sh`: A delete cell now waits for the serial marker (`GUEST_MARKER`, at most `WAIT_GUEST`) instead of a fixed 60 s. State polls use `POLL` (default 1 s, was 2 s). The cell's user data writes the marker from `bootcmd` on images without the lab unit. `image` reuses a cached digest and hard-links the image.
+- `test/agent-lab/ch-boot/workload.sh`: Reuses the cached image digest. It restarts the loopback image server only when its unit changed.
+- `test/agent-lab/ch-boot/host-runtime.sh`: New `VM_LEAVES` setting (default 2, unchanged) sets how many VMs may run at once for parallel lab loops.
+- `test/agent-lab/ch-boot/README.md`: New section "A faster loop: lab fixtures". It covers:
+  - the lab image;
+  - the agent's existing hole preservation (the fetch skips zero chunks, the binding copy is sparse) and candidate product improvements;
+  - why XFS reflink pools are not a VM-loop option yet (the scope's path-descriptor identity check is ext4-only);
+  - readiness polls and the fixtures kept across phases;
+  - safe parallelism;
+  - the before and after measurement plan, with estimates.
+
+### Why
+The nested lab loop is slow. A warm create takes 56 s, of which about 48 s is the raw image copy. Guest readiness takes about 172 s, spent waiting for a network the VM does not have. A cold create takes 182 s. A smaller sparse image, an early serial marker and polling waits shorten each test phase. Agent storage semantics stay the same. The measurement script records the effect in the next lab run.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-12 13:30] - vSphere keeps the virtual TPM next to a network; Proxmox requires an API token
 **Author:** @wrkode (William Rizzo)
 

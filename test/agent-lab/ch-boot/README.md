@@ -135,6 +135,193 @@ bootable guest.
 Results go to `OUT` (default `/root/ev-crash`): `summary.tsv`, and per cell
 or leak run the agent, helper and manager journals and the checks.
 
+A delete cell lets the guest boot before it deletes the VM: it waits for
+the first `VRTG-LAB-READY` line on the VM's serial console (`GUEST_MARKER`),
+at most `WAIT_GUEST` seconds (default 60). The lab image below writes that
+line from a unit after `basic.target`; on any other image the cell's
+cloud-init `bootcmd` writes it. `GUEST_MARKER=` (empty) restores the fixed
+wait. State polls run every `POLL` seconds (default 1).
+
+## A faster loop: lab fixtures
+
+These are test fixtures only. They change nothing in the agent: the image
+identity (the VMImage's sha256), the disk ownership and the binding's copy
+and verify stay as they are.
+
+The baseline they address (nested KVM, warm image cache, medians): created
+to Running 56 s, about 48 s of it the copy of the raw noble image into the
+VM's binding (ext4 pool, no reflink); VMM start about 0.5 s; guest ready
+(cloud-init finished) about 172 s after boot; cold create 182 s, about 93 s
+of it the image fetch, verify and publish.
+
+### A small lab image
+
+`lab-image.sh` builds a small raw image from the verified noble raw image,
+inside the test VM, through a loop device (no `virt-customize`, no
+`qemu-nbd`, no chroot, nothing from the image runs):
+
+```sh
+export SRC_SHA256=$(kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n infra \
+  get vmimage noble-raw -o jsonpath='{.spec.source.http.checksum}')
+./lab-image.sh /root/lab/img/noble.raw /root/lab/img/lab-min.raw
+VARIANT=net ./lab-image.sh /root/lab/img/noble.raw /root/lab/img/lab-net.raw
+./crash-matrix.sh image /root/lab/img/lab-min.raw lab-min
+./crash-matrix.sh image /root/lab/img/lab-net.raw lab-net
+IMAGE=lab-min ./crash-matrix.sh leak 100
+```
+
+`SRC_SHA256` (or a `<source>.sha256` file) is the digest the lab already
+pins for the raw noble image: the `noble-raw` VMImage's checksum, recorded
+when the image was converted from the verified upstream cloud image. The
+script refuses a source that does not match it.
+
+| Edit | min | net |
+|---|---|---|
+| cloud-init `datasource_list: [NoCloud, None]`, `growpart` and `resize_rootfs` off, ed25519 host keys only | yes | yes |
+| cloud-init `network: {config: disabled}` | yes | no |
+| `systemd-networkd-wait-online` | masked | `--any --timeout=20` (`WAIT_ONLINE_TIMEOUT`) |
+| snapd and its seeding, apt, motd and other timers, multipathd, the Pro client | masked | masked |
+| `vrtg-lab-ready.service` (after `basic.target`): `VRTG-LAB-READY variant=<v> uptime=<s> boot_id=<id>` on `ttyS0` | yes | yes |
+| pruning (`PRUNE`): documentation, manual pages, firmware blobs, driver trees for hardware a VM does not have, snap seeds, apt caches, logs | yes | no |
+| `fstrim`, root filesystem shrunk to its minimum plus `SLACK_MIB` (384), partition and file shrunk, backup GPT moved | yes | yes |
+
+The partition table is rewritten by `lab-image-table.py`, which keeps the
+disk and partition GUIDs, types and names and changes only the root
+partition's size (the root partition must be the last on the disk, as in
+the noble image). `SALT=<anything>` gives a rebuild another digest, so its
+first create is a cold-cache sample without evicting the agent's cache. The
+test VM needs e2fsprogs 1.47 or newer (Ubuntu 24.04).
+
+With `growpart` off, a VMClass disk larger than the image leaves the extra
+space unpartitioned in the guest. The net variant is for the NIC test; its
+network waits are bounded, not removed.
+
+### The source is sparse, and the agent keeps it sparse
+
+The agent already preserves holes, so no product change is needed for a
+sparse source to pay off:
+
+- the image fetch (`internal/agent/storage/cache/fetch.go`, `Stream`) does
+  not write aligned all-zero 64 KiB chunks, so a cache entry is sparse;
+- the binding's root disk is a reflink (`FICLONE`) or, on ext4, a sparse
+  copy (`fsx.CopySparse`, `SEEK_DATA` and `SEEK_HOLE`), so the warm create
+  copies the allocated bytes only, not the virtual size.
+
+What the virtual size still costs: the fetch transfers and hashes every byte
+of the image, holes included (the VMImage's sha256 is over the whole file),
+so the cold create scales with the virtual size. Both the allocated and the
+virtual size shrink with the lab image. `measure.sh` records both in each
+run's header.
+
+Candidate product improvements, not made here and not measured yet:
+`copy_file_range` for the data extents in `CopySparse` (an in-kernel copy
+on ext4, without the user-space buffer), and skipping all-zero chunks inside
+data extents as the fetch does. Measure the copy first: `prepare_storage_s`
+in `measure.sh` against the image's allocated size gives the copy rate.
+
+### Reflink (XFS) pools: not usable for this loop
+
+The agent supports XFS pools with reflink: the pool probes detect it and the
+binding's root disk is then a clone, which would remove the copy (about
+48 s) almost entirely. The Cloud Hypervisor loop cannot use one yet. The
+scope helper proves a registered pool's filesystem UUID through a path
+descriptor (`internal/agent/hostsup/server/scope_mount_linux.go`). The only
+route there is `fstatfs`, which identifies ext4 only. XFS needs an ioctl
+on a readable descriptor, which the scope role cannot open on the agent's
+pool root (mode 0711). The check runs whenever the scope is created
+(`scopeBackend.create`): at the first start, after a reboot of the test VM,
+and whenever the scope is lost. On XFS, a run would therefore depend on a
+scope created before the pool was registered that never has to be created
+again. No run has shown that this holds through a crash matrix, so XFS is
+not offered as a lab option here. `POOL_FS=xfs` stays in `host-runtime.sh`
+for storage-only runs. Making it usable needs a route for XFS in the scope's
+identity check, which is a product change.
+
+### Readiness without waiting for cloud-init
+
+Nothing in the crash matrix or the leak test needs cloud-init to finish:
+`Running/On` is the VMM's state, and the delete cells need only a booted
+guest (the serial marker). `measure.sh` waits for cloud-init's final message
+only with `CLOUDINIT=yes` (the default, so that the before and after runs
+record it). Every wait polls instead of sleeping a fixed time: the VM's
+state every `POLL` seconds (1 in the crash matrix, 0.5 in `measure.sh`),
+the serial file every 0.25 s in the crash matrix and every `POLL` seconds in
+`measure.sh`.
+
+### Fixtures kept across phases
+
+Build and install once, then run every phase against the same fixtures:
+
+| Kept for the whole run | Created and removed per cycle |
+|---|---|
+| k3s, cert-manager, the manager and the clustered Provider | the VirtualMachine |
+| the agent instance, its enrolment, the helpers, the pool | the VM's binding, leaf, uid claim, runtime directory and VM record |
+| the loopback image server (`vrtg-lab-images`) | |
+| the VMClass, the VMImages and the agent's image cache | |
+
+`workload.sh` restarts the image server only when its unit changed, and both
+it and `crash-matrix.sh image` reuse the image's digest from
+`<image>.sha256` while the file is unchanged (size and modification time),
+instead of hashing a multi-GiB image in every phase. Publish each image once
+and select it per phase with `IMAGE=`. Do not rerun `host-runtime.sh` or
+the enrolment between phases. `./crash-matrix.sh check` confirms that a
+phase left nothing behind before the next one starts.
+
+### Parallel runs
+
+Each VM has its own binding, leaf, uid and runtime directory, so VMs can run
+side by side. The limits are the host's:
+
+- **Concurrent VMs** are capped by the helper's VM leaves:
+  `VM_LEAVES=<n> ./host-runtime.sh ...` (default 2; the VM scope's memory
+  budget is n x 2 GiB, which the test VM must have to spare), and by the
+  pool's free space (each binding holds the image's allocated bytes plus
+  headroom).
+- **Crash cells never run in parallel** with anything. A kill of the agent,
+  the vmm helper or the manager hits every VM on the host, and the cell's
+  checks would see the other VMs' operations.
+- **Leak loops** can run side by side only with distinct VM names. Their
+  global leftover checks see each other's VMs as leftovers; a separate
+  harness change makes those checks per loop.
+- **`measure.sh` runs alone**: its numbers are per host, and a parallel
+  copy or boot changes them.
+- **`lab-image.sh`** needs no agent and can run at any time, but its I/O
+  changes measurements: build images before measuring.
+
+### Measuring before and after
+
+`measure.sh` runs N create, ready and delete cycles and writes one TSV per
+run (`OUT`, default `/root/ev-measure`):
+
+```sh
+IMAGE=noble-raw LABEL=before ./measure.sh run 5
+IMAGE=lab-min   LABEL=after  ./measure.sh run 5
+./measure.sh compare /root/ev-measure/before-*.tsv /root/ev-measure/after-*.tsv
+# a cold sample: a never-fetched image
+SALT=$(date +%s) ./lab-image.sh /root/lab/img/noble.raw /root/lab/img/lab-cold.raw
+./crash-matrix.sh image /root/lab/img/lab-cold.raw lab-cold
+IMAGE=lab-cold LABEL=cold COLD=yes ./measure.sh run 1
+```
+
+Columns: `created_running_s`; the Create plan's steps (`prepare_storage_s`,
+`launch_s`, `boot_s`, `wait_running_s`, from the agent's step lines);
+`running_marker_s` and `marker_uptime_s` (wall clock from Running/On, and
+the guest's own uptime, at the first `VRTG-LAB-READY` line);
+`running_cloudinit_s` and `cloudinit_uptime_s` (the same at cloud-init's
+final message); `delete_s`; `cycle_s`. `summary` reports the warm and the
+cold cycles apart. Record the before and after medians with the image's
+allocated and virtual size from the header.
+
+Expected effect, **estimated, to be confirmed by the next lab run**:
+
+| Change | Baseline | Expected |
+|---|---|---|
+| Guest ready (marker instead of cloud-init finished, no network waits) | about 172 s after boot | tens of seconds after boot: the `systemd-networkd-wait-online` timeout (120 s by default) and the datasource and snapd waits are gone |
+| Delete cells' guest wait | 60 s fixed | the time to the marker |
+| Warm create (copy scales with allocated bytes) | about 48 s copy | lower in proportion to the allocated size the build reports |
+| Cold create (fetch and hash scale with the virtual size) | about 93 s fetch, verify and publish | lower in proportion to the virtual size (the noble raw image is 3.5 GiB) |
+| State polls | every 2 s | every 1 s: about 0.5 s less per wait |
+
 ## Known limits (this version)
 
 The second run reached the VMM spawn and stopped there:
