@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-18 15:00] - Cloud Hypervisor v55.0 for the cloud-hypervisor profile, with its seccomp KVM rules re-derived (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `internal/agent/launcher/profile/cloudhypervisor.go`, `hack/cloud-hypervisor-static.sh`: The profile pins the static Cloud Hypervisor v55.0 release binary (`CloudHypervisorVersion = "55.0"`, SHA-256 `ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59`) instead of v54.0. v55.0 includes the v54.1 fixes (GHSA-3r3x-6hgg-2m38). The firmware pin is unchanged. The runtime path moves to `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/55.0/cloud-hypervisor`.
+- `internal/agent/launcher/profile/cloudhypervisor.go`: The KVM allow-list is re-derived from v55.0. It allows `KVM_SET_USER_MEMORY_REGION2` (`0x40a0ae49`), which v55.0 uses for all guest memory; without it every boot fails with `EPERM`. It removes `KVM_SET_USER_MEMORY_REGION` (`0x4020ae46`) and `KVM_GET_XSAVE` (`0x9000aea4`), which v55.0 no longer makes. `KVM_CREATE_GUEST_MEMFD`, the dirty log, `FICLONE`, and every socket, userfaultfd, iommufd and VFIO request stay denied. The Landlock rules are unchanged.
+- `internal/agent/launcher/profile/cloudhypervisor.go`, `internal/agent/launcher/profile/cloudhypervisor_test.go`: The golden probes allow `KVM_SET_USER_MEMORY_REGION2` and deny `KVM_SET_USER_MEMORY_REGION` and `KVM_GET_XSAVE`. A test pins the version and the three requests.
+- `cmd/vrtg-launcher/profiles_gen.h`, `internal/agent/launcher/golden/cloud-hypervisor*-v1.json`: Regenerated with `launchergen`; `launchergen -check` passes.
+- `internal/agent/executor/cloudhypervisor/api_linux.go`, `internal/agent/executor/cloudhypervisor/executor_linux.go`, `internal/agent/hostsup/doc.go`: Comments for v55.0. `vm.create` refuses a body that names a network descriptor (`400`, `MissingFds`), where older releases dropped it. The agent sends none. `vmm.shutdown` is idempotent. A VMM that exits with status 1 during its shutdown is stopped: the executor decides from the VM's leaf being empty, never from the answer or the exit status. No behaviour changed.
+- `internal/agent/executor/cloudhypervisor/executor_linux_test.go`, `internal/agent/executor/cloudhypervisor/fakes_linux_test.go`: A regression test in which the fake VMM exits during `vmm.shutdown` before answering. Power off completes as a step and as an operation, and the VM reads off. The fake's `vmm.ping` reports v55.0.
+- `test/agent-lab/ch-boot/host-runtime.sh`, `test/agent-lab/ch-boot/components.sh`, `test/agent-lab/ch-boot/README.md`: The lab scripts pin v55.0 and also check `ch-remote-static` (`2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69`). The README explains how to upgrade the testbed artefact. The scripts were not run.
+- `docs/per-host-agent-development.md`: v55.0 throughout. Adds the memory region change, the `vm.create` descriptor refusal, shutdown exits, and a CH version policy for re-deriving the profile at each bump. The serial note was rechecked on v55.0. Also notes that v55.0's logger probes `/etc/localtime`, is denied by Landlock, and falls back to UTC, which is benign.
+
+### Why
+v54.0 lacks the v54.1 security fixes. Going straight to v55.0 picks them up, and its one required filter change is the memory region request it now always makes. The profile stays derived from the release it runs, so the two requests v55.0 dropped are no longer allowed.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only
+- [ ] Documentation only
+
 ## [2026-12-18 11:00] - The first NIC of a Cloud Hypervisor VM: a TAP on a preconfigured Linux bridge through a net host helper (development builds only)
 **Author:** @wrkode (William Rizzo)
 
