@@ -2928,10 +2928,13 @@ any frame. Use it only on disposable development hosts and isolated bridges.
    helper configuration does not name the bridge too.
 
 **What a Create asks for.** The Create request's `networks_json` (the
-manager's list of `spec.networks`) is read for its length only. No entry,
-`[]` or `null` makes no NIC. One entry makes one NIC on the host's physical
-network. Every field that would choose something on the host is refused, not
-ignored: an entry with a MAC, a bridge, a network name, a portgroup, a VLAN,
+manager's list of `spec.networks`) is decoded strictly: an array of objects
+with the members of the manager's network attachment and no other, no member
+named twice (in any case), nothing after the array. No entry, `[]` or
+`null` makes no NIC. One entry makes one NIC on the host's physical network;
+its name must be empty or that physical network's name (`dev` in the
+example), so a VirtualMachine names it in `spec.networks[].name`. Every
+field that would choose something on the host is refused, not ignored: an entry with a MAC, a bridge, a network name, a portgroup, a VLAN,
 a PCI slot or a NIC model other than `virtio`, or a second entry, fails the
 launch as not performed. So does a network on a host without a `network`
 section. The static IP, prefix, gateway and DNS fields are the guest's
@@ -3034,7 +3037,7 @@ is unknown).
 `net-activate-empty-allow`, `helper-net-tap-name-derived`,
 `helper-net-bridge-configured`, `helper-net-owner-range`,
 `helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
-`ch-net-tenant-fields-refused`, `ch-net-add-net-verified`,
+`ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid` and
 `ch-net-deactivate-on-stop`; each makes a test fail when it is switched off
 (`hack/agent-mutation.sh`).

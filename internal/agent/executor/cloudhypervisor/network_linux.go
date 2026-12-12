@@ -43,9 +43,10 @@ package cloudhypervisor
 //     placements and orphans without touching them.
 //
 // The Create request's networks carry nothing the executor honours: a
-// network names the host's physical network, and a MAC, a bridge, a network
-// name, a VLAN or a NIC model (other than virtio) is refused rather than
-// ignored, and so is a second network.
+// network's name is empty or the host's physical network, and a MAC, a
+// bridge, a network name, a VLAN or a NIC model (other than virtio) is
+// refused rather than ignored, and so is a second network, a member the
+// manager's NetworkAttachment does not have, or a member named twice.
 
 import (
 	"context"
@@ -109,9 +110,9 @@ func (e *Executor) network() (Network, string) {
 	return e.net, e.physnet
 }
 
-// networkJSON is an entry of the Create request's networks_json (the
-// manager's NetworkAttachment, encoded without tags): the fields the
-// executor checks.
+// networkJSON is an entry of the Create request's networks_json: every
+// field of the manager's NetworkAttachment (encoded without tags), and no
+// other; an entry with any other member is refused.
 type networkJSON struct {
 	Name          string
 	Portgroup     string
@@ -120,7 +121,75 @@ type networkJSON struct {
 	VLAN          int32
 	Model         string
 	MacAddress    string
+	IPPolicy      string
+	StaticIP      string
+	Prefix        int32
+	Gateway       string
+	DNS           string
 	PCISlotNumber *int32
+}
+
+// decodeNetworks decodes networks_json strictly: a JSON array of objects
+// with no member outside networkJSON, no member twice (names compared
+// without case, as the decoder matches them), and nothing after the array.
+func decodeNetworks(raw string) ([]networkJSON, error) {
+	if !guard.Off(guard.CHNetRequestStrict) {
+		if err := checkNetworkKeys(raw); err != nil {
+			return nil, err
+		}
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if !guard.Off(guard.CHNetRequestStrict) {
+		dec.DisallowUnknownFields()
+	}
+	var nets []networkJSON
+	if err := dec.Decode(&nets); err != nil {
+		return nil, err
+	}
+	if dec.More() {
+		return nil, errors.New("trailing data")
+	}
+	return nets, nil
+}
+
+// checkNetworkKeys refuses an array element that names a member twice
+// (without case: "Bridge" and "bridge" are one member to the decoder,
+// which would keep the last).
+func checkNetworkKeys(raw string) error {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return errors.New("not an array")
+	}
+	for dec.More() {
+		if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+			return errors.New("an element is not an object")
+		}
+		seen := map[string]bool{}
+		for dec.More() {
+			t, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			k, ok := t.(string)
+			if !ok {
+				return errors.New("a member name is not a string")
+			}
+			lk := strings.ToLower(k)
+			if seen[lk] {
+				return errors.New("a member is named twice")
+			}
+			seen[lk] = true
+			var v json.RawMessage
+			if err := dec.Decode(&v); err != nil {
+				return err
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+	}
+	_, err := dec.Token()
+	return err
 }
 
 // nicIntent returns the NICs a Create asks for: none, or one on the host's
@@ -134,9 +203,9 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	if raw == "" || raw == "null" {
 		return nil, nil
 	}
-	var nets []networkJSON
-	if err := json.Unmarshal([]byte(raw), &nets); err != nil {
-		return nil, fmt.Errorf("%w: networks do not decode", errRequest)
+	nets, err := decodeNetworks(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: networks do not decode: %w", errRequest, err)
 	}
 	if len(nets) == 0 {
 		return nil, nil
@@ -154,6 +223,10 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	b, physnet := e.network()
 	if b == nil {
 		return nil, fmt.Errorf("%w: a network is requested and this host has none configured", errRequest)
+	}
+	// A network names the host's physical network, or none.
+	if n := nets[0].Name; n != "" && n != physnet && !guard.Off(guard.CHNetRequestStrict) {
+		return nil, fmt.Errorf("%w: a network names another physical network than the host's", errRequest)
 	}
 	id := netlife.AttachmentID{VMUID: op.VMUID, NIC: netlife.NICName(0)}
 	if !id.Valid() {

@@ -121,7 +121,7 @@ spec:
   imageRef: {name: noble-raw}
   powerState: "On"
   networks:
-    - name: lab
+    - name: '$PHYSNET'
   userData:
     cloudInit:
       inline: |

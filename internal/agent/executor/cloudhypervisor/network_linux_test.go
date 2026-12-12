@@ -216,7 +216,7 @@ func netPayload(t *testing.T, networks string) []byte {
 	return b
 }
 
-const oneNetwork = `[{"Name":"default","StaticIP":"10.0.0.5","Prefix":24}]`
+const oneNetwork = `[{"Name":"dev","StaticIP":"10.0.0.5","Prefix":24,"Gateway":"10.0.0.1","DNS":"10.0.0.1","IPPolicy":"static"}]`
 
 // newNetHx is the harness with a network backend on physical network dev.
 func newNetHx(t *testing.T) (*hx, *fakeNetwork) {
@@ -315,8 +315,15 @@ func TestNetworkRequestRefusals(t *testing.T) {
 		"vlan":         `[{"Name":"a","VLAN":120}]`,
 		"slot":         `[{"Name":"a","PCISlotNumber":3}]`,
 		"model":        `[{"Name":"a","Model":"e1000"}]`,
-		"two":          `[{"Name":"a"},{"Name":"b"}]`,
+		"two":          `[{"Name":"dev"},{"Name":"dev"}]`,
 		"malformed":    `{`,
+		"an object":    `{"Name":"dev"}`,
+		"other name":   `[{"Name":"prod"}]`,
+		"unknown":      `[{"Name":"dev","Trunk":true}]`,
+		"twice":        `[{"Name":"dev","Bridge":"","Bridge":"br0"}]`,
+		"twice case":   `[{"Name":"dev","bridge":"br0","Bridge":""}]`,
+		"name twice":   `[{"Name":"dev","name":"prod"}]`,
+		"trailing":     `[{"Name":"dev"}] []`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			x, n := newNetHx(t)
@@ -332,7 +339,10 @@ func TestNetworkRequestRefusals(t *testing.T) {
 	assert.Nil(t, x.vmm.proc("vm-a"))
 	// A model "virtio" is the NIC's own.
 	x, _ = newNetHx(t)
-	v = x.run("vm-b", rid(), kCreate, netPayload(t, `[{"Name":"a","Model":"virtio"}]`))
+	v = x.run("vm-b", rid(), kCreate, netPayload(t, `[{"Name":"dev","Model":"virtio"}]`))
+	assert.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	// So is an unnamed network.
+	v = x.run("vm-c", rid(), kCreate, netPayload(t, `[{"StaticIP":"10.0.0.6"}]`))
 	assert.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
 }
 
