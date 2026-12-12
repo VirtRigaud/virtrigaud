@@ -44,12 +44,16 @@ func TestClientNetVerbs(t *testing.T) {
 	a := netAttachment(1)
 	name, _ := a.TapName()
 	stamp := a.Stamp().String()
+	var amu sync.Mutex
 	answerStamp := stamp
 	rc := &recorder{resp: func(r role.Role, req *pb.Request) *pb.Response {
 		if r != role.Net {
 			return &pb.Response{Status: pb.Status_VERB_NOT_IN_ROLE, Reason: role.ReasonVerbNotInRole}
 		}
-		ti := &pb.TapInfo{Name: name, Stamp: answerStamp, OwnerUid: a.OwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp()}
+		amu.Lock()
+		st := answerStamp
+		amu.Unlock()
+		ti := &pb.TapInfo{Name: name, Stamp: st, OwnerUid: a.OwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp()}
 		switch {
 		case req.GetTapList() != nil:
 			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: &pb.TapListResult{Taps: []*pb.TapInfo{ti}}}}
@@ -79,7 +83,9 @@ func TestClientNetVerbs(t *testing.T) {
 	if l, err := c.ListTaps(ctx); err != nil || len(l) != 1 {
 		t.Errorf("list: %v %v", l, err)
 	}
+	amu.Lock()
 	answerStamp = netAttachment(2).Stamp().String()
+	amu.Unlock()
 	if _, err := c.SetTapState(ctx, name, stamp, true); !errors.Is(err, ErrProtocol) {
 		t.Errorf("an answer stamped for another binding: %v", err)
 	}

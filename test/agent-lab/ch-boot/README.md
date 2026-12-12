@@ -93,6 +93,36 @@ extension carries the same pinned binary at both.
 cloud-init user data that writes `VRTG-CH-BOOT` marker lines to the serial
 console).
 
+## The first NIC (not run yet)
+
+`network.sh` checks one virtio-net NIC end to end. It needs the run above up
+to `workload.sh` (the VMClass and the VMImage exist) and the build's
+`vrtg-helper` with the `net` role in `$LAB/bin`. It makes the lab bridge
+`vrtgbr0` **inside the test VM** (no uplink, the host address
+`10.77.0.1/24`), names it in `helper.json` (`network.bridges`) and in the
+storage configuration (`cloudHypervisor.network`, physical network `dev`),
+installs and enables the `net` helper's units, and restarts the helpers and
+the agent.
+
+```sh
+./network.sh setup
+./network.sh workload ch-net     # one network; the guest takes 10.77.0.10/24
+./network.sh check ch-net        # TAP stamp, owner, bridge, host MAC; VMM caps; ping
+./network.sh restart-agent ch-net
+./network.sh stop ch-net         # the TAP goes down
+./network.sh start ch-net        # and up again
+./network.sh delete ch-net       # the TAP is gone
+./network.sh teardown
+```
+
+`check` recomputes the TAP name and the guest MAC from the VM UID the way the
+agent derives them and fails unless: the TAP is stamped for the VM, owned by
+the VMM's uid, enslaved to `vrtgbr0`, with the host MAC `fe:` and the guest
+MAC's last five octets; the VMM holds a `/dev/net/tun` queue, no capability
+and the host's network namespace; and the guest answers a ping from
+`10.77.0.1` with the derived MAC. Evidence goes to `OUT` (default
+`/root/ev-net`).
+
 ## Crash recovery and leaks
 
 `crash-matrix.sh` kills one component at a chosen executor step and checks

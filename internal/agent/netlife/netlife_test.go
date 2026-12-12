@@ -272,6 +272,21 @@ func TestRunPlan(t *testing.T) {
 	}
 }
 
+// The derivations are pinned: the nested lab script
+// (test/agent-lab/ch-boot/network.sh) recomputes them with sha256sum and
+// base32, and an agent upgrade must find the TAPs and keep the MACs of its
+// recorded VMs.
+func TestDerivationsPinned(t *testing.T) {
+	id := AttachmentID{VMUID: testVM, NIC: FirstNIC}
+	name, err := TapName(id)
+	if err != nil || name != "vrao2r5xnamytvd" {
+		t.Errorf("TapName = %q, %v", name, err)
+	}
+	if mac := DeriveMAC(id).String(); mac != "02:6b:78:f5:60:ab" {
+		t.Errorf("DeriveMAC = %s", mac)
+	}
+}
+
 func TestAllowSetEmpty(t *testing.T) {
 	if !(AllowSet{}).Empty() || (AllowSet{MACs: []net.HardwareAddr{{2, 0, 0, 0, 0, 1}}}).Empty() {
 		t.Fatal("Empty")

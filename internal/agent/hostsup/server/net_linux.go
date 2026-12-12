@@ -39,8 +39,7 @@ package server
 //
 // The role never creates, changes or deletes a bridge, an uplink, an
 // address, a route or a filter, and touches no link it did not make: the
-// only writes are to TAPs of the agent's shape (N-1, N-7 of the networking
-// design).
+// only writes are to TAPs of the agent's shape.
 
 import (
 	"errors"
