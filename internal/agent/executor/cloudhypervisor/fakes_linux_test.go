@@ -98,6 +98,7 @@ type fakeVMM struct {
 	noLock       bool // vm.boot takes no disk lock
 	addNetDrop   bool // vm.add-net answers 204 and keeps nothing
 	addNetFail   bool // vm.add-net answers 500
+	shutdownLost bool // vmm.shutdown exits the VMM before it answers (v55: a fatal vCPU stop or thread join during shutdown exits 1)
 	addNets      int  // vm.add-net calls
 	lastSpawn    ch.VMSpawn
 	lastSocket   string
@@ -427,7 +428,7 @@ func (f *fakeVMM) handler(p *fakeProc) http.Handler {
 		return fn()
 	}
 	mux.HandleFunc("GET /api/v1/vmm.ping", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"version":"v54.0","pid":%d}`, p.pid)
+		_, _ = fmt.Fprintf(w, `{"version":"v55.0","pid":%d}`, p.pid)
 	})
 	mux.HandleFunc("PUT /api/v1/vm.create", func(w http.ResponseWriter, r *http.Request) {
 		if knob(func() bool { return f.failCreate }) {
@@ -552,6 +553,12 @@ func (f *fakeVMM) handler(p *fakeProc) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("PUT /api/v1/vmm.shutdown", func(w http.ResponseWriter, _ *http.Request) {
+		if knob(func() bool { return f.shutdownLost }) {
+			// The VMM exits during the shutdown, before it answers: the
+			// connection closes with no response.
+			f.exit(p)
+			panic(http.ErrAbortHandler)
+		}
 		w.WriteHeader(http.StatusNoContent)
 		go f.exit(p)
 	})

@@ -653,6 +653,37 @@ func TestPowerCycle(t *testing.T) {
 	assert.Zero(t, open)
 }
 
+// Cloud Hypervisor v55.0 exits with status 1 when a vCPU stop or a thread
+// join fails during its shutdown, possibly before vmm.shutdown answers. A
+// VMM that exits, whatever its status and whether or not it answered, is
+// stopped: power off completes with the VM off, never a failure, and a
+// graceful shutdown whose VMM exits after the button is stopped too.
+func TestPowerOffVMMExitsDuringShutdown(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, payload(t, smallClass)).State)
+	x.vmm.knobs(func(f *fakeVMM) { f.shutdownLost = true })
+
+	// The step itself succeeds at once (no retry hides a failure).
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kPowerOff}
+	require.NoError(t, x.exec.Run(context.Background(), op, executor.Step{Name: ch.StepPowerOff}))
+	assert.Nil(t, x.vmm.proc(vm), "the VMM is gone")
+	assert.Equal(t, executor.VMState{Exists: true}, x.describe(vm), "off, not failed")
+
+	// And as an operation, on a booted VM again.
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOn, nil).State)
+	v := x.run(vm, b, kPowerOff, nil)
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.Nil(t, x.vmm.proc(vm))
+
+	// Booted again, the graceful path: the VMM exits after the button.
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOn, nil).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kShutdown, nil).State)
+	assert.Equal(t, executor.VMState{Exists: true}, x.describe(vm))
+	_, open, _, _ := x.stor.handles()
+	assert.Zero(t, open)
+}
+
 // Power on of a VM that is not on the host fails without effect.
 func TestPowerOnUnknownVM(t *testing.T) {
 	x := newHx(t)

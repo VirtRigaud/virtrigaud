@@ -172,8 +172,10 @@ const (
 
 // VMConfig is the part of cloud-hypervisor's VmConfig the agent sets. Every
 // field not named here keeps cloud-hypervisor's default. Net is never sent
-// with vm.create (cloud-hypervisor drops descriptors there); each NIC is
-// added before vm.boot with vm.add-net, and Net is read back from vm.info.
+// with vm.create: a vm.create body naming a network descriptor is refused
+// (Cloud Hypervisor v55.0 answers 400, MissingFds; older releases dropped
+// the descriptors). Each NIC is added before vm.boot with vm.add-net, and
+// Net is read back from vm.info.
 type VMConfig struct {
 	CPUs    CPUsConfig    `json:"cpus"`
 	Memory  MemoryConfig  `json:"memory"`
@@ -416,15 +418,18 @@ func (c *Client) Reboot(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "vm.reboot", c.requestTimeout, nil, nil)
 }
 
-// ShutdownVMM calls vmm.shutdown: the VMM shuts its VM down and exits.
+// ShutdownVMM calls vmm.shutdown: the VMM shuts its VM down and exits. The
+// call is idempotent (Cloud Hypervisor v55.0), and the VMM may exit, with
+// status 1 when a vCPU stop or thread join fails, before it answers: the
+// caller decides from the VMM's presence, never from this answer.
 func (c *Client) ShutdownVMM(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "vmm.shutdown", c.requestTimeout, nil, nil)
 }
 
 // AddNet calls vm.add-net with cfg and passes files (the device's TAP
 // queues) with the request by SCM_RIGHTS, the only way cloud-hypervisor
-// takes a network descriptor (descriptors named in a JSON body are
-// dropped). It runs on its own connection to the same socket, with the same
+// takes a network descriptor (vm.add-net replaces any descriptor a JSON
+// body names with the passed ones; cfg names none). It runs on its own connection to the same socket, with the same
 // peer check and bounds as every other call. The caller keeps and closes
 // files: the VMM holds its own copies once the call answered.
 func (c *Client) AddNet(ctx context.Context, cfg NetConfig, files []*os.File) error {
