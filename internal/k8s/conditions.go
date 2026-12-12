@@ -736,6 +736,12 @@ const (
 	// not performed (Retired, FailedClean, Cancelled or Rejected); a new
 	// attempt is sent after a backoff.
 	ReasonOperationRetryBackoff = "OperationRetryBackoff"
+	// ReasonOperationHostAtCapacity: the last attempt of an operation
+	// failed clean because its host had no room for it (the host's answer
+	// carries the outcome reason host_capacity, for example its VM leaf
+	// cap is reached); a new attempt is sent after a backoff, as for
+	// ReasonOperationRetryBackoff.
+	ReasonOperationHostAtCapacity = "OperationHostAtCapacity"
 	// ReasonOperationStateLost: the VM records a binding or an id but no
 	// attempt marker of its Create (its status was edited or restored). No
 	// new attempt is minted. Held for an operator.

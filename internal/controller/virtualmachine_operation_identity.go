@@ -265,6 +265,25 @@ func attemptRetryWait(a *infravirtrigaudiov1beta1.OperationAttempt, now time.Tim
 	return min(max(wait-since, 0), blockedRetryMax)
 }
 
+// operationOutcomeHostCapacity is the outcome reason a per-host agent signs
+// for an operation that failed clean because the host had no room for it
+// (its VM leaf cap is reached).
+const operationOutcomeHostCapacity = "host_capacity"
+
+// retryBackoffCondition is the Ready reason and message of a VM whose latest
+// attempt a was not performed and whose next attempt is sent after wait:
+// ReasonOperationHostAtCapacity when the host refused it for capacity (a
+// FailedClean with outcome reason host_capacity), ReasonOperationRetryBackoff
+// otherwise.
+func retryBackoffCondition(a *infravirtrigaudiov1beta1.OperationAttempt, wait time.Duration) (string, string) {
+	if a.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedClean && a.OutcomeReason == operationOutcomeHostCapacity {
+		return k8s.ReasonOperationHostAtCapacity, fmt.Sprintf("%s attempt %d was not performed: host %s has no room for it now (%s); "+
+			"attempt %d is sent in %s", a.Kind, a.Attempt, a.HostID, a.OutcomeReason, a.Attempt+1, wait.Round(time.Second))
+	}
+	return k8s.ReasonOperationRetryBackoff, fmt.Sprintf("%s attempt %d was not performed (%s); attempt %d is sent in %s",
+		a.Kind, a.Attempt, a.Outcome, a.Attempt+1, wait.Round(time.Second))
+}
+
 // identityStatusWrite is one write of operation-identity status fields:
 // the new markers, and optionally the new placement and id. It is sent as a
 // JSON Patch on the status subresource whose test operations require the
@@ -581,9 +600,8 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 			}
 		case notPerformed(prev.Outcome):
 			if wait := attemptRetryWait(prev, r.now()); wait > 0 {
-				msg := fmt.Sprintf("%s attempt %d was not performed (%s); attempt %d is sent in %s",
-					prev.Kind, prev.Attempt, prev.Outcome, prev.Attempt+1, wait.Round(time.Second))
-				k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationRetryBackoff, msg, vm.Generation)
+				reason, msg := retryBackoffCondition(prev, wait)
+				k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, msg, vm.Generation)
 				r.updateStatus(ctx, vm)
 				return stepWaiting, ctrl.Result{RequeueAfter: wait}, nil
 			}
@@ -1185,9 +1203,8 @@ func (r *VirtualMachineReconciler) closeAttempt(ctx context.Context, vm *infravi
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, msgOperationFailedDirty, operationHoldRecheckInterval), nil
 	}
 	wait := attemptRetryWait(&done, r.now())
-	msg := fmt.Sprintf("%s attempt %d was not performed (%s); attempt %d is sent in %s", done.Kind, done.Attempt, outcome,
-		done.Attempt+1, wait.Round(time.Second))
-	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationRetryBackoff, msg, vm.Generation)
+	reason, msg := retryBackoffCondition(&done, wait)
+	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return stepNotPerformed, ctrl.Result{RequeueAfter: wait}, nil
 }
