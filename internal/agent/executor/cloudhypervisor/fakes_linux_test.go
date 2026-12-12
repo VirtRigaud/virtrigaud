@@ -168,10 +168,15 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 		_ = serial.Close()
 		return ch.Process{}, err
 	}
+	uln, ok := ln.(*net.UnixListener)
+	if !ok {
+		_ = serial.Close()
+		return ch.Process{}, errors.New("fake: the API listener is not a unix listener")
+	}
 	f.lastSocket = ln.Addr().String()
 	p.srv = &http.Server{Handler: f.handler(p), // #nosec G112 -- a test server on a unix socket
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, fdConnKey{}, c) }}
-	go func() { _ = p.srv.Serve(fdListener{ln.(*net.UnixListener)}) }()
+	go func() { _ = p.srv.Serve(fdListener{uln}) }()
 	f.procs[s.VMUID] = p
 	f.spawns++
 	f.lastSpawn = s
