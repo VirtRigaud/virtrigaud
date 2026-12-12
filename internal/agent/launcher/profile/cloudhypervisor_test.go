@@ -303,16 +303,62 @@ func TestValidateCloudHypervisorRefusals(t *testing.T) {
 }
 
 // TestKVMIoctlsMatchKernelEncoding: every KVM request is a KVMIO (0xae)
-// request, and none of the refused families slipped in.
+// request, and none of the refused families slipped in: confidential
+// computing, migration, debugging, device creation, and the two requests
+// Cloud Hypervisor v55.0 no longer makes (the first memory region form and
+// the legacy xsave read).
 func TestKVMIoctlsMatchKernelEncoding(t *testing.T) {
-	refused := map[uint64]string{0x40a0ae49: "SET_USER_MEMORY_REGION2", 0xc040aed4: "CREATE_GUEST_MEMFD", 0x4010ae42: "GET_DIRTY_LOG",
-		0xc00caee0: "CREATE_DEVICE", 0x4048ae9b: "SET_GUEST_DEBUG", 0xc008aeba: "MEMORY_ENCRYPT_OP", 0xc018ae85: "TRANSLATE"}
+	refused := map[uint64]string{0xc040aed4: "CREATE_GUEST_MEMFD", 0x4010ae42: "GET_DIRTY_LOG",
+		0xc00caee0: "CREATE_DEVICE", 0x4048ae9b: "SET_GUEST_DEBUG", 0xc008aeba: "MEMORY_ENCRYPT_OP", 0xc018ae85: "TRANSLATE",
+		0x4020ae46: "SET_USER_MEMORY_REGION", 0x9000aea4: "GET_XSAVE", 0x4020aed2: "SET_MEMORY_ATTRIBUTES"}
 	for name, v := range KVMIoctls {
 		if (v>>8)&0xff != 0xae {
 			t.Errorf("%s %#x is not a KVMIO request", name, v)
 		}
 		if r, ok := refused[v]; ok {
 			t.Errorf("%s is the refused %s", name, r)
+		}
+	}
+}
+
+// TestCloudHypervisorV55MemoryRegion: Cloud Hypervisor v55.0 maps guest
+// memory only with KVM_SET_USER_MEMORY_REGION2, so the allow-list carries it
+// (every boot fails with EPERM otherwise), and the golden probes allow it
+// and deny the first form, the legacy xsave read and guest_memfd creation.
+func TestCloudHypervisorV55MemoryRegion(t *testing.T) {
+	if CloudHypervisorVersion != "55.0" {
+		t.Fatalf("version %q, the profile is derived from 55.0", CloudHypervisorVersion)
+	}
+	if v := KVMIoctls["KVM_SET_USER_MEMORY_REGION2"]; v != 0x40a0ae49 {
+		t.Fatalf("KVM_SET_USER_MEMORY_REGION2 = %#x, want 0x40a0ae49", v)
+	}
+	for _, gone := range []string{"KVM_SET_USER_MEMORY_REGION", "KVM_GET_XSAVE"} {
+		if _, ok := KVMIoctls[gone]; ok {
+			t.Errorf("%s is allowed: Cloud Hypervisor v55.0 no longer makes it", gone)
+		}
+	}
+	want := map[string]Verdict{
+		"kvm-set-user-memory-region2": Allow,
+		"kvm-set-user-memory-region":  Errno(EPERM),
+		"kvm-get-xsave":               Errno(EPERM),
+		"kvm-create-guest-memfd":      Errno(EPERM),
+		"kvm-get-dirty-log":           Errno(EPERM),
+		"ficlone":                     Errno(EPERM),
+	}
+	seen := map[string]bool{}
+	for _, pr := range cloudHypervisorProbes() {
+		w, ok := want[pr.Name]
+		if !ok {
+			continue
+		}
+		seen[pr.Name] = true
+		if pr.Want != w {
+			t.Errorf("probe %s wants %+v, want %+v", pr.Name, pr.Want, w)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("probe %s is missing", name)
 		}
 	}
 }
