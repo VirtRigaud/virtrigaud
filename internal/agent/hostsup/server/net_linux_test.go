@@ -22,10 +22,12 @@ import (
 	"bytes"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
@@ -128,7 +130,17 @@ func (f *fakeNet) setUp(index int32, up bool) error {
 	return nil
 }
 
-func (f *fakeNet) noIPv6(int32) error { return unix.EAFNOSUPPORT }
+func (f *fakeNet) noIPv6(index int32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l := f.byIndex(index)
+	f.writes = append(f.writes, "noipv6 "+l.Name)
+	if err := f.fail["noipv6"]; err != nil {
+		return err
+	}
+	l.AddrGenMode = in6AddrGenModeNone + 1
+	return nil
+}
 
 func (f *fakeNet) del(index int32) error {
 	f.mu.Lock()
@@ -581,4 +593,32 @@ func (s *swapOnOpen) openQueue(name string) (int, error) {
 	s.ls[name] = &l
 	s.mu.Unlock()
 	return fd, err
+}
+
+// TestNetIPv6OffBeforeEnslave: IPv6 address generation is stopped on a TAP
+// before it is enslaved (and so before it is ever up); a host that refuses
+// the attribute gets the TAP anyway, and the read-back reports the mode.
+func TestNetIPv6OffBeforeEnslave(t *testing.T) {
+	c, f := netCfg(t), newFakeNet()
+	b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	a := testAttachment(1)
+	name, _ := a.TapName()
+	o := b.ensure(ensureReq(c, a))
+	if o.status != pb.Status_OK || o.info.GetAddrGenMode() != in6AddrGenModeNone+1 {
+		t.Fatalf("ensure: %v %+v", o.status, o.info)
+	}
+	if want := []string{"create " + name, "noipv6 " + name, "set " + name}; strings.Join(f.writes, ",") != strings.Join(want, ",") {
+		t.Fatalf("writes %v, want %v", f.writes, want)
+	}
+	f2 := newFakeNet()
+	f2.fail["noipv6"] = unix.EAFNOSUPPORT
+	if o := (&netBackend{cfg: c, ops: f2, log: logr.Discard()}).ensure(ensureReq(c, a)); o.status != pb.Status_OK || o.info.GetAddrGenMode() != 0 {
+		t.Fatalf("a host without IPv6: %v %+v", o.status, o.info)
+	}
+	// The codec reads the mode from IFLA_AF_SPEC.
+	body := append(ifinfo(3, 0, 0), attr(unix.IFLA_AF_SPEC, attr(unix.AF_INET6, attr(unix.IFLA_INET6_ADDR_GEN_MODE, []byte{1})))...)
+	l, err := parseLink(body)
+	if err != nil || l.AddrGenMode != 2 {
+		t.Fatalf("parseLink: %+v %v", l, err)
+	}
 }

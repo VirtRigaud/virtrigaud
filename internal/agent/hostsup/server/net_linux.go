@@ -46,6 +46,8 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/go-logr/logr"
+
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
@@ -142,6 +144,7 @@ func (realNetOps) openQueue(name string) (int, error) { return tunOpen(name, tap
 type netBackend struct {
 	cfg *config.Config
 	ops netOps
+	log logr.Logger
 	// mu serialises the verbs: a TAP is checked and changed under it.
 	mu sync.Mutex
 }
@@ -242,7 +245,7 @@ func owns(l link, s netlife.Stamp, adoptUnstamped bool) *netOutcome {
 
 // info reads a link back as a TapInfo.
 func (b *netBackend) info(l link) *pb.TapInfo {
-	ti := &pb.TapInfo{Name: l.Name, Stamp: l.Alias, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index}
+	ti := &pb.TapInfo{Name: l.Name, Stamp: l.Alias, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, AddrGenMode: l.AddrGenMode}
 	if l.Tun.HasOwner {
 		ti.OwnerUid = l.Tun.Owner
 	}
@@ -321,13 +324,28 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	if l.Alias == "" {
 		alias = s.String()
 	}
+	// No IPv6 address on the host side of a VM's TAP, set before the TAP is
+	// enslaved or ever up, so it never gets a link-local address. A host
+	// without IPv6 refuses the attribute; the failure is logged and the
+	// read-back reports the mode.
+	ipv6First := !guard.Off(guard.HelperNetNoIPv6First)
+	if ipv6First {
+		b.noIPv6(l)
+	}
 	if err := b.ops.set(l.Index, alias, netlife.HostMAC(r.GetGuestMac()), br.MTU, br.Index); err != nil {
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("set the TAP: %w", err))
 	}
-	// No IPv6 address on the host side of a VM's TAP. A host without IPv6
-	// refuses the attribute; nothing else depends on it.
-	_ = b.ops.noIPv6(l.Index)
+	if !ipv6First {
+		b.noIPv6(l)
+	}
 	return b.readBack(name)
+}
+
+// noIPv6 stops IPv6 address generation on l, logging a failure.
+func (b *netBackend) noIPv6(l link) {
+	if err := b.ops.noIPv6(l.Index); err != nil {
+		b.log.Info("cannot stop IPv6 address generation on a TAP", "role", role.Net.String(), "target", l.Name, "error", err.Error())
+	}
 }
 
 // existing reads the request's TAP and checks its stamp; missing is true
@@ -445,7 +463,8 @@ func (b *netBackend) list() netOutcome {
 			res.Overflow = true
 			break
 		}
-		ti := &pb.TapInfo{Name: l.Name, Stamp: l.Alias, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, Master: names[l.Master]}
+		ti := &pb.TapInfo{Name: l.Name, Stamp: l.Alias, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, Master: names[l.Master],
+			AddrGenMode: l.AddrGenMode}
 		if l.Tun.HasOwner {
 			ti.OwnerUid = l.Tun.Owner
 		}
@@ -471,7 +490,7 @@ func (s *Server) initNet() {
 	if ops == nil {
 		ops = realNetOps{}
 	}
-	s.net = &netBackend{cfg: s.o.Config, ops: ops}
+	s.net = &netBackend{cfg: s.o.Config, ops: ops, log: s.o.Log}
 }
 
 // dispatchNet answers a net role verb.

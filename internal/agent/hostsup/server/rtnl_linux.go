@@ -76,6 +76,9 @@ type link struct {
 	Master int32
 	// Tun is the tun data (Kind "tun" only).
 	Tun tunInfo
+	// AddrGenMode is the link's IPv6 address generation mode plus one
+	// (IN6_ADDR_GEN_MODE_NONE is 2); 0 when the link reports no IPv6.
+	AddrGenMode uint32
 }
 
 // tunInfo is IFLA_INFO_DATA of a tun or tap device.
@@ -209,6 +212,21 @@ func parseLink(body []byte) (link, error) {
 	}
 	if a := as[unix.IFLA_MASTER]; len(a) == 4 {
 		l.Master = int32(binary.NativeEndian.Uint32(a)) // #nosec G115 -- an interface index
+	}
+	if spec, ok := as[unix.IFLA_AF_SPEC]; ok {
+		fam, err := parseAttrs(spec)
+		if err != nil {
+			return link{}, err
+		}
+		if in6, ok := fam[unix.AF_INET6]; ok {
+			a6, err := parseAttrs(in6)
+			if err != nil {
+				return link{}, err
+			}
+			if m := a6[unix.IFLA_INET6_ADDR_GEN_MODE]; len(m) == 1 {
+				l.AddrGenMode = uint32(m[0]) + 1
+			}
+		}
 	}
 	if li, ok := as[unix.IFLA_LINKINFO]; ok {
 		info, err := parseAttrs(li)

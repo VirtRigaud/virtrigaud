@@ -446,6 +446,9 @@ message TapInfo {
   bytes mac = 6;
   uint32 mtu = 7;
   int32 ifindex = 8;
+  // addr_gen_mode is the TAP's IPv6 address generation mode plus one (2:
+  // none, as the helper sets it); 0 when the link reports no IPv6.
+  uint32 addr_gen_mode = 9;
 }
 
 // TapListResult is the answer to TAP_LIST.

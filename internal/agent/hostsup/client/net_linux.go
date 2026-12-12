@@ -53,11 +53,14 @@ type TapInfo struct {
 	MTU uint32
 	// Index is its interface index.
 	Index int32
+	// AddrGenMode is its IPv6 address generation mode plus one (2: none);
+	// 0 when it reports no IPv6.
+	AddrGenMode uint32
 }
 
 func tapInfo(ti *pb.TapInfo) TapInfo {
 	return TapInfo{Name: ti.GetName(), Stamp: ti.GetStamp(), OwnerUID: ti.GetOwnerUid(), Master: ti.GetMaster(), Up: ti.GetUp(),
-		MAC: append(net.HardwareAddr(nil), ti.GetMac()...), MTU: ti.GetMtu(), Index: ti.GetIfindex()}
+		MAC: append(net.HardwareAddr(nil), ti.GetMac()...), MTU: ti.GetMtu(), Index: ti.GetIfindex(), AddrGenMode: ti.GetAddrGenMode()}
 }
 
 // checkTap refuses an answer about another TAP than name, or one whose stamp

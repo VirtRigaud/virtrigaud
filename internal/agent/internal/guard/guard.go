@@ -1835,6 +1835,8 @@ const (
 	HelperNetTapShape Name = "helper-net-tap-shape"
 	// HelperNetOpenRechecked: TAP_OPEN reads the TAP again after attaching the queue and refuses (closing the queue) a TAP whose index, stamp or shape changed since its check.
 	HelperNetOpenRechecked Name = "helper-net-open-rechecked"
+	// HelperNetNoIPv6First: TAP_ENSURE stops IPv6 address generation on a TAP before it enslaves it to its bridge.
+	HelperNetNoIPv6First Name = "helper-net-no-ipv6-first"
 	// HelperNetTunOnly: the net helper acts on (and lists) only tun devices in TAP mode with the agent's prefix.
 	HelperNetTunOnly Name = "helper-net-tun-only"
 	// CHNetTenantFieldsRefused: a cloudhypervisor Create whose networks carry a MAC, bridge, network name or VLAN, or name more than one network, is refused (none is honoured yet).
@@ -2074,7 +2076,7 @@ func All() []Name {
 		ResetFloorAhead, ResetFloorNearWall, TimeProofAgrees, ClockResetCreditsUptime, ResetIndependentTimePinKey,
 		ProbationEndsOnProofKey,
 		NetMACLocalUnicast, NetStampMatch, NetOrphanReportOnly, NetOwnerChecked, NetTapFDChecked, NetActivateEmptyAllow,
-		HelperNetTapNameDerived, HelperNetBridgeConfigured, HelperNetOwnerRange, HelperNetStampRequired, HelperNetTunOnly, HelperNetTapShape, HelperNetOpenRechecked,
+		HelperNetTapNameDerived, HelperNetBridgeConfigured, HelperNetOwnerRange, HelperNetStampRequired, HelperNetTunOnly, HelperNetTapShape, HelperNetOpenRechecked, HelperNetNoIPv6First,
 		CHNetTenantFieldsRefused, CHNetAddNetVerified, CHNetLaunchReleases, CHNetReleaseBeforeUID, CHNetDeactivateOnStop,
 	}
 }

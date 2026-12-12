@@ -2952,8 +2952,9 @@ of `CAP_NET_ADMIN` attach a queue to it, never the VM's uid, so a VMM cannot
 open a second queue of its own TAP or of any other. The VM's uid is recorded
 in the stamp instead, where adoption and reconcile check it. Its host-side MAC is the
 guest MAC with the first octet `fe` (so the bridge never takes it as its own
-address), its MTU the bridge's, and it has no IPv6 address
-(`addrgenmode none`, where the host has IPv6).
+address), its MTU the bridge's, and it has no IPv6 address: `addrgenmode
+none` is set before the TAP is enslaved or ever up (a host without IPv6
+refuses it; the helper logs that), and every TAP answer reports the mode.
 
 **How the VMM gets it.** Cloud Hypervisor takes a network descriptor only
 with `vm.add-net` by `SCM_RIGHTS` (descriptors named in a `vm.create` body are
@@ -3032,7 +3033,7 @@ is unknown).
 `net-orphan-report-only`, `net-owner-checked`, `net-tap-fd-checked`,
 `net-activate-empty-allow`, `helper-net-tap-name-derived`,
 `helper-net-bridge-configured`, `helper-net-owner-range`,
-`helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`,
+`helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
 `ch-net-tenant-fields-refused`, `ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-release-before-uid` and
 `ch-net-deactivate-on-stop`; each makes a test fail when it is switched off
