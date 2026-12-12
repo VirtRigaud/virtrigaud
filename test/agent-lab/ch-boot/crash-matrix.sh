@@ -344,11 +344,18 @@ no_subdir() { [ ! -d "$1" ] || [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -type d
 
 # check_clean is the leftover check: with UID, for that VM; without, for
 # every VM (nothing at all may be left).
+# With CHECK_VM_ONLY=yes and a UID, only that VM's leftovers are checked
+# (its VMM included); host-wide items (any VMM or launcher process, staging
+# files) are left out, as other VMs may be in flight (leakpar).
 check_clean() { # [UID]
   local u=${1:-} bad=0 f
   item() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; bad=1; fi; }
-  item "no VMM process" '! pgrep -x cloud-hyperviso >/dev/null'
-  item "no launcher process" '! pgrep -x vrtg-launcher >/dev/null'
+  if [ -n "$u" ] && [ "${CHECK_VM_ONLY:-no}" = yes ]; then
+    item "no VMM process of the VM" "! grep -qs 'vrtg-vms.scope/vms/$u\$' \$(pgrep -x cloud-hyperviso | sed 's|.*|/proc/&/cgroup|') /dev/null"
+  else
+    item "no VMM process" '! pgrep -x cloud-hyperviso >/dev/null'
+    item "no launcher process" '! pgrep -x vrtg-launcher >/dev/null'
+  fi
   if [ -n "$u" ]; then
     item "no VM leaf" "[ ! -e '$SCOPE/vms/$u' ]"
     item "no runtime directory" "[ ! -e '$RT/$u' ]"
@@ -365,7 +372,7 @@ check_clean() { # [UID]
     item "no lab VirtualMachine" "[ -z \"\$($K -n '$PROVIDER_NS' get vm -l virtrigaud.io/lab=crash-matrix -o name 2>/dev/null)\" ]"
     item "no binding files" "[ -z \"\$(entries '$POOL/vms')\" ]"
   fi
-  item "no staging files" "empty_dir '$POOL/staging'"
+  [ -n "$u" ] && [ "${CHECK_VM_ONLY:-no}" = yes ] || item "no staging files" "empty_dir '$POOL/staging'"
   f=$(find "$POOL/trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
   echo "INFO trash entries: $f"
   return $bad
@@ -621,7 +628,7 @@ leakloop() { # K START SECONDS DIR
     if wait_gone "$name" "$CONVERGE_TIMEOUT"; then d=$(($(secs) - t0)); else r="$r; FAIL delete"; fi
     if [ "$r" = PASS ]; then
       sleep 1
-      check_clean "$uid" > "$4/clean-$k-$i.txt" 2>&1 && rm -f "$4/clean-$k-$i.txt" || r="FAIL leftovers"
+      CHECK_VM_ONLY=yes check_clean "$uid" > "$4/clean-$k-$i.txt" 2>&1 && rm -f "$4/clean-$k-$i.txt" || r="FAIL leftovers"
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$k" "$i" "$c" "$o" "$d" "$r" >> "$4/cycles-$k.tsv"
     [ "$r" = PASS ] || { log "loop $k cycle $i: $r"; cleanup_vm "$name"; }
