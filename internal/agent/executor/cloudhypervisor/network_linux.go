@@ -57,6 +57,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
@@ -173,6 +174,15 @@ func checkNetworkKeys(raw string) error {
 			k, ok := t.(string)
 			if !ok {
 				return errors.New("a member name is not a string")
+			}
+			// encoding/json matches member names with Unicode simple case
+			// folding (U+017F matches "s", U+212A matches "k"), which
+			// strings.ToLower does not undo; every known member name is
+			// ASCII, so any other byte is refused outright.
+			for i := 0; i < len(k); i++ {
+				if k[i] >= utf8.RuneSelf {
+					return errors.New("a member name is not ASCII")
+				}
 			}
 			lk := strings.ToLower(k)
 			if seen[lk] {

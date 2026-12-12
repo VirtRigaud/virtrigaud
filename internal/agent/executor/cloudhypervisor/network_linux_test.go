@@ -323,6 +323,8 @@ func TestNetworkRequestRefusals(t *testing.T) {
 		"twice":        `[{"Name":"dev","Bridge":"","Bridge":"br0"}]`,
 		"twice case":   `[{"Name":"dev","bridge":"br0","Bridge":""}]`,
 		"name twice":   `[{"Name":"dev","name":"prod"}]`,
+		"folded twice": `[{"Name":"dev","MacAddress":"02:00:00:00:00:01","MacAddreſſ":""}]`,
+		"kelvin name":  `[{"Name":"dev","Kind":""}]`,
 		"trailing":     `[{"Name":"dev"}] []`,
 	} {
 		t.Run(name, func(t *testing.T) {
