@@ -1847,6 +1847,8 @@ const (
 	CHNetLaunchReleases Name = "ch-net-launch-releases"
 	// CHNetReleaseBeforeUID: the forget step releases every TAP of the VM before it removes the VM's record and uid claim, and stops when one is not released.
 	CHNetReleaseBeforeUID Name = "ch-net-release-before-uid"
+	// CHNetRelaunchReleasesEarlier: a launch releases the NICs an earlier launch recorded and it does not ask for before it writes its own record, or fails in doubt.
+	CHNetRelaunchReleasesEarlier Name = "ch-net-relaunch-releases-earlier"
 	// CHNetDeactivateOnStop: a stop, power-off, shutdown or kill of a VM stops its TAPs forwarding.
 	CHNetDeactivateOnStop Name = "ch-net-deactivate-on-stop"
 )
@@ -2077,6 +2079,6 @@ func All() []Name {
 		ProbationEndsOnProofKey,
 		NetMACLocalUnicast, NetStampMatch, NetOrphanReportOnly, NetOwnerChecked, NetTapFDChecked, NetActivateEmptyAllow,
 		HelperNetTapNameDerived, HelperNetBridgeConfigured, HelperNetOwnerRange, HelperNetStampRequired, HelperNetTunOnly, HelperNetTapShape, HelperNetOpenRechecked, HelperNetNoIPv6First,
-		CHNetTenantFieldsRefused, CHNetAddNetVerified, CHNetLaunchReleases, CHNetReleaseBeforeUID, CHNetDeactivateOnStop,
+		CHNetTenantFieldsRefused, CHNetAddNetVerified, CHNetLaunchReleases, CHNetReleaseBeforeUID, CHNetDeactivateOnStop, CHNetRelaunchReleasesEarlier,
 	}
 }

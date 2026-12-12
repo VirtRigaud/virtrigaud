@@ -709,6 +709,11 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
+	// NICs an earlier launch recorded and this one does not ask for are
+	// released first: the new record must never drop a TAP from sight.
+	if err := e.releaseEarlierNICs(ctx, op.VMUID, b, nics); err != nil {
+		return err
+	}
 	// The NICs are recorded before anything of them is made: a TAP is
 	// always found again from the VM's record.
 	rec := vmRecord{Binding: b, UnixUID: uid, VCPUs: vcpus, MemoryMiB: mem, LaunchOp: hex.EncodeToString(op.OpID), NICs: nics}

@@ -324,6 +324,41 @@ func (e *Executor) releaseNICs(ctx context.Context, vm string, rec *vmRecord) er
 	return errors.Join(errs...)
 }
 
+// releaseEarlierNICs releases the NICs vm's existing record holds that the
+// launch's intent nics does not: those of another placement, and those of
+// the same placement with another name, MAC or physical network. They are
+// marked releasing in the existing record, durably, then released; a NIC
+// that is not released fails the launch (in doubt, never "not performed"),
+// and the record keeps it, so the forget step or the next reconcile
+// releases it before the VM's uid can be claimed again.
+func (e *Executor) releaseEarlierNICs(ctx context.Context, vm, binding string, nics []nicRecord) error {
+	if guard.Off(guard.CHNetRelaunchReleasesEarlier) {
+		return nil
+	}
+	old, ok, err := e.rec.read(vm)
+	if err != nil || !ok || len(old.NICs) == 0 {
+		return err
+	}
+	keep := map[nicRecord]bool{}
+	for _, n := range nics {
+		keep[nicRecord{Name: n.Name, MAC: n.MAC, Physnet: n.Physnet}] = true
+	}
+	var stale []nicRecord
+	for _, n := range old.NICs {
+		if old.Binding != binding || n.Releasing || !keep[nicRecord{Name: n.Name, MAC: n.MAC, Physnet: n.Physnet}] {
+			stale = append(stale, n)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	old.NICs = stale
+	if err := e.releaseNICs(ctx, vm, &old); err != nil {
+		return fmt.Errorf("cloudhypervisor: release the NICs of an earlier launch: %w", err)
+	}
+	return nil
+}
+
 // releaseLaunchNICs undoes a launch that did not happen: vm's TAPs are
 // released, or the launch is reported in doubt.
 func (e *Executor) releaseLaunchNICs(ctx context.Context, vm string, cause error) error {

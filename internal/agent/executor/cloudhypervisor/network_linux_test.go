@@ -57,6 +57,8 @@ type fakeNetwork struct {
 	calls      []string
 	releaseErr error
 	activeErr  error
+	// onRelease runs at every successful release, with the TAP's name.
+	onRelease func(name string)
 }
 
 func newFakeNetwork() *fakeNetwork { return &fakeNetwork{taps: map[string]*fakeTap{}} }
@@ -162,6 +164,9 @@ func (n *fakeNetwork) Release(_ context.Context, id netlife.AttachmentID, bindin
 		return err
 	}
 	delete(n.taps, name)
+	if n.onRelease != nil {
+		n.onRelease(name)
+	}
 	return nil
 }
 
@@ -465,3 +470,51 @@ func TestAttachNetworkChecked(t *testing.T) {
 }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+// A launch that does not ask for an earlier launch's NIC releases it before
+// it records its own NICs, and is refused (in doubt, spawning nothing) while
+// the release fails: the TAP is deleted before the VM's uid claim is
+// released at the forget.
+func TestNetworkRelaunchReleasesEarlierNIC(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	require.NotNil(t, n.tap(vm))
+	uid := x.uidOf(vm)
+	require.NotZero(t, uid)
+	claimedAtRelease := map[string]bool{}
+	n.set(func(n *fakeNetwork) {
+		n.releaseErr = errors.New("helper down")
+		n.onRelease = func(name string) { claimedAtRelease[name] = x.uidOf(vm) == uid }
+	})
+	spawns, _, _, _ := x.vmm.counts()
+	launch := func() error {
+		op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kCreate, Payload: netPayload(t, "")}
+		return x.exec.Run(context.Background(), op, executor.Step{Name: ch.StepLaunch})
+	}
+	err := launch()
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, executor.ErrNotPerformed, "a NIC that may remain is never 'not performed'")
+	after, _, _, _ := x.vmm.counts()
+	assert.Equal(t, spawns, after, "nothing is spawned while an earlier NIC is not released")
+	require.NotNil(t, n.tap(vm))
+	rec, err := os.ReadFile(filepath.Join(x.opts.StateDir, "vms", vm+".json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(rec), `"releasing":true`, "the record keeps the NIC")
+
+	n.set(func(n *fakeNetwork) { n.releaseErr = nil })
+	require.NoError(t, launch())
+	assert.Nil(t, n.tap(vm), "the earlier NIC's TAP is released")
+	rec, err = os.ReadFile(filepath.Join(x.opts.StateDir, "vms", vm+".json"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(rec), "nics")
+
+	v := x.run(vm, b, kDelete, nil)
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	x.nothingLeft(vm)
+	require.Len(t, claimedAtRelease, 1)
+	for name, claimed := range claimedAtRelease {
+		assert.True(t, claimed, "TAP %s was released while the VM's uid was still claimed", name)
+	}
+}

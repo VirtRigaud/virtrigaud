@@ -2982,7 +2982,7 @@ and the guest uses 1500.
 
 | Step | When | Effect |
 |------|------|--------|
-| Intent | the Create's launch step, before anything is made | the NIC (name, MAC, physical network, launch op) in the VM record |
+| Intent | the Create's launch step, before anything is made | first the NICs an earlier launch recorded and this one does not ask for are released (a failure fails the launch in doubt and keeps them recorded); then the NIC (name, MAC, physical network, launch op) in the VM record |
 | Prepare and Attach | after `vm.create`, at every (re)launch | the stamped TAP on the bridge, down (`TAP_ENSURE`) |
 | Endpoint | right after | one queue opened (`TAP_OPEN`) and passed with `vm.add-net` |
 | Activate | right before `vm.boot` | the TAP up (`TAP_SET_STATE`) |
@@ -3035,7 +3035,7 @@ is unknown).
 `helper-net-bridge-configured`, `helper-net-owner-range`,
 `helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
 `ch-net-tenant-fields-refused`, `ch-net-add-net-verified`,
-`ch-net-launch-releases`, `ch-net-release-before-uid` and
+`ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid` and
 `ch-net-deactivate-on-stop`; each makes a test fail when it is switched off
 (`hack/agent-mutation.sh`).
 
