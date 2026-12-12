@@ -263,6 +263,13 @@ With `growpart` off, a VMClass disk larger than the image leaves the extra
 space unpartitioned in the guest. The net variant is for the NIC test; its
 network waits are bounded, not removed.
 
+On the Ubuntu 24.04 cloud image (run 7) the root filesystem is not shrunk:
+resize2fs estimates its minimum at 2539 MiB of a 2559 MiB filesystem with
+1487 MiB used, so with `SLACK_MIB` added nothing is gained, the partition
+and the file keep their size (virtual 3584 MiB) and only pruning and
+`fstrim` reduce the allocated size (1784 to 1655 MiB for `min`). The cold
+create therefore does not get faster from this image.
+
 ### The source is sparse, and the agent keeps it sparse
 
 The agent already preserves holes, so no product change is needed for a

@@ -213,15 +213,20 @@ if [ "$target" -lt "$cur" ]; then
   fstrim -v "$MNT"
   umount "$MNT"
 else
-  target=$cur
-  log "the root filesystem is already at most its minimum plus slack ($cur blocks)"
+  # resize2fs's minimum is an estimate that can lie far above the used
+  # blocks (the noble image: 1487 MiB used, a minimum of 2539 MiB in a
+  # 2559 MiB filesystem). Nothing is shrunk then, and neither are the
+  # partition and the file: the image keeps its virtual size.
+  target=
+  log "not shrinking: resize2fs's minimum ($min blocks) plus SLACK_MIB is not below the filesystem's $cur blocks; the disk keeps its size"
 fi
 detach
 
 # 5. Shrink the root partition to the filesystem and the file to the last
 #    partition (plus the backup GPT), keeping every identifier of the table.
-fs_sectors=$((target * bs / 512))
-if new_sectors=$(python3 -I "$HERE/lab-image-table.py" "$TMP_OUT" "$ROOT_PARTN" "$fs_sectors" "$WORK/table.new"); then
+if [ -z "$target" ]; then
+  :
+elif new_sectors=$(python3 -I "$HERE/lab-image-table.py" "$TMP_OUT" "$ROOT_PARTN" "$((target * bs / 512))" "$WORK/table.new"); then
   new_bytes=$((new_sectors * 512))
   if [ "$new_bytes" -lt "$(stat -c %s "$TMP_OUT")" ]; then
     truncate -s "$new_bytes" "$TMP_OUT"
