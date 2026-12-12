@@ -1811,6 +1811,38 @@ const (
 	// ClockResetCreditsUptime: a reset credits the uptime earned since the
 	// last tick to the catch-up budget before it moves the refill point.
 	ClockResetCreditsUptime Name = "clock-reset-credits-uptime"
+	// NetMACLocalUnicast: an attachment's MAC must be a locally administered unicast address.
+	NetMACLocalUnicast Name = "net-mac-local-unicast"
+	// NetStampMatch: an endpoint belongs to an attachment only when its stamp names the same VM, NIC and binding.
+	NetStampMatch Name = "net-stamp-match"
+	// NetOrphanReportOnly: a reconcile reports an endpoint no record names and never releases it.
+	NetOrphanReportOnly Name = "net-orphan-report-only"
+	// NetOwnerChecked: a reconcile adopts or releases an endpoint only when it is owned by the attachment's uid.
+	NetOwnerChecked Name = "net-owner-checked"
+	// NetTapFDChecked: a TAP queue descriptor from the net helper is used only when it is a character device of the tun driver.
+	NetTapFDChecked Name = "net-tap-fd-checked"
+	// NetActivateEmptyAllow: a Linux bridge attachment is activated only with an empty allow-set (no anti-spoofing is enforced yet, so none is claimed).
+	NetActivateEmptyAllow Name = "net-activate-empty-allow"
+	// HelperNetTapNameDerived: the net helper acts only on the TAP whose name is derived from the stamp's VM and NIC.
+	HelperNetTapNameDerived Name = "helper-net-tap-name-derived"
+	// HelperNetBridgeConfigured: the net helper attaches a TAP only to a bridge its configuration names.
+	HelperNetBridgeConfigured Name = "helper-net-bridge-configured"
+	// HelperNetOwnerRange: the net helper makes a TAP owned only by a uid of the VM uid range.
+	HelperNetOwnerRange Name = "helper-net-owner-range"
+	// HelperNetStampRequired: the net helper changes, opens or deletes an existing TAP only when its stamp names the request's VM, NIC and binding.
+	HelperNetStampRequired Name = "helper-net-stamp-required"
+	// HelperNetTunOnly: the net helper acts on (and lists) only tun devices in TAP mode with the agent's prefix.
+	HelperNetTunOnly Name = "helper-net-tun-only"
+	// CHNetTenantFieldsRefused: a cloudhypervisor Create whose networks carry a MAC, bridge, network name or VLAN, or name more than one network, is refused (none is honoured yet).
+	CHNetTenantFieldsRefused Name = "ch-net-tenant-fields-refused"
+	// CHNetAddNetVerified: after vm.add-net the VMM's configuration must show exactly the recorded NIC with the recorded MAC, or the VMM is discarded.
+	CHNetAddNetVerified Name = "ch-net-add-net-verified"
+	// CHNetLaunchReleases: a launch that did not happen releases the TAPs it prepared, or reports itself in doubt.
+	CHNetLaunchReleases Name = "ch-net-launch-releases"
+	// CHNetReleaseBeforeUID: the forget step releases every TAP of the VM before it removes the VM's record and uid claim, and stops when one is not released.
+	CHNetReleaseBeforeUID Name = "ch-net-release-before-uid"
+	// CHNetDeactivateOnStop: a stop, power-off, shutdown or kill of a VM stops its TAPs forwarding.
+	CHNetDeactivateOnStop Name = "ch-net-deactivate-on-stop"
 )
 
 // All lists every guard, in a fixed order.
@@ -2037,5 +2069,8 @@ func All() []Name {
 		ResetEntersProbation, ProbationRefusesGrants, ProbationEndsOnProof, ResetChallengeFresh, ResetPreconditionFloor,
 		ResetFloorAhead, ResetFloorNearWall, TimeProofAgrees, ClockResetCreditsUptime, ResetIndependentTimePinKey,
 		ProbationEndsOnProofKey,
+		NetMACLocalUnicast, NetStampMatch, NetOrphanReportOnly, NetOwnerChecked, NetTapFDChecked, NetActivateEmptyAllow,
+		HelperNetTapNameDerived, HelperNetBridgeConfigured, HelperNetOwnerRange, HelperNetStampRequired, HelperNetTunOnly,
+		CHNetTenantFieldsRefused, CHNetAddNetVerified, CHNetLaunchReleases, CHNetReleaseBeforeUID, CHNetDeactivateOnStop,
 	}
 }
