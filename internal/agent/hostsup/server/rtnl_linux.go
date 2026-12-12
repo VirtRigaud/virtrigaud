@@ -398,6 +398,12 @@ func tunOpen(name string, flags uint16) (int, error) {
 		_ = unix.Close(fd)
 		return -1, fmt.Errorf("TUNSETIFF %s: %w", name, err)
 	}
+	// The kernel writes back the name of the device it attached the queue
+	// to: it must be the one asked for.
+	if got := ifr.Name(); got != name {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("TUNSETIFF %s attached to %q", name, got)
+	}
 	return fd, nil
 }
 

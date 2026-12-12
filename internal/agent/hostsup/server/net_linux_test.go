@@ -552,3 +552,33 @@ func TestNetDeleteUnstamped(t *testing.T) {
 		t.Fatalf("an unstamped TAP of the agent's shape: %v", o.status)
 	}
 }
+
+// TestNetOpenRechecksAfterAttach: a TAP replaced between the check and the
+// attach (another index, another stamp) is refused and its queue closed.
+func TestNetOpenRechecksAfterAttach(t *testing.T) {
+	c, f := netCfg(t), newFakeNet()
+	b := &netBackend{cfg: c, ops: &swapOnOpen{fakeNet: f}}
+	a := testAttachment(1)
+	name, _ := a.TapName()
+	if o := b.ensure(ensureReq(c, a)); o.status != pb.Status_OK {
+		t.Fatal(o.err)
+	}
+	o := b.open(&pb.TapOpen{Name: name, Stamp: a.Stamp().String()})
+	if o.status != pb.Status_TARGET_MISMATCH || o.fd >= 0 {
+		t.Fatalf("a TAP replaced during the attach: %v fd %d", o.status, o.fd)
+	}
+}
+
+// swapOnOpen replaces the TAP with another device of the same name and
+// stamp, as a racing actor would, while its queue is attached.
+type swapOnOpen struct{ *fakeNet }
+
+func (s *swapOnOpen) openQueue(name string) (int, error) {
+	fd, err := s.fakeNet.openQueue(name)
+	s.mu.Lock()
+	l := *s.ls[name]
+	l.Index += 1000
+	s.ls[name] = &l
+	s.mu.Unlock()
+	return fd, err
+}

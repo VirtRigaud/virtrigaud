@@ -105,19 +105,57 @@ const (
 	tunMinor = 200
 )
 
-// isTunFD reports a descriptor of the tun driver: a character device 10:200
-// (a queue opened through /dev/net/tun).
-var isTunFD = func(fd int) bool {
+// tapQueueFlags are the TUNGETIFF flags of a queue of an agent TAP: tap
+// mode, no packet information, a virtio-net header, persistent, never
+// multi-queue.
+const tapQueueFlags = unix.IFF_TAP | unix.IFF_NO_PI | unix.IFF_VNET_HDR | unix.IFF_PERSIST
+
+// tunGetIff runs TUNGETIFF on fd: the name and flags of the TAP the queue is
+// attached to. A queue attached to no device answers EBADFD.
+var tunGetIff = func(fd int) (string, uint16, error) {
+	ifr, err := unix.NewIfreq("")
+	if err != nil {
+		return "", 0, err
+	}
+	if err := unix.IoctlIfreq(fd, unix.TUNGETIFF, ifr); err != nil {
+		return "", 0, err
+	}
+	return ifr.Name(), ifr.Uint16(), nil
+}
+
+// checkTapQueue proves that fd is a queue attached to the TAP name: a
+// character device of the tun driver (10:200) whose TUNGETIFF answers that
+// name and exactly the flags of an agent TAP. A descriptor of another
+// device, a queue attached to nothing (EBADFD) or to another TAP, or one
+// of other flags is refused.
+func checkTapQueue(fd int, name string) error {
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return false
+		return err
 	}
-	return st.Mode&unix.S_IFMT == unix.S_IFCHR && unix.Major(st.Rdev) == tunMajor && unix.Minor(st.Rdev) == tunMinor
+	if st.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(st.Rdev) != tunMajor || unix.Minor(st.Rdev) != tunMinor {
+		return errors.New("not a tun descriptor")
+	}
+	got, flags, err := tunGetIff(fd)
+	if errors.Is(err, unix.EBADFD) {
+		return errors.New("the queue is attached to no TAP")
+	}
+	if err != nil {
+		return fmt.Errorf("TUNGETIFF: %w", err)
+	}
+	if got != name {
+		return errors.New("the queue is attached to another TAP")
+	}
+	if flags != tapQueueFlags {
+		return fmt.Errorf("the TAP's flags %#x are not an agent TAP's", flags)
+	}
+	return nil
 }
 
 // OpenTap asks the net role for one queue of the attachment's TAP. The
 // caller owns the file; it passes it to the VMM and closes its copy. The
-// descriptor must be a tun queue, or it is closed and refused.
+// descriptor must be a tun queue attached to that very TAP, with an agent
+// TAP's flags (checkTapQueue), or it is closed and refused.
 func (c *Client) OpenTap(ctx context.Context, name, stamp string) (*os.File, error) {
 	resp, fds, err := c.callFDs(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapOpen{TapOpen: &pb.TapOpen{Name: name, Stamp: stamp}}},
 		nil, role.MaxTapResponseFDs)
@@ -132,9 +170,9 @@ func (c *Client) OpenTap(ctx context.Context, name, stamp string) (*os.File, err
 		wire.CloseFDs(fds)
 		return nil, fmt.Errorf("host helper net: TAP_OPEN answered %d descriptors: %w", len(fds), ErrProtocol)
 	}
-	if !isTunFD(fds[0]) && !guard.Off(guard.NetTapFDChecked) {
+	if err := checkTapQueue(fds[0], name); err != nil && !guard.Off(guard.NetTapFDChecked) {
 		wire.CloseFDs(fds)
-		return nil, fmt.Errorf("host helper net: the descriptor is not a tun queue: %w", ErrProtocol)
+		return nil, fmt.Errorf("host helper net: the descriptor is not a queue of TAP %s (%v): %w", name, err, ErrProtocol)
 	}
 	return os.NewFile(uintptr(fds[0]), "tap:"+name), nil // #nosec G115 -- a descriptor
 }

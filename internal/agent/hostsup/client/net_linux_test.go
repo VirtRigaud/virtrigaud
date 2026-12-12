@@ -119,8 +119,8 @@ func TestClientOpenTapChecksDescriptor(t *testing.T) {
 	if _, err := c.OpenTap(context.Background(), name, stamp); !errors.Is(err, ErrProtocol) {
 		t.Fatalf("a pipe as a TAP queue: %v", err)
 	}
-	// /dev/net/tun opened without TUNSETIFF is a tun descriptor that
-	// creates nothing.
+	// /dev/net/tun opened without TUNSETIFF is a tun descriptor attached
+	// to no TAP (TUNGETIFF answers EBADFD from the real kernel): refused.
 	setSend(func() int {
 		fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 		if err != nil {
@@ -133,9 +133,32 @@ func TestClientOpenTapChecksDescriptor(t *testing.T) {
 	} else {
 		_ = unix.Close(fd)
 	}
-	file, err := c.OpenTap(context.Background(), name, stamp)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := c.OpenTap(context.Background(), name, stamp); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("an unattached tun descriptor: %v", err)
 	}
-	_ = file.Close()
+	// An attached queue (TUNGETIFF stubbed, as attaching needs
+	// CAP_NET_ADMIN): accepted only for this TAP with an agent TAP's flags.
+	orig := tunGetIff
+	t.Cleanup(func() { tunGetIff = orig })
+	for what, tc := range map[string]struct {
+		name  string
+		flags uint16
+		ok    bool
+	}{
+		"this TAP":    {name, tapQueueFlags, true},
+		"another TAP": {"vraaaaaaaaaaaaa", tapQueueFlags, false},
+		"multi-queue": {name, tapQueueFlags | unix.IFF_MULTI_QUEUE, false},
+		"no vnet hdr": {name, tapQueueFlags &^ unix.IFF_VNET_HDR, false},
+		"tun mode":    {name, tapQueueFlags&^unix.IFF_TAP | unix.IFF_TUN, false},
+		"not persist": {name, tapQueueFlags &^ unix.IFF_PERSIST, false},
+	} {
+		tunGetIff = func(int) (string, uint16, error) { return tc.name, tc.flags, nil }
+		file, err := c.OpenTap(context.Background(), name, stamp)
+		if tc.ok != (err == nil) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if file != nil {
+			_ = file.Close()
+		}
+	}
 }

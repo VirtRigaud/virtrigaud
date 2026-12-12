@@ -372,6 +372,16 @@ func (b *netBackend) open(r *pb.TapOpen) netOutcome {
 	if err != nil {
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 	}
+	// The queue was attached by name: the TAP of that name must still be
+	// the one checked (same index, same stamp and shape), or the queue is
+	// closed. This closes the window between the check and the attach.
+	if !guard.Off(guard.HelperNetOpenRechecked) {
+		after, missing, bad := b.existing(r.GetName(), r.GetStamp(), false)
+		if bad != nil || missing || after.Index != l.Index {
+			_ = unix.Close(fd)
+			return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP changed while its queue was attached"))
+		}
+	}
 	o := netOK()
 	o.info, o.fd = b.info(l), fd
 	return o

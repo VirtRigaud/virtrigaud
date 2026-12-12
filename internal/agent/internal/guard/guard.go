@@ -1819,7 +1819,7 @@ const (
 	NetOrphanReportOnly Name = "net-orphan-report-only"
 	// NetOwnerChecked: a reconcile adopts or releases an endpoint only when its stamp names the attachment's VM uid.
 	NetOwnerChecked Name = "net-owner-checked"
-	// NetTapFDChecked: a TAP queue descriptor from the net helper is used only when it is a character device of the tun driver.
+	// NetTapFDChecked: a TAP queue descriptor from the net helper is used only when it is a tun queue attached to the expected TAP with an agent TAP's flags (TUNGETIFF).
 	NetTapFDChecked Name = "net-tap-fd-checked"
 	// NetActivateEmptyAllow: a Linux bridge attachment is activated only with an empty allow-set (no anti-spoofing is enforced yet, so none is claimed).
 	NetActivateEmptyAllow Name = "net-activate-empty-allow"
@@ -1833,6 +1833,8 @@ const (
 	HelperNetStampRequired Name = "helper-net-stamp-required"
 	// HelperNetTapShape: every net helper verb acts only on a TAP made the way the helper makes it (tun owner root, no tun group, persistent, one queue, no packet information, a virtio-net header).
 	HelperNetTapShape Name = "helper-net-tap-shape"
+	// HelperNetOpenRechecked: TAP_OPEN reads the TAP again after attaching the queue and refuses (closing the queue) a TAP whose index, stamp or shape changed since its check.
+	HelperNetOpenRechecked Name = "helper-net-open-rechecked"
 	// HelperNetTunOnly: the net helper acts on (and lists) only tun devices in TAP mode with the agent's prefix.
 	HelperNetTunOnly Name = "helper-net-tun-only"
 	// CHNetTenantFieldsRefused: a cloudhypervisor Create whose networks carry a MAC, bridge, network name or VLAN, or name more than one network, is refused (none is honoured yet).
@@ -2072,7 +2074,7 @@ func All() []Name {
 		ResetFloorAhead, ResetFloorNearWall, TimeProofAgrees, ClockResetCreditsUptime, ResetIndependentTimePinKey,
 		ProbationEndsOnProofKey,
 		NetMACLocalUnicast, NetStampMatch, NetOrphanReportOnly, NetOwnerChecked, NetTapFDChecked, NetActivateEmptyAllow,
-		HelperNetTapNameDerived, HelperNetBridgeConfigured, HelperNetOwnerRange, HelperNetStampRequired, HelperNetTunOnly, HelperNetTapShape,
+		HelperNetTapNameDerived, HelperNetBridgeConfigured, HelperNetOwnerRange, HelperNetStampRequired, HelperNetTunOnly, HelperNetTapShape, HelperNetOpenRechecked,
 		CHNetTenantFieldsRefused, CHNetAddNetVerified, CHNetLaunchReleases, CHNetReleaseBeforeUID, CHNetDeactivateOnStop,
 	}
 }

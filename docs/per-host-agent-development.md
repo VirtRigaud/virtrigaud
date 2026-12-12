@@ -2959,8 +2959,13 @@ address), its MTU the bridge's, and it has no IPv6 address
 with `vm.add-net` by `SCM_RIGHTS` (descriptors named in a `vm.create` body are
 dropped, and `--net fd=` on the command line needs a command-line VM). So,
 after `vm.create` and before `vm.boot`, the agent asks the `net` helper to
-make (or find) the TAP and to open one queue of it (`TAP_OPEN`), checks that
-the descriptor is a tun queue (a character device 10:200), and sends it with
+make (or find) the TAP and to open one queue of it (`TAP_OPEN`; the helper
+checks that the kernel attached the queue to the TAP of that name and reads
+the TAP again afterwards, refusing one whose index, stamp or shape changed),
+proves that the descriptor is that TAP's attached queue (a character device
+10:200 whose `TUNGETIFF` answers the TAP's name and exactly the flags tap, no
+packet information, virtio-net header, persistent; a queue attached to
+nothing answers `EBADFD` and is refused), and sends it with
 `vm.add-net` `{"id":"net0","mac":...,"num_queues":2,"queue_size":256}` on its
 API connection; then `vm.info` must show exactly that NIC and MAC, or the VMM
 is discarded. The VMM never opens `/dev/net/tun`, makes no socket and holds no
@@ -3027,7 +3032,7 @@ is unknown).
 `net-orphan-report-only`, `net-owner-checked`, `net-tap-fd-checked`,
 `net-activate-empty-allow`, `helper-net-tap-name-derived`,
 `helper-net-bridge-configured`, `helper-net-owner-range`,
-`helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`,
+`helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`,
 `ch-net-tenant-fields-refused`, `ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-release-before-uid` and
 `ch-net-deactivate-on-stop`; each makes a test fail when it is switched off
