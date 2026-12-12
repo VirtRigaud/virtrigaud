@@ -270,13 +270,13 @@ Go 1.26+ is required for source builds.
      --from-literal=username=administrator@vsphere.local \
      --from-literal=password='your-password'
 
-   # Proxmox VE — API token (recommended; keys: token_id, token_secret)
+   # Proxmox VE — API token (required; keys: token_id, token_secret)
    kubectl create secret generic proxmox-creds -n default \
      --from-literal=token_id='virtrigaud@pve!vrtg-token' \
      --from-literal=token_secret='xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx'
    ```
 
-   > The Proxmox provider reads credentials from files mounted at `/etc/virtrigaud/credentials/{token_id,token_secret,username,password}`. Do NOT use `envFrom: secretRef` for Proxmox credentials — that pattern is not implemented.
+   > The Proxmox provider reads its API token from files mounted at `/etc/virtrigaud/credentials/{token_id,token_secret}`. The token is the only way it logs in: username and password login is not supported. Do NOT use `envFrom: secretRef` for Proxmox credentials — that pattern is not implemented.
 
    > **vSphere account privileges:** the vCenter account needs **Virtual machine > Change Configuration > Advanced configuration** (`VirtualMachine.Config.AdvancedConfig`) on the target VM folder and resource pool. Every create writes an ExtraConfig owner stamp, and a create fails without that privilege. `VMImage` `templateName` must name a real vSphere template; a regular VM is never cloned. See [`docs/vm-ownership.md`](docs/vm-ownership.md#required-vcenter-privileges).
 

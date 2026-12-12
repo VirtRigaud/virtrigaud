@@ -50,7 +50,9 @@ import (
 // Provider implements the Proxmox VE provider
 type Provider struct {
 	providerv1.UnimplementedProviderServer
-	client       *pveapi.Client
+	client *pveapi.Client
+	// clientErr is why client is nil (nil otherwise). Validate reports it.
+	clientErr    error
 	capabilities *capabilities.Manager
 	logger       *slog.Logger
 
@@ -89,11 +91,10 @@ func New() *Provider {
 		endpoint = os.Getenv("PVE_ENDPOINT")
 	}
 
-	// Read credentials from mounted secret files (primary method)
+	// Read the API token from mounted secret files (primary method). It is the
+	// only way the provider authenticates to the PVE API.
 	tokenID := readCredentialFile("/etc/virtrigaud/credentials/token_id")
 	tokenSecret := readCredentialFile("/etc/virtrigaud/credentials/token_secret")
-	username := readCredentialFile("/etc/virtrigaud/credentials/username")
-	password := readCredentialFile("/etc/virtrigaud/credentials/password")
 
 	// Fallback to environment variables if files don't exist
 	if tokenID == "" {
@@ -110,28 +111,12 @@ func New() *Provider {
 		}
 	}
 
-	if username == "" {
-		username = os.Getenv("PROVIDER_USERNAME")
-		if username == "" {
-			username = os.Getenv("PVE_USERNAME")
-		}
-	}
-
-	if password == "" {
-		password = os.Getenv("PROVIDER_PASSWORD")
-		if password == "" {
-			password = os.Getenv("PVE_PASSWORD")
-		}
-	}
-
 	insecureSkipVerify := os.Getenv("TLS_INSECURE_SKIP_VERIFY") == "true" || os.Getenv("PVE_INSECURE_SKIP_VERIFY") == "true"
 
 	config := &pveapi.Config{
 		Endpoint:           endpoint,
 		TokenID:            tokenID,
 		TokenSecret:        tokenSecret,
-		Username:           username,
-		Password:           password,
 		InsecureSkipVerify: insecureSkipVerify,
 	}
 
@@ -172,7 +157,8 @@ func New() *Provider {
 
 	client, err := pveapi.NewClient(config)
 	if err != nil {
-		// Log error but continue - validation will catch connection issues
+		// Log error but continue: the provider has no client, so Validate
+		// fails and every RPC that needs PVE is refused.
 		slog.Error("Failed to create PVE client", "error", err)
 	}
 
@@ -188,6 +174,7 @@ func New() *Provider {
 
 	return &Provider{
 		client:       client,
+		clientErr:    err,
 		capabilities: caps,
 		logger:       slog.Default(),
 		ssh:          sshTransport,
@@ -197,9 +184,15 @@ func New() *Provider {
 // Validate validates the provider configuration and connectivity
 func (p *Provider) Validate(ctx context.Context, req *providerv1.ValidateRequest) (*providerv1.ValidateResponse, error) {
 	if p.client == nil {
+		message := "PVE client not configured"
+		// Only this error is known to carry no configured value (an endpoint
+		// URL can); the others are in the provider log.
+		if stderrors.Is(p.clientErr, pveapi.ErrAPITokenRequired) {
+			message += ": " + pveapi.ErrAPITokenRequired.Error()
+		}
 		return &providerv1.ValidateResponse{
 			Ok:      false,
-			Message: "PVE client not configured",
+			Message: message,
 		}, nil
 	}
 

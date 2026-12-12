@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-12 13:30] - vSphere keeps the virtual TPM next to a network; Proxmox requires an API token
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/providers/vsphere/server.go`: A VM with both `securityProfile.tpmEnabled` and a network lost its virtual TPM without an error, because the network adapter replaced the device list instead of being added to it. Both devices are now sent to vCenter. The virtual TPM also gets its own temporary device key (it shared `-1` with the network adapter and the SCSI controller).
+- `internal/providers/proxmox/pveapi/client.go`, `internal/providers/proxmox/server.go`: A Proxmox provider without a complete API token no longer sends unauthenticated requests. The client is refused (`ErrAPITokenRequired`), and `Validate` says that an API token is required.
+
+### Removed
+- `internal/providers/proxmox/`: The `username` and `password` credentials (`PROVIDER_USERNAME`, `PVE_USERNAME`, `PROVIDER_PASSWORD`, `PVE_PASSWORD`). They were read but never used to log in. The `ssh_*` credentials are unchanged.
+- `README.md`, `docs/upgrading.md`, `examples/`, `charts/virtrigaud/values.yaml`, `hack/dev-deploy.sh`: Proxmox username and password login.
+
+### Added
+- `internal/providers/vsphere/create_devices_test.go`, `internal/providers/proxmox/credentials_test.go`, `internal/providers/proxmox/pveapi/auth_test.go`: Tests for both fixes.
+- `docs/upgrading.md`: What to check after v0.4.3.
+
+### Why
+A VM that asked for a virtual TPM was created without it and nothing said so. Proxmox password login was documented but could not work, and failed as an unauthenticated request that did not name the cause.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-17 13:00] - The per-host agent refuses to start or enrol on a kernel older than Linux 6.8 (development builds only)
 **Author:** @wrkode (William Rizzo)
 

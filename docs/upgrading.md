@@ -17,6 +17,15 @@ is the index and the sequencing, not a duplicate of that detail.
 > intermediate state that only matters if you deployed a `main` build from inside
 > that window.
 
+## After v0.4.3: vSphere virtual TPM and Proxmox credentials
+
+These changes are on `main` after v0.4.3.
+
+| Change | Who is affected | Action |
+|---|---|---|
+| **vSphere adds the virtual TPM to a VM that also has a network.** Earlier releases dropped the device without an error when the VM's `VMClass` sets `securityProfile.tpmEnabled: true` and the VM has a network attachment that names a network. | vSphere VMs created from such a `VMClass`. | Check that vCenter can add a virtual TPM: it needs a key provider. If vCenter refuses the device, the VM create now fails instead of making a VM without it. Existing VMs are not changed: one created without its virtual TPM keeps running without it until you add the device in vCenter or re-create the VM. |
+| **The Proxmox provider refuses to work without an API token.** The manager and provider logs say that a token is required, and the Provider's VMs are `Ready=False` with reason `ProviderError`. Username and password login never worked: the provider read the two values but sent unauthenticated requests. | Proxmox Providers whose credentials Secret has `username` and `password` but not both `token_id` and `token_secret`. | Create an API token in Proxmox VE, put `token_id` (`user@realm!tokenid`) and `token_secret` in the Secret, and remove `username` and `password`. The `ssh_*` keys are separate and unchanged. |
+
 ## After v0.4.2: VirtualMachine admission webhook
 
 This change is on `main` after v0.4.2 (see
@@ -391,7 +400,7 @@ cloud-init drive and are not converted.**
 **What you must do before you roll the Proxmox provider.**
 
 1. **Add the SSH keys to the Provider's credentials Secret** (the one `spec.credentialSecretRef`
-   names, which already holds `token_id` and `token_secret`, or `username` and `password`):
+   names, which already holds `token_id` and `token_secret`):
 
    | Key | Value |
    |---|---|

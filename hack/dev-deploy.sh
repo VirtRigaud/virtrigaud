@@ -209,10 +209,10 @@ providers:
     env:
       - name: PVE_ENDPOINT
         value: "https://proxmox.example.com:8006"
-      - name: PVE_USERNAME
-        value: "root@pam"
-      - name: PVE_PASSWORD
-        value: "test-password"
+      - name: PVE_TOKEN_ID
+        value: "virtrigaud@pve!dev"
+      - name: PVE_TOKEN_SECRET
+        value: "test-token-secret"
       - name: PVE_INSECURE_SKIP_VERIFY
         value: "true"
 

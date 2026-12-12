@@ -252,13 +252,9 @@ providers:
     # env:
     #   - name: PVE_ENDPOINT
     #     value: "https://your-proxmox-server.example.com:8006"
-    #   - name: PVE_USERNAME
-    #     value: "root@pam"  # or "user@realm"
-    #   - name: PVE_PASSWORD
-    #     value: "your-password"
-    #   - name: PVE_TOKEN_ID      # Alternative to password authentication
+    #   - name: PVE_TOKEN_ID      # Required: username and password login is not supported
     #     value: "user@realm!tokenid"
-    #   - name: PVE_TOKEN_SECRET  # Use with PVE_TOKEN_ID
+    #   - name: PVE_TOKEN_SECRET  # Required, with PVE_TOKEN_ID
     #     value: "token-secret-value"
     #   - name: PVE_INSECURE_SKIP_VERIFY  # For self-signed certificates
     #     value: "true"
