@@ -72,7 +72,7 @@ in `$LAB/bin` and the repository's `charts/virtrigaud/` in `$LAB/repo/`.
 | `setup-cluster.sh` | k3s, cert-manager (default approver disabled), Helm and approver-policy; records versions and sha256 in `$LAB/versions.txt`. |
 | `pki.sh` | The test PKI (see above). With `PROVIDER_UID` set it can also issue a Provider identity certificate by hand (the install uses a cert-manager `Certificate` instead). |
 | `install-virtrigaud.sh` | CRDs, RBAC (the manager's Secret access namespaced to the Provider namespace, as enrolment requires; `--secret-cache-namespaces`), the host-agent and Provider identity `ClusterIssuer`s, the control selected by `ADMISSION` (`approver-policy`, `admission` or `none`, via `admission.sh`), kubeconfigs, the Provider image, the manager service, the `Provider`/`HostPool` and the Provider identity `Certificate`. With `HOST_LEDGER_KEYS=yes` the manager also gets host ledger keys (a root-only directory and the Secret of the same keys in its namespace), so it attests the agents and they run operations. With `FENCING=yes` (needs `HOST_LEDGER_KEYS=yes`) it installs the fencing profile instead of the single replica: see "Fencing mode" below. |
-| `authority-log.sh` | A disposable external authority log store for the fencing authority: MinIO built from pinned module versions with a pinned Go toolchain (the project no longer publishes binaries), bound to `127.0.0.1:9000`, one bucket with object lock and versioning, and a store identity limited to the log's allow list (deletes and bucket configuration changes denied). Prints the manager's `--dev-authority-log-*` flags. The records it receives are under COMPLIANCE retention for at least a year and a day: use it only in a test VM you will destroy. |
+| `authority-log.sh` | A disposable external authority log store for the fencing authority: MinIO built from pinned module versions with a pinned Go toolchain (the project no longer publishes binaries; the toolchain archive is checked against the `GO_SHA256` pin before it is unpacked, and the module builds run with the Go checksum database and proxy set explicitly), bound to `127.0.0.1:9000`, one bucket with object lock and versioning, and a store identity limited to the log's allow list (deletes and bucket configuration changes denied). Prints the manager's `--dev-authority-log-*` flags. The records it receives are under COMPLIANCE retention for at least a year and a day: use it only in a test VM you will destroy. |
 | `admission.sh MODE` | Applies one of the repository's samples in `config/rbac/host-enrolment/admission/` (placeholders replaced) and removes the other: `approver-policy`, `admission` or `none`. |
 | `host-provision.sh HOST PORT` | One agent instance: users (packaged sysusers file), trust configuration, directories, provisioning marker, units. Does not start the signer. |
 | `enrol-online.sh HOST PORT [DURATION]` | Online enrolment, step by step as documented: Host with an identity, `enroll csr` as the signer's user, `vrtg host enroll`, `--certificate-out` once pinned, signer restart, `enroll install` as the agent's user, agent start; waits for a verified signed host answer. |
@@ -209,3 +209,15 @@ as `ProviderCertificateRefused`).
   `<service>.<namespace>.svc.cluster.local`).
 - All "hosts" share one VM; the Provider pod reaches each agent on the node
   address.
+
+### The Go toolchain pin of `authority-log.sh`
+
+`GO_SHA256` is the sha256 of `go1.25.5.linux-amd64.tar.gz`. It was taken
+inside a test VM and checked three ways: it equals the release's published
+checksum (`https://dl.google.com/go/go1.25.5.linux-amd64.tar.gz.sha256`) and
+the go.dev download index; and the archive's contents equal, file for file,
+the `golang.org/toolchain@v0.0.1-go1.25.5.linux-amd64` module zip, which a Go
+from the distribution's package archive downloaded and verified against the
+Go checksum database (`sum.golang.org`; the module's renamed `_go.mod` files
+equal the archive's `go.mod` files). To move to another Go version, repeat
+that check and set `GO_VERSION` and `GO_SHA256` together.
