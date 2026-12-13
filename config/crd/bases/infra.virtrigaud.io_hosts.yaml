@@ -226,9 +226,13 @@ spec:
                     maxItems: 4
                     type: array
                   mode:
-                    description: Mode is the enrolment mode. Only "identity" exists.
+                    description: |-
+                      Mode is the enrolment mode of the host's current enrolment, or of the
+                      enrolment drawn for it while it has none: "identity", or "fencing" for
+                      a host enrolled in fencing mode (development builds only).
                     enum:
                     - identity
+                    - fencing
                     type: string
                   pendingEnrolmentID:
                     description: |-

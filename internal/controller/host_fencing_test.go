@@ -625,3 +625,28 @@ func TestFencingManager_AdoptionRefusals(t *testing.T) {
 	h.adoptionSent(provider, "h1", "op2")
 	assert.Empty(t, h.fencingOf(provider, "h1").refusals["op2"], "an answered re-send clears the count")
 }
+
+// TestAgentModeOf: Host.status.agent.mode mirrors the current enrolment's
+// mode, or the pending record's while the host has no current enrolment.
+func TestAgentModeOf(t *testing.T) {
+	fencingRec := enrolmentRecord{Mode: hostidentity.ModeFencing}
+	identityRec := enrolmentRecord{}
+	for _, tc := range []struct {
+		name string
+		st   hostEnrolmentState
+		want string
+	}{
+		{"nothing drawn", hostEnrolmentState{}, infravirtrigaudiov1beta1.HostAgentModeIdentity},
+		{"identity pending", hostEnrolmentState{Pending: &identityRec}, infravirtrigaudiov1beta1.HostAgentModeIdentity},
+		{"fencing pending", hostEnrolmentState{Pending: &fencingRec}, infravirtrigaudiov1beta1.HostAgentModeFencing},
+		{"fencing current", hostEnrolmentState{Current: &currentEnrolment{Record: fencingRec}}, infravirtrigaudiov1beta1.HostAgentModeFencing},
+		{"identity current, fencing re-key pending", hostEnrolmentState{Current: &currentEnrolment{Record: identityRec}, Pending: &fencingRec},
+			infravirtrigaudiov1beta1.HostAgentModeIdentity},
+		{"fencing current, identity re-key pending", hostEnrolmentState{Current: &currentEnrolment{Record: fencingRec}, Pending: &identityRec},
+			infravirtrigaudiov1beta1.HostAgentModeFencing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, agentModeOf(&tc.st))
+		})
+	}
+}

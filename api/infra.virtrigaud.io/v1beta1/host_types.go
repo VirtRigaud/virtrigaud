@@ -249,9 +249,16 @@ const HostRekeyVerb = "rekey"
 // development builds.
 const HostRekeyRequestAnnotation = "enrolment.virtrigaud.io/rekey-requested"
 
-// HostAgentModeIdentity is the only agent enrolment mode: the agent proves its
-// identity, and operation epochs carry no fencing meaning.
+// HostAgentModeIdentity is the identity agent enrolment mode: the agent proves
+// its identity, and operation epochs carry no fencing meaning.
 const HostAgentModeIdentity = "identity"
+
+// HostAgentModeFencing is the fencing agent enrolment mode: identity plus
+// host-scoped fencing, where the agent accepts operations only under the
+// manager term's epoch it has activated. Only development builds with the
+// fencing authority enabled enrol a host in it, and only for a Provider type
+// fencing applies to.
+const HostAgentModeFencing = "fencing"
 
 // HostSpec is admin-authored desired inventory: one bare hypervisor host that a
 // clustered Provider (spec.topology=cluster) executes on. The admin
@@ -360,9 +367,11 @@ type HostSpec struct {
 // a lost or edited status is rewritten from it. It carries public identifiers
 // only, never key material. Used only by development builds.
 type HostAgentStatus struct {
-	// Mode is the enrolment mode. Only "identity" exists.
+	// Mode is the enrolment mode of the host's current enrolment, or of the
+	// enrolment drawn for it while it has none: "identity", or "fencing" for
+	// a host enrolled in fencing mode (development builds only).
 	// +optional
-	// +kubebuilder:validation:Enum=identity
+	// +kubebuilder:validation:Enum=identity;fencing
 	Mode string `json:"mode,omitempty"`
 
 	// EnrolmentID is the current enrolment identifier: 32 lowercase
