@@ -57,7 +57,7 @@ func main() {
 // realMain dispatches a subcommand.
 func realMain(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: enrol-lab anchor|image|revoke-probe [flags]")
+		_, _ = fmt.Fprintln(stderr, "usage: enrol-lab anchor|image|revoke-probe|clock-keys [flags]")
 		return exitUsage
 	}
 	var err error
@@ -66,6 +66,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		err = runAnchor(args[1:], stdout, stderr)
 	case "image":
 		err = runImage(args[1:], stderr)
+	case "clock-keys":
+		err = runClockKeys(args[1:], stdout, stderr)
 	case "revoke-probe":
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
