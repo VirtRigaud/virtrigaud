@@ -8,6 +8,17 @@
 # image source allow-list names exactly that address). The VirtualMachine has
 # 1 vCPU, 1 GiB of memory, no network, and a cloud-init user data that writes
 # a marker line to the serial console, then a tick line every second.
+#
+# For hosts on other machines than the cluster, each host serves the image on
+# its own loopback (the agent fetches from 127.0.0.1 only):
+#   PART=serve workload.sh IMAGE_FILE         on every host: the server only
+#   PART=apply IMAGE_SHA256=<sha> workload.sh IMAGE_FILE [VM_NAME|-]
+#                                             where the cluster is: the objects
+#                                             only (IMAGE_FILE names the served
+#                                             file; it need not exist here)
+# VM_NAME "-" creates the VMClass and the VMImage only. HOST_PIN=<Host> pins
+# the VirtualMachine to that Host (a VMPlacementPolicy, lab-lib.sh pin_ref).
+# LAB_KUBECONFIG names the kubeconfig (default the cluster node's own).
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
@@ -16,13 +27,17 @@ PROVIDER_NS=${PROVIDER_NS:-infra}
 PROVIDER_NAME=${PROVIDER_NAME:-ch}
 IMAGE_PORT=${IMAGE_PORT:-8088}
 WWW=/srv/lab-www
-K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
+PART=${PART:-all}
+HOST_PIN=${HOST_PIN:-}
+K="kubectl --kubeconfig ${LAB_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 # shellcheck source=lab-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lab-lib.sh"
 
-install -d -m 0755 "$WWW" "$WWW/images"
+case "$PART" in all|serve|apply) ;; *) echo "PART must be all, serve or apply" >&2; exit 2 ;; esac
 name=$(basename "$IMG")
+if [ "$PART" != apply ]; then
+install -d -m 0755 "$WWW" "$WWW/images"
 if [ ! -f "$WWW/images/$name" ]; then
   ln "$IMG" "$WWW/images/$name" 2>/dev/null || cp --sparse=always "$IMG" "$WWW/images/$name"
 fi
@@ -49,6 +64,12 @@ if [ "$old" != "$(cat "$unit")" ] || ! systemctl is-active -q vrtg-lab-images; t
 fi
 for _ in $(seq 1 20); do curl -fsI "http://127.0.0.1:$IMAGE_PORT/images/$name" >/dev/null && break; sleep 0.5; done
 log "image $name sha256 $sum served at http://127.0.0.1:$IMAGE_PORT/images/$name"
+[ "$PART" = all ] || exit 0
+else
+  sum=${IMAGE_SHA256:-}
+  [ -n "$sum" ] || { [ -f "$IMG" ] && sum=$(cached_sha256 "$IMG"); }
+  [ -n "$sum" ] || { echo "IMAGE_SHA256 is required when $IMG is not here" >&2; exit 2; }
+fi
 
 $K apply -f - <<EOF
 apiVersion: infra.virtrigaud.io/v1beta1
@@ -68,7 +89,11 @@ spec:
       format: raw
       checksum: "$sum"
       checksumType: sha256
----
+EOF
+log "VMClass ch-small and VMImage noble-raw ($sum) applied"
+[ "$VM" != - ] || exit 0
+pin=$(pin_ref "$HOST_PIN")
+$K apply -f - <<EOF
 apiVersion: infra.virtrigaud.io/v1beta1
 kind: VirtualMachine
 metadata: {name: $VM, namespace: $PROVIDER_NS}
@@ -77,6 +102,7 @@ spec:
   classRef: {name: ch-small}
   imageRef: {name: noble-raw}
   powerState: "On"
+$pin
   userData:
     cloudInit:
       inline: |

@@ -35,7 +35,9 @@ KC=$LAB/offline/$H/kubectl            # cluster-access machine
 log() { printf '%s [%s] %s\n' "$(date -u +%FT%T.%3NZ)" "$H" "$*"; }
 copy() { install -m 0644 -o root -g root "$1" "$2"; [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; log "copied $(basename "$1") -> $2 ($(sha256sum < "$2" | cut -c1-16))"; }
 offline() { unshare -n -- "$@"; }
-nodeip=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+# NODE_IP: the address the Provider dials the agent on (Host.spec.endpoint);
+# by default the address of this machine's default route.
+nodeip=${NODE_IP:-$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')}
 install -d -m 0755 -o root -g root "$HOSTDIR"
 install -d -m 0700 "$WS" "$KC"
 

@@ -34,7 +34,20 @@ systemctl daemon-reload
 systemctl start vrtg-agent-setup.service
 id virtrigaud-agent >/dev/null && id virtrigaud-signer >/dev/null
 install -D -m 0755 -o root -g root "$LAB/bin/vrtg-agent" "$BIN"
-if [ ! -f "$TRUST/provider-sans" ]; then
+# TRUST_DIR: a host on another machine than the cluster gets the shared trust
+# configuration made there (host-ca.pem, provider-ca.pem, grant-anchors.pem,
+# provider-sans; see trust-bundle.sh) instead of deriving it here, and never
+# the operation signer key: a directory that holds one is refused.
+if [ -n "${TRUST_DIR:-}" ]; then
+  [ ! -e "$TRUST_DIR/signer.pem" ] || { echo "$TRUST_DIR holds signer.pem: refused" >&2; exit 1; }
+  [ ! -e "$LAB/pki/signer.pem" ] || { echo "$LAB/pki/signer.pem exists on a host given TRUST_DIR: refused" >&2; exit 1; }
+  install -d -m 0755 -o root -g root "$TRUST"
+  for f in host-ca.pem provider-ca.pem grant-anchors.pem provider-sans; do
+    [ -s "$TRUST_DIR/$f" ] || { echo "$TRUST_DIR/$f is missing" >&2; exit 1; }
+    install -m 0644 -o root -g root "$TRUST_DIR/$f" "$TRUST/$f"
+  done
+  echo "trust configuration installed from $TRUST_DIR"
+elif [ ! -f "$TRUST/provider-sans" ]; then
   install -d -m 0755 -o root -g root "$TRUST"
   install -m 0644 -o root -g root "$LAB/pki/subca.crt" "$TRUST/host-ca.pem"
   install -m 0644 -o root -g root "$LAB/pki/provider-ca.crt" "$TRUST/provider-ca.pem"

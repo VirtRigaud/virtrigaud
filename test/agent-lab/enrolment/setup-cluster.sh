@@ -13,6 +13,12 @@ K3S_VERSION=${K3S_VERSION:-v1.32.5+k3s1}
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.18.2}
 HELM_VERSION=${HELM_VERSION:-v3.18.4}
 APPROVER_POLICY_VERSION=${APPROVER_POLICY_VERSION:-v0.21.0}
+# K3S_TLS_SAN: extra addresses (space separated) the API server's certificate
+# names, for clients on another machine (a multi-host lab reaches it over a
+# control link). K3S_NODE_IP: the node address k3s advertises. Both apply
+# when k3s is installed; unset, k3s runs as before.
+K3S_TLS_SAN=${K3S_TLS_SAN:-}
+K3S_NODE_IP=${K3S_NODE_IP:-}
 
 mkdir -p "$LAB/dl"
 cd "$LAB/dl"
@@ -28,14 +34,17 @@ if [ ! -x /usr/local/bin/k3s ]; then
   install -m 0755 k3s /usr/local/bin/k3s
   record "k3s $K3S_VERSION" k3s
   ln -sf k3s /usr/local/bin/kubectl
-  cat > /etc/systemd/system/k3s.service <<'UNIT'
+  extra=
+  for san in $K3S_TLS_SAN; do extra="$extra --tls-san=$san"; done
+  [ -z "$K3S_NODE_IP" ] || extra="$extra --node-ip=$K3S_NODE_IP"
+  cat > /etc/systemd/system/k3s.service <<UNIT
 [Unit]
 Description=k3s (disposable lab cluster)
 After=network-online.target
 Wants=network-online.target
 [Service]
 Type=notify
-ExecStart=/usr/local/bin/k3s server --disable=traefik --disable=metrics-server --write-kubeconfig-mode=0600
+ExecStart=/usr/local/bin/k3s server --disable=traefik --disable=metrics-server --write-kubeconfig-mode=0600$extra
 KillMode=process
 Delegate=yes
 LimitNOFILE=1048576
