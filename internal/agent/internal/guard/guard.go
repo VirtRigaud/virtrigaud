@@ -1773,6 +1773,10 @@ const (
 	CHLeafCapIsCapacity Name = "ch-leaf-cap-is-capacity"
 	// CHSpawnLostClassified: the VMM adapter reports a spawn as lost to the helper only for a lost connection or a helper restart, never for another refusal.
 	CHSpawnLostClassified Name = "ch-spawn-lost-classified"
+	// CHBootReadSettles: a boot step reads the VMM again, within a bounded wait, while the read is unknown, and never decides on one unknown read.
+	CHBootReadSettles Name = "ch-boot-read-settles"
+	// CHBootUnreadDiscarded: a boot step whose VMM stays unreadable, holding the boot handle its own operation's launch kept (no vm.boot sent), discards the VMM and reports the step not performed once the leaf is seen empty.
+	CHBootUnreadDiscarded Name = "ch-boot-unread-discarded"
 )
 
 // The guards of the clock-floor reset at the host (development builds).
@@ -2074,6 +2078,7 @@ func All() []Name {
 		DirtyHeldUnlessNotPerformed, BusyReleaseNeedsTombstone, CHPrepareReleasesOwnClaim,
 		CapacityReasonCleanOnly, CHPrepareReservesLeaf, CHPrepareRemovesOwnLeaf, CHSpawnRetryConfirmedEmpty,
 		CHSpawnRetryHelperLost, CHSpawnRetryAwaitsHelper, CHLeafCapIsCapacity, CHSpawnLostClassified,
+		CHBootReadSettles, CHBootUnreadDiscarded,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

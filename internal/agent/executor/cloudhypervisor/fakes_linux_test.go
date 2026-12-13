@@ -58,6 +58,9 @@ type fakeProc struct {
 	locks   []*os.File
 	exited  bool
 	reboots int
+	// uid is the process's uid as /proc shows it: 0 while the launcher
+	// runs (duringSpawn), then the VM's.
+	uid uint32
 	// nets are the NICs vm.add-net added, with the descriptors received.
 	nets []fakeNIC
 }
@@ -116,6 +119,17 @@ type fakeVMM struct {
 	leafCalls  int
 	lastSpawn  ch.VMSpawn
 	lastSocket string
+	// walkEvery, when positive, makes Find answer like the real adapter
+	// over the vmm helper's shared scan: an empty leaf is not found (the
+	// fence's own read); a populated one is looked up in one walk of the
+	// processes, shared by every VM for walkEvery, and a process of another
+	// uid in it is unknown.
+	walkEvery time.Duration
+	walk      map[string]uint32
+	walkAt    time.Time
+	// duringSpawn, when set, runs once a spawn's process is in its leaf
+	// and before it is the VMM (it still runs as the launcher, uid 0).
+	duringSpawn func(vm string)
 }
 
 func newFakeVMM(t *testing.T) *fakeVMM {
@@ -215,6 +229,12 @@ func (f *fakeVMM) Spawn(_ context.Context, s ch.VMSpawn) (ch.Process, error) {
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, fdConnKey{}, c) }}
 	go func() { _ = p.srv.Serve(fdListener{uln}) }()
 	f.procs[s.VMUID] = p
+	if hook := f.duringSpawn; hook != nil {
+		f.mu.Unlock()
+		hook(s.VMUID)
+		f.mu.Lock()
+	}
+	p.uid = s.UnixUID
 	f.spawns++
 	f.lastSpawn = s
 	if lost {
@@ -261,6 +281,22 @@ func (f *fakeVMM) Find(_ context.Context, vm string, uid uint32) (ch.Process, bo
 	p, ok := f.procs[vm]
 	if !ok {
 		return ch.Process{}, false, nil
+	}
+	if f.walkEvery > 0 {
+		if now := time.Now(); f.walk == nil || now.Sub(f.walkAt) >= f.walkEvery {
+			f.walk, f.walkAt = map[string]uint32{}, now
+			for name, q := range f.procs {
+				f.walk[name] = q.uid
+			}
+		}
+		got, listed := f.walk[vm]
+		switch {
+		case !listed:
+			return ch.Process{}, false, fmt.Errorf("fake: the leaf of %s is populated but the scan lists no process in it", vm)
+		case got != uid:
+			return ch.Process{}, false, fmt.Errorf("fake: the VMM of %s runs as uid %d, not %d", vm, got, uid)
+		}
+		return ch.Process{PID: p.pid, StartTime: uint64(p.pid) * 7}, true, nil
 	}
 	// Like the real adapter: a process of another uid is unknown.
 	if p.spawn.UnixUID != uid {
