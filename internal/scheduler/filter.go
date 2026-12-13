@@ -97,9 +97,9 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 		return RejectionNotRequiredHost, "", nil
 	}
 
-	// 1. Health + cordon (ADR-0007 D4/D8). A drained (cordoned) or NotReady host is
-	//    never a placement target; this is also what makes idempotency re-place a
-	//    bound VM off a now-cordoned host.
+	// 1. Health + cordon (ADR-0007 D4/D8). A cordoned or NotReady host is never a
+	//    placement target. VMs already created on it stay there: the controller
+	//    schedules only VMs it has not created yet.
 	if h.Status.Health != v1beta1.HostHealthReady {
 		return rejNotReady, string(h.Status.Health), nil
 	}

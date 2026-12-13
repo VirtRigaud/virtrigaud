@@ -58,10 +58,13 @@ limitations under the License.
 //
 // Per D4, Schedule is idempotent: when the VM is already bound (Request.CurrentBinding
 // is set) and that host still passes every filter, Schedule re-selects it without
-// scoring, so a re-reconcile never churns a healthy placement. The one exception is
-// a drained host: a bound host that is now cordoned (schedulable=false) or NotReady
-// fails the filter, drops out of the feasible set, and the VM is re-placed
-// elsewhere — which is exactly what an operator-initiated host drain needs.
+// scoring, so a re-reconcile never churns a healthy placement. A bound host that is
+// now cordoned (schedulable=false) or NotReady fails the filter and drops out of the
+// feasible set, so Schedule picks another host. This matters only before the VM is
+// created: the VirtualMachine controller calls Schedule only for a VM it has not
+// created yet, so a VM already on a cordoned or NotReady host stays there.
+// VirtRigaud does not move or evacuate VMs, and cordoning a host only stops new
+// placements on it.
 //
 // # Scope
 //
@@ -373,9 +376,10 @@ func Schedule(req Request) (Result, error) {
 	}
 
 	// IDEMPOTENCY (D4): a VM already bound re-selects its current host when that
-	// host is still feasible — no scoring, no churn. A drained host (cordoned /
-	// NotReady) already failed the filter above and is not in `feasible`, so this
-	// naturally falls through to re-placement.
+	// host is still feasible — no scoring, no churn. A cordoned or NotReady host
+	// already failed the filter above and is not in `feasible`, so this falls
+	// through to scoring. The controller schedules only VMs it has not created
+	// yet; a created VM is never moved off its host.
 	if req.CurrentBinding != "" {
 		for _, h := range feasible {
 			if h.Name == req.CurrentBinding {
