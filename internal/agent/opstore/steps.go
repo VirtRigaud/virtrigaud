@@ -21,7 +21,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
@@ -539,6 +542,11 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 	deadlineHit := stepCtx.Err() != nil && ctx.Err() == nil
 	cancel()
 	trace.End, trace.Failed = true, runErr != nil
+	// The run's error text is kept with the step (and traced) for an
+	// operator: it is written with the step's next commit and read by no
+	// decision.
+	st.Error = StepErrorText(runErr)
+	trace.Err = st.GetError()
 	s.traceStep(trace)
 	if err := s.j.CrashPoint(PointAfterEffect); err != nil {
 		return false, err
@@ -584,6 +592,9 @@ func (s *Store) resolveByInspection(ctx context.Context, rec *pb.OpRecord, i int
 	} else {
 		ev, perr = s.exec.Inspect(ctx, op, step)
 	}
+	st.InspectError = StepErrorText(perr)
+	s.traceStep(StepEvent{Ref: refOf(rec), VMUID: op.VMUID, Kind: op.Kind, Step: step.Name, Index: i, End: true,
+		Inspection: true, Failed: perr != nil, Err: st.GetInspectError(), Evidence: evidenceName(ev, perr)})
 	switch {
 	case perr != nil:
 		return true, s.outcomeUnknown(ctx, rec, ReasonProbeError)
@@ -594,6 +605,53 @@ func (s *Store) resolveByInspection(ctx context.Context, rec *pb.OpRecord, i int
 	default:
 		return true, s.outcomeUnknown(ctx, rec, unknownReason)
 	}
+}
+
+// maxStepErrorBytes bounds a step's recorded error text.
+const maxStepErrorBytes = 512
+
+// StepErrorText renders err for a step record and the agent's log: its
+// text, cut at maxStepErrorBytes (at a rune boundary, marked with an
+// ellipsis), with every byte of invalid UTF-8 and every control or
+// non-printable rune written as '?', so that it is one bounded printable
+// line. Nil is "". The executors' errors name steps, files and states, never
+// request bytes, keys or credentials (an executor's request errors never
+// quote request content).
+func StepErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if guard.Off(guard.StepErrorBounded) {
+		return err.Error()
+	}
+	var b strings.Builder
+	for _, r := range err.Error() {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			r = '?'
+		}
+		if b.Len()+utf8.RuneLen(r) > maxStepErrorBytes-len(stepErrorCut) {
+			b.WriteString(stepErrorCut)
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// stepErrorCut marks a step error text cut at its bound.
+const stepErrorCut = "..."
+
+// evidenceName names an inspection's answer for the step trace.
+func evidenceName(ev executor.Evidence, err error) string {
+	switch {
+	case err != nil:
+		return "error"
+	case ev == executor.EvidencePresent:
+		return "present"
+	case ev == executor.EvidenceAbsent:
+		return "absent"
+	}
+	return "unknown"
 }
 
 // traceStep hands a step event to Options.StepTrace.

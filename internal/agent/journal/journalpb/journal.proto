@@ -208,6 +208,15 @@ message Step {
   // evidence says how done was established: "effect", "inspection" or
   // "goal".
   string evidence = 6;
+  // error is the text of the error the executor's last run of the step
+  // returned, for an operator on the host: bounded, printable, never
+  // request bytes. Empty when the step's run returned no error. Read by no
+  // decision.
+  string error = 7;
+  // inspect_error is the text of the error the inspection or goal check of
+  // the step returned (the cause of a probe_error outcome), bounded and
+  // printable like error. Read by no decision.
+  string inspect_error = 8;
 }
 
 // OpIdentity holds the identity fields of an operation, taken from its

@@ -165,8 +165,9 @@ type Options struct {
 	StepTrace func(StepEvent)
 }
 
-// StepEvent is a step's start or end, for Options.StepTrace. It holds
-// identity fields only.
+// StepEvent is a step's start or end, or the end of its inspection, for
+// Options.StepTrace. It holds identity fields and, on a failed end, the
+// error's bounded text (StepErrorText) only.
 type StepEvent struct {
 	// Ref names the operation.
 	Ref OpRef
@@ -181,8 +182,17 @@ type StepEvent struct {
 	// End is false when the step starts, true when the executor returned.
 	End bool
 	// Failed is set on an end when the executor returned an error (the
-	// store then resolves the step by its evidence).
+	// store then resolves the step by its evidence), and on an
+	// inspection's end when the inspection or goal check failed.
 	Failed bool
+	// Err is, when Failed, the error's text (StepErrorText): what the step
+	// or its inspection returned. It is also recorded with the step.
+	Err string
+	// Inspection marks the end of the inspection (or goal check) that
+	// resolves a step whose run failed or whose effect is in doubt;
+	// Evidence is its answer: "present", "absent", "unknown" or "error".
+	Inspection bool
+	Evidence   string
 }
 
 // AuditEvent describes one decision or state change. It holds identity fields
