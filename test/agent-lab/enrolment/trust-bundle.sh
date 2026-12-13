@@ -19,12 +19,19 @@ TRUST_DOMAIN=${TRUST_DOMAIN:-enrol.test}
 PROVIDER_NS=${PROVIDER_NS:-infra}
 PROVIDER_NAME=${PROVIDER_NAME:-ch}
 
+# The profile of the last install-virtrigaud.sh run ($LAB/run/profile), not
+# the files an earlier install may have left, decides what the hosts pin.
+PROFILE=$LAB/run/profile
+[ -s "$PROFILE" ] || { echo "$PROFILE missing: run install-virtrigaud.sh first" >&2; exit 1; }
+FENCING=$(sed -n 's/^FENCING=//p' "$PROFILE"); CUSTODY=$(sed -n 's/^CUSTODY=//p' "$PROFILE")
 install -d -m 0755 "$OUT"
+# Stale files of an earlier profile (pins of a fencing install) go first.
+rm -f "$OUT/host-ca.pem" "$OUT/provider-ca.pem" "$OUT/grant-anchors.pem" "$OUT/provider-sans" "$OUT/reset-pins" "$OUT/time-pins"
 install -m 0644 "$LAB/pki/subca.crt" "$OUT/host-ca.pem"
 install -m 0644 "$LAB/pki/provider-ca.crt" "$OUT/provider-ca.pem"
 # Under custody (install-virtrigaud.sh CUSTODY=yes) the grant anchor is the
 # custody anchor's certificate; otherwise the development signer's.
-if [ -s "$LAB/authority-anchor/anchor.crt" ]; then
+if [ "$CUSTODY" = yes ]; then
   install -m 0644 "$LAB/authority-anchor/anchor.crt" "$OUT/grant-anchors.pem"
 else
   "$LAB/bin/enrol-lab" anchor -signer-key "$LAB/pki/signer.pem" > "$OUT/grant-anchors.pem"
@@ -35,9 +42,9 @@ chmod 0644 "$OUT/provider-sans"
 # A fencing install (install-virtrigaud.sh FENCING=yes) adds the public pins
 # of its clock-floor reset custody: reset-pins and time-pins, which a
 # fencing-mode enrolment takes when it starts.
-for f in reset-pins time-pins; do
-  [ ! -s "$LAB/clock/$f" ] || install -m 0644 "$LAB/clock/$f" "$OUT/$f"
-done
+if [ "$FENCING" = yes ]; then
+  for f in reset-pins time-pins; do install -m 0644 "$LAB/clock/$f" "$OUT/$f"; done
+fi
 # Nothing private: certificates, public anchors and a name only.
 if grep -lq 'PRIVATE KEY\|DEV INSTALL ID\|RESET ISSUER KEY' "$OUT"/*; then
   echo "a private key or the install id reached $OUT" >&2; exit 1

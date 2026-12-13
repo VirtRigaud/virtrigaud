@@ -360,7 +360,29 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 done
+# Replicas beyond MANAGER_REPLICAS (left by an earlier install with more,
+# e.g. the fencing profile) are stopped, disabled and removed: they would
+# otherwise keep running with that install's flags.
+for f in /etc/systemd/system/virtrigaud-manager-*.service; do
+  [ -e "$f" ] || continue
+  n=${f##*/virtrigaud-manager-}; n=${n%.service}
+  case "$n" in ''|*[!0-9]*) continue ;; esac
+  [ "$n" -gt "$MANAGER_REPLICAS" ] || continue
+  log "removing manager replica $n (this install runs $MANAGER_REPLICAS)"
+  systemctl disable --now "virtrigaud-manager-$n.service" || true
+  rm -f "$f"
+done
+# Without custody the authority signer sidecar of an earlier custody install
+# signs nothing for this manager: stop it.
+if [ "$CUSTODY" != yes ] && [ -e /etc/systemd/system/vrtg-authority-signer.service ]; then
+  systemctl disable --now vrtg-authority-signer.service || true
+  rm -f /etc/systemd/system/vrtg-authority-signer.service
+fi
 echo "$units" > "$LAB/run/manager-units"
+# The profile this install runs, for trust-bundle.sh (which hands the hosts
+# the custody anchor and the clock-floor pins only for a fencing profile).
+printf 'FENCING=%s\nCUSTODY=%s\n' "$FENCING" "$CUSTODY" > "$LAB/run/profile.tmp"
+mv "$LAB/run/profile.tmp" "$LAB/run/profile"
 systemctl daemon-reload
 # shellcheck disable=SC2086
 systemctl restart $units
