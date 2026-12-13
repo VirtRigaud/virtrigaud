@@ -10,7 +10,13 @@
 #   mh-ctl.sh install ADDR...          k3s (its certificate also names every
 #                                      ADDR: this VM's control-link
 #                                      addresses), the PKI, the manager with
-#                                      host ledger keys, the Provider
+#                                      host ledger keys, the Provider. With
+#                                      FENCING=yes: two manager replicas
+#                                      with leader election and the fencing
+#                                      authority, its authority log store
+#                                      and reset custody (install-
+#                                      virtrigaud.sh); the bundle then
+#                                      carries the reset pins
 #   mh-ctl.sh bundle HOST ADDR         $HANDOFF_ROOT/HOST/: trust/ (no signer
 #                                      key) and kube/host.kubeconfig (a
 #                                      read-only identity for Hosts and
@@ -36,11 +42,19 @@
 #                                      a VirtualMachine with one network,
 #                                      pinned to HOST, pinging PEER_ADDR
 #   mh-ctl.sh status                   Hosts and VirtualMachines
+#   mh-ctl.sh managers                 each manager replica: unit, main pid,
+#                                      election identity, and which one
+#                                      holds the election Lease
+#   mh-ctl.sh leader                   the leading replica's unit and pid
+#   mh-ctl.sh fencing                  the fencing evidence: the Lease's
+#                                      epochs, the Provider's fencing status,
+#                                      each Host's enrolment mode record
+#                                      and conditions
 #
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
-what=${1:?install|bundle|enrol-begin|enrol-sign|enrol-wait|components|wait-storage|objects|vm|status}
+what=${1:?install|bundle|enrol-begin|enrol-sign|enrol-wait|components|wait-storage|objects|vm|status|managers|leader|fencing}
 shift
 LAB=${LAB:-/root/lab}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -49,6 +63,24 @@ PROVIDER_NS=${PROVIDER_NS:-infra}
 HANDOFF_ROOT=${HANDOFF_ROOT:-$LAB/handoff}
 K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
 log() { printf '%s [ctl] %s\n' "$(date -u +%FT%T.%3NZ)" "$*"; }
+MANAGER_NS=virtrigaud-system
+LEASE=8da97394.virtrigaud.io
+# replicas: one line per manager replica, "unit pid identity leader|-"; the
+# identity is the one the replica's process logged at start (fencing only).
+replicas() {
+  local holder u pid id
+  holder=$($K -n "$MANAGER_NS" get lease "$LEASE" -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+  for u in $(cat "$LAB/run/manager-units" 2>/dev/null || echo virtrigaud-manager); do
+    pid=$(systemctl show -p MainPID --value "$u")
+    id=-
+    if [ "${pid:-0}" != 0 ]; then
+      id=$(journalctl _SYSTEMD_UNIT="$u.service" _PID="$pid" -o cat --no-pager | grep -m1 'fencing authority is enabled' |
+        grep -o '"identity": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' || true)
+      [ -n "$id" ] || id=-
+    fi
+    if [ "$id" != - ] && [ "$id" = "$holder" ]; then echo "$u $pid $id leader"; else echo "$u $pid $id -"; fi
+  done
+}
 export LAB PROVIDER_NS
 
 case "$what" in
@@ -126,6 +158,35 @@ status)
   $K -n "$PROVIDER_NS" get hosts -o jsonpath='{range .items[*]}{.metadata.name}{" endpoint="}{.spec.endpoint}{" maxVMs="}{.status.agentInventory.maxVMs}{" "}{range .status.conditions[*]}{.type}{"="}{.status}{" "}{end}{"\n"}{end}'
   $K -n "$PROVIDER_NS" get vm -o wide 2>/dev/null || true
   $K -n "$PROVIDER_NS" get vm -o jsonpath='{range .items[*]}{.metadata.name}{" host="}{.status.placement.host}{" phase="}{.status.phase}{" power="}{.status.powerState}{"\n"}{end}' 2>/dev/null || true ;;
+
+managers)
+  echo "lease holder: $($K -n "$MANAGER_NS" get lease "$LEASE" -o jsonpath='{.spec.holderIdentity} transitions={.spec.leaseTransitions} renew={.spec.renewTime}' 2>/dev/null || echo none)"
+  replicas ;;
+
+leader)
+  l=$(replicas | awk '$4 == "leader" { print $1, $2 }')
+  [ -n "$l" ] || { echo "no replica holds the Lease" >&2; exit 1; }
+  echo "$l" ;;
+
+fencing)
+  echo "== Lease $MANAGER_NS/$LEASE"
+  $K -n "$MANAGER_NS" get lease "$LEASE" -o jsonpath='{"holder="}{.spec.holderIdentity}{" transitions="}{.spec.leaseTransitions}{"\n"}{range .metadata.annotations}{end}' 2>/dev/null || true
+  $K -n "$MANAGER_NS" get lease "$LEASE" -o json 2>/dev/null | python3 -I -c '
+import json, sys
+a = json.load(sys.stdin)["metadata"].get("annotations", {})
+for k in sorted(a):
+    if k.startswith("fencing.virtrigaud.io/"):
+        print(" ", k, "=", a[k])' || true
+  echo "== authority ConfigMaps"
+  $K -n "$MANAGER_NS" get configmap -o name 2>/dev/null | grep 'virtrigaud-authority-' || true
+  echo "== Provider $PROVIDER_NS/ch fencing status"
+  $K -n "$PROVIDER_NS" get provider ch -o jsonpath='{.status.fencing}{"\n"}{range .status.conditions[*]}{.type}{"="}{.status}{"/"}{.reason}{" "}{end}{"\n"}' 2>/dev/null || true
+  echo "== Hosts: enrolment mode record and conditions"
+  for h in $($K -n "$PROVIDER_NS" get hosts -o jsonpath='{.items[*].metadata.name}'); do
+    echo "-- $h mode=$($K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{.status.agent.mode}') enrolment=$($K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{.status.agent.enrolmentID}')"
+    $K -n "$PROVIDER_NS" get secret "ch-hosts" >/dev/null 2>&1 || true
+    $K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{range .status.conditions[*]}{"   "}{.type}{"="}{.status}{"/"}{.reason}{"\n"}{end}'
+  done ;;
 
 *) echo "unknown step $what" >&2; exit 2 ;;
 esac

@@ -4,7 +4,8 @@
 #   trust-bundle.sh OUT_DIR
 # OUT_DIR gets host-ca.pem (the host-agent sub-CA), provider-ca.pem (the
 # Provider identity CA), grant-anchors.pem (the operation signer's public
-# anchors, derived from the signer key here) and provider-sans: the files
+# anchors, derived from the signer key here), provider-sans and, on a
+# fencing install, reset-pins and time-pins: the files
 # host-provision.sh installs in /usr/share/virtrigaud/trust. The signer key
 # itself never leaves this machine; the script fails if it would. Copy
 # OUT_DIR to the host and run host-provision.sh (or host-runtime.sh) there
@@ -25,8 +26,14 @@ install -m 0644 "$LAB/pki/provider-ca.crt" "$OUT/provider-ca.pem"
 chmod 0644 "$OUT/grant-anchors.pem"
 echo "spiffe://$TRUST_DOMAIN/virtrigaud/provider/$PROVIDER_NS/$PROVIDER_NAME" > "$OUT/provider-sans"
 chmod 0644 "$OUT/provider-sans"
+# A fencing install (install-virtrigaud.sh FENCING=yes) adds the public pins
+# of its clock-floor reset custody: reset-pins and time-pins, which a
+# fencing-mode enrolment takes when it starts.
+for f in reset-pins time-pins; do
+  [ ! -s "$LAB/clock/$f" ] || install -m 0644 "$LAB/clock/$f" "$OUT/$f"
+done
 # Nothing private: certificates, public anchors and a name only.
-if grep -lq 'PRIVATE KEY\|DEV INSTALL ID' "$OUT"/*; then
+if grep -lq 'PRIVATE KEY\|DEV INSTALL ID\|RESET ISSUER KEY' "$OUT"/*; then
   echo "a private key or the install id reached $OUT" >&2; exit 1
 fi
 ls -l "$OUT"

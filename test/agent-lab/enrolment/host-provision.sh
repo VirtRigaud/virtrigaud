@@ -46,6 +46,10 @@ if [ -n "${TRUST_DIR:-}" ]; then
     [ -s "$TRUST_DIR/$f" ] || { echo "$TRUST_DIR/$f is missing" >&2; exit 1; }
     install -m 0644 -o root -g root "$TRUST_DIR/$f" "$TRUST/$f"
   done
+  # Optional (fencing mode): the clock-floor reset pins.
+  for f in reset-pins time-pins; do
+    if [ -s "$TRUST_DIR/$f" ]; then install -m 0644 -o root -g root "$TRUST_DIR/$f" "$TRUST/$f"; else rm -f "$TRUST/$f"; fi
+  done
   echo "trust configuration installed from $TRUST_DIR"
 elif [ ! -f "$TRUST/provider-sans" ]; then
   install -d -m 0755 -o root -g root "$TRUST"
