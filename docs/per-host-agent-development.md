@@ -2754,7 +2754,11 @@ above 256 KiB.
   `FAILED_CLEAN` with reason `host_capacity` and the manager retries it
   after its backoff (`Ready=False/OperationHostAtCapacity`), instead of a
   launch failure that would leave the VM Failed. The leaf a Create holds is
-  never refused by the cap again: `launch` re-limits it. When the leaf or
+  never refused by the cap again: `launch` re-limits it. The agent also
+  reports the cap in its signed host inventory (`max_vms`, see
+  [VM limit](#vm-limit)), so the manager's scheduler does not place a new
+  VM on a host whose placed VMs already reach it while another host has
+  room; the refusal remains for whatever the scheduler cannot see. When the leaf or
   the binding is definitely not made (the cap, no space, an image failure),
   the step removes the leaf and releases the uid claim, when it made the
   claim itself, so the clean failure that follows leaves nothing on the
@@ -3356,11 +3360,24 @@ Only `GetHostInfo`, only when the request carries `answer_nonce` and an
 `inventory_version` of at least 1. `agent.v1` answers (`Hello`,
 `AgentStatus`) and reads without a nonce never carry it. The answer echoes the
 requested version in `requested_version`, states the highest version the agent
-implements in `supported_version` (1) and uses the lower of the two as
+implements in `supported_version` (2) and uses the lower of the two as
 `inventory_version`; a request for version 0 gets no inventory. An inventory
 that breaks a field rule is never signed: the agent answers without it (still a
 valid signed answer, for every other decision), or, when only its size is the
 problem, with an `OVER_LIMIT` inventory that lists nothing.
+
+### VM limit
+
+From inventory version 2 the inventory carries `max_vms`: the most VMs the
+agent runs at once. It is the VM leaf cap of the host helper configuration
+(`vmLeaves.maxVMLeaves`, at most 4,096), read when the agent starts, not
+collected, so it is present in every state, `PENDING` included. It is 0 when
+the agent runs without host helpers (`--dev-host-helper=storage`) or their
+configuration has no VM leaves, and always 0 in an inventory of version 1.
+The manager mirrors it in `Host.status.agentInventory.maxVMs` and the
+scheduler uses it to keep new VMs off a full host (see
+[`host-inventory-manager.md`](host-inventory-manager.md#the-vm-limit)); the
+vmm helper's refusal stays the backstop.
 
 ### Collection
 

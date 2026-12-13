@@ -363,6 +363,9 @@ SHA-256, exactly 32 bytes where set. Names, versions, ranges and reasons are sho
 restricted to a small character set; a reason is a value from a closed set and never an
 error message or a path. A `COMPLETE` inventory has no `state_reason` and a reported
 `process_identity_tier`; `PENDING`, `OVER_LIMIT` and `UNREADABLE` list nothing.
+`max_vms` (inventory version 2) is the most VMs the host's agent runs at once, at most
+4096, and may be set in any state; it is 0 when the agent reports no limit and in every
+inventory of version 1. Version 2 has the closed value sets of version 1.
 
 **What it is.** The inventory is signed so that the Provider cannot alter, replay or
 downgrade it. A host whose agent is compromised can still report anything, so it is a

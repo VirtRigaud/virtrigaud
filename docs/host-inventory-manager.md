@@ -33,14 +33,15 @@ Also note:
   CPU features, health) can still steer which ready host a VM lands on, and so which VMs
   share a host. It cannot make a host ready: it can only make it not ready.
 - **Status.** `Host.status` can be written by anyone with `hosts/status` access, so the
-  manager never reads its own inventory mirror back to decide anything, and the scheduler
-  refuses hosts whose last successful sync is too old (below).
+  manager never reads its own inventory mirror back to decide anything except the VM
+  limit (below), and the scheduler refuses hosts whose last successful sync is too old
+  (below).
 
 ## Asking
 
 Every heartbeat of such a host (every 60 seconds, 15 seconds after a failure) is a
 `GetHostInfo` that asks for a signed host answer and for the host inventory
-(`inventory_version` 1, the highest version this manager implements), whatever version of
+(`inventory_version` 2, the highest version this manager implements), whatever version of
 agent the host last reported.
 
 An answer without the inventory (an agent that does not report one, or a Provider that
@@ -57,8 +58,9 @@ The manager verifies the inventory after every other check of the answer has pas
   else: the next heartbeat asks again, with no backoff.
 - **Field rules.** The agent's `supported_version` is at least 1, `inventory_version` is
   the lower of the two and one the manager implements, every list is strictly ascending by
-  name and within its bound, the states are consistent, and every enum value, reason and
-  probe name is in the closed sets of that version. A failure means the agent signed
+  name and within its bound, the states are consistent, `max_vms` is 0 below version 2
+  and at most 4,096, and every enum value, reason and probe name is in the closed sets of
+  that version. A failure means the agent signed
   malformed content: the whole answer is refused, and the manager stops asking for the
   inventory for 1 minute, then 2, 4, and at most 5 minutes after each further failure, so
   the rest of the host answer keeps working. The backoff ends at once when the host's
@@ -142,11 +144,37 @@ healthy Provider and agent expect well under one change per host per hour. Alert
 of the allow-list, the enrolment it was verified under, the versions, state, collection
 age, identity tier, and each component (with its allow-list result `Allowed`,
 `NotAllowed`, `NotListed` or `NotChecked`), feature and unexpected extension. Its schema
-bounds match the signed inventory's. It is an **output only**: no controller, the
-scheduler included, reads it back. It is kept across failed heartbeats under the same
-enrolment (the conditions say whether it is current), dropped when the host's enrolment
-changes, and removed, with both conditions, when the Host's Provider no longer runs a
-per-host agent.
+bounds match the signed inventory's. It is an **output only**, except `maxVMs` (see
+[The VM limit](#the-vm-limit)): no controller, the scheduler included, reads anything
+else in it back. It is kept across failed heartbeats under the same enrolment (the
+conditions say whether it is current), dropped when the host's enrolment changes, and
+removed, with both conditions, when the Host's Provider no longer runs a per-host agent.
+
+## The VM limit
+
+The manager asks for inventory version 2. An agent of version 2 reports in `max_vms` the
+most VMs it runs at once (its host helper configuration's VM leaf cap; 0 for none), and
+the manager mirrors it in `Host.status.agentInventory.maxVMs` (0 to 4,096). An agent of
+version 1 answers with version 1 and reports no limit.
+
+The scheduler reads `maxVMs` back, for the hosts of a Provider whose type runs a per-host
+agent, and only while the mirror belongs to the host's current enrolment
+(`agentInventory.enrolmentID` equals `status.agent.enrolmentID`; the mirror of an earlier
+enrolment is dropped anyway). A host whose VMs reach its limit is not a candidate for a
+new VM: every VM bound to it, with a create in flight on it, or just scheduled to it and
+not yet recorded, in any namespace, counts once. Such a host is rejected as `host at the
+VM limit its agent reports`; a VM no host can take stays pending (`Placed=False`,
+`Unschedulable`) and is re-checked with the backoff of any other no-fit. A clone, which
+lands on its source's host, is refused the same way, and an inherited create or clone
+admission is held. A VM already bound to the host is never moved by it, and a resize adds
+no VM, so it is never refused by the limit. A limit of 0 is no limit.
+
+The mirror's age is not checked: the limit is the enrolled agent's configuration, and a
+host whose last sync is too old is not a candidate anyway. Someone with `hosts/status`
+access can lower or raise `maxVMs` until the next heartbeat rewrites it; raising it only
+lets the scheduler pick a full host, which the agent then refuses
+(`Ready=False/OperationHostAtCapacity`, retried with a backoff), as before this check
+existed.
 
 ## The component allow-list
 
