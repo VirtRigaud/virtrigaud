@@ -119,8 +119,9 @@ console).
 `network.sh` checks one virtio-net NIC end to end. It needs the run above up
 to `workload.sh` (the VMClass and the VMImage exist) and the build's
 `vrtg-helper` with the `net` role in `$LAB/bin`. It makes the lab bridge
-`vrtgbr0` **inside the test VM** (no uplink, the host address
-`10.77.0.1/24`), names it in `helper.json` (`network.bridges`) and in the
+`vrtgbr0` **inside the test VM** (the host address `10.77.0.1/24`, and no
+uplink unless `UPLINK` names one, see "Several hosts" below), names it in
+`helper.json` (`network.bridges`) and in the
 storage configuration (`cloudHypervisor.network`, physical network `dev`),
 installs and enables the `net` helper's units, and restarts the helpers and
 the agent.
@@ -146,6 +147,105 @@ TAP is reached only through the queue it was handed); and the guest
 configures its address at every boot and answers a ping from
 `10.77.0.1` with the derived MAC. Evidence goes to `OUT` (default
 `/root/ev-net`).
+
+## Several hosts (control plane and hosts on separate test VMs)
+
+The same scripts run a lab whose control plane (k3s, cert-manager, the
+manager, the clustered Provider) is on one test VM and whose Cloud
+Hypervisor hosts are each on another. With no new variable set, every
+script behaves as in the single-VM run above.
+
+Each test VM needs, besides its own management network:
+
+- a **control link** between the control-plane VM and each host, with a
+  static address on each end (the examples use `192.168.77.1/30` and
+  `192.168.77.2/30` for the first host, `192.168.77.5/30` and
+  `192.168.77.6/30` for the second). The Provider dials the agent on the
+  host's address (`Host.spec.endpoint`); the host's scripts read the
+  cluster through the API server on the control-plane end;
+- a **data link** between the hosts, without an address, that each host
+  enslaves to its lab bridge, so the guests of all hosts share one L2
+  segment.
+
+Two entry points carry the split: `mh-ctl.sh` on the control-plane VM and
+`mh-host.sh` on each host. They never reach each other: the files below are
+copied between the VMs by whoever drives the run (scp, for example), at the
+arrows.
+
+| # | Where | Step | Hand-off |
+|---|---|---|---|
+| 1 | ctl | `mh-ctl.sh install 192.168.77.1 192.168.77.5` (k3s's certificate names the control-link addresses) | |
+| 2 | ctl | `mh-ctl.sh bundle h1 192.168.77.1` | `$LAB/handoff/h1/{trust,kube}` to the host's `$LAB/handoff/` |
+| 3 | host | `kubectl` on `PATH` (the k3s binary is enough); `mh-host.sh runtime h1 9461` | |
+| 4 | ctl | `mh-ctl.sh enrol-begin h1 192.168.77.2 9461` | `/run/vrtg-enrol-h1/request-uris` to the host |
+| 5 | host | `mh-host.sh enrol-csr h1` | `/run/vrtg-enrol-h1/host.csr` to ctl |
+| 6 | ctl | `mh-ctl.sh enrol-sign h1` | `/run/vrtg-enrol-h1/host-cert.pem` to the host |
+| 7 | host | `mh-host.sh enrol-install h1` | |
+| 8 | ctl | `mh-ctl.sh enrol-wait h1` | |
+| 9 | host | `mh-host.sh components h1` | `$LAB/run/component-allow-list.json` to ctl's `$LAB/handoff/h1/` |
+| 10 | ctl | `mh-ctl.sh components h1 h2` (once, for every host) | |
+| 11 | host | `mh-host.sh pool h1`, then ctl `mh-ctl.sh wait-storage h1` | |
+| 12 | host | `mh-host.sh images /root/lab/img/noble.raw` | the image's sha256 to ctl |
+| 13 | ctl | `mh-ctl.sh objects noble.raw <sha256>` | |
+| 14 | host | `mh-host.sh network h1 d0 10.77.0.1/24` | |
+| 15 | ctl | `mh-ctl.sh vm vm-a h1 10.77.0.11 10.77.0.12` | |
+| 16 | host | `mh-host.sh check-peer h1 vm-a` | |
+
+Steps 3 to 9, 11, 12, 14 and 16 run on every host, with its own name,
+addresses and bridge address (`10.77.0.2/24` on the second); step 15 once per
+VM, with the guest addresses swapped for the other host's VM.
+
+What the split changes, script by script:
+
+- **Trust.** `enrolment/trust-bundle.sh` writes the files the agents trust
+  (the host-agent CA, the Provider identity CA, the operation signer's
+  public grant anchors and the Provider's URI); `host-provision.sh` installs
+  them from `TRUST_DIR` instead of deriving them. The operation signer key
+  stays on the control-plane VM: `host-provision.sh` and `mh-host.sh` refuse
+  to run on a host where `signer.pem` is present, and the bundle is checked
+  for private keys.
+- **Enrolment.** `enrol-online.sh` takes `STEP` (`ctl-host`, `host-csr`,
+  `ctl-sign`, `host-install`, `ctl-wait`; default `all`), the same steps in
+  the same order, with the hand-off files under `/run/vrtg-enrol-HOST`. The
+  Host's endpoint is `grpc://NODE_IP:PORT`; `NODE_IP` is required when the
+  Host is created on another machine (on a single VM it defaults to the
+  address of the default route, as before; `enrol-offline.sh` takes
+  `NODE_IP` too).
+- **Cluster access from a host.** `bundle` creates a read-only identity
+  (get, list and watch on Hosts and VirtualMachines in the Provider's
+  namespace) and a kubeconfig for it whose server is the control-link
+  address. `components.sh`, `register-pool.sh`, `workload.sh` and
+  `network.sh` read the cluster through `LAB_KUBECONFIG` (default the
+  cluster node's own kubeconfig). `setup-cluster.sh` takes `K3S_TLS_SAN`
+  (and `K3S_NODE_IP`) when it installs k3s.
+- **Components.** `components.sh` takes `PART`: `host` delivers the
+  extensions and manifests, writes the allow-list and restarts the agent;
+  `manager` pins the allow-list of every host named (`ALLOW_LISTS`; the
+  hosts' lists must be identical, they run the same build), restarts the
+  manager and waits for `ComponentsReady` on each.
+- **Pool and images.** `register-pool.sh` takes `PART=host|wait`.
+  `workload.sh` takes `PART=serve` (the loopback image server, on every
+  host: the agent fetches from `127.0.0.1` only) and `PART=apply` with
+  `IMAGE_SHA256` (the objects, where the cluster is); a VM name `-` creates
+  the VMClass and the VMImage only.
+- **Placement.** `HOST_PIN=<Host>` (`workload.sh`, `network.sh workload`,
+  `mh-ctl.sh vm`) applies a VMPlacementPolicy `pin-<Host>` whose hard
+  constraint admits that Host only, and references it from the VM.
+- **Network.** `network.sh setup` with `UPLINK=<data NIC>` enslaves it to
+  the bridge (it must have no address; if systemd-networkd manages it, a
+  drop-in keeps it in the bridge across a reconfiguration). Each host takes
+  its own `HOST_ADDR`, each guest its own `GUEST_ADDR`. `PEER_ADDR` makes the
+  guest ping that address until it answers or `PING_WAIT` (600 s) passes,
+  and write `VRTG-PING ok ...` or `VRTG-PING fail ...` to its serial console;
+  `network.sh check-peer VM`, on the VM's host, waits for that line.
+
+Sizing: with three test VMs (control plane 6 GiB, each host 9 GiB) keep
+`VM_LEAVES=2` per host and the 1 GiB class: each host's VM scope reserves
+`VM_LEAVES` x 2 GiB.
+
+Not covered yet: the crash matrix, `measure.sh` and `evidence.sh` read the
+VM's host locally and still expect one machine; the manager runs as a
+single replica.
 
 ## Crash recovery and leaks
 
