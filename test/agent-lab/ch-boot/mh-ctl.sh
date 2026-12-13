@@ -170,7 +170,7 @@ leader)
 
 fencing)
   echo "== Lease $MANAGER_NS/$LEASE"
-  $K -n "$MANAGER_NS" get lease "$LEASE" -o jsonpath='{"holder="}{.spec.holderIdentity}{" transitions="}{.spec.leaseTransitions}{"\n"}{range .metadata.annotations}{end}' 2>/dev/null || true
+  $K -n "$MANAGER_NS" get lease "$LEASE" -o jsonpath='{"holder="}{.spec.holderIdentity}{" transitions="}{.spec.leaseTransitions}{"\n"}' 2>/dev/null || true
   $K -n "$MANAGER_NS" get lease "$LEASE" -o json 2>/dev/null | python3 -I -c '
 import json, sys
 a = json.load(sys.stdin)["metadata"].get("annotations", {})
@@ -184,7 +184,6 @@ for k in sorted(a):
   echo "== Hosts: enrolment mode record and conditions"
   for h in $($K -n "$PROVIDER_NS" get hosts -o jsonpath='{.items[*].metadata.name}'); do
     echo "-- $h mode=$($K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{.status.agent.mode}') enrolment=$($K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{.status.agent.enrolmentID}')"
-    $K -n "$PROVIDER_NS" get secret "ch-hosts" >/dev/null 2>&1 || true
     $K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{range .status.conditions[*]}{"   "}{.type}{"="}{.status}{"/"}{.reason}{"\n"}{end}'
   done ;;
 
