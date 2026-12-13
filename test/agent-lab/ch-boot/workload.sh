@@ -67,7 +67,7 @@ log "image $name sha256 $sum served at http://127.0.0.1:$IMAGE_PORT/images/$name
 [ "$PART" = all ] || exit 0
 else
   sum=${IMAGE_SHA256:-}
-  [ -n "$sum" ] || { [ -f "$IMG" ] && sum=$(cached_sha256 "$IMG"); }
+  if [ -z "$sum" ] && [ -f "$IMG" ]; then sum=$(cached_sha256 "$IMG"); fi
   [ -n "$sum" ] || { echo "IMAGE_SHA256 is required when $IMG is not here" >&2; exit 2; }
 fi
 
@@ -92,7 +92,7 @@ spec:
 EOF
 log "VMClass ch-small and VMImage noble-raw ($sum) applied"
 [ "$VM" != - ] || exit 0
-pin=$(pin_ref "$HOST_PIN")
+pin=$(pin_ref "$HOST_PIN") || exit 1
 $K apply -f - <<EOF
 apiVersion: infra.virtrigaud.io/v1beta1
 kind: VirtualMachine

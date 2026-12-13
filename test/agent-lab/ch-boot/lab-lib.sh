@@ -41,10 +41,11 @@ wait_marker() {
 # pin_ref HOST applies the VMPlacementPolicy pin-HOST, whose hard constraint
 # admits HOST only, in PROVIDER_NS (default infra) through $K, and prints the
 # VirtualMachine spec line that references it (two-space indent). It prints
-# nothing for an empty HOST: the scheduler then chooses.
+# nothing for an empty HOST: the scheduler then chooses. It fails when the
+# policy cannot be applied; callers check its status.
 pin_ref() {
   [ -n "$1" ] || return 0
-  $K apply -f - >/dev/null <<EOF
+  $K apply -f - >/dev/null <<EOF || { echo "cannot apply VMPlacementPolicy pin-$1" >&2; return 1; }
 apiVersion: infra.virtrigaud.io/v1beta1
 kind: VMPlacementPolicy
 metadata: {name: pin-$1, namespace: ${PROVIDER_NS:-infra}}

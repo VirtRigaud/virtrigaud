@@ -114,7 +114,7 @@ setup)
     [ -z "$(ip -o addr show dev "$UPLINK" scope global)" ] || fail "$UPLINK has an address; an uplink must have none"
     # If systemd-networkd manages the uplink, keep it in the bridge across a
     # reconfiguration (KeepMaster=, systemd 250 and later).
-    nf=$(networkctl status "$UPLINK" 2>/dev/null | sed -n 's/^ *Network File: //p')
+    nf=$(networkctl status "$UPLINK" 2>/dev/null | sed -n 's/^ *Network File: //p') || nf=
     if [ -n "$nf" ] && [ "$nf" != n/a ]; then
       install -d -m 0755 "/etc/systemd/network/$(basename "$nf").d"
       printf '[Network]\nKeepMaster=yes\n' > "/etc/systemd/network/$(basename "$nf").d/vrtg-uplink.conf"
@@ -169,7 +169,7 @@ workload)
   # be deleted before this one is made).
   $K -n "$PROVIDER_NS" get vmclass ch-small >/dev/null && $K -n "$PROVIDER_NS" get vmimage "$IMAGE" >/dev/null ||
     fail "run workload.sh first: the VMClass ch-small and the VMImage $IMAGE are missing"
-  pin=$(pin_ref "$HOST_PIN")
+  pin=$(pin_ref "$HOST_PIN") || fail "cannot pin the workload to $HOST_PIN"
   peer=
   if [ -n "$PEER_ADDR" ]; then
     # The guest pings the peer until it answers or PING_WAIT passes, then

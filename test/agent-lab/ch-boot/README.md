@@ -217,7 +217,11 @@ What the split changes, script by script:
   address. `components.sh`, `register-pool.sh`, `workload.sh` and
   `network.sh` read the cluster through `LAB_KUBECONFIG` (default the
   cluster node's own kubeconfig). `setup-cluster.sh` takes `K3S_TLS_SAN`
-  (and `K3S_NODE_IP`) when it installs k3s.
+  (and `K3S_NODE_IP`) when it installs k3s. The identity's token is valid
+  for 48 hours: for a longer run, run `bundle` again and copy the new
+  kubeconfig to each host. All hosts share this one identity, so each host
+  can read every Host and VirtualMachine in the namespace, including a VM's
+  user data; that is acceptable for a disposable lab only.
 - **Components.** `components.sh` takes `PART`: `host` delivers the
   extensions and manifests, writes the allow-list and restarts the agent;
   `manager` pins the allow-list of every host named (`ALLOW_LISTS`; the

@@ -83,17 +83,19 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: lab-host-reader
 subjects:
 - {kind: ServiceAccount, name: lab-host-reader, namespace: $PROVIDER_NS}
 YAML
+  # The API server's certificate must name ADDR.
+  echo | openssl s_client -connect 127.0.0.1:6443 2>/dev/null | openssl x509 -noout -ext subjectAltName | grep -q "IP Address:$A\\b" \
+    || { echo "the API server certificate does not name $A (mh-ctl.sh install $A ...)" >&2; exit 1; }
+  tok=$($K -n "$PROVIDER_NS" create token lab-host-reader --duration=48h) && [ -n "$tok" ] \
+    || { echo "cannot create a token for lab-host-reader" >&2; exit 1; }
   install -d -m 0700 "$d/kube"
   f=$d/kube/host.kubeconfig
   $K config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$d/kube/ca.crt"
   KUBECONFIG=$f kubectl config set-cluster lab --server="https://$A:6443" --certificate-authority="$d/kube/ca.crt" --embed-certs >/dev/null
-  KUBECONFIG=$f kubectl config set-credentials lab-host-reader --token="$($K -n "$PROVIDER_NS" create token lab-host-reader --duration=48h)" >/dev/null
+  KUBECONFIG=$f kubectl config set-credentials lab-host-reader --token="$tok" >/dev/null
   KUBECONFIG=$f kubectl config set-context lab --cluster=lab --user=lab-host-reader --namespace="$PROVIDER_NS" >/dev/null
   KUBECONFIG=$f kubectl config use-context lab >/dev/null
   chmod 0600 "$f"; rm -f "$d/kube/ca.crt"
-  # The API server's certificate must name ADDR.
-  echo | openssl s_client -connect 127.0.0.1:6443 2>/dev/null | openssl x509 -noout -ext subjectAltName | grep -q "IP Address:$A\\b" \
-    || { echo "the API server certificate does not name $A (mh-ctl.sh install $A ...)" >&2; exit 1; }
   find "$d" -type f | sort
   ! find "$d" -name signer.pem | grep -q . || { echo "signer.pem in the bundle" >&2; exit 1; }
   log "bundle for $H at $d (server https://$A:6443)" ;;
