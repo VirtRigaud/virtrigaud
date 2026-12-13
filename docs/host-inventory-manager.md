@@ -164,7 +164,8 @@ enrolment is dropped anyway). A host whose VMs reach its limit is not a candidat
 new VM: every VM bound to it, with a create in flight on it, or just scheduled to it and
 not yet recorded, in any namespace, counts once. Such a host is rejected as `host at the
 VM limit its agent reports`; a VM no host can take stays pending (`Placed=False`,
-`Unschedulable`) and is re-checked with the backoff of any other no-fit. A clone, which
+`Unschedulable`) and is re-checked with the backoff of any other no-fit, and at once
+when a VM leaves the host or its limit rises. A clone, which
 lands on its source's host, is refused the same way, and an inherited create or clone
 admission is held. A VM already bound to the host is never moved by it, and a resize adds
 no VM, so it is never refused by the limit. A limit of 0 is no limit.
