@@ -7,6 +7,8 @@
 #                                uplink unless UPLINK names one), enable the
 #                                net helper and the agent's network section,
 #                                restart the agent
+#   network.sh bridge            the lab bridge and its uplink only (again
+#                                after a reboot; idempotent)
 #   network.sh workload [VM]
 #                                the VirtualMachine of the check: one network,
 #                                a static guest address on the lab bridge;
@@ -42,7 +44,7 @@
 # never touches an interface it did not create other than reading it.
 set -euo pipefail
 
-what=${1:?setup|workload|check|check-peer|stop|start|restart-agent|delete|teardown}
+what=${1:?setup|bridge|workload|check|check-peer|stop|start|restart-agent|delete|teardown}
 H=${H:-h1}
 LAB=${LAB:-/root/lab}
 PKG=${PKG:-$LAB/repo/packaging/systemd}
@@ -94,9 +96,7 @@ open(p, "w").write(json.dumps(c, indent=2) + "\n")
 ' "$1" "$2"
 }
 
-case "$what" in
-setup)
-  [ -f /etc/virtrigaud/helper.json ] && [ -f /etc/virtrigaud/storage.json ] || fail "run host-runtime.sh first"
+make_bridge() {
   # The lab bridge: no uplink, one host address, made here only.
   if ! ip link show "$BR" >/dev/null 2>&1; then
     # STP off, no IPv6 router advertisements accepted from a guest, no
@@ -125,6 +125,16 @@ setup)
     [ "$(basename "$(readlink "/sys/class/net/$UPLINK/master")")" = "$BR" ] || fail "$UPLINK is not in $BR"
     log "uplink $UPLINK enslaved to $BR"
   fi
+}
+
+case "$what" in
+bridge)
+  # The bridge and its uplink only (a power-cycled host: mh-host.sh restore).
+  make_bridge ;;
+
+setup)
+  [ -f /etc/virtrigaud/helper.json ] && [ -f /etc/virtrigaud/storage.json ] || fail "run host-runtime.sh first"
+  make_bridge
   # No udev MAC policy for the agent's TAPs: the helper sets their address.
   install -d -m 0755 /etc/systemd/network
   cat > /etc/systemd/network/10-vrtg-tap.link <<EOF
