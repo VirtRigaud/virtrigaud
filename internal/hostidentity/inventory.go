@@ -36,7 +36,15 @@ import (
 
 // InventoryVersion is the highest host inventory version this manager
 // implements: what it asks for.
-const InventoryVersion uint32 = 1
+const InventoryVersion uint32 = 2
+
+// InventoryMaxVMsVersion is the inventory version that introduced max_vms:
+// an inventory of a lower version carries 0.
+const InventoryMaxVMsVersion uint32 = 2
+
+// MaxInventoryMaxVMs bounds HostInventory.max_vms: the largest VM limit a
+// host may report.
+const MaxInventoryMaxVMs = 4096
 
 // Bounds of a host inventory.
 const (
@@ -89,27 +97,32 @@ type InventoryValueSet struct {
 	FeatureReasons []string
 }
 
-// inventoryValueSets maps an inventory version to its value sets.
+// inventoryValueSets maps an inventory version to its value sets. Version 2
+// added max_vms only: its sets are those of version 1.
 var inventoryValueSets = map[uint32]InventoryValueSet{
-	1: {
-		MaxState: 4, MaxComponentState: 6, MaxOrigin: 3, MaxResult: 3, MaxTier: 4, MaxKind: 3,
-		OverLimitReasons: []string{"too_many_components", "too_many_files", "too_many_features", "too_many_extensions",
-			"inventory_too_large"},
-		UnreadableReasons: []string{"io_error", "manifest_dir_unreadable", "probe_failed"},
-		ComponentReasons: map[providerv1.ComponentState][]string{
-			providerv1.ComponentState_COMPONENT_STATE_MISSING:      {"not_installed", "not_declared"},
-			providerv1.ComponentState_COMPONENT_STATE_INCOMPATIBLE: {"version_out_of_range", "version_unreadable"},
-			providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY: {"unexpected_extension", "artifact_digest_mismatch",
-				"file_digest_mismatch", "socket_unanswered", "self_test_failed", "digest_limit_exceeded", "not_content_addressed"},
-			providerv1.ComponentState_COMPONENT_STATE_UNMANIFESTED: {"present_undeclared"},
-			providerv1.ComponentState_COMPONENT_STATE_MANIFEST_INVALID: {"parse_error", "unsupported_digest",
-				"duplicate_declaration", "version_too_long", "invalid_name", "too_large", "unknown_component"},
-		},
-		Features: []string{"cgroup_v2", "clone_into_cgroup", "pidfd", "pidfs_handle", "pidfd_info_exit",
-			"initial_pid_namespace", "initial_cgroup_namespace", "initial_time_namespace", "hypervisor_pause_resume",
-			"kvm", "tun", "secure_boot", "measured_boot", "extension_image_policy_signed"},
-		FeatureReasons: []string{"probe_failed", "probe_timeout", "permission_denied", "not_evaluated"},
+	1: inventoryValueSetV1,
+	2: inventoryValueSetV1,
+}
+
+// inventoryValueSetV1 is the closed value sets of inventory version 1.
+var inventoryValueSetV1 = InventoryValueSet{
+	MaxState: 4, MaxComponentState: 6, MaxOrigin: 3, MaxResult: 3, MaxTier: 4, MaxKind: 3,
+	OverLimitReasons: []string{"too_many_components", "too_many_files", "too_many_features", "too_many_extensions",
+		"inventory_too_large"},
+	UnreadableReasons: []string{"io_error", "manifest_dir_unreadable", "probe_failed"},
+	ComponentReasons: map[providerv1.ComponentState][]string{
+		providerv1.ComponentState_COMPONENT_STATE_MISSING:      {"not_installed", "not_declared"},
+		providerv1.ComponentState_COMPONENT_STATE_INCOMPATIBLE: {"version_out_of_range", "version_unreadable"},
+		providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY: {"unexpected_extension", "artifact_digest_mismatch",
+			"file_digest_mismatch", "socket_unanswered", "self_test_failed", "digest_limit_exceeded", "not_content_addressed"},
+		providerv1.ComponentState_COMPONENT_STATE_UNMANIFESTED: {"present_undeclared"},
+		providerv1.ComponentState_COMPONENT_STATE_MANIFEST_INVALID: {"parse_error", "unsupported_digest",
+			"duplicate_declaration", "version_too_long", "invalid_name", "too_large", "unknown_component"},
 	},
+	Features: []string{"cgroup_v2", "clone_into_cgroup", "pidfd", "pidfs_handle", "pidfd_info_exit",
+		"initial_pid_namespace", "initial_cgroup_namespace", "initial_time_namespace", "hypervisor_pause_resume",
+		"kvm", "tun", "secure_boot", "measured_boot", "extension_image_policy_signed"},
+	FeatureReasons: []string{"probe_failed", "probe_timeout", "permission_denied", "not_evaluated"},
 }
 
 // InventoryValueSetOf returns a copy of the value sets of inventory version
@@ -161,9 +174,10 @@ func invInvalid(format string, args ...any) error {
 // the inventory is present only when one was asked for and echoes the version
 // sent (ErrInventoryEcho); then the agent's supported version is at least 1,
 // the inventory version is the lower of the two and one the manager
-// implements, and every list is strictly ascending by name and within its
-// bounds, the states are consistent, and every enum value, reason and probe
-// name is in the version's closed sets (ErrInventoryInvalid). Both errors
+// implements, max_vms is 0 below InventoryMaxVMsVersion and at most
+// MaxInventoryMaxVMs, and every list is strictly ascending by name and within
+// its bounds, the states are consistent, and every enum value, reason and
+// probe name is in the version's closed sets (ErrInventoryInvalid). Both errors
 // also wrap ErrAnswer: the whole answer is refused.
 func VerifyInventory(inv *providerv1.HostInventory, sent uint32) error {
 	if inv == nil {
@@ -187,6 +201,9 @@ func VerifyInventory(inv *providerv1.HostInventory, sent uint32) error {
 	}
 	if n := proto.Size(inv); n > MaxInventoryBytes {
 		return invInvalid("the inventory encodes to %d bytes", n)
+	}
+	if n := inv.GetMaxVms(); (n != 0 && inv.GetInventoryVersion() < InventoryMaxVMsVersion) || n > MaxInventoryMaxVMs {
+		return invInvalid("max_vms %d in an inventory of version %d", n, inv.GetInventoryVersion())
 	}
 	if err := checkInventoryHeader(inv, &vs); err != nil {
 		return err

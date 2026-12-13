@@ -33,6 +33,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/scopewatch"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/inventory"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
@@ -304,4 +305,19 @@ func scopeJournalOptions(mode string, o journal.Options) journal.Options {
 // helper configuration and its client.
 func newHostHelpers(hc *hsconfig.Config, c *client.Client, log logr.Logger) *hostHelpers {
 	return &hostHelpers{cfg: hc, scope: c, fs: c, vmm: c, net: c, log: log.WithName("host-helpers")}
+}
+
+// maxVMs is the VM limit the host inventory reports (HostInventory.max_vms):
+// the VM leaf capacity of the helper configuration (Config.VMLeafCapacity:
+// the vmm helper refuses a VM leaf beyond it), or 0 when the agent runs
+// without host helpers or their configuration has no VM leaves.
+func (s *agentStorage) maxVMs() uint32 {
+	if s == nil || s.helpers == nil || s.helpers.cfg == nil {
+		return 0
+	}
+	n := s.helpers.cfg.VMLeafCapacity()
+	if n <= 0 {
+		return 0
+	}
+	return uint32(min(n, inventory.MaxVMsLimit)) // #nosec G115 -- bounded by MaxVMsLimit
 }

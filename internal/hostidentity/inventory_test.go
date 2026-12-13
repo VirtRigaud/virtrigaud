@@ -86,14 +86,21 @@ func TestInventoryVectorIV1(t *testing.T) {
 }
 
 // TestInventoryValueSetPinned pins the closed value sets of inventory version 1.
-// A change to any of them is a new inventory version.
+// A change to any of them is a new inventory version. Version 2 added
+// max_vms only: its value sets are those of version 1.
 func TestInventoryValueSetPinned(t *testing.T) {
 	vs, ok := hostidentity.InventoryValueSetOf(1)
-	if !ok || hostidentity.InventoryVersion != 1 {
-		t.Fatal("inventory version 1 is not implemented")
+	if !ok || hostidentity.InventoryVersion != 2 {
+		t.Fatal("inventory versions 1 and 2 are not implemented")
 	}
-	if _, ok := hostidentity.InventoryValueSetOf(2); ok {
-		t.Fatal("inventory version 2 is implemented")
+	if v2, ok := hostidentity.InventoryValueSetOf(2); !ok || !reflect.DeepEqual(v2, vs) {
+		t.Fatal("inventory version 2 does not have the value sets of version 1")
+	}
+	if _, ok := hostidentity.InventoryValueSetOf(3); ok {
+		t.Fatal("inventory version 3 is implemented")
+	}
+	if hostidentity.InventoryMaxVMsVersion != 2 || hostidentity.MaxInventoryMaxVMs != 4096 {
+		t.Fatal("max_vms is introduced in inventory version 2 and bounded by 4096")
 	}
 	want := hostidentity.InventoryValueSet{
 		MaxState: 4, MaxComponentState: 6, MaxOrigin: 3, MaxResult: 3, MaxTier: 4, MaxKind: 3,
@@ -167,6 +174,23 @@ func TestVerifyInventoryAcceptsAgentReports(t *testing.T) {
 	if err := hostidentity.VerifyInventory(later, 1); err != nil {
 		t.Errorf("an agent of a later version: %v", err)
 	}
+	// Version 2 carries max_vms, in any state, up to the bound.
+	v2 := validInventory()
+	v2.RequestedVersion, v2.SupportedVersion, v2.InventoryVersion, v2.MaxVms = 2, 2, 2, hostidentity.MaxInventoryMaxVMs
+	if err := hostidentity.VerifyInventory(v2, 2); err != nil {
+		t.Errorf("a version 2 inventory with max_vms: %v", err)
+	}
+	pending2 := &providerv1.HostInventory{InventoryVersion: 2, State: providerv1.InventoryState_INVENTORY_STATE_PENDING,
+		RequestedVersion: 2, SupportedVersion: 2, MaxVms: 2}
+	if err := hostidentity.VerifyInventory(pending2, 2); err != nil {
+		t.Errorf("a pending version 2 inventory with max_vms: %v", err)
+	}
+	// An agent of version 1 asked for 2 answers 1, without max_vms.
+	old := validInventory()
+	old.RequestedVersion = 2
+	if err := hostidentity.VerifyInventory(old, 2); err != nil {
+		t.Errorf("an agent of version 1: %v", err)
+	}
 }
 
 // TestVerifyInventoryEcho: the version binding. A changed request is the
@@ -191,6 +215,11 @@ func TestVerifyInventoryEcho(t *testing.T) {
 			want: hostidentity.ErrInventoryInvalid},
 		"inventory_version 0": {sent: 1, edit: func(i *providerv1.HostInventory) { i.InventoryVersion = 0 },
 			want: hostidentity.ErrInventoryInvalid},
+		"max_vms in a version 1 inventory": {sent: 1, edit: func(i *providerv1.HostInventory) { i.MaxVms = 2 },
+			want: hostidentity.ErrInventoryInvalid},
+		"max_vms above the bound": {sent: 2, edit: func(i *providerv1.HostInventory) {
+			i.RequestedVersion, i.SupportedVersion, i.InventoryVersion, i.MaxVms = 2, 2, 2, hostidentity.MaxInventoryMaxVMs+1
+		}, want: hostidentity.ErrInventoryInvalid},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := proto.Clone(inv).(*providerv1.HostInventory)
@@ -364,7 +393,7 @@ func TestVerifyAnswerInventory(t *testing.T) {
 	}
 	// Asked for a version this manager does not implement.
 	high := exp
-	high.InventoryVersion = 2
+	high.InventoryVersion = hostidentity.InventoryVersion + 1
 	if _, err := hostidentity.VerifyAnswer(f.sign(t, ha(nil)), high); !errors.Is(err, hostidentity.ErrAnswer) {
 		t.Fatalf("VerifyAnswer = %v, want ErrAnswer", err)
 	}

@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 09:45] - Scheduler honours the host VM cap reported by the per-host agent
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `proto/provider/v1/host_answer.proto`, `proto/rpc/provider/v1/host_answer.pb.go`: `HostInventory.max_vms` (field 11), the most VMs the host's agent runs at once, 0 when it reports none. It is introduced in inventory version 2, following the inventory's version rule (0 in every version 1 inventory), at most 4096, and may be set in any state. Additive: `buf lint` and `buf breaking` pass. The wire-shape pins and the maximal encoded size (25 535 bytes) are updated.
+- `internal/agent/inventory/sets.go`, `internal/agent/inventory/collector.go`, `internal/agent/daemon/hostwiring_dev.go`, `internal/agent/daemon/daemon.go`: The agent implements inventory version 2 (the closed value sets of version 1) and reports in `max_vms` the VM leaf cap of its host helper configuration (`Config.VMLeafCapacity`), in every inventory of version 2, `PENDING` included. It reports 0 without host helpers or VM leaves (development builds only). `Validate` refuses `max_vms` in a version 1 inventory or above 4096.
+- `internal/hostidentity/inventory.go`: The manager asks for inventory version 2 and verifies `max_vms` with the same rules. An agent of version 1 answers with version 1, without a limit.
+- `api/infra.virtrigaud.io/v1beta1/host_types.go`, `config/crd/bases/infra.virtrigaud.io_hosts.yaml`: `Host.status.agentInventory.maxVMs` (0 to 4096), the verified VM limit from the agent's signed inventory, written with the rest of the mirror (`internal/controller/host_inventory.go`) and dropped with it when the host's enrolment changes. It is the one field of the mirror the scheduler reads. Additive; development builds only.
+- `internal/scheduler/scheduler.go`, `internal/scheduler/filter.go`, `internal/scheduler/evalcontext.go`, `internal/scheduler/resize.go`: `Request.HostMaxVMs`, a per-host VM limit the caller resolves. A candidate whose committed VMs (bound, pending and assumed, in any namespace, `CapacityOnly` included, each (UID, host) once, plus `HostCommitted.VMs`, the scheduled VM excluded) reach it is rejected as `host at the VM limit its agent reports` (`RejectionHostVMLimit`). The VM's current binding is exempt, and 0 or an absent host is no limit. `ResizeRequest.MaxVMs` applies the same check only to a request that adds a VM (no current size); a resize never is refused by it (`ResizeDoesNotFitError.AtVMLimit`).
+- `internal/controller/virtualmachine_controller.go`, `internal/controller/vmclone_capacity.go`, `internal/controller/placement_inherited_admission.go`: For a Provider whose type runs a per-host agent, the limits come from `Host.status.agentInventory.maxVMs`, used only while the mirror's enrolment is the host's current one (`hostMaxVMs`). A new VM no host can take stays pending, `Placed=False/Unschedulable`, with the usual no-fit backoff. A clustered clone is refused on its source's host at the limit, and an inherited create or clone admission is held, with a condition message that names the VM limit (no host, no counts). The resize gate and inherited resize admissions do not apply the limit.
+- Tests: the scheduler filter (below, at and above the limit, 0 or absent, the same UID bound and pending, `CapacityOnly` and summed VMs, self and current binding, `CheckResize` for a new VM and a resize); the agent's `max_vms` (version gating, every state, the daemon wiring from the helper configuration); the manager's verification and mirror (set, 0, version 1 agent, cleared on re-enrolment); the placement wiring (a full host skipped, another enrolment's mirror ignored, a libvirt Provider unaffected, the VM kept pending, the clone check, inherited create held and inherited resize admitted).
+
+### Changed
+- `docs/host-inventory-manager.md`, `docs/per-host-agent-development.md`, `docs/clustered-provider-inventory.md`, `docs/operation-grants-wire-shape.md`: Inventory version 2 and `max_vms`, the `maxVMs` mirror and the placement filter it drives, and the exception to "the mirror is an output only".
+
+### Why
+The vmm helper caps a Cloud Hypervisor host's VM leaves, and the agent refuses a Create beyond the cap as a retryable "host at capacity". The scheduler did not know the cap, so it kept placing VMs on a full host while other hosts had room. In the lab, with three parallel Creates on a cap of two, one VM waited about 10 minutes.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 11:00] - Two concurrent Creates on one host no longer leave one OutcomeUnknown with its VMM in Created (development builds only)
 **Author:** @wrkode (William Rizzo)
 

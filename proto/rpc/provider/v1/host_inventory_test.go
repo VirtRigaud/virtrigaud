@@ -48,7 +48,7 @@ const (
 	processIdentityTierEnumName  = "provider.v1.ProcessIdentityTier"
 	extensionKindEnumName        = "provider.v1.ExtensionKind"
 	maxInventoryBytesForTesting  = 32 << 10
-	maximalInventoryEncodedBytes = 25532
+	maximalInventoryEncodedBytes = 25535
 )
 
 func fullComponentFile() *ComponentFile {
@@ -80,7 +80,7 @@ func fullHostExtension() *HostExtension {
 
 func fullHostInventory() *HostInventory {
 	return &HostInventory{
-		InventoryVersion:     1,
+		InventoryVersion:     2,
 		State:                InventoryState_INVENTORY_STATE_COMPLETE,
 		SnapshotAgeSeconds:   30,
 		Components:           []*HostComponent{fullHostComponent()},
@@ -88,8 +88,9 @@ func fullHostInventory() *HostInventory {
 		ProcessIdentityTier:  ProcessIdentityTier_PROCESS_IDENTITY_TIER_PIDFS_HANDLE,
 		UnexpectedExtensions: []*HostExtension{fullHostExtension()},
 		StateReason:          "probe_failed",
-		RequestedVersion:     1,
-		SupportedVersion:     1,
+		RequestedVersion:     2,
+		SupportedVersion:     2,
+		MaxVms:               2,
 	}
 }
 
@@ -170,6 +171,7 @@ func TestHostInventory_FieldNumbersPinned(t *testing.T) {
 		{"state_reason", 8, protoreflect.StringKind, "", false},
 		{"requested_version", 9, protoreflect.Uint32Kind, "", false},
 		{"supported_version", 10, protoreflect.Uint32Kind, "", false},
+		{"max_vms", 11, protoreflect.Uint32Kind, "", false},
 	}, true)
 	checkFields(t, (&HostComponent{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"name", 1, protoreflect.StringKind, "", false},
@@ -270,6 +272,7 @@ func TestHostInventory_MaximalEncodedSize(t *testing.T) {
 		ProcessIdentityTier: ProcessIdentityTier_PROCESS_IDENTITY_TIER_START_TIME,
 		RequestedVersion:    1<<32 - 1,
 		SupportedVersion:    1<<32 - 1,
+		MaxVms:              4096,
 	}
 	for i := 0; i < 32; i++ {
 		c := &HostComponent{

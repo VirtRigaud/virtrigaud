@@ -48,7 +48,12 @@ func TestValueSetsArePinned(t *testing.T) {
 		"extension_image_policy_signed"}, vs.features)
 	assert.Equal(t, []string{"probe_failed", "probe_timeout", "permission_denied", "not_evaluated"}, vs.featReasons)
 	assert.Equal(t, [6]int32{4, 6, 3, 3, 4, 3}, [6]int32{vs.maxState, vs.maxComponentState, vs.maxOrigin, vs.maxResult, vs.maxTier, vs.maxKind})
-	assert.EqualValues(t, 1, SupportedVersion)
+	assert.EqualValues(t, 2, SupportedVersion)
+	assert.EqualValues(t, 2, MaxVMsVersion)
+	assert.EqualValues(t, 4096, MaxVMsLimit)
+	// Version 2 added max_vms only: its value sets are those of version 1.
+	assert.Same(t, vs, valueSets[2])
+	assert.Len(t, valueSets, 2)
 	// The probes the collector runs are exactly the set.
 	var names []string
 	for _, p := range defaultProbes() {
@@ -87,13 +92,40 @@ func validInventory() *providerv1.HostInventory {
 
 func TestValidateAccepts(t *testing.T) {
 	require.NoError(t, Validate(validInventory(), 1))
-	// Echo and min rule: a manager that asks for a higher version gets 1.
+	// Echo and min rule: a manager that asks for a higher version gets the
+	// highest the agent implements.
 	inv := validInventory()
 	bind(inv, 7)
 	require.NoError(t, Validate(inv, 7))
-	assert.EqualValues(t, 1, inv.GetInventoryVersion())
+	assert.EqualValues(t, 2, inv.GetInventoryVersion())
 	assert.EqualValues(t, 7, inv.GetRequestedVersion())
-	assert.EqualValues(t, 1, inv.GetSupportedVersion())
+	assert.EqualValues(t, 2, inv.GetSupportedVersion())
+	// max_vms from version 2, up to the limit.
+	inv.MaxVms = MaxVMsLimit
+	require.NoError(t, Validate(inv, 7))
+}
+
+// TestValidateMaxVMs: max_vms is 0 below version 2 and at most MaxVMsLimit.
+func TestValidateMaxVMs(t *testing.T) {
+	v1 := validInventory()
+	bind(v1, 1)
+	require.EqualValues(t, 1, v1.GetInventoryVersion())
+	require.NoError(t, Validate(v1, 1))
+	v1.MaxVms = 2
+	require.ErrorIs(t, Validate(v1, 1), ErrInvalid, "max_vms in a version 1 inventory")
+
+	v2 := validInventory()
+	bind(v2, 2)
+	v2.MaxVms = 2
+	require.NoError(t, Validate(v2, 2))
+	v2.MaxVms = MaxVMsLimit + 1
+	require.ErrorIs(t, Validate(v2, 2), ErrInvalid, "max_vms above the limit")
+
+	// Every state may carry it: it is configuration, not collection.
+	for _, inv := range []*providerv1.HostInventory{OverLimit(2, ReasonTooManyFiles), Unreadable(2, ReasonIOError)} {
+		inv.MaxVms = 8
+		require.NoError(t, Validate(inv, 2), inv.GetState())
+	}
 }
 
 func TestValidateRefuses(t *testing.T) {
@@ -108,7 +140,7 @@ func TestValidateRefuses(t *testing.T) {
 		{"requested 0", func(i *providerv1.HostInventory) {}, 0},
 		{"requested differs from the request", func(i *providerv1.HostInventory) { i.RequestedVersion = 2 }, 1},
 		{"supported 0", func(i *providerv1.HostInventory) { i.SupportedVersion = 0 }, 1},
-		{"supported above the implemented", func(i *providerv1.HostInventory) { i.SupportedVersion = 2 }, 1},
+		{"supported above the implemented", func(i *providerv1.HostInventory) { i.SupportedVersion = SupportedVersion + 1 }, 1},
 		{"inventory_version not min", func(i *providerv1.HostInventory) { i.InventoryVersion = 2 }, 1},
 		{"inventory_version zero", func(i *providerv1.HostInventory) { i.InventoryVersion = 0 }, 1},
 		{"unspecified state", func(i *providerv1.HostInventory) { i.State = 0 }, 1},

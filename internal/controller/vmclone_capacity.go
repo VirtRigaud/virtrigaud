@@ -326,7 +326,8 @@ func (r *VMCloneReconciler) admitClusteredClone(
 	providerNN := types.NamespacedName{Namespace: provider.Namespace, Name: provider.Name}
 	providerKey := providerNN.String()
 	assumptions := r.placementAssumptions()
-	checkErr, locked, err := r.checkCloneFitUnderLock(ctx, assumptions, providerKey, providerNN, target, h, poolSpec, want, host)
+	checkErr, locked, err := r.checkCloneFitUnderLock(ctx, assumptions, providerKey, providerNN, target, h, poolSpec, want, host,
+		hostMaxVMs(provider, h))
 	if !locked {
 		logger.V(1).Info("Provider's placement lock is busy; requeueing the clone", "provider", providerKey)
 		return clonePlacementAdmission{}, ctrl.Result{RequeueAfter: placementLockBusyRetry()}, false, nil
@@ -362,6 +363,10 @@ func (r *VMCloneReconciler) admitClusteredClone(
 		msg := fmt.Sprintf("the clone (%d vCPU, %d MiB) does not fit in the free capacity of its source VM's host %s, "+
 			"the only host it can land on; it is re-checked with a backoff of up to %s",
 			want.CPU, want.MemoryMiB, host, placementUnschedulableMaxRetryInterval)
+		if tooBig.AtVMLimit {
+			msg = fmt.Sprintf("the clone cannot land on its source VM's host %s, the only host it can land on: the host runs "+
+				"as many VMs as its agent allows; it is re-checked with a backoff of up to %s", host, placementUnschedulableMaxRetryInterval)
+		}
 		return clonePlacementAdmission{}, r.refuseClonePlacement(ctx, clone, target, k8s.ReasonUnschedulable, msg, retryAfter), false, nil
 	default:
 		msg := fmt.Sprintf("the clone cannot be checked against its source VM's host %s: %v", host, checkErr)
@@ -370,8 +375,9 @@ func (r *VMCloneReconciler) admitClusteredClone(
 }
 
 // checkCloneFitUnderLock checks, holding provider's assume lock, whether want
-// fits in the free capacity of host h (the target's own records excluded),
-// and on success assumes it there for the target. The lock covers
+// fits in the free capacity of host h (the target's own records excluded)
+// and h's VMs are below its VM limit maxVMs (0: none), and on success assumes
+// it there for the target. The lock covers
 // informer-cache reads and in-memory work only, and is released by a deferred
 // call. locked is false, having done nothing, when the lock was not free
 // within placementLockWait; err is a failed cache read; checkErr is the
@@ -386,6 +392,7 @@ func (r *VMCloneReconciler) checkCloneFitUnderLock(
 	pool infrav1beta1.HostPoolSpec,
 	want scheduler.ResourceRequest,
 	host string,
+	maxVMs int32,
 ) (checkErr error, locked bool, err error) {
 	unlock, locked := assumptions.LockWithin(ctx, providerKey, placementLockWait)
 	if !locked {
@@ -400,7 +407,7 @@ func (r *VMCloneReconciler) checkCloneFitUnderLock(
 	}
 	uid := vmSchedulingUID(target)
 	checkErr = scheduler.CheckResize(scheduler.ResizeRequest{
-		Host: *h, Pool: pool, VMUID: uid, Desired: want, PlacedVMs: view.placed, Committed: view.byHost,
+		Host: *h, Pool: pool, VMUID: uid, Desired: want, PlacedVMs: view.placed, Committed: view.byHost, MaxVMs: maxVMs,
 	})
 	if checkErr == nil {
 		// A target created in this pass may not be in the snapshot yet

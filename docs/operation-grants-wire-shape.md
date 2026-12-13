@@ -322,7 +322,7 @@ yet: this is the wire shape only.
 
 | Message or enum | Fields and values |
 |---|---|
-| `HostInventory` | `inventory_version` (1), `state` (2), `snapshot_age_seconds` (3), `components` (4), `features` (5), `process_identity_tier` (6), `unexpected_extensions` (7), `state_reason` (8), `requested_version` (9), `supported_version` (10) |
+| `HostInventory` | `inventory_version` (1), `state` (2), `snapshot_age_seconds` (3), `components` (4), `features` (5), `process_identity_tier` (6), `unexpected_extensions` (7), `state_reason` (8), `requested_version` (9), `supported_version` (10), `max_vms` (11, from inventory version 2) |
 | `HostComponent` | `name` (1), `state` (2), `state_reason` (3), `observed_version` (4), `declared_version` (5), `required_range` (6), `source` (7), `manifest_origin` (8), `artifact_sha256` (9), `files` (10) |
 | `ComponentFile` | `name` (1), `sha256` (2) |
 | `HostFeature` | `name` (1), `result` (2), `reason` (3) |
@@ -356,13 +356,16 @@ backoff after the agent signed an inventory that breaks a field rule
 
 **Bounds.** At most 32 components, 8 files per component and 64 files in all, 32
 features and 16 unexpected extensions; the encoded `HostInventory` is at most 32 KiB,
-and the largest allowed content encodes to 25 532 bytes. An
+and the largest allowed content encodes to 25 535 bytes. An
 agent never truncates: when what it observed does not fit it reports `OVER_LIMIT` and
 lists nothing. Lists are sorted by `name` in byte order, each name once. Digests are raw
 SHA-256, exactly 32 bytes where set. Names, versions, ranges and reasons are short and
 restricted to a small character set; a reason is a value from a closed set and never an
 error message or a path. A `COMPLETE` inventory has no `state_reason` and a reported
 `process_identity_tier`; `PENDING`, `OVER_LIMIT` and `UNREADABLE` list nothing.
+`max_vms` (inventory version 2) is the most VMs the host's agent runs at once, at most
+4096, and may be set in any state; it is 0 when the agent reports no limit and in every
+inventory of version 1. Version 2 has the closed value sets of version 1.
 
 **What it is.** The inventory is signed so that the Provider cannot alter, replay or
 downgrade it. A host whose agent is compromised can still report anything, so it is a

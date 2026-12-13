@@ -96,7 +96,8 @@ func resizeAdmissionOf(vm *infravirtrigaudiov1beta1.VirtualMachine, providerKey 
 // hold desired on host h, growing from current (zero for a create or clone):
 // scheduler.CheckResize against the committed placements and live
 // assumptions, the VM's own records and assumption excluded (so its own
-// pending record or reservation is never counted twice). locked is false,
+// pending record or reservation is never counted twice), and, for a create
+// or clone, against h's VM limit maxVMs (0: none). locked is false,
 // having done nothing, when the lock was not free within placementLockWait;
 // err is a failed cache read; checkErr is the verdict.
 func revalidateUnderLock(
@@ -108,6 +109,7 @@ func revalidateUnderLock(
 	h *infravirtrigaudiov1beta1.Host,
 	pool infravirtrigaudiov1beta1.HostPoolSpec,
 	current, desired scheduler.ResourceRequest,
+	maxVMs int32,
 ) (checkErr error, locked bool, err error) {
 	providerKey := provider.String()
 	unlock, locked := assumptions.LockWithin(ctx, providerKey, placementLockWait)
@@ -123,7 +125,7 @@ func revalidateUnderLock(
 	}
 	return scheduler.CheckResize(scheduler.ResizeRequest{
 		Host: *h, Pool: pool, VMUID: vmSchedulingUID(vm), Current: current, Desired: desired,
-		PlacedVMs: view.placed, Committed: view.byHost,
+		PlacedVMs: view.placed, Committed: view.byHost, MaxVMs: maxVMs,
 	}), true, nil
 }
 
@@ -195,7 +197,13 @@ func checkInheritedAdmission(
 		return inheritedHeld, nil, herr
 	}
 	provider := types.NamespacedName{Namespace: providerCR.Namespace, Name: providerCR.Name}
-	checkErr, locked, err := revalidateUnderLock(ctx, reader, assumptions, provider, vm, h, pool, current, desired)
+	// A create or a clone adds a VM to the host: it is checked against the
+	// host's VM limit too. A resize adds none.
+	var maxVMs int32
+	if adm.Kind != assume.AdmissionResize {
+		maxVMs = hostMaxVMs(providerCR, h)
+	}
+	checkErr, locked, err := revalidateUnderLock(ctx, reader, assumptions, provider, vm, h, pool, current, desired, maxVMs)
 	switch {
 	case !locked:
 		return inheritedBusy, nil, nil
@@ -227,6 +235,13 @@ func inheritedHoldMessage(what string, size scheduler.ResourceRequest, checkErr 
 	if stderrors.Is(checkErr, errAdmissionHostUnknown) {
 		return fmt.Sprintf("%s was admitted by an earlier manager instance on a host whose capacity can no longer be checked "+
 			"(the host or its HostPool is not registered with the Provider); it is held and re-checked", what)
+	}
+	var tooBig *scheduler.ResizeDoesNotFitError
+	if stderrors.As(checkErr, &tooBig) && tooBig.AtVMLimit {
+		return fmt.Sprintf("%s was admitted by an earlier manager instance on a host that now runs as many VMs as its agent "+
+			"allows; nothing is sent to the provider, the admission is kept and counted, and it is re-checked with a backoff of "+
+			"up to %s (see the administrator recovery for inherited admissions in the clustered-provider documentation)",
+			what, placementUnschedulableMaxRetryInterval)
 	}
 	return fmt.Sprintf("%s (%d vCPU, %d MiB) was admitted by an earlier manager instance on a host that no longer has room for "+
 		"it; nothing is sent to the provider, the admission is kept and counted, and it is re-checked with a backoff of up to %s "+

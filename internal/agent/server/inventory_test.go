@@ -77,7 +77,7 @@ func TestGetHostInfoInventory(t *testing.T) {
 		require.NotNil(t, inv, "requested %d", requested)
 		assert.Equal(t, requested, inv.GetRequestedVersion(), "echoed")
 		assert.EqualValues(t, inventory.SupportedVersion, inv.GetSupportedVersion())
-		assert.EqualValues(t, 1, inv.GetInventoryVersion(), "min(requested, supported)")
+		assert.EqualValues(t, min(requested, inventory.SupportedVersion), inv.GetInventoryVersion(), "min(requested, supported)")
 		assert.Equal(t, providerv1.InventoryState_INVENTORY_STATE_COMPLETE, inv.GetState())
 		require.NoError(t, inventory.Validate(inv, requested))
 		assert.GreaterOrEqual(t, a.GetAgentApiVersion(), uint32(2), "version 2 added the inventory")

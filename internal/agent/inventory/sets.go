@@ -33,8 +33,15 @@ import (
 const (
 	// SupportedVersion is the highest inventory version this agent
 	// implements.
-	SupportedVersion uint32 = 1
+	SupportedVersion uint32 = 2
+	// MaxVMsVersion is the inventory version that introduced max_vms: an
+	// inventory of a lower version carries 0.
+	MaxVMsVersion uint32 = 2
 )
+
+// MaxVMsLimit bounds HostInventory.max_vms: the largest VM limit a host's
+// configuration may set.
+const MaxVMsLimit = 4096
 
 // Bounds of a report. A collection that would exceed one does not truncate:
 // the snapshot is OVER_LIMIT and lists nothing.
@@ -199,31 +206,36 @@ type valueSet struct {
 	maxState, maxComponentState, maxOrigin, maxResult, maxTier, maxKind int32
 }
 
-// valueSets maps an inventory version to its value sets.
+// valueSets maps an inventory version to its value sets. Version 2 added
+// max_vms only: its sets are those of version 1.
 var valueSets = map[uint32]*valueSet{
-	1: {
-		overLimit:  []string{ReasonTooManyComponents, ReasonTooManyFiles, ReasonTooManyFeatures, ReasonTooManyExtensions, ReasonInventoryTooLarge},
-		unreadable: []string{ReasonIOError, ReasonManifestDirUnreadable, ReasonProbeFailed},
-		component: map[providerv1.ComponentState][]string{
-			providerv1.ComponentState_COMPONENT_STATE_MISSING:      {ReasonNotInstalled, ReasonNotDeclared},
-			providerv1.ComponentState_COMPONENT_STATE_INCOMPATIBLE: {ReasonVersionOutOfRange, ReasonVersionUnreadable},
-			providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY: {ReasonUnexpectedExtension, ReasonArtifactDigestMismatch,
-				ReasonFileDigestMismatch, ReasonSocketUnanswered, ReasonSelfTestFailed, ReasonDigestLimitExceeded, ReasonNotContentAddressed},
-			providerv1.ComponentState_COMPONENT_STATE_UNMANIFESTED: {ReasonPresentUndeclared},
-			providerv1.ComponentState_COMPONENT_STATE_MANIFEST_INVALID: {ReasonParseError, ReasonUnsupportedDigest, ReasonDuplicateDeclaration,
-				ReasonVersionTooLong, ReasonInvalidName, ReasonTooLarge, ReasonUnknownComponent},
-		},
-		features: []string{FeatureCgroupV2, FeatureCloneIntoCgroup, FeaturePidfd, FeaturePidfsHandle, FeaturePidfdInfoExit,
-			FeatureInitialPIDNamespace, FeatureInitialCgroupNamespace, FeatureInitialTimeNamespace, FeatureHypervisorPauseResume,
-			FeatureKVM, FeatureTun, FeatureSecureBoot, FeatureMeasuredBoot, FeatureExtensionImagePolicySigned},
-		featReasons:       []string{FeatureReasonProbeFailed, FeatureReasonProbeTimeout, FeatureReasonPermissionDenied, FeatureReasonNotEvaluated},
-		maxState:          4,
-		maxComponentState: 6,
-		maxOrigin:         3,
-		maxResult:         3,
-		maxTier:           4,
-		maxKind:           3,
+	1: valueSetV1,
+	2: valueSetV1,
+}
+
+// valueSetV1 is the closed value sets of inventory version 1.
+var valueSetV1 = &valueSet{
+	overLimit:  []string{ReasonTooManyComponents, ReasonTooManyFiles, ReasonTooManyFeatures, ReasonTooManyExtensions, ReasonInventoryTooLarge},
+	unreadable: []string{ReasonIOError, ReasonManifestDirUnreadable, ReasonProbeFailed},
+	component: map[providerv1.ComponentState][]string{
+		providerv1.ComponentState_COMPONENT_STATE_MISSING:      {ReasonNotInstalled, ReasonNotDeclared},
+		providerv1.ComponentState_COMPONENT_STATE_INCOMPATIBLE: {ReasonVersionOutOfRange, ReasonVersionUnreadable},
+		providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY: {ReasonUnexpectedExtension, ReasonArtifactDigestMismatch,
+			ReasonFileDigestMismatch, ReasonSocketUnanswered, ReasonSelfTestFailed, ReasonDigestLimitExceeded, ReasonNotContentAddressed},
+		providerv1.ComponentState_COMPONENT_STATE_UNMANIFESTED: {ReasonPresentUndeclared},
+		providerv1.ComponentState_COMPONENT_STATE_MANIFEST_INVALID: {ReasonParseError, ReasonUnsupportedDigest, ReasonDuplicateDeclaration,
+			ReasonVersionTooLong, ReasonInvalidName, ReasonTooLarge, ReasonUnknownComponent},
 	},
+	features: []string{FeatureCgroupV2, FeatureCloneIntoCgroup, FeaturePidfd, FeaturePidfsHandle, FeaturePidfdInfoExit,
+		FeatureInitialPIDNamespace, FeatureInitialCgroupNamespace, FeatureInitialTimeNamespace, FeatureHypervisorPauseResume,
+		FeatureKVM, FeatureTun, FeatureSecureBoot, FeatureMeasuredBoot, FeatureExtensionImagePolicySigned},
+	featReasons:       []string{FeatureReasonProbeFailed, FeatureReasonProbeTimeout, FeatureReasonPermissionDenied, FeatureReasonNotEvaluated},
+	maxState:          4,
+	maxComponentState: 6,
+	maxOrigin:         3,
+	maxResult:         3,
+	maxTier:           4,
+	maxKind:           3,
 }
 
 // Field shapes: the length and character rules of names, versions, ranges and
@@ -285,6 +297,9 @@ func ValidateWithLimit(inv *providerv1.HostInventory, requested uint32, limit in
 	if hasUnknown(inv) {
 		return invalidf("unknown fields")
 	}
+	if err := validateMaxVMs(inv); err != nil {
+		return err
+	}
 	if err := validateHeader(inv, vs); err != nil {
 		return err
 	}
@@ -299,6 +314,19 @@ func ValidateWithLimit(inv *providerv1.HostInventory, requested uint32, limit in
 	}
 	if n := proto.Size(inv); n > limit {
 		return fmt.Errorf("%w: %w: %d bytes encoded", ErrInvalid, ErrTooLarge, n)
+	}
+	return nil
+}
+
+// validateMaxVMs enforces the max_vms rules: 0 below MaxVMsVersion, at most
+// MaxVMsLimit.
+func validateMaxVMs(inv *providerv1.HostInventory) error {
+	n := inv.GetMaxVms()
+	if n != 0 && inv.GetInventoryVersion() < MaxVMsVersion {
+		return invalidf("max_vms %d in an inventory of version %d", n, inv.GetInventoryVersion())
+	}
+	if n > MaxVMsLimit {
+		return invalidf("max_vms %d is above %d", n, MaxVMsLimit)
 	}
 	return nil
 }
