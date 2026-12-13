@@ -11,6 +11,18 @@
 # - a manifest per component in /etc/virtrigaud/host-components.d/;
 # - an allow-list of their versions and file digests, pinned by its SHA-256
 #   in the manager's flags; the manager and the agent are restarted.
+#
+# PART splits the script for a host on another machine than the manager
+# (default all: both parts on one machine, as before):
+#   PART=host components.sh HOST        on the host: steps 1 and 2, the
+#        allow-list written to $LAB/run/component-allow-list.json (copy it to
+#        the manager's machine), the agent restarted. The agent's version is
+#        AGENT_VERSION, or read from the Host through LAB_KUBECONFIG.
+#   PART=manager components.sh HOST...  on the manager's machine: the
+#        allow-list(s) named by ALLOW_LISTS (default
+#        $LAB/run/component-allow-list.json; several hosts' lists must be
+#        identical, the hosts running the same build) pinned in the manager's
+#        flags, the manager restarted, ComponentsReady awaited on each HOST.
 # Run as root INSIDE A DISPOSABLE TEST VM only, after host-runtime.sh and the
 # enrolment.
 set -euo pipefail
@@ -18,7 +30,8 @@ set -euo pipefail
 H=${1:?host}
 LAB=${LAB:-/root/lab}
 PROVIDER_NS=${PROVIDER_NS:-infra}
-K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
+PART=${PART:-all}
+K="kubectl --kubeconfig ${LAB_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 EXT=/var/lib/extensions
 MAN=/etc/virtrigaud/host-components.d
 # Must match host-runtime.sh and profile.CloudHypervisorVersion.
@@ -26,6 +39,11 @@ CH_VERSION=55.0
 DEV_VERSION=${DEV_VERSION:-0.4.2}
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 digest() { echo "sha256:$(sha256sum "$1" | cut -d' ' -f1)"; }
+AL=$LAB/run/component-allow-list.json
+mkdir -p "$LAB/run"
+case "$PART" in all|host|manager) ;; *) echo "PART must be all, host or manager" >&2; exit 2 ;; esac
+
+if [ "$PART" != manager ]; then
 
 # 1. Directory extensions. A merged extension makes /usr read-only: unmerge
 #    first, so that a re-run can change them.
@@ -54,8 +72,14 @@ systemctl stop vrtg-helper-scope.service vrtg-helper-vmm.service vrtg-helper-fs.
 # 2. Manifests.
 install -d -m 0755 "$MAN"
 # The agent's version as it reports it (its own build version).
-AGENT_VERSION=$($K -n "$PROVIDER_NS" get host "$H" -o jsonpath='{.status.agentInventory.components[?(@.name=="virtrigaud-agent")].observedVersion}')
-[ -n "$AGENT_VERSION" ]
+# (The inventory arrives with the agent's first attested answer after the
+# enrolment: wait for it, up to two minutes.)
+for _ in $(seq 1 60); do
+  [ -n "${AGENT_VERSION:-}" ] && break
+  AGENT_VERSION=$($K -n "$PROVIDER_NS" get host "$H" -o jsonpath='{.status.agentInventory.components[?(@.name=="virtrigaud-agent")].observedVersion}')
+  [ -n "$AGENT_VERSION" ] || sleep 2
+done
+[ -n "$AGENT_VERSION" ] || { echo "the Host reports no agent version" >&2; exit 1; }
 CH=$(digest /usr/bin/cloud-hypervisor); CHR=$(digest /usr/bin/ch-remote)
 HLP=$(digest /usr/lib/virtrigaud/vrtg-helper); LCH=$(digest /usr/lib/virtrigaud/vrtg-launcher)
 AGT=$(digest /usr/lib/virtrigaud/vrtg-agent)
@@ -73,8 +97,7 @@ cat > "$MAN/virtrigaud-agent.json" <<EOF
 EOF
 chmod 0644 "$MAN"/*.json
 
-# 3. The allow-list, pinned in the manager's flags.
-AL=$LAB/run/component-allow-list.json
+# 3. The allow-list (pinned in the manager's flags below).
 cat > "$AL" <<EOF
 {
   "version": 1,
@@ -88,6 +111,23 @@ cat > "$AL" <<EOF
 }
 EOF
 chmod 0644 "$AL"
+if [ "$PART" = host ]; then
+  # The agent's namespace was made before the merge: restart it to see /usr.
+  systemctl restart "vrtg-agent-$H"
+  log "host part done for $H; allow-list $AL sha256 $(sha256sum "$AL" | cut -d' ' -f1)"
+  exit 0
+fi
+fi
+
+if [ "$PART" = manager ]; then
+  first=
+  for f in ${ALLOW_LISTS:-$AL}; do
+    [ -s "$f" ] || { echo "allow-list $f is missing" >&2; exit 1; }
+    if [ -z "$first" ]; then first=$f; elif ! cmp -s "$first" "$f"; then
+      echo "allow-lists $first and $f differ: the hosts run different builds" >&2; exit 1; fi
+  done
+  [ "$first" = "$AL" ] || install -m 0644 "$first" "$AL"
+fi
 PIN=$(sha256sum "$AL" | cut -d' ' -f1)
 U=/etc/systemd/system/virtrigaud-manager.service
 sed -i -e 's| --component-allow-list-file=[^ ]*||; s| --component-allow-list-sha256=[^ ]*||' "$U"
@@ -96,11 +136,17 @@ grep -q -- "--component-allow-list-sha256=$PIN" "$U"
 systemctl daemon-reload
 systemctl restart virtrigaud-manager
 # The agent's namespace was made before the merge: restart it to see /usr.
-systemctl restart "vrtg-agent-$H"
+[ "$PART" = manager ] || systemctl restart "vrtg-agent-$H"
 log "components declared; allow-list sha256 $PIN"
-for _ in $(seq 1 60); do
-  r=$($K -n "$PROVIDER_NS" get host "$H" -o jsonpath='{.status.conditions[?(@.type=="ComponentsReady")].status}')
-  [ "$r" = True ] && break; sleep 5
+hosts=$H
+[ "$PART" = manager ] && hosts="$*"
+rc=0
+for h in $hosts; do
+  for _ in $(seq 1 60); do
+    r=$($K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{.status.conditions[?(@.type=="ComponentsReady")].status}')
+    [ "$r" = True ] && break; sleep 5
+  done
+  log "$h ComponentsReady=$r: $($K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{.status.conditions[?(@.type=="ComponentsReady")].message}')"
+  [ "$r" = True ] || rc=1
 done
-log "ComponentsReady=$r: $($K -n "$PROVIDER_NS" get host "$H" -o jsonpath='{.status.conditions[?(@.type=="ComponentsReady")].message}')"
-[ "$r" = True ]
+exit $rc
