@@ -562,6 +562,15 @@ func (v *vmmBackend) spawnVM(ctx context.Context, gen uint64, sp *pb.Spawn, fds 
 		return spawnOutcome{status: lo.status, reason: lo.reason, err: lo.err, pidfd: -1, target: target}
 	}
 	defer func() { _ = leaf.Close() }()
+	// Until its readiness, the process in the leaf is the launcher: root,
+	// or not yet the VMM it execs. A walk made then (a scan about any other
+	// VM shares it for ScanEvery) lists that process as it was, so the
+	// shared result is dropped again once the start's outcome is final (the
+	// VMM recorded running, or killed): no scan asked after the SPAWN
+	// answer answers from a walk made before the VMM was ready.
+	if !guard.Off(guard.VMMVMScanFreshAfterStart) {
+		defer v.invalidateScan()
+	}
 	if guard.Off(guard.VMMVMSpawnLockHeld) {
 		unlock()
 		unlock = nil

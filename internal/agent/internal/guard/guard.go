@@ -1707,6 +1707,8 @@ const (
 	VMMVMListenerBlocking Name = "vmm-vm-listener-blocking"
 	// VMMVMStartScanOrder: a VMM start drops the shared scan result before its in-flight mark ends, so no scan answers from a walk older than the process while the mark is gone.
 	VMMVMStartScanOrder Name = "vmm-vm-start-scan-order"
+	// VMMVMScanFreshAfterStart: a VMM start drops the shared scan result again once its outcome is final, so no scan asked after the SPAWN answer lists the launcher as it was before the VMM was ready.
+	VMMVMScanFreshAfterStart Name = "vmm-vm-scan-fresh-after-start"
 	// VMMVMSpawnLockHeld: a VMM spawn holds the VM's lock until the VMM is recorded as running or, refused, killed, so its cleanup never reaches a later VMM.
 	VMMVMSpawnLockHeld Name = "vmm-vm-spawn-lock-held"
 	// VMMVMLeafNoSwap: a VM leaf's memory.swap.max is 0.
@@ -1771,6 +1773,12 @@ const (
 	CHLeafCapIsCapacity Name = "ch-leaf-cap-is-capacity"
 	// CHSpawnLostClassified: the VMM adapter reports a spawn as lost to the helper only for a lost connection or a helper restart, never for another refusal.
 	CHSpawnLostClassified Name = "ch-spawn-lost-classified"
+	// CHBootReadSettles: a boot step reads the VMM again, within a bounded wait, while the read is unknown, and never decides on one unknown read.
+	CHBootReadSettles Name = "ch-boot-read-settles"
+	// StepErrorBounded: a step's recorded and logged error text is one printable line of at most 512 bytes.
+	StepErrorBounded Name = "step-error-bounded"
+	// CHBootUnreadDiscarded: a boot step whose VMM stays unreadable, holding the boot handle its own operation's launch kept (no vm.boot sent), discards the VMM and reports the step not performed once the leaf is seen empty.
+	CHBootUnreadDiscarded Name = "ch-boot-unread-discarded"
 )
 
 // The guards of the clock-floor reset at the host (development builds).
@@ -2067,11 +2075,12 @@ func All() []Name {
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
-		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
+		VMMVMStartScanOrder, VMMVMScanFreshAfterStart, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
 		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking, CHDrainEAGAINRetried, VMMProcExitRaceSkipped,
 		DirtyHeldUnlessNotPerformed, BusyReleaseNeedsTombstone, CHPrepareReleasesOwnClaim,
 		CapacityReasonCleanOnly, CHPrepareReservesLeaf, CHPrepareRemovesOwnLeaf, CHSpawnRetryConfirmedEmpty,
 		CHSpawnRetryHelperLost, CHSpawnRetryAwaitsHelper, CHLeafCapIsCapacity, CHSpawnLostClassified,
+		CHBootReadSettles, CHBootUnreadDiscarded, StepErrorBounded,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,

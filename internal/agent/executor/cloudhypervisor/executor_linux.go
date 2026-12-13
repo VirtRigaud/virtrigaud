@@ -586,6 +586,35 @@ func (e *Executor) read(ctx context.Context, v VMM, vm string) (state, error) {
 	return state{found: true, state: info.State}, nil
 }
 
+// readSettled reads vm's VMM, and reads it again every Poll, within
+// SocketWait, while the answer is unknown: a VMM scan can answer unknown
+// for a moment (a start in flight: "ask again"), and a boot never decides
+// on one such answer. The last error is returned when the wait ends.
+func (e *Executor) readSettled(ctx context.Context, v VMM, vm string) (state, error) {
+	st, err := e.read(ctx, v, vm)
+	if err == nil || guard.Off(guard.CHBootReadSettles) {
+		return st, err
+	}
+	wctx, cancel := context.WithTimeout(ctx, e.o.SocketWait)
+	defer cancel()
+	t := time.NewTicker(e.o.Poll)
+	defer t.Stop()
+	for {
+		select {
+		case <-wctx.Done():
+			return state{}, err
+		case <-t.C:
+		}
+		var rerr error
+		if st, rerr = e.read(wctx, v, vm); rerr == nil {
+			return st, nil
+		}
+		if wctx.Err() == nil {
+			err = rerr
+		}
+	}
+}
+
 // Run implements executor.Executor.
 func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor.Step) error {
 	switch step.Name {
@@ -1074,6 +1103,14 @@ func (e *Executor) record(op executor.Operation) (vmRecord, error) {
 // it never opened a disk, so it is killed and, once its leaf is seen empty,
 // launched again under a fresh verification. Without a VMM, the VM is
 // launched and booted.
+//
+// The VMM is read until the read settles (readSettled). A read still
+// unknown then, with the boot handle this operation's own launch kept
+// (vm.create done, no vm.boot ever sent under it), discards the VMM: no
+// boot is sent to a VMM that cannot be read, and the step is not performed
+// once the leaf is seen empty (the operation then fails not_performed,
+// which does not hold the VM, and its Delete cleans up). Any other unknown
+// read keeps the handle and leaves the step in doubt.
 func (e *Executor) ensureBooted(ctx context.Context, op executor.Operation) error {
 	s, _, v, err := e.attached()
 	if err != nil {
@@ -1085,8 +1122,11 @@ func (e *Executor) ensureBooted(ctx context.Context, op executor.Operation) erro
 	}
 	vm := op.VMUID
 	hd := e.takeHeld(vm)
-	st, err := e.read(ctx, v, vm)
+	st, err := e.readSettled(ctx, v, vm)
 	if err != nil {
+		if hd != nil && len(hd.op) > 0 && bytes.Equal(hd.op, op.OpID) && !guard.Off(guard.CHBootUnreadDiscarded) {
+			return e.discard(ctx, v, vm, hd.h, fmt.Errorf("read the VMM before its boot: %w", err))
+		}
 		e.putHeld(vm, hd)
 		return err
 	}

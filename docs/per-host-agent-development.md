@@ -955,6 +955,18 @@ returns (`operation step`: `op`, `vm`, `kind`, `step`, `index`, `phase`
 `start` or `end`, and `failed`). The line is a trace for operators and test
 harnesses only: it is not stored and decides nothing.
 
+A step that fails is also logged at WARN (`operation step failed`, with
+`error`), and so is a failed inspection or goal check of a step (`operation
+step inspection failed`, with `error`: the cause of a `probe_error`). Both
+texts are kept with the step in the store too (the journal's `Step.error`
+and `Step.inspect_error`), where they are read by no decision. Each is
+bounded to 512 bytes of one printable line (control characters and invalid
+bytes become `?`; guard `step-error-bounded`). The executors' errors name
+steps, files and states; they never quote request bytes, keys or
+credentials. The text stays on the host: the manager's attempt status keeps
+the closed-set `outcomeReason` only, and the provider answer's `error` is
+not changed.
+
 **Runners and step deadlines.** One runner per operation drives its steps
 through the store's step journal: the intent is durable before the effect, a
 once-only step's witness file before its effect, and the terminal state, its
@@ -2457,6 +2469,13 @@ it.
 **Recovery and start-up order** (with `--executor=fakestorage`):
 
 1. Before attestation (no commit): every storage helper leaf is killed.
+   Over the host helpers (`--dev-host-helper=storage`) the real fence acts
+   only on the VM scope the scope watcher verified, and the watcher's first
+   pass runs at step 2: the kill then runs there, right after that pass and
+   before the pools, the cache and the bindings open. (Asked before it, the
+   fence waited its scope wait and answered `no-VMM evidence unknown: the VM
+   scope is not verified` on every start, logged at ERROR, and killed
+   nothing.)
 2. After continuity is established: the pools open and run their start-up
    checks (identity, epoch rule); the image cache and the bindings open, and
    the executor is attached.
@@ -2797,8 +2816,19 @@ above 256 KiB.
   sets it up again right before `vm.boot`. When the retries run out, the
   launch releases its TAPs as for any launch that did not happen, or is in
   doubt when it cannot.
-- `boot` sends `vm.boot`, waits until the VMM holds a lock on every
-  verified file (`ConfirmLocked`), then releases the binding lock.
+- `boot` reads the VMM (its leaf and `SCAN_VMM`), sends `vm.boot`, waits
+  until the VMM holds a lock on every verified file (`ConfirmLocked`), then
+  releases the binding lock. A read that is unknown is read again every poll
+  interval within the socket wait (10 s; guard `ch-boot-read-settles`): a
+  scan can answer unknown for a moment, and the step never decides on one
+  such answer. A read still unknown then, with the boot handle this
+  operation's own launch kept (`vm.create` done, no `vm.boot` ever sent),
+  discards the VMM: no boot is sent to a VMM that cannot be read, the leaf
+  is killed and read empty (the fence's own read, not the scan), the handle
+  is dropped and the step is not performed (guard
+  `ch-boot-unread-discarded`). The Create then fails `not_performed`, which
+  does not hold the VM, and its Delete removes the rest. Any other unknown
+  read keeps the handle and the step goes to inspection, as before.
   Cloud Hypervisor opens the disks at `vm.boot`, not at `vm.create`, and the
   boot handle lives in memory: after an agent restart between `launch` and
   `boot`, the step kills the never-booted VMM, sees its leaf empty, and
@@ -2921,8 +2951,9 @@ a switch between this executor and any other.
 `ch-prepare-reserves-leaf`, `ch-prepare-removes-own-leaf`,
 `ch-spawn-retry-confirmed-empty`, `ch-spawn-retry-helper-lost`,
 `ch-spawn-retry-awaits-helper`, `ch-leaf-cap-is-capacity`,
-`ch-spawn-lost-classified` and `capacity-reason-clean-only`, each with a
-test that fails when it is switched off.
+`ch-spawn-lost-classified`, `capacity-reason-clean-only`,
+`ch-boot-read-settles` and `ch-boot-unread-discarded`, each with a test that
+fails when it is switched off.
 
 **Unconfirmed boots.** While a boot handle of a VM is kept (its lock
 confirmation did not finish, or a failed VMM could not be confirmed gone),
@@ -2957,6 +2988,15 @@ even after the step's deadline, bounded by 10 s.
   and retried on the same host after the backoff until a leaf is freed.
 - A boot handle kept by a failed launch is held in memory until a kill of
   the VM confirms it gone; nothing collects it otherwise.
+- An operation that already ended `OUTCOME_UNKNOWN` keeps its VM busy, even
+  when its VMM is later readable (for example a Create whose boot read was
+  unknown, its VMM left in `Created`, as before the scan and boot fixes
+  above): its Delete is refused (`VM_BUSY`) and the manager holds the VM
+  `OperationOutcomeUnknown`. No inspection runs again on a terminal outcome.
+  Today the operator's path is the VM's force-delete, which releases the
+  VirtualMachine and leaves the host's VMM, leaf, uid claim, VM record and
+  binding behind for a manual cleanup on the host (or the host's rebuild);
+  clearing such an operation is the operator path a later change adds.
 - One VM record that cannot be read fails the scans of every VM (Describe of
   others is unaffected, but the trace scan and the stop of all VMs are).
 
@@ -4172,7 +4212,12 @@ leaf is reached from that one descriptor.
   leaves (`overflow` beyond), and at most 128 VMMs within half a response
   (`vmms_overflow` beyond); a full list never stops the walk. 2 s
   (`unknown` beyond, or on any unreadable process), and callers within one
-  second share one walk. A process that exits while it is read (its
+  second share one walk. A VMM start drops the shared walk when its process
+  enters the leaf and again once the start's outcome is final (the VMM
+  recorded running after its readiness, or killed): until its readiness the
+  process in the leaf is the launcher (root, then not yet the VMM), and no
+  scan asked after the `SPAWN` answer answers from a walk made before it
+  (guard `vmm-vm-scan-fresh-after-start`). A process that exits while it is read (its
   directory gone, or a read answering `ESRCH`) is skipped, in this walk and
   in the helper's other walks of `/proc` (the uids VM processes run as,
   read before a VM leaf's uid is bound, and the slot uids in use). `SCAN_VMM` with `vm` set asks about that VM leaf
@@ -4814,7 +4859,14 @@ is bound. Past that check, the start is in flight: `SCAN_VMM` lists the VM
 with pid 0 until its process is in the leaf, and from then the leaf reads
 populated and every later scan lists the process (a VMM start drops the
 scan's shared result). So an agent that finds a VM by its leaf and the scan
-never reads it as without a VMM while one is being started for it.
+never reads it as without a VMM while one is being started for it. Until the
+start's readiness that process may still be the launcher, running as root;
+the start drops the shared result once more when its outcome is final, so
+the first scan after the `SPAWN` answer lists the VMM as it runs, with the
+VM's uid. (Before that second drop, a walk made for another VM during the
+launcher's run was shared for up to a second and answered the agent's first
+read after the `SPAWN` answer with uid 0: two concurrent Creates on one host
+left one `OutcomeUnknown{probe_error}` with its VMM in `Created`.)
 
 **One VMM per VM.** A `SPAWN` while the VM leaf holds a process, or while the
 helper knows the VM's VMM runs (one that left its leaf included), answers

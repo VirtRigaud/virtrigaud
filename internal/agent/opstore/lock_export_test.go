@@ -180,3 +180,12 @@ func FencingStateRecord(ctx context.Context, s *Store, id []byte) (st *pb.Fencin
 	})
 	return st, ok, err
 }
+
+// StepRecords returns the step journal of ref's stored record (test only).
+func StepRecords(ctx context.Context, s *Store, ref OpRef) ([]*pb.Step, error) {
+	rec, err := s.loadOp(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return rec.GetSteps(), nil
+}

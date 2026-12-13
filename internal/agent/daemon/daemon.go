@@ -1805,13 +1805,29 @@ func (d *daemon) auditEvent(ev opstore.AuditEvent) {
 
 // stepEvent logs an executor step's start and end: the trace an operator
 // (or a crash-recovery harness) reads to see which step an operation is in.
+//
+// A failed step, and a failed inspection of one, are also logged at WARN
+// with the error's bounded text (opstore.StepErrorText), the cause an
+// OutcomeUnknown{probe_error} or a failure reason alone does not tell.
 func (d *daemon) stepEvent(ev opstore.StepEvent) {
+	op := hex.EncodeToString(ev.Ref.OpID)
+	if ev.Inspection {
+		if ev.Failed {
+			slog.New(logr.ToSlogHandler(d.log)).Warn("operation step inspection failed", "op", op, "vm", ev.VMUID,
+				"kind", ev.Kind.String(), "step", ev.Step, "index", ev.Index, "error", ev.Err)
+		}
+		return
+	}
 	phase := "start"
 	if ev.End {
 		phase = "end"
 	}
-	d.log.Info("operation step", "op", hex.EncodeToString(ev.Ref.OpID), "vm", ev.VMUID, "kind", ev.Kind.String(),
+	d.log.Info("operation step", "op", op, "vm", ev.VMUID, "kind", ev.Kind.String(),
 		"step", ev.Step, "index", ev.Index, "phase", phase, "failed", ev.Failed)
+	if ev.End && ev.Failed {
+		slog.New(logr.ToSlogHandler(d.log)).Warn("operation step failed", "op", op, "vm", ev.VMUID,
+			"kind", ev.Kind.String(), "step", ev.Step, "index", ev.Index, "error", ev.Err)
+	}
 }
 
 // executorIdentity is the executor this agent runs with.
