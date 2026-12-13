@@ -63,8 +63,11 @@ func TestClockKeys(t *testing.T) {
 	}
 	for _, f := range []string{clockResetIssuerFile, "time-reset-a.pem", "time-reset-b.pem", "time-proof-a.pem"} {
 		fi, err := os.Stat(filepath.Join(dir, f))
-		if err != nil || fi.Mode().Perm() != 0o600 {
-			t.Fatalf("%s: %v, mode %v", f, err, fi.Mode().Perm())
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: mode %v, want 0600", f, fi.Mode().Perm())
 		}
 	}
 	if err := runClockKeys([]string{"-out", dir}, &out, &errOut); err == nil {
