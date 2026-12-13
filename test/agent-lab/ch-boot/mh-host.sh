@@ -85,7 +85,7 @@ mode)
 
 restore)
   [ -s "$ENVF" ] || { echo "no $ENVF: nothing was set up here (mh-host.sh runtime)" >&2; exit 1; }
-  H= POOL= UPLINK= HOST_ADDR= IMAGE=
+  H='' POOL='' UPLINK='' HOST_ADDR='' IMAGE=''
   # shellcheck disable=SC1090
   . "$ENVF"
   [ -n "$H" ] && [ -n "$POOL" ] || { echo "$ENVF names no host or pool" >&2; exit 1; }
