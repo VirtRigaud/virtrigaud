@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 23:30] - Host.status.agent.mode shows `fencing` for a host enrolled in fencing mode (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1beta1/host_types.go`: `HostAgentModeFencing` (`fencing`) and the `fencing` value in the `Host.status.agent.mode` enum (additive). CRD regenerated (`config/crd/bases/infra.virtrigaud.io_hosts.yaml`).
+
+### Fixed
+- `internal/controller/host_enrolment.go`: `Host.status.agent.mode` mirrors the enrolment record's mode: the current enrolment's, or the pending record's while the host has no current enrolment. It was always `identity`, so an operator could not see from the Host that it was enrolled in fencing mode.
+- `internal/controller/host_fencing_test.go`, `internal/controller/host_enrolment_envtest_test.go`: tests for the mirrored mode, and an envtest that the API server accepts both modes and refuses any other.
+- `docs/host-agent-enrolment.md`, `docs/clustered-provider-inventory.md`: the two modes.
+
+### Why
+Found in a two-host lab run in fencing mode: hosts whose certificates carried the fencing mode showed `identity`.
+
+Upgrade the Host CRD before the manager (the Helm chart's CRD upgrade hook does). A manager with this change on an older Host CRD has its status writes for fencing-mode hosts refused (422) until the CRD is upgraded; identity-mode hosts are unaffected.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 22:30] - A host in fencing mode is no longer held from every operation (development builds only)
 **Author:** @wrkode (William Rizzo)
 

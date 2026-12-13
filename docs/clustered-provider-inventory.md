@@ -168,7 +168,9 @@ heartbeat. It carries capacity and health only — **never connection secrets**
 `status.agent` is used only by development builds, and only for a host whose
 Provider runs a per-host agent (`spec.type: cloudhypervisor`). It mirrors the
 host's manager-owned pins Secret (kept in the enrolment namespace, not the
-Host's): `mode` (`identity`), `enrolmentID`,
+Host's): `mode` (`identity`, or `fencing` for a host enrolled in fencing
+mode: the current enrolment's mode, or the pending record's while the host
+has no current enrolment), `enrolmentID`,
 `pendingEnrolmentID`, `requestURIs` (the exact URI subject alternative names a
 certificate request must carry), `keyPins` (SHA-256 of each pinned key's
 SubjectPublicKeyInfo, hex; two during a certificate renewal's overlap),

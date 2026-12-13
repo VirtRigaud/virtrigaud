@@ -290,6 +290,7 @@ var _ = Describe("Per-host agent enrolment (envtest)", func() {
 
 		h := reconcileHost(e, "host-a")
 		Expect(h.Status.Agent).NotTo(BeNil())
+		Expect(h.Status.Agent.Mode).To(Equal(infravirtrigaudiov1beta1.HostAgentModeIdentity))
 		Expect(h.Status.Agent.PendingEnrolmentID).To(MatchRegexp(`^[0-9a-f]{32}$`))
 		Expect(h.Status.Agent.RequestURIs).To(HaveLen(5))
 		Expect(h.Status.Agent.RequestURIs[0]).To(Equal("spiffe://cluster.test/virtrigaud/host/" + e.hostNS + "/host-a"))
@@ -378,6 +379,17 @@ var _ = Describe("Per-host agent enrolment (envtest)", func() {
 			o.usages = []string{hostidentity.UsageClientAuth, hostidentity.UsageServerAuth}
 		}, hostidentity.ReasonUsages),
 	)
+
+	It("accepts both agent modes in the Host CRD and refuses any other", func() {
+		e := newEnv()
+		h := createHost(e, "host-mode", "", "ch")
+		h.Status.Agent = &infravirtrigaudiov1beta1.HostAgentStatus{Mode: infravirtrigaudiov1beta1.HostAgentModeFencing}
+		Expect(k8sClient.Status().Update(ctx, h)).To(Succeed())
+		h.Status.Agent.Mode = infravirtrigaudiov1beta1.HostAgentModeIdentity
+		Expect(k8sClient.Status().Update(ctx, h)).To(Succeed())
+		h.Status.Agent.Mode = "shared"
+		Expect(k8sClient.Status().Update(ctx, h)).NotTo(Succeed())
+	})
 
 	It("denies a first enrolment requested by a non-administrator", func() {
 		e := newEnv()

@@ -1555,6 +1555,19 @@ func (r *HostEnrolmentReconciler) mirror(ctx context.Context, host *infravirtrig
 	return r.mirrorWith(ctx, host, st, providerUID, false, false)
 }
 
+// agentModeOf is the Host.status.agent.mode the manager mirrors for st: the
+// mode of the current enrolment's record, or of the pending record while the
+// host has no current enrolment.
+func agentModeOf(st *hostEnrolmentState) string {
+	switch {
+	case st.Current != nil && st.Current.Record.fencing():
+		return infravirtrigaudiov1beta1.HostAgentModeFencing
+	case st.Current == nil && st.Pending != nil && st.Pending.fencing():
+		return infravirtrigaudiov1beta1.HostAgentModeFencing
+	}
+	return infravirtrigaudiov1beta1.HostAgentModeIdentity
+}
+
 // mirrorWith is mirror for a Host whose spec.identity another live Host
 // carries: refused (identityInUse, not enrolled: AgentEnrolled reason
 // EnrolmentRefused, which says no more) or holding it (identityDuplicated,
@@ -1569,7 +1582,7 @@ func (r *HostEnrolmentReconciler) mirrorWith(ctx context.Context, host *infravir
 	case host.Spec.Identity == "" || st == nil:
 		cond.Reason, cond.Message = infravirtrigaudiov1beta1.HostReasonAgentIdentityMissing, "spec.identity is not set; no enrolment is authorised"
 	default:
-		agent = &infravirtrigaudiov1beta1.HostAgentStatus{Mode: infravirtrigaudiov1beta1.HostAgentModeIdentity}
+		agent = &infravirtrigaudiov1beta1.HostAgentStatus{Mode: agentModeOf(st)}
 		hostURI, err := hostidentity.HostURI(r.Config.TrustDomain, host.Namespace, host.Name)
 		if err != nil {
 			return fmt.Errorf("host URI of Host %s/%s: %w", host.Namespace, host.Name, err)
