@@ -69,7 +69,8 @@ Copy `bin/*` to `$LAB/bin`, the repository's `config/` and
 |--------|--------------|
 | `setup-cluster.sh` | k3s, cert-manager (default approver disabled), Helm and approver-policy; records versions and sha256 in `$LAB/versions.txt`. |
 | `pki.sh` | The test PKI (see above). With `PROVIDER_UID` set it can also issue a Provider identity certificate by hand (the install uses a cert-manager `Certificate` instead). |
-| `install-virtrigaud.sh` | CRDs, RBAC (the manager's Secret access namespaced to the Provider namespace, as enrolment requires; `--secret-cache-namespaces`), the host-agent and Provider identity `ClusterIssuer`s, the control selected by `ADMISSION` (`approver-policy`, `admission` or `none`, via `admission.sh`), kubeconfigs, the Provider image, the manager service, the `Provider`/`HostPool` and the Provider identity `Certificate`. With `HOST_LEDGER_KEYS=yes` the manager also gets host ledger keys (a root-only directory and the Secret of the same keys in its namespace), so it attests the agents and they run operations. |
+| `install-virtrigaud.sh` | CRDs, RBAC (the manager's Secret access namespaced to the Provider namespace, as enrolment requires; `--secret-cache-namespaces`), the host-agent and Provider identity `ClusterIssuer`s, the control selected by `ADMISSION` (`approver-policy`, `admission` or `none`, via `admission.sh`), kubeconfigs, the Provider image, the manager service, the `Provider`/`HostPool` and the Provider identity `Certificate`. With `HOST_LEDGER_KEYS=yes` the manager also gets host ledger keys (a root-only directory and the Secret of the same keys in its namespace), so it attests the agents and they run operations. With `FENCING=yes` (needs `HOST_LEDGER_KEYS=yes`) it installs the fencing profile instead of the single replica: see "Fencing mode" below. |
+| `authority-log.sh` | A disposable external authority log store for the fencing authority: MinIO built from pinned module versions with a pinned Go toolchain (the project no longer publishes binaries), bound to `127.0.0.1:9000`, one bucket with object lock and versioning, and a store identity limited to the log's allow list (deletes and bucket configuration changes denied). Prints the manager's `--dev-authority-log-*` flags. The records it receives are under COMPLIANCE retention for at least a year and a day: use it only in a test VM you will destroy. |
 | `admission.sh MODE` | Applies one of the repository's samples in `config/rbac/host-enrolment/admission/` (placeholders replaced) and removes the other: `approver-policy`, `admission` or `none`. |
 | `host-provision.sh HOST PORT` | One agent instance: users (packaged sysusers file), trust configuration, directories, provisioning marker, units. Does not start the signer. |
 | `enrol-online.sh HOST PORT [DURATION]` | Online enrolment, step by step as documented: Host with an identity, `enroll csr` as the signer's user, `vrtg host enroll`, `--certificate-out` once pinned, signer restart, `enroll install` as the agent's user, agent start; waits for a verified signed host answer. |
@@ -89,6 +90,47 @@ Copy `bin/*` to `$LAB/bin`, the repository's `config/` and
 | `renewal-slow-issuer.sh HOST [HOLD]` | Stalls the issuer for HOLD seconds as soon as the agent made its renewal request, then restores it; logs the renewal events and whether the agent drew a second key. |
 | `watch-renewal.sh HOST [SECONDS] [INTERVAL]` | Logs every change of the Host's `status.agent`, the renewal `CertificateRequest`s, the agent's installed certificate and renewal files, and renewal Events. |
 
+
+## Fencing mode
+
+`FENCING=yes HOST_LEDGER_KEYS=yes ./install-virtrigaud.sh` installs the
+manager with the host-scoped fencing authority (development builds;
+[fencing-authority.md](../../../docs/fencing-authority.md),
+[fencing-activation.md](../../../docs/fencing-activation.md)). Hosts
+enrolled afterwards are enrolled in fencing mode (their certificate carries
+`record/mode/fencing`) and are attested and activated under the manager
+term's epoch. What it adds to the default install:
+
+- **Two manager replicas** (`MANAGER_REPLICAS`, default 2) with
+  `--leader-elect --dev-fencing-authority --dev-fencing-namespace=virtrigaud-system`:
+  `virtrigaud-manager.service` (metrics `127.0.0.1:18080`, probes `:18081`)
+  and `virtrigaud-manager-2.service` (`:18090`, `:18091`), both out of
+  cluster with the same ServiceAccount kubeconfig; `$LAB/run/manager-units`
+  lists them, and `components.sh` pins the allow-list in every one.
+- **The external authority log** on the store of `authority-log.sh`, with
+  static credentials (`--dev-authority-log-credentials-dir`, a root-only
+  directory). Without a qualified log every fencing Provider would stay
+  held.
+- **A development clock-floor reset custody** (`enrol-lab clock-keys`):
+  a reset issuer and `RESET_SOURCES` reset time sources (default two,
+  `reset-a,reset-b`) plus `PROOF_SOURCES` time proof sources (default
+  `proof-a`), key files under `$LAB/clock/` passed with
+  `--dev-fencing-reset-issuer-file`, `--dev-fencing-reset-time-source` and
+  `--dev-fencing-time-proof-source`. One reset source adds
+  `--dev-fencing-reset-single-time-source`. The public pins
+  (`reset-pins`, `time-pins`) go into the hosts' trust configuration
+  (`trust-bundle.sh`, `host-provision.sh`), and a fencing-mode enrolment
+  takes them when it starts. These are key files on the control-plane VM, a
+  stand-in for a Roughtime client or an HSM clock.
+- **What the chart renders for fencing**, from the repository's chart
+  (`helm template`, the manager not being installed with it):
+  `experimental.fencing` (the authority objects' Role, the admission policy
+  `virtrigaud-authority-objects`, the recovery request kinds) and
+  `experimental.agentProviderInventoryWatch.fencingLease` (the Provider's
+  grant to follow the election Lease).
+
+Two replicas on one test VM share its fate; they test the election and the
+term change, not a node failure.
 ## Running
 
 An online enrolment end to end, as root in the VM, with `$LAB` laid out as
@@ -133,6 +175,11 @@ as `ProviderCertificateRefused`).
   when it returned, when the Host showed `AgentEnrolled=False/Revoked`, when
   the inventory Secret stopped listing the host and when the Provider first
   refused a call for it.
+- `enrol-lab clock-keys -out DIR [-reset-sources a,b] [-proof-sources c]`:
+  a development clock-floor reset custody in an empty `DIR` (the reset
+  issuer, one Ed25519 key file per time source, all `0600`) and the hosts'
+  public `reset-pins` and `time-pins`; prints the manager flags naming the
+  key files. Existing keys are never overwritten.
 
 ## Lab arrangement notes
 

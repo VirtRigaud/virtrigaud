@@ -13,15 +13,20 @@
 # can delete them before then. Destroying the test VM is the way out. Never
 # point this at a store that holds anything else.
 #
-# Every download is pinned by version and checked against the publisher's
-# sha256; the sha256 of what is fetched is appended to $LAB/versions.txt.
+# The store is built from source here: MinIO's open-source project is
+# archived and its release binaries are no longer published. The Go
+# toolchain is pinned by version and checked against go.dev's published
+# sha256; the MinIO server and client are pinned by module version and
+# verified by the Go checksum database. The sha256 of the toolchain and of
+# both built binaries are appended to $LAB/versions.txt.
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
 what=${1:-install}
 LAB=${LAB:-/root/lab}
-MINIO_RELEASE=${MINIO_RELEASE:-RELEASE.2025-04-22T22-12-26Z}
-MC_RELEASE=${MC_RELEASE:-RELEASE.2025-04-16T18-13-26Z}
+GO_VERSION=${GO_VERSION:-1.25.5}
+MINIO_VERSION=${MINIO_VERSION:-v0.0.0-20260212201848-7aac2a2c5b7c}
+MC_VERSION=${MC_VERSION:-v0.0.0-20251106162529-77f82e18b540}
 AUTHLOG_PORT=${AUTHLOG_PORT:-9000}
 AUTHLOG_BUCKET=${AUTHLOG_BUCKET:-virtrigaud-authority-log}
 AUTHLOG_USER=${AUTHLOG_USER:-virtrigaud-authority-log}
@@ -40,20 +45,32 @@ flags() {
 [ "$what" = install ] || { echo "usage: authority-log.sh [install|flags]" >&2; exit 2; }
 systemd-detect-virt --vm -q || { echo "not inside a virtual machine: refused" >&2; exit 1; }
 
-# 1. The binaries, checked against the publisher's sha256 files.
+# 1. The binaries, built with a pinned toolchain from pinned module versions.
 mkdir -p "$LAB/dl" "$LAB/run"
-fetch() { # url dest
-  local base=$1 dest=$2
-  if [ ! -x "/usr/local/bin/$dest" ]; then
-    curl -fsSLo "$LAB/dl/$dest" "$base"
-    curl -fsSLo "$LAB/dl/$dest.sha256sum" "$base.sha256sum"
-    echo "$(cut -d' ' -f1 "$LAB/dl/$dest.sha256sum")  $LAB/dl/$dest" | sha256sum -c - >&2
-    install -m 0755 "$LAB/dl/$dest" "/usr/local/bin/$dest"
-    record "$dest $(basename "$base")" "$LAB/dl/$dest"
+if [ ! -x /usr/local/bin/minio ] || [ ! -x /usr/local/bin/mc ]; then
+  tgz=go$GO_VERSION.linux-amd64.tar.gz
+  if [ ! -x "$LAB/go/bin/go" ]; then
+    curl -fsSLo "$LAB/dl/$tgz" "https://go.dev/dl/$tgz"
+    curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | python3 -I -c '
+import json, sys
+want = sys.argv[1]
+for r in json.load(sys.stdin):
+    for f in r["files"]:
+        if f["filename"] == want:
+            print(f["sha256"]); sys.exit(0)
+sys.exit("no published sha256 for " + want)' "$tgz" > "$LAB/dl/$tgz.sha256"
+    echo "$(cat "$LAB/dl/$tgz.sha256")  $LAB/dl/$tgz" | sha256sum -c - >&2
+    record "go $GO_VERSION" "$LAB/dl/$tgz"
+    rm -rf "$LAB/go"; tar -C "$LAB" -xzf "$LAB/dl/$tgz"
   fi
-}
-fetch "https://dl.min.io/server/minio/release/linux-amd64/archive/minio.$MINIO_RELEASE" minio
-fetch "https://dl.min.io/client/mc/release/linux-amd64/archive/mc.$MC_RELEASE" mc
+  log "building minio $MINIO_VERSION and mc $MC_VERSION"
+  for m in "github.com/minio/minio@$MINIO_VERSION" "github.com/minio/mc@$MC_VERSION"; do
+    GOBIN=/usr/local/bin GOTOOLCHAIN=local CGO_ENABLED=0 GOPATH=$LAB/gopath GOCACHE=$LAB/gopath/cache GOFLAGS=-trimpath \
+      "$LAB/go/bin/go" install "$m" >&2
+  done
+  record "minio $MINIO_VERSION (built)" /usr/local/bin/minio
+  record "mc $MC_VERSION (built)" /usr/local/bin/mc
+fi
 
 # 2. The server, loopback only, its administrator credentials root-only.
 install -d -m 0700 "$DATA" "$ETC"
