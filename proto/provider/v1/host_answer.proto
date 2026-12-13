@@ -574,6 +574,13 @@ message HostInventory {
   // supported_version is the highest inventory version the agent
   // implements.
   uint32 supported_version = 10;
+  // max_vms is the most virtual machines the host's agent runs at once (its
+  // configured VM limit), in any state; 0 when the host reports none (no
+  // limit is known). Introduced in inventory version 2: 0 when
+  // inventory_version is 1. At most 4096. Read from the agent's
+  // configuration when the answer is made, not from the collection, so it
+  // is present whatever the state.
+  uint32 max_vms = 11;
 }
 
 // InventoryState is the completeness of a HostInventory.
