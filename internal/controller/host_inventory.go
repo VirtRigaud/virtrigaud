@@ -494,6 +494,42 @@ func inventoryMirror(p *HostInventoryPolicy, r *hostRefresh, inv *providerv1.Hos
 	return m
 }
 
+// hostMaxVMs is the VM limit placement applies to host h of provider: the
+// limit h's agent reported in its verified signed inventory
+// (status.agentInventory.maxVMs), for a host of a Provider whose type runs a
+// per-host agent, while that mirror belongs to h's current enrolment
+// (status.agent.enrolmentID: the rule that drops a stale mirror,
+// dropStaleInventoryMirror). It is 0 (no limit) otherwise: no mirror, a
+// mirror of another enrolment, no current enrolment, or an agent that reports
+// none. The mirror's age is not checked: the limit is the enrolled agent's
+// configuration, and a candidate whose heartbeat is stale is rejected anyway
+// (scheduler.Request.HeartbeatMaxAge).
+func hostMaxVMs(provider *infravirtrigaudiov1beta1.Provider, h *infravirtrigaudiov1beta1.Host) int32 {
+	if provider == nil || h == nil || !hostInventoryInScope(provider) {
+		return 0
+	}
+	m, a := h.Status.AgentInventory, h.Status.Agent
+	if m == nil || m.MaxVMs <= 0 || a == nil || a.EnrolmentID == "" || m.EnrolmentID != a.EnrolmentID {
+		return 0
+	}
+	return min(m.MaxVMs, hostidentity.MaxInventoryMaxVMs)
+}
+
+// hostMaxVMsOf maps each of hosts that has a VM limit (hostMaxVMs) to it:
+// scheduler.Request.HostMaxVMs. It is nil when none has one.
+func hostMaxVMsOf(provider *infravirtrigaudiov1beta1.Provider, hosts []infravirtrigaudiov1beta1.Host) map[string]int32 {
+	var out map[string]int32
+	for i := range hosts {
+		if n := hostMaxVMs(provider, &hosts[i]); n > 0 {
+			if out == nil {
+				out = make(map[string]int32, len(hosts))
+			}
+			out[hosts[i].Name] = n
+		}
+	}
+	return out
+}
+
 // hostInventoryInScope reports whether the Host controller judges the
 // inventory of provider's hosts: a Provider whose type runs a per-host agent.
 func hostInventoryInScope(provider *infravirtrigaudiov1beta1.Provider) bool {

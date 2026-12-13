@@ -46,6 +46,10 @@ type ResizeRequest struct {
 	PlacedVMs []PlacedVM
 	// Committed is committed capacity summed per host, as for Request.
 	Committed map[string]HostCommitted
+	// MaxVMs is Host's VM limit, as for Request.HostMaxVMs (0: none). It is
+	// checked only for a request that adds a VM to Host (Current zero: a
+	// create or a clone); a resize of a VM already there never is.
+	MaxVMs int32
 }
 
 // ResizeDoesNotFitError reports a resize-up that exceeds the free capacity of
@@ -60,10 +64,17 @@ type ResizeDoesNotFitError struct {
 	// Shortfalls holds one entry per growing resource that does not fit, with
 	// Reason rejInsufficientCPU or rejInsufficientMem.
 	Shortfalls []HostRejection
+	// AtVMLimit is set when the request adds a VM to a host whose committed
+	// VMs already reach its VM limit (ResizeRequest.MaxVMs).
+	AtVMLimit bool
 }
 
 // Error implements error. It carries no committed, capacity or free figure.
 func (e *ResizeDoesNotFitError) Error() string {
+	if e.AtVMLimit {
+		return fmt.Sprintf("a VM of %d vCPU and %d MiB does not fit on its host %s: the host runs as many VMs as its agent allows",
+			e.Desired.CPU, e.Desired.MemoryMiB, e.HostID)
+	}
 	return fmt.Sprintf("resizing to %d vCPU and %d MiB exceeds the free capacity of its host %s",
 		e.Desired.CPU, e.Desired.MemoryMiB, e.HostID)
 }
@@ -93,6 +104,8 @@ func Grows(current, desired ResourceRequest) bool {
 // there. A resource that does not grow is not checked, so shrinking memory on a
 // host whose memory is already over-committed does not block growing its CPU.
 // Host health and cordon are not checked: a resize does not move the VM.
+// A request that adds a VM to the host (Current zero) is also refused, with
+// AtVMLimit, when the host's committed VMs reach req.MaxVMs.
 //
 // It returns a *ResizeDoesNotFitError (matching ErrResizeDoesNotFit) when a
 // growing resource does not fit, and an ordinary error for a malformed pool
@@ -104,6 +117,9 @@ func CheckResize(req ResizeRequest) error {
 	ec, err := newEvalContext(Request{Pool: req.Pool, PlacedVMs: req.PlacedVMs, Committed: req.Committed, VMUID: req.VMUID, Resources: req.Desired})
 	if err != nil {
 		return err
+	}
+	if req.Current == (ResourceRequest{}) && ec.atVMLimit(req.Host.Name, req.MaxVMs) {
+		return &ResizeDoesNotFitError{HostID: req.Host.Name, Current: req.Current, Desired: req.Desired, AtVMLimit: true}
 	}
 	var shortfalls []HostRejection
 	if req.Desired.CPU > req.Current.CPU {

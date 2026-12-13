@@ -67,6 +67,11 @@ const RejectionHeartbeatStale = "host heartbeat stale"
 // Request.RequiredHost.
 const RejectionNotRequiredHost = "not the host the VM's disk was imported to"
 
+// RejectionHostVMLimit is the rejection category of a host whose committed
+// VMs reach the VM limit its agent reports (Request.HostMaxVMs). It is
+// exported so a caller can tell a no-fit caused by it.
+const RejectionHostVMLimit = "host at the VM limit its agent reports"
+
 // defaultMaxVMsPerHost is the per-host VM cap applied when HostAntiAffinity is
 // enabled but MaxVMsPerHost is unset: "prevent VMs from being placed on the same
 // host" read literally is one VM per host.
@@ -190,6 +195,14 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 		if have == nil || *have < need {
 			return rejInsufficientStorage, "", nil
 		}
+	}
+
+	// 9c. The host's VM limit (Request.HostMaxVMs): a host already running
+	//     as many VMs as its agent allows takes no new one; the agent would
+	//     refuse it. The VM's current binding is exempt: it already holds
+	//     its slot there.
+	if h.Name != ec.req.CurrentBinding && ec.atVMLimit(h.Name, ec.req.HostMaxVMs[h.Name]) {
+		return RejectionHostVMLimit, "", nil
 	}
 
 	// 10. Capacity fit (ADR-0007 D4): the request must fit in what is FREE —

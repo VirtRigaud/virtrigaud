@@ -2395,7 +2395,10 @@ func (r *VirtualMachineReconciler) resolveClusterPlacement(
 		// The same hosts are rejected while their default storage pool is
 		// not ready (StorageReady=False from a verified answer).
 		RequireStorageReady: hostInventoryInScope(providerCR),
-		Now:                 r.now(),
+		// The same hosts take no new VM once their placed VMs reach the VM
+		// limit their agent reports (verified, current enrolment only).
+		HostMaxVMs: hostMaxVMsOf(providerCR, candidates),
+		Now:        r.now(),
 		// TODO(ADR-0007 D6): wire RequiredStoragePools and RequiredMachineType once
 		// there is an unambiguous mapping. A VM's disks carry no storage-pool name
 		// (DiskSpec.StorageClass is a k8s StorageClass, not a libvirt/NFS pool) and

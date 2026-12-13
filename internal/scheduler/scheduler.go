@@ -162,10 +162,13 @@ type PlacedVM struct {
 // host, and how many of them are in the scheduled VM's affinity scope (counted
 // as bound VMs, like PlacedVMs entries not marked CapacityOnly).
 type HostCommitted struct {
-	CPU       int64
+	// CPU is the vCPUs the summed VMs hold on the host.
+	CPU int64
+	// MemoryMiB is the memory (MiB) the summed VMs hold on the host.
 	MemoryMiB int64
-	// VMs is how many VMs were summed; ScopedVMs how many of them are in the
-	// affinity scope (only ScopedVMs reaches the scheduling decision).
+	// VMs is how many VMs were summed: each holds one of the host's VM slots
+	// (Request.HostMaxVMs). ScopedVMs is how many of them are in the affinity
+	// scope (counted as bound VMs).
 	VMs       int
 	ScopedVMs int
 }
@@ -296,6 +299,19 @@ type Request struct {
 	// is rejected for a disk-space need (the space cannot be proven). An absent or Unknown condition rejects nothing. False
 	// (every other Provider) checks nothing.
 	RequireStorageReady bool
+
+	// HostMaxVMs maps a candidate (its Host CR name) to the most VMs it runs
+	// at once, resolved by the caller: for the hosts of a Provider whose type
+	// runs a per-host agent, the VM limit the agent reported in its verified
+	// signed inventory (Host.status.agentInventory.maxVMs, while that mirror
+	// belongs to the host's current enrolment). A candidate whose committed VM
+	// count — every VM bound, pending or assumed on it (PlacedVMs, each
+	// (UID, host) once, CapacityOnly entries included, plus
+	// HostCommitted.VMs), the scheduled VM excluded — is at or above its
+	// limit is rejected (RejectionHostVMLimit), unless it is CurrentBinding:
+	// a VM bound there already holds its slot. An absent host or a limit of 0
+	// (nil: every host; every other Provider) is no limit.
+	HostMaxVMs map[string]int32
 
 	// Now is the clock HeartbeatMaxAge is measured on (zero: time.Now()).
 	Now time.Time

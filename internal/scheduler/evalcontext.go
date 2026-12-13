@@ -49,7 +49,9 @@ type evalContext struct {
 
 	// committedByHost maps a host id to the resources every PlacedVM on it
 	// holds (bound, pending or assumed; any namespace), each (UID, host) pair
-	// counted once. It is subtracted from the host's effective capacity.
+	// counted once, plus what the caller summed (Request.Committed). It is
+	// subtracted from the host's effective capacity, and its VM count is
+	// checked against Request.HostMaxVMs.
 	committedByHost map[string]committed
 
 	// scopedByHost counts, per host, the VMs in the affinity scope that the
@@ -64,10 +66,12 @@ type evalContext struct {
 	resources    *v1beta1.ResourceConstraints
 }
 
-// committed is the CPU (vCPUs) and memory (MiB) summed over the VMs on one host.
+// committed is the CPU (vCPUs) and memory (MiB) summed over the VMs on one
+// host, and how many VMs that is.
 type committed struct {
 	cpu    int64
 	memMiB int64
+	vms    int
 }
 
 // placedKey identifies one PlacedVM entry for de-duplication: a VM counts once
@@ -96,6 +100,7 @@ func newEvalContext(req Request) (*evalContext, error) {
 		c := committedByHost[host]
 		c.cpu = SaturatingAdd(c.cpu, hc.CPU)
 		c.memMiB = SaturatingAdd(c.memMiB, hc.MemoryMiB)
+		c.vms += max(hc.VMs, 0)
 		committedByHost[host] = c
 		if hc.ScopedVMs > 0 {
 			if scopedByHost == nil {
@@ -161,6 +166,7 @@ func indexPlaced(placed []PlacedVM, self string) (map[string][]PlacedVM, map[str
 		// and make a host look free.
 		c.cpu = SaturatingAdd(c.cpu, nonNegative(int64(p.Resources.CPU)))
 		c.memMiB = SaturatingAdd(c.memMiB, nonNegative(p.Resources.MemoryMiB))
+		c.vms++
 		committedByHost[p.HostID] = c
 		if !p.CapacityOnly {
 			placedByHost[p.HostID] = append(placedByHost[p.HostID], p)
@@ -196,6 +202,13 @@ func (ec *evalContext) freeCapacity(h *v1beta1.Host) (cpu int64, memMiB int64) {
 	effCPU, effMem := ec.effectiveCapacity(h)
 	c := ec.committedOn(h.Name)
 	return effCPU - c.cpu, effMem - c.memMiB
+}
+
+// atVMLimit reports whether a new VM would exceed host's VM limit maxVMs (0:
+// none): the VMs committed to it (bound, pending or assumed, in any
+// namespace, the scheduled VM excluded) already reach it.
+func (ec *evalContext) atVMLimit(hostID string, maxVMs int32) bool {
+	return maxVMs > 0 && ec.committedOn(hostID).vms >= int(maxVMs)
 }
 
 // boundCount is the number of VMs in the scheduled VM's affinity scope placed
