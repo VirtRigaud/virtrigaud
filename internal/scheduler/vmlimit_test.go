@@ -181,3 +181,20 @@ func TestVMLimit_CheckResize(t *testing.T) {
 		Desired: ResourceRequest{CPU: 4, MemoryMiB: 4096}, PlacedVMs: placed, MaxVMs: 1}
 	require.NoError(t, CheckResize(grow))
 }
+
+// TestCapacityRejectedHosts: only the hosts that lacked room (CPU, memory or
+// a VM slot) are listed; a host rejected for anything else is not.
+func TestCapacityRejectedHosts(t *testing.T) {
+	req := baseReq(
+		newHost("host-cpu", 2, 1<<20),
+		newHost("host-mem", 64, 1024),
+		newHost("host-limit", 64, 1<<20),
+		newHost("host-cordoned", 64, 1<<20),
+	)
+	req.Resources = ResourceRequest{CPU: 4, MemoryMiB: 2048}
+	req.Candidates[3].Spec.Schedulable = false
+	req.HostMaxVMs = map[string]int32{"host-limit": 1}
+	req.PlacedVMs = []PlacedVM{holding("a", "host-limit", 1, 512)}
+	nf := requireNoFit(t, func() error { _, err := Schedule(req); return err }())
+	assert.Equal(t, []string{"host-cpu", "host-limit", "host-mem"}, nf.CapacityRejectedHosts())
+}
