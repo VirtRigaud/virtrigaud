@@ -103,4 +103,10 @@ func TestStepErrorText(t *testing.T) {
 	if got := opstore.StepErrorText(errors.New("a\tb")); got != "a?b" {
 		t.Fatalf("tab: %q", got)
 	}
+	if in := strings.Repeat("z", 512); opstore.StepErrorText(errors.New(in)) != in {
+		t.Fatal("a text at the bound is cut")
+	}
+	if got := opstore.StepErrorText(errors.New(strings.Repeat("é", 300))); len(got) > 512 || !strings.HasSuffix(got, "é...") {
+		t.Fatalf("cut not at a rune boundary: %q", got[len(got)-8:])
+	}
 }

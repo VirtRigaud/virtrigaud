@@ -624,18 +624,20 @@ func StepErrorText(err error) string {
 	if guard.Off(guard.StepErrorBounded) {
 		return err.Error()
 	}
-	var b strings.Builder
-	for _, r := range err.Error() {
+	clean := strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || !unicode.IsPrint(r) {
-			r = '?'
+			return '?'
 		}
-		if b.Len()+utf8.RuneLen(r) > maxStepErrorBytes-len(stepErrorCut) {
-			b.WriteString(stepErrorCut)
-			break
-		}
-		b.WriteRune(r)
+		return r
+	}, err.Error())
+	if len(clean) <= maxStepErrorBytes {
+		return clean
 	}
-	return b.String()
+	cut := maxStepErrorBytes - len(stepErrorCut)
+	for cut > 0 && !utf8.RuneStart(clean[cut]) {
+		cut--
+	}
+	return clean[:cut] + stepErrorCut
 }
 
 // stepErrorCut marks a step error text cut at its bound.
