@@ -15,16 +15,21 @@
 #
 # The store is built from source here: MinIO's open-source project is
 # archived and its release binaries are no longer published. The Go
-# toolchain is pinned by version and checked against go.dev's published
-# sha256; the MinIO server and client are pinned by module version and
-# verified by the Go checksum database. The sha256 of the toolchain and of
-# both built binaries are appended to $LAB/versions.txt.
+# toolchain is pinned by version and by the sha256 of its release archive
+# (GO_SHA256, checked before anything is unpacked); the MinIO server and
+# client are pinned by module version and verified by the Go checksum
+# database (the go command's module settings are given explicitly). The
+# sha256 of the toolchain and of both built binaries are appended to
+# $LAB/versions.txt.
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
 what=${1:-install}
 LAB=${LAB:-/root/lab}
 GO_VERSION=${GO_VERSION:-1.25.5}
+# sha256 of go$GO_VERSION.linux-amd64.tar.gz. A different GO_VERSION needs
+# its own GO_SHA256: see the README for how this one was verified.
+GO_SHA256=${GO_SHA256:-@GO_SHA256@}
 MINIO_VERSION=${MINIO_VERSION:-v0.0.0-20260212201848-7aac2a2c5b7c}
 MC_VERSION=${MC_VERSION:-v0.0.0-20251106162529-77f82e18b540}
 AUTHLOG_PORT=${AUTHLOG_PORT:-9000}
@@ -50,22 +55,17 @@ mkdir -p "$LAB/dl" "$LAB/run"
 if [ ! -x /usr/local/bin/minio ] || [ ! -x /usr/local/bin/mc ]; then
   tgz=go$GO_VERSION.linux-amd64.tar.gz
   if [ ! -x "$LAB/go/bin/go" ]; then
+    case "$GO_SHA256" in *[!0-9a-f]*|'') echo "GO_SHA256 is not a sha256" >&2; exit 1 ;; esac
+    [ "${#GO_SHA256}" = 64 ] || { echo "GO_SHA256 is not a sha256" >&2; exit 1; }
     curl -fsSLo "$LAB/dl/$tgz" "https://go.dev/dl/$tgz"
-    curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | python3 -I -c '
-import json, sys
-want = sys.argv[1]
-for r in json.load(sys.stdin):
-    for f in r["files"]:
-        if f["filename"] == want:
-            print(f["sha256"]); sys.exit(0)
-sys.exit("no published sha256 for " + want)' "$tgz" > "$LAB/dl/$tgz.sha256"
-    echo "$(cat "$LAB/dl/$tgz.sha256")  $LAB/dl/$tgz" | sha256sum -c - >&2
+    echo "$GO_SHA256  $LAB/dl/$tgz" | sha256sum -c - >&2 || { rm -f "$LAB/dl/$tgz"; echo "$tgz does not match GO_SHA256" >&2; exit 1; }
     record "go $GO_VERSION" "$LAB/dl/$tgz"
     rm -rf "$LAB/go"; tar -C "$LAB" -xzf "$LAB/dl/$tgz"
   fi
   log "building minio $MINIO_VERSION and mc $MC_VERSION"
   for m in "github.com/minio/minio@$MINIO_VERSION" "github.com/minio/mc@$MC_VERSION"; do
     GOBIN=/usr/local/bin GOTOOLCHAIN=local CGO_ENABLED=0 GOPATH=$LAB/gopath GOCACHE=$LAB/gopath/cache GOFLAGS=-trimpath \
+      GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org GONOSUMDB= GONOSUMCHECK= GONOSUMIGNORE= GOPRIVATE= GOINSECURE= \
       "$LAB/go/bin/go" install "$m" >&2
   done
   record "minio $MINIO_VERSION (built)" /usr/local/bin/minio
@@ -141,7 +141,16 @@ chmod 0400 "$CREDS/accessKeyID" "$CREDS/secretAccessKey"
 # mc takes the identity's secret as an argument (visible in this VM's
 # process list for the call's duration; a disposable test VM only).
 mc admin user add lab "$AUTHLOG_USER" "$(cat "$CREDS/secretAccessKey")" >&2
-mc admin policy attach lab virtrigaud-authority-log --user "$AUTHLOG_USER" >&2 2>&1 || true
-mc admin user info lab "$AUTHLOG_USER" >&2
+# attach fails when the policy is already attached (a re-run): what counts
+# is that the identity has it afterwards.
+mc admin policy attach lab virtrigaud-authority-log --user "$AUTHLOG_USER" >&2 ||
+  log "policy attach returned non-zero (already attached on a re-run?); verifying"
+mc admin user info --json lab "$AUTHLOG_USER" | python3 -I -c '
+import json, sys
+u = json.load(sys.stdin)
+names = [p.strip() for p in (u.get("policyName") or "").split(",") if p.strip()]
+if u.get("status") != "success" or names != [sys.argv[1]]:
+    sys.exit("store identity %s has policies %r, want exactly [%r]" % (u.get("accessKey"), names, sys.argv[1]))
+print("store identity %s: policy %s, %s" % (u.get("accessKey"), names[0], u.get("userStatus")))' virtrigaud-authority-log >&2
 log "store at $ENDPOINT, bucket $AUTHLOG_BUCKET (object lock, versioning), identity $AUTHLOG_USER"
 flags
