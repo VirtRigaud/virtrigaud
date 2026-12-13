@@ -112,6 +112,11 @@ func readyHost(name, ns, poolName, providerName string) *infravirtrigaudiov1beta
 			AllocatableCPU:       i32p(8),
 			AllocatableMemoryMiB: i64p(16384),
 			LastHeartbeatTime:    &heartbeat,
+			// Ready, as the Host controller writes it with a Ready health: a
+			// power-on or Create of an agent-backed Provider's VM is held
+			// until its Host's Ready condition is True (holdUntilHostReady).
+			Conditions: []metav1.Condition{{Type: k8s.ConditionReady, Status: metav1.ConditionTrue, Reason: reasonHostReady,
+				Message: "host is reachable and schedulable", LastTransitionTime: heartbeat}},
 		},
 	}
 }
