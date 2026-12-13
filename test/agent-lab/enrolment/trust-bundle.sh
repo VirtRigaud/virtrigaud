@@ -22,7 +22,13 @@ PROVIDER_NAME=${PROVIDER_NAME:-ch}
 install -d -m 0755 "$OUT"
 install -m 0644 "$LAB/pki/subca.crt" "$OUT/host-ca.pem"
 install -m 0644 "$LAB/pki/provider-ca.crt" "$OUT/provider-ca.pem"
-"$LAB/bin/enrol-lab" anchor -signer-key "$LAB/pki/signer.pem" > "$OUT/grant-anchors.pem"
+# Under custody (install-virtrigaud.sh CUSTODY=yes) the grant anchor is the
+# custody anchor's certificate; otherwise the development signer's.
+if [ -s "$LAB/authority-anchor/anchor.crt" ]; then
+  install -m 0644 "$LAB/authority-anchor/anchor.crt" "$OUT/grant-anchors.pem"
+else
+  "$LAB/bin/enrol-lab" anchor -signer-key "$LAB/pki/signer.pem" > "$OUT/grant-anchors.pem"
+fi
 chmod 0644 "$OUT/grant-anchors.pem"
 echo "spiffe://$TRUST_DOMAIN/virtrigaud/provider/$PROVIDER_NS/$PROVIDER_NAME" > "$OUT/provider-sans"
 chmod 0644 "$OUT/provider-sans"

@@ -61,7 +61,9 @@ CGO_ENABLED=0 go build -trimpath -tags virtrigaud_dev -o bin/enrol-lab ./test/ag
 
 Copy `bin/*` to `$LAB/bin`, the repository's `config/` and
 `packaging/systemd/` to `$LAB/repo/`, and the scripts to `$LAB/scripts/`
-(`LAB` defaults to `/root/lab`).
+(`LAB` defaults to `/root/lab`). The fencing profile also needs
+`vrtg-authority-signer` (same build line, `./cmd/vrtg-authority-signer`)
+in `$LAB/bin` and the repository's `charts/virtrigaud/` in `$LAB/repo/`.
 
 ## Scripts
 
@@ -107,6 +109,25 @@ term's epoch. What it adds to the default install:
   and `virtrigaud-manager-2.service` (`:18090`, `:18091`), both out of
   cluster with the same ServiceAccount kubeconfig; `$LAB/run/manager-units`
   lists them, and `components.sh` pins the allow-list in every one.
+- **Authority custody** (`CUSTODY`, default `yes` with `FENCING=yes`;
+  [authority-custody.md](../../../docs/authority-custody.md)):
+  `vrtg-authority-signer init-anchor` and `issue --generation 1` draw the
+  anchor (kept in `$LAB/authority-anchor`, in the role of the offline
+  workstation) and the generation issuer, whose key directory belongs to a
+  user of its own (`vrtg-custody`, `/var/lib/vrtg-custody/keys`, `0400`);
+  the sidecar runs as `vrtg-authority-signer.service` on
+  `/run/vrtg-custody/signer.sock`, admitting only the managers' user (root);
+  the managers run with `--dev-authority-custody-socket`,
+  `--dev-authority-custody-key-secret=virtrigaud-system/authority-custody`
+  (a name for the manager's own access check; the keys are files here, not
+  a Secret) and `--dev-operation-intent-key-file` instead of the
+  development signer key. `trust-bundle.sh` then pins the custody anchor in
+  `grant-anchors.pem`. The restore and clock-floor reset executors run
+  only under custody: with the development signer the manager accepts the
+  reset flags but carries out no reset and attaches no time proof.
+  Out of cluster, the sidecar and the managers share one VM and the
+  managers run as root, so the user separation the chart gives (its own
+  user, a key mounted into the sidecar alone) is only modelled.
 - **The external authority log** on the store of `authority-log.sh`, with
   static credentials (`--dev-authority-log-credentials-dir`, a root-only
   directory). Without a qualified log every fencing Provider would stay
