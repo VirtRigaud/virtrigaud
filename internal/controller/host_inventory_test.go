@@ -306,7 +306,7 @@ func TestHostInventory_EchoMismatchNoBackoff(t *testing.T) {
 	requireCond(t, h, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing)
 	f.clock.advance(time.Second)
 	f.reconcile(t)
-	assert.EqualValues(t, 1, f.lastQuery(t).InventoryVersion, "the next heartbeat asks again")
+	assert.EqualValues(t, hostidentity.InventoryVersion, f.lastQuery(t).InventoryVersion, "the next heartbeat asks again")
 }
 
 // An inventory version that is not min(requested, supported) is the agent's
@@ -316,7 +316,7 @@ func TestHostInventory_NotMinimumBacksOff(t *testing.T) {
 	f.signed.rawSign = true
 	f.signed.inventory = func(q contracts.HostAnswerQuery) *providerv1.HostInventory {
 		inv := goodInventory(q)
-		inv.SupportedVersion, inv.InventoryVersion = 2, 2
+		inv.SupportedVersion, inv.InventoryVersion = q.InventoryVersion+1, q.InventoryVersion+1
 		return inv
 	}
 	requireCond(t, f.reconcile(t), infravirtrigaudiov1beta1.HostConditionAgentInventoryVerified, metav1.ConditionFalse,
@@ -341,7 +341,7 @@ func TestHostInventory_InvalidBackoff(t *testing.T) {
 	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute}
 	for i, d := range want {
 		h := f.reconcile(t)
-		require.EqualValues(t, 1, f.lastQuery(t).InventoryVersion, "fault %d: asked", i)
+		require.EqualValues(t, hostidentity.InventoryVersion, f.lastQuery(t).InventoryVersion, "fault %d: asked", i)
 		requireCond(t, h, infravirtrigaudiov1beta1.HostConditionAgentInventoryVerified, metav1.ConditionFalse,
 			infravirtrigaudiov1beta1.HostReasonInventoryInvalid)
 		assert.Equal(t, infravirtrigaudiov1beta1.HostHealthNotReady, h.Status.Health)
@@ -361,10 +361,10 @@ func TestHostInventory_InvalidBackoff(t *testing.T) {
 	// ready again; the backoff is over.
 	f.signed.inventory = goodInventory
 	h := f.reconcile(t)
-	assert.EqualValues(t, 1, f.lastQuery(t).InventoryVersion)
+	assert.EqualValues(t, hostidentity.InventoryVersion, f.lastQuery(t).InventoryVersion)
 	assert.Equal(t, infravirtrigaudiov1beta1.HostHealthReady, h.Status.Health)
 	f.reconcile(t)
-	assert.EqualValues(t, 1, f.lastQuery(t).InventoryVersion)
+	assert.EqualValues(t, hostidentity.InventoryVersion, f.lastQuery(t).InventoryVersion)
 }
 
 // A new agent version during the backoff ends it: the next heartbeat asks.
@@ -384,7 +384,7 @@ func TestHostInventory_BackoffResetOnAgentVersion(t *testing.T) {
 	f.reconcile(t) // still not asked; sees the new version
 	require.Zero(t, f.lastQuery(t).InventoryVersion)
 	h := f.reconcile(t)
-	assert.EqualValues(t, 1, f.lastQuery(t).InventoryVersion, "a new agent version ends the backoff")
+	assert.EqualValues(t, hostidentity.InventoryVersion, f.lastQuery(t).InventoryVersion, "a new agent version ends the backoff")
 	assert.Equal(t, infravirtrigaudiov1beta1.HostHealthReady, h.Status.Health)
 }
 
@@ -396,7 +396,7 @@ func TestHostInventory_AnswerWithoutInventory(t *testing.T) {
 	f := newInvFixture(t, testPolicy(t))
 	f.signed.inventory = nil
 	h := f.reconcile(t)
-	assert.EqualValues(t, 1, f.lastQuery(t).InventoryVersion)
+	assert.EqualValues(t, hostidentity.InventoryVersion, f.lastQuery(t).InventoryVersion)
 	requireCond(t, h, HostConditionAgentAnswer, metav1.ConditionTrue, reasonHostAnswerVerified)
 	_, gerr := f.r.HostAnswers.grantReady(f.provider, "host-alpha", f.signed.host.trust.Enrolment.EnrolmentID)
 	require.NoError(t, gerr)

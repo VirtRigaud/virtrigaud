@@ -49,9 +49,37 @@ func TestEchoAndMinRules(t *testing.T) {
 		require.NoError(t, Validate(inv, requested), requested)
 		assert.Equal(t, requested, inv.GetRequestedVersion(), "echoed byte for byte")
 		assert.EqualValues(t, SupportedVersion, inv.GetSupportedVersion())
-		assert.EqualValues(t, 1, inv.GetInventoryVersion(), "min(requested, supported)")
+		assert.EqualValues(t, min(requested, SupportedVersion), inv.GetInventoryVersion(), "min(requested, supported)")
 		assert.Equal(t, providerv1.InventoryState_INVENTORY_STATE_COMPLETE, inv.GetState())
 	}
+}
+
+// TestInventoryCarriesMaxVMs: from inventory version 2 every inventory, a
+// PENDING one included, carries the configured VM limit; a version 1
+// inventory carries 0; a limit above MaxVMsLimit is refused.
+func TestInventoryCarriesMaxVMs(t *testing.T) {
+	tr := healthyTree(t)
+	c, _ := newCollector(t, tr, func(o *Options) { o.MaxVMs = 2 })
+	pending := c.Inventory(2)
+	require.NoError(t, Validate(pending, 2))
+	assert.Equal(t, providerv1.InventoryState_INVENTORY_STATE_PENDING, pending.GetState())
+	assert.EqualValues(t, 2, pending.GetMaxVms(), "configuration, not collection: present before the first collection")
+	c.CollectNow(context.Background())
+	for _, requested := range []uint32{2, 7} {
+		inv := c.Inventory(requested)
+		require.NoError(t, Validate(inv, requested))
+		assert.Equal(t, providerv1.InventoryState_INVENTORY_STATE_COMPLETE, inv.GetState())
+		assert.EqualValues(t, 2, inv.GetMaxVms(), "requested %d", requested)
+	}
+	v1 := c.Inventory(1)
+	require.NoError(t, Validate(v1, 1))
+	assert.Zero(t, v1.GetMaxVms(), "introduced in version 2")
+
+	unset, _ := newCollector(t, tr, nil)
+	assert.Zero(t, unset.Inventory(2).GetMaxVms(), "no limit configured")
+
+	_, err := New(Options{FS: OSFS{Root: tr.root}, Host: healthyHost(), Boot: &fakeBoot{}, MaxVMs: MaxVMsLimit + 1})
+	require.Error(t, err)
 }
 
 func TestSnapshotAgeUsesTheBootClock(t *testing.T) {

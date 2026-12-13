@@ -131,14 +131,14 @@ func TestHostAnswerInventory(t *testing.T) {
 			_, err := answer.HostAnswer(h)
 			assert.ErrorIs(t, err, answer.ErrInvalidInventory, name)
 		}
-		// requested 5 with supported 1: version 1 content, 5 echoed.
+		// requested 5 with supported 2: version 2 content, 5 echoed.
 		h := testHost(p)
 		inv := inventory.OverLimit(5, inventory.ReasonTooManyFiles)
 		h.InventoryRequested, h.Inventory = 5, inv
 		a, err := answer.HostAnswer(h)
 		require.NoError(t, err)
 		assert.EqualValues(t, 5, a.GetInventory().GetRequestedVersion())
-		assert.EqualValues(t, 1, a.GetInventory().GetInventoryVersion())
+		assert.EqualValues(t, inventory.SupportedVersion, a.GetInventory().GetInventoryVersion())
 		h.InventoryRequested = 1
 		_, err = answer.HostAnswer(h)
 		assert.ErrorIs(t, err, answer.ErrInvalidInventory, "an echo of 5 for a request of 1 is a violation")

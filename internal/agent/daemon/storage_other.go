@@ -54,3 +54,6 @@ func (s *agentStorage) close(context.Context) {}
 
 // source is nil: the server answers with no pools.
 func (s *agentStorage) source() server.StorageSource { return nil }
+
+// maxVMs is 0: no host helpers, so no VM limit is known.
+func (s *agentStorage) maxVMs() uint32 { return 0 }

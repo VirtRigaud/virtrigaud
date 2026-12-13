@@ -1148,7 +1148,9 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 }
 
 // newInventory returns the host inventory collector: the host's own manifests,
-// extensions and kernel, or the tree under Options.InventoryRoot.
+// extensions and kernel, or the tree under Options.InventoryRoot, with the
+// host's VM limit from the helper configuration (agentStorage.maxVMs; 0
+// without one).
 func (d *daemon) newInventory() (*inventory.Collector, error) {
 	layout := inventory.DefaultLayout()
 	if d.o.InventoryRoot != "" {
@@ -1162,7 +1164,7 @@ func (d *daemon) newInventory() (*inventory.Collector, error) {
 	c, err := inventory.New(inventory.Options{
 		FS: inventory.OSFS{Root: d.o.InventoryRoot}, Host: inventory.SystemHost{}, Boot: boot, Layout: layout,
 		AgentVersion: d.o.Version, Log: d.log.WithName("inventory"), Interval: interval,
-		AllowShortTimings: d.o.InventoryRoot != "", WatchRoot: d.o.InventoryRoot,
+		AllowShortTimings: d.o.InventoryRoot != "", WatchRoot: d.o.InventoryRoot, MaxVMs: d.stor.maxVMs(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("host inventory: %w", err)

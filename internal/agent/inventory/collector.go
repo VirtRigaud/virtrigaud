@@ -81,6 +81,11 @@ type Options struct {
 	AllowShortTimings bool
 	// MaxInventoryBytes replaces MaxInventoryBytes (tests); zero uses it.
 	MaxInventoryBytes int
+	// MaxVMs is the most VMs the host runs at once, from the host's
+	// configuration (0: no limit is known). Every inventory of at least
+	// MaxVMsVersion carries it as max_vms, whatever its state. At most
+	// MaxVMsLimit.
+	MaxVMs uint32
 	// WatchRoot is the directory the watched paths are taken relative to, as
 	// OSFS.Root is for reads; empty for the host's own root.
 	WatchRoot string
@@ -131,6 +136,9 @@ func New(o Options) (*Collector, error) {
 	if err := validateCatalog(o.Catalog); err != nil {
 		return nil, fmt.Errorf("inventory collector: %w", err)
 	}
+	if o.MaxVMs > MaxVMsLimit {
+		return nil, fmt.Errorf("inventory collector: a VM limit of %d is above %d", o.MaxVMs, MaxVMsLimit)
+	}
 	if o.Interval == 0 {
 		o.Interval = DefaultInterval
 	}
@@ -172,14 +180,18 @@ func New(o Options) (*Collector, error) {
 // Inventory returns the inventory that answers a request for inventory
 // version requested: nil when it is 0 (nothing was asked for), PENDING before
 // the first collection has finished, otherwise the latest snapshot, with its
-// age measured now on CLOCK_BOOTTIME. It reads the snapshot pointer and the
-// boot clock only; it never touches the file system.
+// age measured now on CLOCK_BOOTTIME. From MaxVMsVersion on it carries
+// Options.MaxVMs in every state. It reads the snapshot pointer and the boot
+// clock only; it never touches the file system.
 func (c *Collector) Inventory(requested uint32) *providerv1.HostInventory {
 	if requested == 0 {
 		return nil
 	}
 	inv := &providerv1.HostInventory{State: providerv1.InventoryState_INVENTORY_STATE_PENDING}
 	bind(inv, requested)
+	if inv.InventoryVersion >= MaxVMsVersion {
+		inv.MaxVms = c.o.MaxVMs
+	}
 	s := c.snap.Load()
 	if s == nil {
 		return inv
