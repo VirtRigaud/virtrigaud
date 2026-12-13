@@ -67,9 +67,11 @@ const (
 	resizeAssumeTTL = contracts.ReconfigureCallTimeout + placementStatusWriteTimeout
 	// placementUnschedulableMaxRetryInterval caps the backoff of a VM that no
 	// host can take. It starts at placementUnschedulableRetryInterval and
-	// doubles with each consecutive no-fit. The VM controller does not watch
-	// Hosts or other VMs, so this is also the longest a VM waits to notice
-	// freed capacity.
+	// doubles with each consecutive no-fit. A VM waiting for capacity is also
+	// woken at once when capacity may have been freed on its Provider (a VM
+	// released a host or shrank, a Host's capacity rose; placement_wake.go),
+	// so this bounds only what no watch sees (a dropped in-memory
+	// assumption, a HostPool's overcommit ratio raised).
 	placementUnschedulableMaxRetryInterval = 2 * time.Minute
 	// placementUnschedulableForget is how long after its last no-fit a VM's
 	// backoff record is kept.
@@ -178,7 +180,14 @@ func (r *VirtualMachineReconciler) scheduleAndAssume(
 	}
 	result, err := scheduler.Schedule(*req)
 	if err != nil {
+		r.notePlacementOutcome(providerKey, vm, req, err)
 		return result, err
+	}
+	// FIFO among waiters (placement_wake.go): the pick is given up when a VM
+	// that has waited longer would take the same host and this one would
+	// leave it no room. Decided under the lock, against the same snapshot.
+	if waiter, yield := r.yieldToWaiter(providerKey, vm, req, result.HostID); yield {
+		return scheduler.Result{}, &placementYieldError{waiter: waiter}
 	}
 	if _, ok := assumptions.Assume(providerKey, assume.Assumption{
 		UID:       vmSchedulingUID(vm),
@@ -191,6 +200,7 @@ func (r *VirtualMachineReconciler) scheduleAndAssume(
 	}); !ok {
 		return scheduler.Result{}, errPlacementUnresolved
 	}
+	r.notePlacementOutcome(providerKey, vm, req, nil)
 	return result, nil
 }
 
@@ -226,6 +236,7 @@ func (r *VirtualMachineReconciler) forgetPlacement(vm *infravirtrigaudiov1beta1.
 	}
 	r.placementWrites.Delete(uid)
 	r.unschedulable.reset(uid)
+	r.waiters.forget(uid)
 }
 
 // vmSchedulingUID is the identity the scheduler and the assume cache key a VM

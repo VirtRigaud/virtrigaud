@@ -326,6 +326,12 @@ type VirtualMachineReconciler struct {
 	placementIndex toolscache.Indexer
 	// unschedulable paces the re-scheduling of clustered VMs no host can take.
 	unschedulable unschedulableBackoff
+	// waiters is the FIFO record of the clustered VMs waiting for capacity,
+	// per Provider (placement_wake.go).
+	waiters placementWaiters
+	// placementWake is the channel through which a reconcile wakes a VM
+	// waiting for capacity (wakePlacementWaiter); nil without a manager.
+	placementWake chan event.TypedGenericEvent[*infravirtrigaudiov1beta1.VirtualMachine]
 	// reconfigureRetry paces re-sending a failed Reconfigure, per VM: from
 	// providerErrorRetryInterval doubling to reconfigureRetryMaxInterval
 	// (review H2). A Reconfigure that succeeds resets it.
@@ -2427,6 +2433,21 @@ func (r *VirtualMachineReconciler) resolveClusterPlacement(
 		logger.Info("An earlier placement of this VM is not resolved yet; not placing it again", "provider", providerKey)
 		return nil, ctrl.Result{RequeueAfter: placementWriteRecheckInterval}, nil
 	}
+	var yield *placementYieldError
+	if stderrors.As(err, &yield) {
+		// A VM that has waited longer for capacity on this Provider would
+		// lose the host to this one (FIFO among waiters, placement_wake.go):
+		// it is woken, and this VM retries shortly, without a backoff. The
+		// message names neither the host nor the other VM, and is the same
+		// on every yield, so a repeated yield writes nothing.
+		logger.Info("Yielding the host to a VM that has waited longer for capacity", "provider", providerKey,
+			"waiter", yield.waiter.String(), "retryAfter", placementYieldRetryInterval.String())
+		r.wakePlacementWaiter(ctx, yield.waiter)
+		setPlacedCondition(vm, metav1.ConditionFalse, k8s.ReasonUnschedulable, placementYieldMessage)
+		k8s.SetProvisioningCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonUnschedulable, placementYieldMessage, vm.Generation)
+		r.updatePlacementStatus(ctx, vm)
+		return nil, ctrl.Result{RequeueAfter: placementYieldRetryInterval}, nil
+	}
 	var infraErr *placementInfraError
 	if stderrors.As(err, &infraErr) {
 		return nil, ctrl.Result{}, infraErr.err
@@ -3702,10 +3723,14 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := indexCreateRefusals(mgr); err != nil {
 		return err
 	}
+	if err := indexPlacementWaiters(mgr); err != nil {
+		return err
+	}
 	r.placementIndex = placementVMIndexer(mgr)
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&infravirtrigaudiov1beta1.VirtualMachine{})
 	b = r.withCreateRefusalWatches(b)
+	b = r.withCapacityWakeWatches(b, mgr)
 	return withConsumerGrantWatches(b, r.vmsForGrantChange).
 		WithEventFilter(predicate.Funcs{
 			UpdateFunc: func(e event.UpdateEvent) bool {

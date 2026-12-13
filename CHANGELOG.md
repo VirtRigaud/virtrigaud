@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 13:30] - Clustered VMs waiting for capacity are woken when it is freed, first come first served
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/placement_wake.go`, `internal/controller/virtualmachine_controller.go`: The VirtualMachine controller wakes the VMs of a clustered Provider that wait for capacity (`Placed=False` with reason `Unschedulable` or `InheritedAdmissionOverCapacity`, `Reconfiguring=False` with reason `InsufficientHostCapacity` or `InheritedAdmissionOverCapacity`) as soon as capacity may have been freed. Triggers: a VM whose record names a host is deleted, its finalizer is removed, its placement is cleared or moved, or its recorded size, memory ceiling, pending size or resize reservation shrinks; a Host of the Provider is created, its spec or labels change, it becomes `Ready`, a condition becomes `True`, its allocatable resources rise, or its `agentInventory.maxVMs` rises or is lifted. Before, such a VM noticed freed capacity only at the end of its backoff (30 s, 1 min, then every 2 min). Waiters are found through a new field index of waiting VMs by Provider (`virtrigaud.io/placement-waiter`), so no event lists more than one Provider's waiters. The VM watch is a raw source, so the controller's event filter, which drops VM deletes and status-only updates, does not hide releases from it. The backoff never gates a reconcile, so a woken VM that fits is placed by that reconcile. One that still does not fit keeps its unchanged condition, so nothing is written, and its backoff continues. A Host's heartbeat wakes nothing. Single-host Providers have no waiters and are unaffected.
+- `internal/controller/placement_wake.go`, `internal/controller/virtualmachine_placement_capacity.go`: First come, first served among waiters. Under the Provider's assume lock, before a new placement is assumed, the scheduler checks the VMs of the same Provider that started waiting earlier. If one was refused the chosen host only for lack of room (CPU, memory or VM limit), fits there now, and would not fit beside the new VM, the new VM yields. It gets `Placed=False/Unschedulable` with a fixed message that names no host and no other VM, and is retried after 5 s without a backoff. The waiter is woken through an in-process channel source. The order is strict (wait start, then UID), so two waiters never yield to each other. A VM never yields to a waiter that fits nowhere on that host, or beside it. A waiter that does not come back within 30 s is passed over until its next attempt. Only fresh placements take part: a VM with a current binding, a migration target pinned to its imported disk's host, resizes, clones and inherited admissions do not.
+- `internal/controller/placement_wake.go`: A VM without a waiter record (after a manager restart or failover) takes its place in the queue from the start of its `Unschedulable` condition, and every record expires after its time to live whatever its Provider, so records of deleted VMs or Providers do not accumulate.
+- `internal/scheduler/errors.go`: `NoFeasibleHostError.CapacityRejectedHosts`, the hosts of a no-fit rejected only for insufficient CPU, memory or the VM limit.
+- Tests: release and Host predicates, waiter index and per-Provider wake mapping, a woken waiter placed before its backoff, a still-unfit waiter writing nothing, FIFO (older waiter wins the freed host, a waiter that fits nowhere does not block, room for both, two waiters, a waiter that does not come back, a deleted waiter, the VM limit). An envtest test requires a waiter to be placed within 10 s of a holder's deletion and of a Host's capacity rising, while the waiters' backoff is 30 s or more.
+
+### Changed
+- `docs/clustered-provider-inventory.md`, `docs/host-inventory-manager.md`: Wake on freed capacity, the first-come-first-served rule and its limits, replacing "the controller does not watch Hosts or other VMs".
+
+### Why
+Under churn, a VM waiting for a full host noticed a freed slot only at its next backoff retry, by which time a newly created VM had usually taken it. In a nested-KVM lab run, waiters took 450 to 600 s to be placed, and 2 of 33 cycles hit the 600 s timeout.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 09:45] - Scheduler honours the host VM cap reported by the per-host agent
 **Author:** @wrkode (William Rizzo)
 

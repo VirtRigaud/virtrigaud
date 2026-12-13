@@ -195,6 +195,23 @@ func InsufficientCapacity(err error) bool {
 	return false
 }
 
+// CapacityRejectedHosts returns, in host-id order, the hosts rejected only
+// because they were full: insufficient CPU or memory, or at their VM limit
+// (RejectionHostVMLimit). Every hard constraint checked before capacity
+// (health, cordon, policy host lists, visibility, features, storage) passed
+// on them; the affinity filters, checked after capacity, were not evaluated.
+// The host names are for the manager's own use, never for a tenant-visible
+// status.
+func (e *NoFeasibleHostError) CapacityRejectedHosts() []string {
+	var out []string
+	for _, r := range e.Rejections {
+		if r.Reason == rejInsufficientCPU || r.Reason == rejInsufficientMem || r.Reason == RejectionHostVMLimit {
+			out = append(out, r.HostID)
+		}
+	}
+	return out
+}
+
 // Is reports whether target is the ErrNoFeasibleHost sentinel, so
 // errors.Is(err, ErrNoFeasibleHost) holds for any *NoFeasibleHostError.
 func (e *NoFeasibleHostError) Is(target error) bool {

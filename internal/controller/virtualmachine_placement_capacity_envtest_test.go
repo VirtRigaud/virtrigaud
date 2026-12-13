@@ -174,6 +174,60 @@ var _ = Describe("Clustered scheduling against committed capacity (envtest)", fu
 			g.Expect(holding).To(Equal(fits))
 			g.Expect(provider.creates.Load()).To(BeNumerically("==", fits))
 		}, "3s", "200ms").Should(Succeed())
+
+		// The waiters now back off for at least 30 s. Freed capacity wakes
+		// them at once instead (placement_wake.go).
+		holdingNow := func(g Gomega) (holding int, holders []client.ObjectKey) {
+			var vms infravirtrigaudiov1beta1.VirtualMachineList
+			g.Expect(k8sClient.List(ctx, &vms, client.InNamespace(ns.Name))).To(Succeed())
+			for i := range vms.Items {
+				if pl := vms.Items[i].Status.Placement; pl != nil && (pl.Host != "" || pl.PendingHost != "") {
+					holders = append(holders, client.ObjectKeyFromObject(&vms.Items[i]))
+				}
+			}
+			return len(holders), holders
+		}
+
+		By("placing a waiter as soon as a VM holding the host is gone")
+		_, holders := holdingNow(Default)
+		Expect(holders).NotTo(BeEmpty())
+		gone := holders[0]
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			vm := &infravirtrigaudiov1beta1.VirtualMachine{}
+			if err := k8sClient.Get(ctx, gone, vm); err != nil {
+				return err
+			}
+			vm.Finalizers = nil
+			return k8sClient.Update(ctx, vm)
+		})).To(Succeed())
+		Expect(k8sClient.Delete(ctx, &infravirtrigaudiov1beta1.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{Namespace: gone.Namespace, Name: gone.Name}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			holding, holders := holdingNow(g)
+			g.Expect(holders).NotTo(ContainElement(gone))
+			g.Expect(holding).To(Equal(fits))
+		}, "10s", "100ms").Should(Succeed(), "well before the waiters' 30 s backoff")
+		// Let the waiters that yielded to the oldest one retry (5 s) and go
+		// back to their backoff, which is now at least 60 s.
+		Consistently(func(g Gomega) {
+			holding, _ := holdingNow(g)
+			g.Expect(holding).To(Equal(fits))
+		}, "6s", "200ms").Should(Succeed())
+
+		By("placing a waiter as soon as the host's capacity rises")
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			h := &infravirtrigaudiov1beta1.Host{}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(host), h); err != nil {
+				return err
+			}
+			more := int32(2 * (fits + 1))
+			h.Status.AllocatableCPU = &more
+			return k8sClient.Status().Update(ctx, h)
+		})).To(Succeed())
+		Eventually(func(g Gomega) {
+			holding, _ := holdingNow(g)
+			g.Expect(holding).To(Equal(fits + 1))
+		}, "10s", "100ms").Should(Succeed(), "well before the waiters' backoff")
 	})
 })
 

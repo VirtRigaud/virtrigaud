@@ -1180,8 +1180,9 @@ record is **kept** and still counts against the host, and the VM gets
 reason `InheritedAdmissionOverCapacity`. The message names only the VM's own
 size: no host and no capacity figure (the host is in `status.placement`, the
 arithmetic in the manager log). It is re-checked with the placement backoff (up to 2 min), and
-proceeds by itself once the host has room — for example after another VM is
-deleted, moved, or shrunk, or the pool's overcommit ratio is raised.
+at once when capacity is freed on the Provider (see *Waking on freed capacity*
+below). It proceeds by itself once the host has room — for example after another
+VM is deleted, moved, or shrunk, or the pool's overcommit ratio is raised.
 
 Administrator recovery, when it does not clear by itself (for example two
 inherited admissions that each need the room the other holds). The record must
@@ -1324,8 +1325,56 @@ VMs; neither does the success trace in `status.placement.reason`.
 Administrators find the per-host arithmetic in the manager log (verbosity 1)
 and in the gauges below. The message never names a host or another VM, and its
 size does not grow with the pool. The VM is retried after 30 s, then 1 min, then every 2 min,
-until capacity frees up. The controller does not watch Hosts or other VMs, so a
-freed host is noticed within 2 minutes.
+until capacity frees up.
+
+**Waking on freed capacity.** A waiting VM does not sit out its backoff when
+capacity is freed: the manager retries every VM of the same Provider that waits
+for capacity (`Placed=False` with reason `Unschedulable` or
+`InheritedAdmissionOverCapacity`, or `Reconfiguring=False` with reason
+`InsufficientHostCapacity` or `InheritedAdmissionOverCapacity`) at once when:
+
+- a VM holding a host of the Provider is deleted, its VirtualMachine finalizer
+  is removed, or its placement is cleared or moved;
+- a VM's recorded size, memory ceiling, pending size or resize reservation
+  shrinks;
+- a Host of the Provider is added, its spec or labels change (for example it is
+  uncordoned), its health becomes `Ready`, one of its conditions becomes `True`,
+  its allocatable CPU, memory or storage rises, or its VM limit
+  (`agentInventory.maxVMs`) rises or is lifted.
+
+The heartbeat a Host writes on every sync wakes nothing. A woken VM that fits is
+placed at once. One that still does not fit keeps the same condition (nothing is
+written) and its backoff continues. The backoff still covers what the manager
+does not watch: a HostPool's overcommit ratio being raised, a placement another
+reconcile picked but never recorded, and a clone waiting for room on its
+source's host (the VMClone controller re-checks it on its own backoff).
+
+**First come, first served.** When capacity frees up, a VM that has waited keeps
+its place ahead of a VM created later. Before a VM is placed on a host, the
+manager checks the VMs of the same Provider that started waiting earlier. If one
+of them was refused that host only for lack of room (CPU, memory or the host's
+VM limit), fits there now, and would no longer fit once the new VM is placed,
+the new VM yields. The waiter is woken and placed. The new VM gets
+`Placed=False/Unschedulable` with the message "the capacity this VM would take
+is held for a VirtualMachine of the same Provider that has waited longer for it;
+this VM is retried shortly and placed on what is left". The message names no
+host and no other VM. The new VM is retried after 5 s, without a backoff. The
+order is the time each VM started waiting, kept in the manager's memory and,
+after a restart, taken from the VMs' `Placed` conditions. The rule cannot
+deadlock:
+
+- A VM never yields to a waiter that cannot take that host, that does not fit
+  there even without the new VM, or that fits beside it. So a waiter that fits
+  nowhere never blocks a VM that fits elsewhere, and a large waiter never blocks
+  a smaller VM on a host the waiter cannot use.
+- The order is strict, so of two waiters only the younger ever yields.
+- If the waiter does not come back to take the host within 30 s, VMs stop
+  yielding to it until its next attempt.
+
+The rule applies to new placements only. A VM that already has a host, a
+migration target bound to the host its disk was imported to, a resize, a clone
+and an inherited admission neither yield nor are yielded to: among those, the
+first reconcile to reach the Provider's scheduling lock wins.
 
 **Metrics.** `virtrigaud_host_committed_cpu` and
 `virtrigaud_host_committed_memory_mib` give each Host's committed sum, labelled
@@ -2852,9 +2901,8 @@ identity, and a `Host` with none of the VM's required networks is never a
 candidate regardless of how many it does carry.
 
 No restart or resync is needed: the scheduler reads `Host.spec.labels`
-directly (not through `Host.status`), so the VM is picked up on its normal
-unschedulable backoff (30 s, then 1 min, then every 2 min) once the label is
-saved.
+directly (not through `Host.status`), and a change to a Host's spec wakes the
+Provider's waiting VMs, so the VM is retried as soon as the label is saved.
 
 See also [Placement labels are load-bearing](#placement-labels-are-load-bearing)
 and ADR-0007 D6 in [`adr/0007-clustered-orchestrator-provider.md`](adr/0007-clustered-orchestrator-provider.md).
