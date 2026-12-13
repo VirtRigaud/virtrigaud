@@ -245,7 +245,12 @@ Sizing: with three test VMs (control plane 6 GiB, each host 9 GiB) keep
 
 Not covered yet: the crash matrix, `measure.sh` and `evidence.sh` read the
 VM's host locally and still expect one machine; the manager runs as a
-single replica.
+single replica. A host test VM that is power-cycled does not bring its
+lab state back by itself: the pool's loop device and volume group, the
+pool mount, the merged extensions, the lab bridge and the image server are
+set up by the scripts, not at boot, and the agent and signer units are not
+enabled (only the signer's socket directory is recreated at boot). Restore
+them by hand, or re-run the host steps, before the agent can start again.
 
 ## Crash recovery and leaks
 
