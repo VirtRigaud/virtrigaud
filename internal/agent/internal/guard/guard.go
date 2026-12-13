@@ -1707,6 +1707,8 @@ const (
 	VMMVMListenerBlocking Name = "vmm-vm-listener-blocking"
 	// VMMVMStartScanOrder: a VMM start drops the shared scan result before its in-flight mark ends, so no scan answers from a walk older than the process while the mark is gone.
 	VMMVMStartScanOrder Name = "vmm-vm-start-scan-order"
+	// VMMVMScanFreshAfterStart: a VMM start drops the shared scan result again once its outcome is final, so no scan asked after the SPAWN answer lists the launcher as it was before the VMM was ready.
+	VMMVMScanFreshAfterStart Name = "vmm-vm-scan-fresh-after-start"
 	// VMMVMSpawnLockHeld: a VMM spawn holds the VM's lock until the VMM is recorded as running or, refused, killed, so its cleanup never reaches a later VMM.
 	VMMVMSpawnLockHeld Name = "vmm-vm-spawn-lock-held"
 	// VMMVMLeafNoSwap: a VM leaf's memory.swap.max is 0.
@@ -2067,7 +2069,7 @@ func All() []Name {
 		VMMVMUIDRecordStrict, VMMVMUIDUnique, VMMVMUIDPersistFirst, VMMVMUIDMatch, VMMSpawnProfileKind, VMMVMSpawnShape,
 		VMMVMOneVMM, VMMVMLeafExists, VMMVMKillSerialised, VMMVMReportGroups, VMMVMReadinessGroups, VMMVMSocketListener,
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
-		VMMVMStartScanOrder, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
+		VMMVMStartScanOrder, VMMVMScanFreshAfterStart, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
 		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking, CHDrainEAGAINRetried, VMMProcExitRaceSkipped,
 		DirtyHeldUnlessNotPerformed, BusyReleaseNeedsTombstone, CHPrepareReleasesOwnClaim,
 		CapacityReasonCleanOnly, CHPrepareReservesLeaf, CHPrepareRemovesOwnLeaf, CHSpawnRetryConfirmedEmpty,
