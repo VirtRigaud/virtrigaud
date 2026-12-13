@@ -129,12 +129,17 @@ if [ "$PART" = manager ]; then
   [ "$first" = "$AL" ] || install -m 0644 "$first" "$AL"
 fi
 PIN=$(sha256sum "$AL" | cut -d' ' -f1)
-U=/etc/systemd/system/virtrigaud-manager.service
-sed -i -e 's| --component-allow-list-file=[^ ]*||; s| --component-allow-list-sha256=[^ ]*||' "$U"
-sed -i -e "s|^\(ExecStart=.*--leader-elect=false\)|\1 --component-allow-list-file=$AL --component-allow-list-sha256=$PIN|" "$U"
-grep -q -- "--component-allow-list-sha256=$PIN" "$U"
+# Every manager replica (install-virtrigaud.sh lists their units).
+units=$(cat "$LAB/run/manager-units" 2>/dev/null || echo virtrigaud-manager)
+for u in $units; do
+  U=/etc/systemd/system/$u.service
+  sed -i -e 's| --component-allow-list-file=[^ ]*||; s| --component-allow-list-sha256=[^ ]*||' "$U"
+  sed -i -e "s|^\(ExecStart=[^ ]*/manager\) |\1 --component-allow-list-file=$AL --component-allow-list-sha256=$PIN |" "$U"
+  grep -q -- "--component-allow-list-sha256=$PIN" "$U"
+done
 systemctl daemon-reload
-systemctl restart virtrigaud-manager
+# shellcheck disable=SC2086
+systemctl restart $units
 # The agent's namespace was made before the merge: restart it to see /usr.
 [ "$PART" = manager ] || systemctl restart "vrtg-agent-$H"
 log "components declared; allow-list sha256 $PIN"

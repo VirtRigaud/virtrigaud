@@ -34,6 +34,30 @@ ADMISSION=${ADMISSION:-approver-policy}
 # HOST_LEDGER_KEYS=yes gives the manager host ledger keys, so it attests the
 # agents and they run operations (an agent that is never attested runs none).
 HOST_LEDGER_KEYS=${HOST_LEDGER_KEYS:-no}
+# FENCING=yes runs the manager with the host-scoped fencing authority
+# (docs/fencing-authority.md, docs/fencing-activation.md): leader election
+# on, MANAGER_REPLICAS replicas (default 2), an external authority log on a
+# disposable store in this VM (authority-log.sh), a development clock-floor
+# reset custody with RESET_SOURCES reset time sources and PROOF_SOURCES time
+# proof sources (enrol-lab clock-keys; one reset source adds the
+# development single-source flag), the chart's fencing RBAC and admission
+# policies, and the Provider's grant to follow the election Lease. Hosts
+# enrolled then are in fencing mode. Needs HOST_LEDGER_KEYS=yes.
+FENCING=${FENCING:-no}
+# CUSTODY=yes (default with FENCING=yes) moves the operation signing keys
+# out of the manager (docs/authority-custody.md): an authority anchor and a
+# generation 1 issuer drawn here by vrtg-authority-signer, the signer
+# sidecar as a unit of its own user holding the issuer key, and the manager
+# started with the custody flags instead of the development signer key. The
+# hosts then pin the custody anchor (trust-bundle.sh). The restore and the
+# clock-floor reset executors run only under custody.
+CUSTODY=${CUSTODY:-$FENCING}
+RESET_SOURCES=${RESET_SOURCES:-reset-a,reset-b}
+PROOF_SOURCES=${PROOF_SOURCES:-proof-a}
+if [ "$FENCING" = yes ]; then MANAGER_REPLICAS=${MANAGER_REPLICAS:-2}; else MANAGER_REPLICAS=${MANAGER_REPLICAS:-1}; fi
+[ "$FENCING" != yes ] || [ "$HOST_LEDGER_KEYS" = yes ] || { echo "FENCING=yes needs HOST_LEDGER_KEYS=yes" >&2; exit 2; }
+[ "$CUSTODY" != yes ] || [ "$FENCING" = yes ] || { echo "CUSTODY=yes is wired here for FENCING=yes only" >&2; exit 2; }
+[ "$FENCING" = yes ] || [ "$MANAGER_REPLICAS" = 1 ] || { echo "several manager replicas need FENCING=yes (leader election)" >&2; exit 2; }
 
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 K="kubectl"
@@ -227,18 +251,102 @@ if [ "$HOST_LEDGER_KEYS" = yes ]; then
   LEDGER_FLAGS="--dev-host-ledger-key-dir=$LAB/ledger-key --dev-host-ledger-key-secret=$MANAGER_NS/host-ledger-key"
 fi
 
-# Manager.
-cat > /etc/systemd/system/virtrigaud-manager.service <<EOF
+# The fencing authority (FENCING=yes): the store of the external authority
+# log, the reset custody's keys, and what the chart renders for
+# experimental.fencing (the authority objects' Role and admission policy,
+# the recovery request kinds) and for the Provider's Lease gate
+# (experimental.agentProviderInventoryWatch.fencingLease), rendered from
+# the repository's chart because the manager is not installed with it.
+LE_FLAGS=--leader-elect=false
+SIGNER_FLAGS="--dev-operation-signer-key-file=$LAB/pki/signer.pem"
+if [ "$CUSTODY" = yes ]; then
+  # The anchor and its key stay in $LAB/authority-anchor (an offline
+  # workstation's role, played by this VM); the custody key directory (the
+  # custody key Secret's content) belongs to the sidecar's user alone.
+  CU=/var/lib/vrtg-custody
+  id vrtg-custody >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin vrtg-custody
+  install -D -m 0755 "$LAB/bin/vrtg-authority-signer" /usr/local/lib/virtrigaud/vrtg-authority-signer
+  if [ ! -f "$LAB/authority-anchor/anchor.crt" ]; then
+    /usr/local/lib/virtrigaud/vrtg-authority-signer init-anchor --out-dir "$LAB/authority-anchor"
+  fi
+  if [ ! -f "$CU/keys/issuer-g1.key" ]; then
+    install -d -m 0700 "$CU"
+    rm -rf "$LAB/run/custody-keys"
+    /usr/local/lib/virtrigaud/vrtg-authority-signer issue --anchor-dir "$LAB/authority-anchor" --trust-domain "$TRUST_DOMAIN" \
+      --generation 1 --out-dir "$LAB/run/custody-keys"
+    install -d -m 0500 -o vrtg-custody -g vrtg-custody "$CU/keys"
+    for f in "$LAB/run/custody-keys"/*; do install -m 0400 -o vrtg-custody -g vrtg-custody "$f" "$CU/keys/$(basename "$f")"; done
+    rm -rf "$LAB/run/custody-keys"
+    chown vrtg-custody:vrtg-custody "$CU"
+  fi
+  if [ ! -s "$LAB/intent-key" ]; then ( umask 077; openssl rand -hex 32 | tr -d '\n' > "$LAB/intent-key" ); fi
+  cat > /etc/systemd/system/vrtg-authority-signer.service <<EOF
 [Unit]
-Description=VirtRigaud manager (development build, lab)
+Description=VirtRigaud authority signer (development custody sidecar, lab)
+[Service]
+User=vrtg-custody
+Group=vrtg-custody
+RuntimeDirectory=vrtg-custody
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/lib/virtrigaud/vrtg-authority-signer serve --socket /run/vrtg-custody/signer.sock --key-dir $CU/keys --allowed-peer-uid 0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now vrtg-authority-signer.service
+  for _ in $(seq 1 30); do [ -S /run/vrtg-custody/signer.sock ] && break; sleep 1; done
+  [ -S /run/vrtg-custody/signer.sock ] || { echo "the authority signer did not start" >&2; exit 1; }
+  SIGNER_FLAGS="--dev-authority-custody-socket=/run/vrtg-custody/signer.sock --dev-authority-custody-key-secret=$MANAGER_NS/authority-custody --dev-operation-intent-key-file=$LAB/intent-key"
+fi
+if [ "$FENCING" = yes ]; then
+  AUTHLOG_FLAGS=$(bash "$(dirname "$0")/authority-log.sh")
+  if [ ! -s "$LAB/run/clock-flags" ]; then
+    "$LAB/bin/enrol-lab" clock-keys -out "$LAB/clock" -reset-sources "$RESET_SOURCES" -proof-sources "$PROOF_SOURCES" > "$LAB/run/clock-flags.tmp"
+    mv "$LAB/run/clock-flags.tmp" "$LAB/run/clock-flags"
+  fi
+  kv=$($K version -o json | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')
+  helm template virtrigaud "$LAB/repo/charts/virtrigaud" -n "$MANAGER_NS" --kube-version "$kv" \
+    --set manager.serviceAccount.name="$MANAGER_SA" \
+    --set experimental.fencing.enabled=true --set experimental.fencing.developmentBuild=true \
+    --set experimental.agentProviderInventoryWatch.enabled=true --set experimental.agentProviderInventoryWatch.developmentBuild=true \
+    --set experimental.agentProviderInventoryWatch.fencingLease=true \
+    --set "experimental.agentProviderInventoryWatch.providers[0].namespace=$PROVIDER_NS" \
+    --set "experimental.agentProviderInventoryWatch.providers[0].name=$PROVIDER_NAME" \
+    --show-only templates/fencing-authority.yaml --show-only templates/fencing-recovery.yaml \
+    --show-only templates/agent-provider-inventory-rbac.yaml > "$LAB/run/fencing-chart.yaml"
+  $K apply --server-side --force-conflicts -f "$LAB/run/fencing-chart.yaml"
+  $K get validatingadmissionpolicy,validatingadmissionpolicybinding virtrigaud-authority-objects
+  LE_FLAGS="--leader-elect --dev-fencing-authority --dev-fencing-namespace=$MANAGER_NS $AUTHLOG_FLAGS $(cat "$LAB/run/clock-flags")"
+fi
+
+# Manager: replica 1 is virtrigaud-manager.service (metrics 127.0.0.1:18080,
+# probes :18081), replica N virtrigaud-manager-N.service (ports 10 x (N-1)
+# higher). Every replica runs the same flags; with one replica leader
+# election is off, as before. $LAB/run/manager-units lists the units.
+manager_unit() { # replica -> unit name
+  if [ "$1" = 1 ]; then echo virtrigaud-manager; else echo "virtrigaud-manager-$1"; fi
+}
+units=
+for i in $(seq 1 "$MANAGER_REPLICAS"); do
+  u=$(manager_unit "$i"); mp=$((18080 + 10 * (i - 1)))
+  units="$units $u"
+  cat > "/etc/systemd/system/$u.service" <<EOF
+[Unit]
+Description=VirtRigaud manager (development build, lab, replica $i)
 After=k3s.service
 [Service]
 Environment=KUBECONFIG=$LAB/kube/manager.kubeconfig
-ExecStart=$LAB/bin/manager --leader-elect=false \\
-  --metrics-bind-address=127.0.0.1:18080 --health-probe-bind-address=127.0.0.1:18081 \\
+ExecStart=$LAB/bin/manager $LE_FLAGS \\
+  --metrics-bind-address=127.0.0.1:$mp --health-probe-bind-address=127.0.0.1:$((mp + 1)) \\
   --enable-dev-provider-types=cloudhypervisor \\
   --secret-cache-namespaces=$PROVIDER_NS \\
-  --dev-operation-signer-key-file=$LAB/pki/signer.pem \\
+  $SIGNER_FLAGS \\
   --dev-host-enrolment-namespace=$ENROL_NS \\
   --dev-host-enrolment-issuer=ClusterIssuer/$ISSUER \\
   --dev-host-enrolment-ca-key-secret=cert-manager/$ISSUER \\
@@ -251,10 +359,36 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+done
+# Replicas beyond MANAGER_REPLICAS (left by an earlier install with more,
+# e.g. the fencing profile) are stopped, disabled and removed: they would
+# otherwise keep running with that install's flags.
+for f in /etc/systemd/system/virtrigaud-manager-*.service; do
+  [ -e "$f" ] || continue
+  n=${f##*/virtrigaud-manager-}; n=${n%.service}
+  case "$n" in ''|*[!0-9]*) continue ;; esac
+  [ "$n" -gt "$MANAGER_REPLICAS" ] || continue
+  log "removing manager replica $n (this install runs $MANAGER_REPLICAS)"
+  systemctl disable --now "virtrigaud-manager-$n.service" || true
+  rm -f "$f"
+done
+# Without custody the authority signer sidecar of an earlier custody install
+# signs nothing for this manager: stop it.
+if [ "$CUSTODY" != yes ] && [ -e /etc/systemd/system/vrtg-authority-signer.service ]; then
+  systemctl disable --now vrtg-authority-signer.service || true
+  rm -f /etc/systemd/system/vrtg-authority-signer.service
+fi
+echo "$units" > "$LAB/run/manager-units"
+# The profile this install runs, for trust-bundle.sh (which hands the hosts
+# the custody anchor and the clock-floor pins only for a fencing profile).
+printf 'FENCING=%s\nCUSTODY=%s\n' "$FENCING" "$CUSTODY" > "$LAB/run/profile.tmp"
+mv "$LAB/run/profile.tmp" "$LAB/run/profile"
 systemctl daemon-reload
-systemctl restart virtrigaud-manager
+# shellcheck disable=SC2086
+systemctl restart $units
 sleep 5
-systemctl is-active virtrigaud-manager
+# shellcheck disable=SC2086
+systemctl is-active $units
 
 # The clustered CH Provider and its pool.
 $K apply -f - <<EOF

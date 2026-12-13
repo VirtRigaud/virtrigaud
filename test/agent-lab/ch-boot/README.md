@@ -190,6 +190,7 @@ arrows.
 | 14 | host | `mh-host.sh network h1 d0 10.77.0.1/24` | |
 | 15 | ctl | `mh-ctl.sh vm vm-a h1 10.77.0.11 10.77.0.12` | |
 | 16 | host | `mh-host.sh check-peer h1 vm-a` | |
+| 17 | host | `mh-host.sh persist` (optional: restore the lab state at every boot) | |
 
 Steps 3 to 9, 11, 12, 14 and 16 run on every host, with its own name,
 addresses and bridge address (`10.77.0.2/24` on the second); step 15 once per
@@ -247,14 +248,43 @@ Sizing: with three test VMs (control plane 6 GiB, each host 9 GiB) keep
 `VM_LEAVES=2` per host and the 1 GiB class: each host's VM scope reserves
 `VM_LEAVES` x 2 GiB.
 
+### Fencing mode
+
+`FENCING=yes mh-ctl.sh install ADDR...` installs the control plane with
+the fencing profile of `enrolment/install-virtrigaud.sh` (two manager
+replicas with leader election and the fencing authority, an external
+authority log store in the control-plane VM, a development clock-floor
+reset custody; see `enrolment/README.md`, "Fencing mode"). Every other step
+is unchanged: `bundle` then also carries the reset pins, and hosts enrolled
+afterwards are in fencing mode. Three more steps read the result:
+
+- `mh-ctl.sh managers`: each replica's unit, main pid and election
+  identity, and which one holds the election Lease;
+- `mh-ctl.sh leader`: the leading replica's unit and pid (to stop or kill
+  exactly that process);
+- `mh-ctl.sh fencing`: the Lease's fencing annotations (term nonce,
+  generation, one epoch per fencing Provider), the authority ConfigMaps,
+  the Provider's `status.fencing` and conditions, each Host's conditions;
+  `mh-host.sh mode HOST`, on the host, prints the enrolment mode its
+  certificate carries and the agent's fencing log lines.
+
+### A power-cycled host
+
+The lab sets some of a host's state up by hand: the pool's loop device and
+volume group, the pool mount, the merged system extensions, the lab bridge
+and its uplink, the image server; and it starts the signer and the agent
+without enabling them. A host test VM that is powered off and on comes back
+without them. `mh-host.sh restore` brings exactly these back, in that
+order, then starts the signer and the agent; it is idempotent, and
+`mh-host.sh persist` runs it at every boot (a oneshot unit,
+`vrtg-lab-restore.service`). `runtime`, `network` and `images` record what
+it needs in `$LAB/run/mh-host.env`. It never edits the agent's state or
+configuration and never touches a VM: what the agent and the manager do
+after the restart (re-attestation, recovery of interrupted operations,
+powering a VM on again) is the product's.
+
 Not covered yet: the crash matrix, `measure.sh` and `evidence.sh` read the
-VM's host locally and still expect one machine; the manager runs as a
-single replica. A host test VM that is power-cycled does not bring its
-lab state back by itself: the pool's loop device and volume group, the
-pool mount, the merged extensions, the lab bridge and the image server are
-set up by the scripts, not at boot, and the agent and signer units are not
-enabled (only the signer's socket directory is recreated at boot). Restore
-them by hand, or re-run the host steps, before the agent can start again.
+VM's host locally and still expect one machine.
 
 ## Crash recovery and leaks
 
