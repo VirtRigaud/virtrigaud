@@ -591,9 +591,9 @@ type HostInventoryExtension struct {
 // HostAgentInventoryStatus is the host inventory the manager last verified
 // in a signed host answer of the host's agent (see ObservedTime for when). It
 // is cleared when the host's enrolment changes or its Provider no longer runs
-// a per-host agent. It is an output only: no
-// controller, the scheduler included, reads it back to decide anything; the
-// conditions and health are computed from the verified answer itself. It is
+// a per-host agent. It is an output only, except MaxVMs: no other field is
+// read back by any controller, the scheduler included, to decide anything;
+// the conditions and health are computed from the verified answer itself. It is
 // a statement by the host's agent, signed so the Provider cannot alter it,
 // not a proof: a host whose agent is compromised can report anything. Used
 // only by development builds.
@@ -661,6 +661,18 @@ type HostAgentInventoryStatus struct {
 	// +optional
 	// +kubebuilder:validation:Enum=PidfdStore;PidfsHandle;PidfsInode;StartTime
 	ProcessIdentityTier string `json:"processIdentityTier,omitempty"`
+
+	// MaxVMs is the most virtual machines the host's agent runs at once (its
+	// configured VM limit), as verified in the agent's signed inventory
+	// (inventory version 2 and later); 0 when the agent reports none, which
+	// means no limit is known. Unlike the rest of this mirror, the scheduler
+	// reads it: while the mirror belongs to the host's current enrolment, a
+	// host whose placed VMs reach it is not a candidate for a new VM. Used
+	// only by development builds.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=4096
+	MaxVMs int32 `json:"maxVMs,omitempty"`
 
 	// Components are the host components, sorted by name.
 	// +optional
@@ -912,7 +924,8 @@ type HostStatus struct {
 
 	// AgentInventory is the host inventory the manager last verified in a
 	// signed answer of the host's agent, for operators and audit. An output
-	// only: nothing reads it back to decide. Set only for hosts of a Provider
+	// only, except its maxVMs, which the scheduler reads (see
+	// HostAgentInventoryStatus.MaxVMs). Set only for hosts of a Provider
 	// that runs a per-host agent. Used only by development builds.
 	// +optional
 	AgentInventory *HostAgentInventoryStatus `json:"agentInventory,omitempty"`

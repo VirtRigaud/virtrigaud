@@ -286,7 +286,8 @@ spec:
                 description: |-
                   AgentInventory is the host inventory the manager last verified in a
                   signed answer of the host's agent, for operators and audit. An output
-                  only: nothing reads it back to decide. Set only for hosts of a Provider
+                  only, except its maxVMs, which the scheduler reads (see
+                  HostAgentInventoryStatus.MaxVMs). Set only for hosts of a Provider
                   that runs a per-host agent. Used only by development builds.
                 properties:
                   allowListSHA256:
@@ -463,6 +464,19 @@ spec:
                       content.
                     format: int64
                     maximum: 4294967295
+                    minimum: 0
+                    type: integer
+                  maxVMs:
+                    description: |-
+                      MaxVMs is the most virtual machines the host's agent runs at once (its
+                      configured VM limit), as verified in the agent's signed inventory
+                      (inventory version 2 and later); 0 when the agent reports none, which
+                      means no limit is known. Unlike the rest of this mirror, the scheduler
+                      reads it: while the mirror belongs to the host's current enrolment, a
+                      host whose placed VMs reach it is not a candidate for a new VM. Used
+                      only by development builds.
+                    format: int32
+                    maximum: 4096
                     minimum: 0
                     type: integer
                   observedTime:

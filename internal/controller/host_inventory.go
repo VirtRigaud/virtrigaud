@@ -470,6 +470,8 @@ func inventoryMirror(p *HostInventoryPolicy, r *hostRefresh, inv *providerv1.Hos
 		InventoryVersion: int64(inv.GetInventoryVersion()), SupportedVersion: int64(inv.GetSupportedVersion()),
 		State: inventoryStateNames[inv.GetState()], StateReason: inv.GetStateReason(),
 		SnapshotAgeSeconds: int64(inv.GetSnapshotAgeSeconds()), ProcessIdentityTier: tierName(inv.GetProcessIdentityTier()),
+		// Bounded by the verifier (hostidentity.MaxInventoryMaxVMs).
+		MaxVMs: int32(min(inv.GetMaxVms(), hostidentity.MaxInventoryMaxVMs)), // #nosec G115 -- at most 4096
 	}
 	for _, c := range inv.GetComponents() {
 		mc := infravirtrigaudiov1beta1.HostInventoryComponent{Name: c.GetName(), State: componentStateNames[c.GetState()],

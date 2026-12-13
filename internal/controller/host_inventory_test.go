@@ -901,6 +901,61 @@ func TestEvaluateHostInventory_NoComponents(t *testing.T) {
 	}
 }
 
+// The mirror carries the VM limit of a version 2 inventory, 0 for an agent
+// of version 1 or one that reports none, and loses it with the rest of the
+// mirror when the host's enrolment changes.
+func TestHostInventory_MirrorMaxVMs(t *testing.T) {
+	f := newInvFixture(t, testPolicy(t))
+	maxVMs := uint32(2)
+	f.signed.inventory = func(q contracts.HostAnswerQuery) *providerv1.HostInventory {
+		inv := goodInventory(q)
+		inv.SupportedVersion = hostidentity.InventoryMaxVMsVersion
+		inv.InventoryVersion = min(q.InventoryVersion, inv.SupportedVersion)
+		if inv.InventoryVersion >= hostidentity.InventoryMaxVMsVersion {
+			inv.MaxVms = maxVMs
+		}
+		return inv
+	}
+	h := f.reconcile(t)
+	require.Equal(t, infravirtrigaudiov1beta1.HostHealthReady, h.Status.Health)
+	require.NotNil(t, h.Status.AgentInventory)
+	assert.EqualValues(t, 2, h.Status.AgentInventory.InventoryVersion)
+	assert.EqualValues(t, 2, h.Status.AgentInventory.MaxVMs)
+
+	// The agent reports no limit: the mirror says 0.
+	maxVMs = 0
+	f.clock.advance(time.Second)
+	h = f.reconcile(t)
+	require.NotNil(t, h.Status.AgentInventory)
+	assert.Zero(t, h.Status.AgentInventory.MaxVMs)
+
+	// An agent of version 1 never reports one.
+	maxVMs = 3
+	f.signed.inventory = goodInventory
+	f.clock.advance(time.Second)
+	h = f.reconcile(t)
+	require.NotNil(t, h.Status.AgentInventory)
+	assert.EqualValues(t, 1, h.Status.AgentInventory.InventoryVersion)
+	assert.Zero(t, h.Status.AgentInventory.MaxVMs)
+
+	// Back to version 2; then the host is re-enrolled: the old enrolment's
+	// limit goes with its mirror.
+	f.signed.inventory = func(q contracts.HostAnswerQuery) *providerv1.HostInventory {
+		inv := goodInventory(q)
+		inv.SupportedVersion, inv.InventoryVersion, inv.MaxVms = 2, min(q.InventoryVersion, 2), maxVMs
+		return inv
+	}
+	f.clock.advance(time.Second)
+	h = f.reconcile(t)
+	require.EqualValues(t, 3, h.Status.AgentInventory.MaxVMs)
+	f.signed.unsigned = true
+	h.Status.Agent.EnrolmentID = strings.Repeat("9", 32)
+	require.NoError(t, f.r.Status().Update(context.Background(), h))
+	f.clock.advance(time.Second)
+	h = f.reconcile(t)
+	assert.Nil(t, h.Status.AgentInventory)
+}
+
 // The mirror is dropped when the host's enrolment changes before a new
 // inventory verifies, and the mirror and conditions are removed when the
 // host's Provider no longer runs a per-host agent.
