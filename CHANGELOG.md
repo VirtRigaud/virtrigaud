@@ -5,6 +5,23 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 22:30] - A host in fencing mode is no longer held from every operation (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/host_answers.go`, `internal/controller/host_fencing.go`: The operation gate (`grantReady`) had no case for a host the manager holds in fencing mode. Such a host's agent advertises grant version 3 only, so the gate looked for version 1 or 2, found neither, and held every VM operation for the host with `OperationHostAnswerUnavailable` ("the host's agent implements no grant version this manager signs"): no VM could be created or changed on it. The gate now admits a fencing-mode host at grant version 3 on the same conditions the send already applied: the agent implements version 3, it is attested in the host ledger's adopted session, and it has completed its activation of the manager term's epoch under its current enrolment. Release builds are unaffected (they have no fencing mode).
+- `internal/controller/host_ledger_driver.go`: A send to a host in fencing mode is refused when the manager has no host ledger, instead of being signed at the original grant version (no current configuration combines the two; defensive).
+- `internal/controller/host_fencing_test.go`: `TestFencingManager_GrantReady` drives the gate with a host that advertises version 3 only.
+
+### Why
+Found in a two-host lab run with the manager in fencing mode: both hosts enrolled, attested and activated, but no VM was ever placed.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 16:00] - Scheduler comments no longer say VMs on a drained host are re-placed
 **Author:** @wrkode (William Rizzo)
 

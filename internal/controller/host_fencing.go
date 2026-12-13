@@ -348,6 +348,29 @@ func fencingHost(s *hostAnswerState) bool {
 	return grantverify.FencingCompiled && s != nil && s.fencingMode
 }
 
+// fencingGrantReady is grantReady for a host the manager holds in fencing
+// mode, under h.mu: grant version 3 only, on the same conditions as
+// sendVersion (the agent implements version 3, it is attested in the host
+// ledger's adopted session, and it has completed its activation of the
+// term's epoch under its current enrolment). Without it, grantReady would
+// look for version 1 or 2, which a fencing-mode agent does not advertise,
+// and hold every operation for the host.
+func (h *HostAnswers) fencingGrantReady(provider *infravirtrigaudiov1beta1.Provider, hostID string, s *hostAnswerState) (uint32, error) {
+	switch {
+	case !slices.Contains(s.hostGrantVersions, grantverify.FencingGrantVersion):
+		return 0, errors.New("the host is in fencing mode and its agent does not implement grant version 3")
+	case h.Ledger == nil:
+		return 0, errors.New("the host is in fencing mode and this manager has no host ledger")
+	}
+	if err := h.ledgerGrantReady(provider, hostID, s); err != nil {
+		return 0, err
+	}
+	if !h.readyAtTerm(provider, hostID, s.hostAnswerEnrol) {
+		return 0, errors.New("the host has not completed its activation of the manager term's epoch")
+	}
+	return grantverify.FencingGrantVersion, nil
+}
+
 // fencingModeOf reports whether the manager held the host's enrolment in
 // fencing mode at its last verified host answer, in a build that implements
 // it.

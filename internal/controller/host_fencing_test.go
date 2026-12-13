@@ -418,6 +418,64 @@ func TestFencingManager_SendVersion(t *testing.T) {
 	assert.False(t, ok, "held: nothing is sent")
 }
 
+// TestFencingManager_GrantReady: the operation gate admits a host in fencing
+// mode whose agent advertises grant version 3 only, at version 3 and on the
+// same conditions as sendVersion; before this, it looked for version 1 or 2
+// and held every operation for such a host.
+func TestFencingManager_GrantReady(t *testing.T) {
+	if !grantverify.FencingCompiled {
+		t.Skip("fencing mode is compiled into development builds only")
+	}
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	term := operation.Epoch{Counter: 11, Holder: fid(0xE5)}
+	now := time.Now()
+	enrol := fid(1)
+	session, store := [16]byte{1}, [16]byte{2}
+	h := &HostAnswers{Fencing: &fakeFencingAuthority{epochs: map[string]operation.Epoch{"p-uid": term}}, Ledger: &HostLedger{},
+		Now: func() time.Time { return now }}
+	hs := &hostAnswerState{loaded: true, anchored: true, hostAnswerAt: now, hostAnswerEnrol: enrol,
+		hostAgentState: providerv1.AgentState_AGENT_STATE_READY, hostAPIVersion: ledgerAgentAPIVersion,
+		hostGrantVersions: []uint32{grantverify.LedgerGrantVersion}, fencingMode: true, hostSession: session, hostAnswerStore: store}
+	h.hosts = map[string]*hostAnswerState{hostAnswerKey(provider, "h1"): hs}
+
+	_, err := h.grantReady(provider, "h1", enrol)
+	require.Error(t, err, "a fencing-mode host is never signed version 2")
+	hs.hostGrantVersions = []uint32{grantverify.FencingGrantVersion}
+	_, err = h.grantReady(provider, "h1", enrol)
+	require.ErrorIs(t, err, errLedgerNotAttested)
+	h.updateLedger(provider, "h1", func(st *hostLedgerState) { st.ready, st.session, st.store = true, session, store })
+	_, err = h.grantReady(provider, "h1", enrol)
+	require.Error(t, err, "attested, not activated")
+	readyFencingHost(h, provider, "h1", enrol, term)
+	v, err := h.grantReady(provider, "h1", enrol)
+	require.NoError(t, err)
+	assert.Equal(t, grantverify.FencingGrantVersion, v)
+	sv, ok := h.sendVersion(provider, "h1")
+	assert.True(t, ok)
+	assert.Equal(t, v, sv, "the gate and the send agree on the version")
+
+	// An attested, activated host whose agent also advertises version 2 is
+	// still signed version 3, and one that advertises version 2 only is
+	// refused: a fencing-mode host never takes the ledger's version.
+	hs.hostGrantVersions = []uint32{grantverify.LedgerGrantVersion, grantverify.FencingGrantVersion}
+	v, err = h.grantReady(provider, "h1", enrol)
+	require.NoError(t, err)
+	assert.Equal(t, grantverify.FencingGrantVersion, v)
+	hs.hostGrantVersions = []uint32{grantverify.LedgerGrantVersion}
+	_, err = h.grantReady(provider, "h1", enrol)
+	require.Error(t, err, "a fencing-mode host is never signed version 2")
+	hs.hostGrantVersions = []uint32{grantverify.FencingGrantVersion}
+
+	noLedger := &HostAnswers{Fencing: h.Fencing, Now: h.Now, hosts: h.hosts}
+	_, err = noLedger.grantReady(provider, "h1", enrol)
+	require.Error(t, err, "no host ledger: nothing is signed for a fencing-mode host")
+	_, ok = noLedger.sendVersion(provider, "h1")
+	assert.False(t, ok, "no host ledger: nothing is sent to a fencing-mode host")
+	h.Fencing = &fakeFencingAuthority{}
+	_, err = h.grantReady(provider, "h1", enrol)
+	require.Error(t, err, "held: nothing is signed")
+}
+
 // recordingAuthority records the orders of the grants it was asked for.
 type recordingAuthority struct {
 	countingAuthority
