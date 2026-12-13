@@ -110,14 +110,14 @@ components)
   for h in "$@"; do lists="$lists $HANDOFF_ROOT/$h/component-allow-list.json"; done
   ALLOW_LISTS="$lists" PART=manager bash "$HERE/components.sh" "$@" ;;
 
-wait-storage) PART=wait bash "$HERE/register-pool.sh" "${1:?host}" ;;
+wait-storage) PART="wait" bash "$HERE/register-pool.sh" "${1:?host}" ;;
 
 objects)
   PART=apply IMAGE_SHA256=${2:?sha256} bash "$HERE/workload.sh" "${1:?image file name}" - ;;
 
 vm)
   VM=${1:?name}; H=${2:?host}; GA=${3:?guest address}
-  HOST_PIN=$H GUEST_ADDR=$GA PEER_ADDR=${4:-} H=$H OUT=${OUT:-/root/ev-net} bash "$HERE/network.sh" workload "$VM" ;;
+  export H; HOST_PIN=$H GUEST_ADDR=$GA PEER_ADDR=${4:-} OUT=${OUT:-/root/ev-net} bash "$HERE/network.sh" workload "$VM" ;;
 
 status)
   $K -n "$PROVIDER_NS" get hosts -o wide
