@@ -895,6 +895,8 @@ reports its local storage, `Host.status` also carries `agentStorage` (the last
 verified state of its storage pools) and the `StorageReady` condition, which keeps
 the host out of placement while it is `False`; see
 [`per-host-agent-development.md`](per-host-agent-development.md#storage-state-on-the-host-development-builds).
+The same conditions also hold the power-on of the host's VMs; see
+[Power-on waits for the Host to be Ready](#power-on-waits-for-the-host-to-be-ready).
 
 Security: `Host.status` carries capacity/health only, **never** connection secrets
 (ADR-0007 Security). The controller writes the status subresource (`hosts/status`)
@@ -1795,6 +1797,35 @@ for a clustered provider.
   without fencing that could leave two running copies of one disk. It is
   re-checked every 2 minutes, so a domain an administrator restores is picked
   up. (Single-host VMs keep the historical recreate behaviour.)
+- <a id="power-on-waits-for-the-host-to-be-ready"></a>**Power-on waits for the
+  Host to be Ready** (Providers whose type runs a per-host agent only, today
+  Cloud Hypervisor). A host that lost power answers its agent's calls again
+  before the manager has verified it: its storage may still be recovering
+  (`StorageReady=False`), its components not yet verified
+  (`ComponentsReady=False`), so its `Ready` condition is still `False`. The
+  manager sends a VM's power-on — the recovery power-on of a VM whose
+  `spec.powerState` is `On` and that is observed off, or one a user asks for —
+  only while the VM's Host is Ready: its `Ready` condition is `True` for the
+  Host's current generation, and `StorageReady` and `ComponentsReady`, when the
+  Host carries them, are `True` (`Ready` folds in `ComponentsReady` but not
+  `StorageReady`). Until then nothing is sent to the host and the VM shows
+  `Ready=False` with reason `WaitingForHostReady`, a message naming the host
+  and the condition that is not met. The same applies to the Create of a VM
+  whose pending host is not Ready (a retry on a pending host that went down
+  after it was chosen, or the re-attach of a domain found on such a host), and
+  to the re-delivery of a signed PowerOn or Create the host has no record of.
+  A held VM is reconciled again as soon as its Host becomes Ready (the Host
+  watch that wakes VMs waiting for capacity also wakes these), and at the
+  latest every 30 seconds. Power-off, graceful shutdown, reboot, delete and
+  orphan-on-delete are **never** held, so a VM on a degraded host can always be
+  stopped or removed. Other Providers are unchanged.
+
+  ```sh
+  # VMs whose power-on or create waits for their Host.
+  kubectl get virtualmachines -A -o json | jq -r '.items[] | .metadata as $m
+    | .status.conditions[]? | select(.type == "Ready" and .reason == "WaitingForHostReady")
+    | "\($m.namespace)/\($m.name)\t\(.message)"'
+  ```
 - **A create refused with a name conflict releases its pending host (slice 2).**
   An unreachable pending host still pins the VM (a domain may already exist
   there). But when the provider answers `AlreadyExists` — a same-named domain

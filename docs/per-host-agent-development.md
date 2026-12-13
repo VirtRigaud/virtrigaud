@@ -1807,7 +1807,12 @@ verdict back. A Host whose
 `StorageReady` is `False` is not a placement candidate for new VMs of its
 Provider (`host storage not ready`); an absent or `Unknown` condition never
 excludes a host by itself, so upgrading the manager before its agents strands
-no host. Existing VMs are not affected. The condition and the mirror are
+no host. Existing VMs keep running and can always be powered off, shut
+down or deleted; only their power-on (and the Create of a VM pending on the
+host) waits, with `Ready=False/WaitingForHostReady`, while `StorageReady` is
+not `True` (see
+[Power-on waits for the Host to be Ready](clustered-provider-inventory.md#power-on-waits-for-the-host-to-be-ready)).
+The condition and the mirror are
 removed when the Host is no longer polled for signed answers, as
 `AgentStorePressure` is.
 
