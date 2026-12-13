@@ -61,6 +61,9 @@ fi
 install -d -m 0700 -o virtrigaud-agent -g virtrigaud-agent "$AG" "$AG/pki"
 install -d -m 0700 -o virtrigaud-signer -g virtrigaud-signer "$SG"
 install -d -m 2750 -o virtrigaud-signer -g virtrigaud-agent "$SOCKDIR"
+# The signer socket directory is on /run: recreate it at every boot (a
+# test VM that is power-cycled keeps its instance).
+echo "d $SOCKDIR 2750 virtrigaud-signer virtrigaud-agent -" > "/etc/tmpfiles.d/vrtg-signer-$H.conf"
 # Provisioning marker: the host's URI identity.
 echo "spiffe://$TRUST_DOMAIN/virtrigaud/host/$PROVIDER_NS/$H" > "$AG/host-id.tmp"
 install -m 0600 -o virtrigaud-agent -g virtrigaud-agent "$AG/host-id.tmp" "$AG/host-id"
