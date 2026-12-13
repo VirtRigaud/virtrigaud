@@ -417,6 +417,7 @@ func (q *placementWaiters) record(provider string, vm *infravirtrigaudiov1beta1.
 		since = w.since
 	}
 	q.forgetLocked(uid)
+	q.sweepLocked(now)
 	m := q.byProvider[provider]
 	if m == nil {
 		m = map[string]*placementWaiter{}
@@ -427,6 +428,23 @@ func (q *placementWaiters) record(provider string, vm *infravirtrigaudiov1beta1.
 		resources: res, hosts: slices.Clone(hosts),
 	}
 	q.providerOf[uid] = provider
+}
+
+// sweepLocked drops every record older than placementWaiterTTL, of any
+// Provider, so records of VMs or Providers deleted without a reconcile that
+// forgets them do not accumulate. It runs with q.mu held.
+func (q *placementWaiters) sweepLocked(now time.Time) {
+	for p, m := range q.byProvider {
+		for id, w := range m {
+			if now.Sub(w.recorded) > placementWaiterTTL {
+				delete(m, id)
+				delete(q.providerOf, id)
+			}
+		}
+		if len(m) == 0 {
+			delete(q.byProvider, p)
+		}
+	}
 }
 
 // forget drops the VM uid's record, if any.
@@ -449,15 +467,17 @@ func (q *placementWaiters) forgetLocked(uid string) {
 	delete(q.providerOf, uid)
 }
 
-// position returns when the VM uid started waiting on provider; now when it
-// does not wait there.
-func (q *placementWaiters) position(provider, uid string, now time.Time) time.Time {
+// position returns when vm started waiting on provider: its record's start
+// or, without a record (after a manager restart, a failover or an expired
+// record), the start of its Unschedulable condition (waitStart), so a VM that
+// has waited long does not queue behind waiters that started after it.
+func (q *placementWaiters) position(provider string, vm *infravirtrigaudiov1beta1.VirtualMachine, now time.Time) time.Time {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if w, ok := q.byProvider[provider][uid]; ok {
+	if w, ok := q.byProvider[provider][vmSchedulingUID(vm)]; ok {
 		return w.since
 	}
-	return now
+	return waitStart(vm, now)
 }
 
 // ahead returns copies of the live waiters of provider ahead of (since, uid),
@@ -592,7 +612,7 @@ func (r *VirtualMachineReconciler) yieldToWaiter(provider string, vm *infravirtr
 	}
 	now := r.now()
 	uid := vmSchedulingUID(vm)
-	waiters := r.waiters.ahead(provider, uid, r.waiters.position(provider, uid, now), now)
+	waiters := r.waiters.ahead(provider, uid, r.waiters.position(provider, vm, now), now)
 	if len(waiters) == 0 {
 		return types.NamespacedName{}, false
 	}

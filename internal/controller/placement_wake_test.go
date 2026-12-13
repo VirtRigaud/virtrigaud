@@ -485,14 +485,14 @@ func TestPlacementWaiters_Order(t *testing.T) {
 
 	// A refreshed record keeps its place.
 	q.record("p", b, scheduler.ResourceRequest{}, nil, now.Add(time.Minute))
-	assert.Equal(t, now, q.position("p", "uid-b", now.Add(time.Hour)))
+	assert.Equal(t, now, q.position("p", b, now.Add(time.Hour)))
 
 	// Another Provider's queue is separate.
 	assert.Empty(t, q.ahead("other", "uid-z", now.Add(time.Second), now))
 
 	// Records expire.
 	assert.Empty(t, q.ahead("p", "uid-z", now.Add(time.Hour), now.Add(time.Minute+placementWaiterTTL+time.Second)))
-	assert.Equal(t, now.Add(time.Hour), q.position("p", "uid-b", now.Add(time.Hour)))
+	assert.Equal(t, now.Add(time.Hour), q.position("p", b, now.Add(time.Hour)))
 }
 
 // TestWaitStart: a waiter recorded after a manager restart keeps the start of
@@ -506,4 +506,37 @@ func TestWaitStart(t *testing.T) {
 	c.LastTransitionTime = metav1.NewTime(now.Add(time.Hour))
 	assert.Equal(t, now, waitStart(vm, now), "a future transition time is not trusted")
 	assert.Equal(t, now, waitStart(capVM("fresh"), now))
+}
+
+// TestPosition_UnrecordedWaiterKeepsItsPlace: without a record (after a
+// manager restart or failover), a VM that has waited since before a recorded
+// waiter is not queued behind it.
+func TestPosition_UnrecordedWaiterKeepsItsPlace(t *testing.T) {
+	now := time.Now()
+	var q placementWaiters
+	old := waiterVM("old", "prov-cluster")
+	c := meta.FindStatusCondition(old.Status.Conditions, k8s.ConditionPlaced)
+	c.LastTransitionTime = metav1.NewTime(now.Add(-time.Hour))
+	young := capVM("young")
+	q.record("p", young, scheduler.ResourceRequest{}, nil, now.Add(-time.Minute))
+
+	since := q.position("p", old, now)
+	assert.True(t, since.Equal(c.LastTransitionTime.Time), "the start comes from the condition")
+	assert.Empty(t, q.ahead("p", vmSchedulingUID(old), since, now), "a younger waiter is not ahead of it")
+	assert.Equal(t, now, q.position("p", capVM("fresh"), now), "a VM that never waited starts now")
+}
+
+// TestPlacementWaiters_SweepAcrossProviders: recording on one Provider drops
+// expired records of every Provider.
+func TestPlacementWaiters_SweepAcrossProviders(t *testing.T) {
+	now := time.Now()
+	var q placementWaiters
+	gone := capVM("gone")
+	q.record("deleted-provider", gone, scheduler.ResourceRequest{}, nil, now)
+	q.record("p", capVM("live"), scheduler.ResourceRequest{}, nil, now.Add(placementWaiterTTL+time.Second))
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	assert.NotContains(t, q.byProvider, "deleted-provider")
+	assert.NotContains(t, q.providerOf, vmSchedulingUID(gone))
+	assert.Len(t, q.byProvider["p"], 1)
 }
