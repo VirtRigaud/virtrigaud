@@ -54,11 +54,16 @@ LAB_KUBECONFIG=${LAB_KUBECONFIG:-$HANDOFF_ROOT/kube/host.kubeconfig}
 export LAB LAB_KUBECONFIG
 ENVF=$LAB/run/mh-host.env
 log() { printf '%s [host] %s\n' "$(date -u +%FT%T.%3NZ)" "$*"; }
-# remember KEY=VALUE...: records restore's inputs (one line per key).
+# remember KEY=VALUE...: records restore's inputs (one line per key; the
+# value shell-quoted, as restore sources the file).
 remember() {
   install -d -m 0755 "$LAB/run"; touch "$ENVF"
-  local kv
-  for kv in "$@"; do sed -i "/^${kv%%=*}=/d" "$ENVF"; printf '%s\n' "$kv" >> "$ENVF"; done
+  local kv k
+  for kv in "$@"; do
+    k=${kv%%=*}
+    case "$k" in ''|*[!A-Z_]*) echo "remember: bad key '$k'" >&2; exit 1 ;; esac
+    sed -i "/^$k=/d" "$ENVF"; printf '%s=%q\n' "$k" "${kv#*=}" >> "$ENVF"
+  done
 }
 [ ! -e "$LAB/pki/signer.pem" ] || { echo "$LAB/pki/signer.pem is on a host: refused" >&2; exit 1; }
 
