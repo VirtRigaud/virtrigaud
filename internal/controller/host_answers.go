@@ -1122,8 +1122,9 @@ var errNoHostAnswer = errors.New("no recent verified host answer")
 // enrolment, younger than hostAnswerTTL, from a READY agent. A manager with
 // a host ledger signs grant version 2 for an agent that implements it, and
 // only while the agent is attested in the ledger's adopted session
-// (ledgerGrantReady): never version 1 to such an agent. Otherwise it signs
-// version 1 for an agent that implements it, as before.
+// (ledgerGrantReady): never version 1 to such an agent. A host the manager
+// holds in fencing mode is signed grant version 3 only (fencingGrantReady).
+// Otherwise it signs version 1 for an agent that implements it, as before.
 func (h *HostAnswers) grantReady(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte) (uint32, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1137,6 +1138,8 @@ func (h *HostAnswers) grantReady(provider *infravirtrigaudiov1beta1.Provider, ho
 		return 0, errors.New("no verified position of the host is persisted yet by this manager")
 	case s.hostAgentState != providerv1.AgentState_AGENT_STATE_READY:
 		return 0, fmt.Errorf("the host's agent is %s", s.hostAgentState)
+	case fencingHost(s):
+		return h.fencingGrantReady(provider, hostID, s)
 	case h.Ledger != nil && s.hostAPIVersion >= ledgerAgentAPIVersion && slices.Contains(s.hostGrantVersions, grantverify.LedgerGrantVersion):
 		if err := h.ledgerGrantReady(provider, hostID, s); err != nil {
 			return 0, err

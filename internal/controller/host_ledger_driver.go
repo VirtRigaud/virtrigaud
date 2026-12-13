@@ -827,14 +827,15 @@ func (h *HostAnswers) ledgerGrantReady(provider *infravirtrigaudiov1beta1.Provid
 // (the original version, as before) for a host the host ledger does not
 // drive; LedgerGrantVersion for a host it drives that is attested in the
 // ledger's adopted session; ok is false for a host it drives that is not,
-// and nothing is sent to it.
+// and nothing is sent to it. Nothing is sent to a host in fencing mode
+// without a host ledger.
 func (h *HostAnswers) sendVersion(provider *infravirtrigaudiov1beta1.Provider, hostID string) (uint32, bool) {
-	if h.Ledger == nil {
-		return 0, true
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.hosts[hostAnswerKey(provider, hostID)]
+	if h.Ledger == nil {
+		return 0, !fencingHost(s)
+	}
 	if fencingHost(s) {
 		// A host the manager holds in fencing mode takes grant version 3
 		// only: once its agent accepts it, it is attested in the ledger's
