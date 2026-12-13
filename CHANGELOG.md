@@ -5,6 +5,21 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-13 16:00] - Scheduler comments no longer say VMs on a drained host are re-placed
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/scheduler/scheduler.go`, `internal/scheduler/filter.go`: Comments only. They said a VM bound to a host that becomes cordoned or `NotReady` is re-placed on another host. The VirtualMachine controller schedules only VMs it has not created yet, so a created VM stays on its host: VirtRigaud does not move or evacuate VMs, and cordoning a host (`spec.schedulable: false`) only stops new placements on it, as the Host API documents. No behaviour changes.
+
+### Why
+The comments described an evacuation that does not exist and contradicted the Host API documentation.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-13 13:30] - Clustered VMs waiting for capacity are woken when it is freed, first come first served
 **Author:** @wrkode (William Rizzo)
 
