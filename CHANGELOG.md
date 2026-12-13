@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 11:00] - Two concurrent Creates on one host no longer leave one OutcomeUnknown with its VMM in Created (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/hostsup/server/vm_linux.go`: A VMM start drops the vmm helper's shared `SCAN_VMM` walk again once its outcome is final (the VMM recorded running after its readiness, or killed). Before, the walk was dropped only when the process entered its leaf. A walk made then for another VM, while the process was still the launcher running as root, was shared for up to a second. It answered the agent's first read after the `SPAWN` answer with uid 0. The VMM adapter read that as unknown, the boot step failed within milliseconds, and the Create ended `OutcomeUnknown{probe_error}` with its VMM in `Created`, its binding locked and its Delete refused (nested run 7, twice). Guard `vmm-vm-scan-fresh-after-start`.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: The `boot` step no longer decides on one unknown read of the VMM. It reads again every poll interval within the socket wait (10 s). A read still unknown then, with the boot handle this operation's own launch kept (no `vm.boot` sent), discards the VMM: the leaf is killed and read empty, the handle is dropped, and the step is not performed. The Create then fails `not_performed`, which does not hold the VM, and its Delete removes the rest. Any other unknown read is in doubt, as before. Guards `ch-boot-read-settles` and `ch-boot-unread-discarded`.
+- `internal/agent/daemon/storage_dev.go`: Over the host helpers, the orphan storage helper kill before attestation now runs right after the scope watcher's first pass, before the pools, cache and bindings open. Before, it asked the real fence before the watcher existed. On every agent start it waited the fence's 10 s scope wait, logged ERROR `no-VMM evidence unknown: the VM scope is not verified`, and killed nothing.
+
+### Added
+- `internal/agent/opstore/steps.go`, `internal/agent/opstore/store.go`, `internal/agent/journal/journalpb/journal.proto`: A step keeps the text of its run's error (`Step.error`) and of its inspection's or goal check's error (`Step.inspect_error`, the cause of a `probe_error`). Both are additive journal fields, read by no decision. The text is bounded to 512 bytes of one printable line (`opstore.StepErrorText`; guard `step-error-bounded`). The step trace carries both, and the inspection's answer. The text stays on the host: the manager's attempt status keeps the closed-set `outcomeReason` only.
+- `internal/agent/daemon/daemon.go`: The agent logs `operation step failed` and `operation step inspection failed` at WARN, with the error text. The `operation step` INFO line is unchanged.
+- Tests: the stale shared walk reproduced in the vmm helper with two VMs, failing without the fix; two concurrent operations on two VMs over a fake shared scan (a read that settles completes the Create; one that stays unknown fails `not_performed`, kills the VMM, unlocks the binding, and both Deletes leave nothing); the step's error texts recorded and traced; the text's bounds; the deferred helper kill.
+
+### Changed
+- `docs/per-host-agent-development.md`: The boot step's settled read and discard, the scan's second drop after a start, the step error texts and WARN lines, the start-up order of the orphan helper kill, and a known limit: an operation already `OUTCOME_UNKNOWN` keeps its VM busy, and today's operator path is a force-delete plus host cleanup.
+
+### Why
+Under two concurrent Creates within the VM leaf cap, one Create's boot step failed 1-3 ms after its launch succeeded. The VM went Failed/OperationOutcomeUnknown, its Delete hung, and the VMM, leaf, uid claims, record and binding were left behind. Nothing recorded the error, so the cause was not visible. This was an M4 blocker.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-18 17:00] - A helper restart during a Create's spawn and a host at its VM leaf cap no longer leave the VM Failed (development builds only)
 **Author:** @wrkode (William Rizzo)
 
