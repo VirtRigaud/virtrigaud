@@ -236,6 +236,13 @@ func inheritedHoldMessage(what string, size scheduler.ResourceRequest, checkErr 
 		return fmt.Sprintf("%s was admitted by an earlier manager instance on a host whose capacity can no longer be checked "+
 			"(the host or its HostPool is not registered with the Provider); it is held and re-checked", what)
 	}
+	var tooBig *scheduler.ResizeDoesNotFitError
+	if stderrors.As(checkErr, &tooBig) && tooBig.AtVMLimit {
+		return fmt.Sprintf("%s was admitted by an earlier manager instance on a host that now runs as many VMs as its agent "+
+			"allows; nothing is sent to the provider, the admission is kept and counted, and it is re-checked with a backoff of "+
+			"up to %s (see the administrator recovery for inherited admissions in the clustered-provider documentation)",
+			what, placementUnschedulableMaxRetryInterval)
+	}
 	return fmt.Sprintf("%s (%d vCPU, %d MiB) was admitted by an earlier manager instance on a host that no longer has room for "+
 		"it; nothing is sent to the provider, the admission is kept and counted, and it is re-checked with a backoff of up to %s "+
 		"(see the administrator recovery for inherited admissions in the clustered-provider documentation)",

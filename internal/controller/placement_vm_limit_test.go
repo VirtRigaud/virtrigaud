@@ -192,6 +192,10 @@ func TestInheritedAdmission_VMLimitOnlyForNewVMs(t *testing.T) {
 	var tooBig *scheduler.ResizeDoesNotFitError
 	require.ErrorAs(t, checkErr, &tooBig)
 	assert.True(t, tooBig.AtVMLimit)
+	msg := inheritedHoldMessage("the create", size, checkErr)
+	assert.Contains(t, msg, "as many VMs as its agent allows", "the hold names the VM limit, not missing CPU or memory")
+	assert.NotContains(t, msg, "host-big", "the hold names no host")
+	assert.NotContains(t, msg, "no longer has room")
 }
 
 // A clone adds a VM to its source's host: it is checked against the host's
