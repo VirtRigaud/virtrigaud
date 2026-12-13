@@ -139,6 +139,9 @@ type agentStorage struct {
 	helpers *hostHelpers
 	// netAttached is set once the executor has its network backend.
 	netAttached bool
+	// killHelpersAtStart is set when preAttest ran before the scope
+	// watcher: start kills the orphan helpers after its first pass.
+	killHelpersAtStart bool
 
 	locks    *fsx.Root
 	pools    *pool.Manager
@@ -289,12 +292,30 @@ func (s *agentStorage) stepDeadlines(set map[providerv1.OperationKind]time.Durat
 // preAttest kills every helper leaf before the store is attested: it needs
 // no commit, so orphan helpers stop even while the host waits for the
 // manager.
+//
+// Over the host helpers the real fence acts only on the VM scope the scope
+// watcher verified, and the watcher's first pass runs when the storage
+// starts (start): asked before it, the fence waited its whole scope wait
+// and answered unknown ("the VM scope is not verified") on every start, and
+// no orphan helper was killed. The kill then runs in start instead, right
+// after the watcher's first pass and before anything there can start a
+// helper.
 func (s *agentStorage) preAttest(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	if s.helpers != nil && s.helpers.watcher == nil {
+		s.killHelpersAtStart = true
+		s.d.log.Info("orphan storage helpers are killed once the VM scope is verified, when the storage starts")
+		return
+	}
+	s.killOrphanHelpers(ctx)
+}
+
+// killOrphanHelpers kills every helper leaf and waits until each is empty.
+func (s *agentStorage) killOrphanHelpers(ctx context.Context) {
 	if err := s.fence.KillHelpers(ctx, nil); err != nil {
-		s.d.log.Error(err, "the storage helpers could not be killed before attestation")
+		s.d.log.Error(err, "the orphan storage helpers could not be killed")
 	}
 }
 
@@ -352,6 +373,10 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	}
 	if err := s.helpers.startWatcher(ctx, j); err != nil {
 		return fmt.Errorf("the VM scope watcher: %w", err)
+	}
+	if s.killHelpersAtStart {
+		s.killHelpersAtStart = false
+		s.killOrphanHelpers(ctx)
 	}
 	pm, err := pool.Open(ctx, pool.Options{Journal: j, Pools: cfgs, Profile: profile, Evidence: fenceEvidence{f: s.fence},
 		QuotasApplied: hooks.quota != nil,
