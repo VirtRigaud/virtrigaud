@@ -34,6 +34,12 @@ HOST_PIN=<Host> ./antispoof.sh flush-restart # helper restarted without its tabl
 ./antispoof.sh teardown
 ```
 
+Run `check` right after `workload`: the attacker waits `ATTACK_DELAY`
+(180 s) after its legitimate ping before the first attack, and `check`
+waits for both TAPs (`TAP_WAIT`, 600 s), starts the capture on the
+victim's TAP and fails if an attack was already sent. `AGENT_UNIT`
+(default `vrtg-agent-$H.service`) names the agent's unit.
+
 Evidence goes to `OUT` (default `/root/ev-antispoof`): the attacker's
 console lines, the per-rule counters of its TAP's chain, the table, the
 bridge FDB, a capture on the victim's TAP.

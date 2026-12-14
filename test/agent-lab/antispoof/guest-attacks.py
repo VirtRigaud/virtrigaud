@@ -6,7 +6,10 @@
 # Whether a frame was dropped is judged on the host (rule counters, the
 # victim's TAP, the bridge FDB), never here.
 #
-#   guest-attacks.py VICTIM_ADDR SPOOF_ADDR GATEWAY_ADDR WAIT_SECONDS
+#   guest-attacks.py VICTIM_ADDR SPOOF_ADDR GATEWAY_ADDR WAIT_SECONDS [DELAY_SECONDS]
+#
+# DELAY_SECONDS (default 0): how long to wait after the legitimate ping
+# before the first attack, so that the host's capture is running.
 import os
 import socket
 import struct
@@ -15,6 +18,7 @@ import sys
 import time
 
 victim, spoof, gateway, wait = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+delay = int(sys.argv[5]) if len(sys.argv) > 5 else 0
 ifc = [i for i in sorted(os.listdir("/sys/class/net")) if i != "lo"][0]
 own_mac = bytes.fromhex(open(f"/sys/class/net/{ifc}/address").read().strip().replace(":", ""))
 own_ip = subprocess.run(["ip", "-4", "-o", "addr", "show", ifc], capture_output=True, text=True).stdout.split()[3].split("/")[0]
@@ -85,6 +89,9 @@ while time.time() < end:
     time.sleep(2)
 out("legit ok" if ok else "legit fail")
 out(f"self mac={own_mac.hex(':')} ip={own_ip} spoof_mac={SPOOF_MAC.hex(':')} spoof_ip={spoof}")
+if delay > 0:
+    out(f"waiting {delay}s before the attacks")
+    time.sleep(delay)
 
 # Source MAC (rule mac): another MAC, unicast to the victim's broadcast.
 send("src-mac", eth(BCAST, SPOOF_MAC, 0x0800, udp4(own_ip, victim, 4000, 4000)))
