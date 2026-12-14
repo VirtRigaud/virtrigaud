@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
 
+	"github.com/projectbeskar/virtrigaud/internal/netmac"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -74,7 +76,7 @@ var errNetworkNotRealisable = errors.New("the request's network authorisation ca
 // checkNetworkAuthorization checks the network authorisation of a decoded
 // request of kind (none: nil). Only a Create, power-on or reboot may carry
 // one.
-func checkNetworkAuthorization(kind providerv1.OperationKind, req any) error {
+func checkNetworkAuthorization(kind providerv1.OperationKind, req any, vmUID string) error {
 	r, ok := req.(interface {
 		GetNetworkAuthorization() *providerv1.NetworkAuthorization
 	})
@@ -87,10 +89,10 @@ func checkNetworkAuthorization(kind providerv1.OperationKind, req any) error {
 	default:
 		return fmt.Errorf("%w: a %s carries no network authorisation", errNetworkNotRealisable, kind)
 	}
-	return checkAuthorization(r.GetNetworkAuthorization())
+	return checkAuthorization(r.GetNetworkAuthorization(), vmUID)
 }
 
-func checkAuthorization(a *providerv1.NetworkAuthorization) error {
+func checkAuthorization(a *providerv1.NetworkAuthorization, vmUID string) error {
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", errNetworkNotRealisable, fmt.Sprintf(format, args...))
 	}
@@ -115,6 +117,8 @@ func checkAuthorization(a *providerv1.NetworkAuthorization) error {
 			return bad("NIC %d asks for anti-spoofing mode %s, which this agent does not enforce", i, n.GetAntiSpoof())
 		case !validClaimedMAC(n.GetMac()):
 			return bad("NIC %d names a MAC that is not a unicast, locally administered, non-zero MAC", i)
+		case !derivedOrTenantMAC(n.GetMac(), vmUID, i):
+			return bad("NIC %d names a MAC in the derived range that is not one of this VM's derivations", i)
 		case len(n.GetMac()) == macLen && macs[[macLen]byte(n.GetMac())]:
 			return bad("NIC %d names a MAC another NIC names", i)
 		case len(n.GetAddresses()) != 0 && len(n.GetMac()) == 0:
@@ -157,6 +161,26 @@ func validClaimedMAC(mac []byte) bool {
 	return !bytes.Equal(mac, make([]byte, macLen))
 }
 
+// derivedMACOctet is the first octet of every derived guest MAC (netmac).
+const derivedMACOctet = 0x02
+
+// derivedOrTenantMAC reports whether mac (valid, or empty) is either outside
+// the derived range (a tenant MAC: its first octet is not derivedMACOctet)
+// or one of the derivations of NIC i of the VM vmUID (netmac.Derive with
+// alternates 0..netmac.MaxAlternate). Tenant and derived MACs are disjoint,
+// so a tenant can never name another VM's derived MAC.
+func derivedOrTenantMAC(mac []byte, vmUID string, i int) bool {
+	if len(mac) == 0 || mac[0] != derivedMACOctet {
+		return true
+	}
+	for alt := 0; alt <= netmac.MaxAlternate; alt++ {
+		if bytes.Equal(mac, netmac.Derive(vmUID, "net"+strconv.Itoa(i), alt)) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkAuthorizedAddresses checks the claimed addresses of one NIC. The error
 // names an index, never the address.
 func checkAuthorizedAddresses(addrs []*providerv1.AuthorizedAddress) error {
@@ -169,7 +193,9 @@ func checkAuthorizedAddresses(addrs []*providerv1.AuthorizedAddress) error {
 		if !ok || len(a.GetIp()) != net.IPv4len && len(a.GetIp()) != net.IPv6len {
 			return fmt.Errorf("address %d is not a 4 or 16 byte IP", j)
 		}
-		if ip.Is4In6() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		// The manager's rule (netclaim.ParseIP): a global unicast address
+		// (private ranges included), never the limited broadcast address.
+		if ip.Is4In6() || !ip.IsGlobalUnicast() {
 			return fmt.Errorf("address %d is not a valid unicast address", j)
 		}
 		// #nosec G115 -- BitLen is 32 or 128

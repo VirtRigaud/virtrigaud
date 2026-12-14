@@ -35,7 +35,7 @@ func TestClaimWants(t *testing.T) {
 	e := grantedEntry("macs", 140)
 	e.MACPolicy = &infrav1beta1.CatalogMACPolicy{TenantSupplied: infrav1beta1.MACPolicyAllow}
 	n0 := nic("eth0", "macs")
-	n0.Ref.MACAddress = "02:ab:00:00:00:01"
+	n0.Ref.MACAddress = "06:ab:00:00:00:01"
 	n0.Ref.IPAddress, n0.Ref.Prefix = "192.0.2.10", 24
 	d := Resolve(Request{Networks: []infrav1beta1.PoolNetworkRef{e}, Grant: tenantGrant(map[string]string{"team": "a"}),
 		NICs: []NIC{n0, nic("eth1", "macs")}, ClaimsAvailable: true})
@@ -43,7 +43,7 @@ func TestClaimWants(t *testing.T) {
 
 	w, err := d.ClaimWants(uid, []int{0, 2})
 	require.NoError(t, err)
-	mac0, _ := netclaim.MACKey("datacenter", "02:ab:00:00:00:01")
+	mac0, _ := netclaim.MACKey("datacenter", "06:ab:00:00:00:01")
 	ip0, _ := netclaim.IPKey("datacenter", 140, "192.0.2.10")
 	mac1, _ := netclaim.MACKey("datacenter", netmac.Derive(uid, "net1", 2).String())
 	assert.Equal(t, []netclaim.Want{{Key: mac0, Interface: "eth0"}, {Key: ip0, Interface: "eth0"}, {Key: mac1, Interface: "eth1"}}, w)

@@ -43,6 +43,7 @@ func TestParseIP(t *testing.T) {
 		"fe80::1%eth0":      ErrZone,
 		"::ffff:192.0.2.10": ErrMapped,
 		"0.0.0.0":           ErrSpecial,
+		"255.255.255.255":   ErrSpecial,
 		"::":                ErrSpecial,
 		"127.0.0.1":         ErrSpecial,
 		"::1":               ErrSpecial,

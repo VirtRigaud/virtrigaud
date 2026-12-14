@@ -27,6 +27,14 @@ import (
 	"strconv"
 )
 
+// DerivedFirstOctet is the first octet of every derived guest MAC. Tenant
+// MACs never start with it, so tenant and derived MACs are disjoint.
+const DerivedFirstOctet = 0x02
+
+// HostSideFirstOctet is the first octet of the host side of a NIC's TAP;
+// no guest MAC starts with it.
+const HostSideFirstOctet = 0xfe
+
 // MaxAlternate is the largest alternate derivation the manager tries when
 // a derived MAC is already claimed by another VM.
 const MaxAlternate = 3
@@ -42,5 +50,5 @@ func Derive(uid, nic string, alternate int) net.HardwareAddr {
 		in += "\x00" + strconv.Itoa(alternate)
 	}
 	sum := sha256.Sum256([]byte(in))
-	return net.HardwareAddr{0x02, sum[0], sum[1], sum[2], sum[3], sum[4]}
+	return net.HardwareAddr{DerivedFirstOctet, sum[0], sum[1], sum[2], sum[3], sum[4]}
 }

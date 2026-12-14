@@ -19,11 +19,24 @@ package server
 import (
 	"errors"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/projectbeskar/virtrigaud/internal/netmac"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
+
+// testVMUID is the VM the authorisations under test are for.
+const testVMUID = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff"
+
+// derivedNIC is NIC name (index i) carrying the VM's derived MAC (alternate
+// alt) of NIC index of.
+func derivedNIC(name string, of, alt int) *providerv1.NICAuthorization {
+	n := noneNIC(name)
+	n.Mac = netmac.Derive(testVMUID, "net"+strconv.Itoa(of), alt)
+	return n
+}
 
 func noneNIC(name string) *providerv1.NICAuthorization {
 	return &providerv1.NICAuthorization{Name: name, CatalogEntry: "lab", PhysicalNetwork: "lab", Mtu: 1500, GuestMtu: 1500,
@@ -36,7 +49,7 @@ func authOf(nics ...*providerv1.NICAuthorization) *providerv1.NetworkAuthorizati
 
 func macNIC(name string, last byte) *providerv1.NICAuthorization {
 	n := noneNIC(name)
-	n.Mac = []byte{2, 0, 0, 0, 0, last}
+	n.Mac = []byte{6, 0, 0, 0, 0, last}
 	return n
 }
 
@@ -79,13 +92,15 @@ func TestCheckAuthorizationClaims(t *testing.T) {
 		"sixteen":          withAddrs(manyAddrs(16)...),
 		"two NICs":         authOf(macNIC("eth0", 1), two),
 		"derived (no MAC)": authOf(noneNIC("eth0")),
+		"derived MAC":      authOf(derivedNIC("eth0", 0, 0)),
+		"derived alt 3":    authOf(derivedNIC("eth0", 0, netmac.MaxAlternate)),
 	} {
-		if err := checkAuthorization(a); err != nil {
+		if err := checkAuthorization(a, testVMUID); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// A refusal never quotes the claimed address.
-	err := checkAuthorization(withAddrs(v4(127, 0, 0, 1, 8)))
+	err := checkAuthorization(withAddrs(v4(127, 0, 0, 1, 8)), testVMUID)
 	if err == nil || strings.Contains(err.Error(), "127.0.0.1") {
 		t.Errorf("refusal quotes the request: %v", err)
 	}
@@ -97,7 +112,7 @@ func TestCheckAuthorization(t *testing.T) {
 		f(n)
 		return authOf(n)
 	}
-	if err := checkAuthorization(authOf(noneNIC("eth0"))); err != nil {
+	if err := checkAuthorization(authOf(noneNIC("eth0")), testVMUID); err != nil {
 		t.Fatalf("untagged NONE: %v", err)
 	}
 	eleven := authOf()
@@ -118,37 +133,43 @@ func TestCheckAuthorization(t *testing.T) {
 		"unspecified mode": edit(func(n *providerv1.NICAuthorization) {
 			n.AntiSpoof = providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_UNSPECIFIED
 		}),
-		"MAC five bytes":      edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{2, 0, 0, 0, 1} }),
-		"MAC seven bytes":     edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{2, 0, 0, 0, 0, 0, 1} }),
-		"MAC multicast":       edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{3, 0, 0, 0, 0, 1} }),
-		"MAC universal":       edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{0, 0x16, 0x3e, 0, 0, 1} }),
-		"MAC host-side octet": edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{0xfe, 0, 0, 0, 0, 1} }),
-		"MAC all zero":        edit(func(n *providerv1.NICAuthorization) { n.Mac = make([]byte, 6) }),
-		"addresses, no MAC":   edit(func(n *providerv1.NICAuthorization) { n.Addresses = addrs(v4(192, 0, 2, 10, 24)) }),
-		"same MAC twice":      authOf(macNIC("a", 1), macNIC("b", 1)),
-		"unspecified v4":      withAddrs(v4(0, 0, 0, 0, 24)),
-		"unspecified v6":      withAddrs(&providerv1.AuthorizedAddress{Ip: make([]byte, 16), PrefixLen: 64}),
-		"loopback v4":         withAddrs(v4(127, 0, 0, 1, 8)),
-		"loopback v6":         withAddrs(v6("::1", 128)),
-		"multicast v4":        withAddrs(v4(224, 0, 0, 1, 24)),
-		"multicast v6":        withAddrs(v6("ff02::1", 64)),
-		"link-local v4":       withAddrs(v4(169, 254, 1, 1, 16)),
-		"link-local v6":       withAddrs(v6("fe80::1", 64)),
-		"IPv4-mapped v6":      withAddrs(v6("::ffff:192.0.2.1", 120)),
-		"IP of 5 bytes":       withAddrs(&providerv1.AuthorizedAddress{Ip: []byte{1, 2, 3, 4, 5}, PrefixLen: 24}),
-		"empty IP":            withAddrs(&providerv1.AuthorizedAddress{PrefixLen: 24}),
-		"v4 prefix 0":         withAddrs(v4(192, 0, 2, 10, 0)),
-		"v4 prefix 33":        withAddrs(v4(192, 0, 2, 10, 33)),
-		"v6 prefix 0":         withAddrs(v6("2001:db8::10", 0)),
-		"v6 prefix 129":       withAddrs(v6("2001:db8::10", 129)),
-		"duplicate address":   withAddrs(v4(192, 0, 2, 10, 24), v4(192, 0, 2, 10, 25)),
-		"seventeen addrs":     withAddrs(manyAddrs(17)...),
-		"MTU too small":       edit(func(n *providerv1.NICAuthorization) { n.Mtu = 1000 }),
-		"MTU too large":       edit(func(n *providerv1.NICAuthorization) { n.Mtu = 9300 }),
-		"guest MTU above MTU": edit(func(n *providerv1.NICAuthorization) { n.GuestMtu = 9000 }),
-		"guest MTU too small": edit(func(n *providerv1.NICAuthorization) { n.GuestMtu = 576 }),
+		"MAC five bytes":               edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{2, 0, 0, 0, 1} }),
+		"MAC seven bytes":              edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{2, 0, 0, 0, 0, 0, 1} }),
+		"MAC multicast":                edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{3, 0, 0, 0, 0, 1} }),
+		"MAC universal":                edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{0, 0x16, 0x3e, 0, 0, 1} }),
+		"MAC host-side octet":          edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{0xfe, 0, 0, 0, 0, 1} }),
+		"MAC all zero":                 edit(func(n *providerv1.NICAuthorization) { n.Mac = make([]byte, 6) }),
+		"addresses, no MAC":            edit(func(n *providerv1.NICAuthorization) { n.Addresses = addrs(v4(192, 0, 2, 10, 24)) }),
+		"same MAC twice":               authOf(macNIC("a", 1), macNIC("b", 1)),
+		"unspecified v4":               withAddrs(v4(0, 0, 0, 0, 24)),
+		"unspecified v6":               withAddrs(&providerv1.AuthorizedAddress{Ip: make([]byte, 16), PrefixLen: 64}),
+		"loopback v4":                  withAddrs(v4(127, 0, 0, 1, 8)),
+		"loopback v6":                  withAddrs(v6("::1", 128)),
+		"multicast v4":                 withAddrs(v4(224, 0, 0, 1, 24)),
+		"multicast v6":                 withAddrs(v6("ff02::1", 64)),
+		"link-local v4":                withAddrs(v4(169, 254, 1, 1, 16)),
+		"link-local v6":                withAddrs(v6("fe80::1", 64)),
+		"IPv4-mapped v6":               withAddrs(v6("::ffff:192.0.2.1", 120)),
+		"IP of 5 bytes":                withAddrs(&providerv1.AuthorizedAddress{Ip: []byte{1, 2, 3, 4, 5}, PrefixLen: 24}),
+		"empty IP":                     withAddrs(&providerv1.AuthorizedAddress{PrefixLen: 24}),
+		"v4 prefix 0":                  withAddrs(v4(192, 0, 2, 10, 0)),
+		"v4 prefix 33":                 withAddrs(v4(192, 0, 2, 10, 33)),
+		"v6 prefix 0":                  withAddrs(v6("2001:db8::10", 0)),
+		"v6 prefix 129":                withAddrs(v6("2001:db8::10", 129)),
+		"duplicate address":            withAddrs(v4(192, 0, 2, 10, 24), v4(192, 0, 2, 10, 25)),
+		"seventeen addrs":              withAddrs(manyAddrs(17)...),
+		"derived range, not this VM's": edit(func(n *providerv1.NICAuthorization) { n.Mac = []byte{2, 0, 0, 0, 0, 1} }),
+		"another NIC's derived MAC":    authOf(derivedNIC("eth0", 1, 0)),
+		"another VM's derived MAC": edit(func(n *providerv1.NICAuthorization) {
+			n.Mac = netmac.Derive("00000000-0000-0000-0000-000000000001", "net0", 0)
+		}),
+		"limited broadcast v4": withAddrs(v4(255, 255, 255, 255, 32)),
+		"MTU too small":        edit(func(n *providerv1.NICAuthorization) { n.Mtu = 1000 }),
+		"MTU too large":        edit(func(n *providerv1.NICAuthorization) { n.Mtu = 9300 }),
+		"guest MTU above MTU":  edit(func(n *providerv1.NICAuthorization) { n.GuestMtu = 9000 }),
+		"guest MTU too small":  edit(func(n *providerv1.NICAuthorization) { n.GuestMtu = 576 }),
 	} {
-		if err := checkAuthorization(a); !errors.Is(err, errNetworkNotRealisable) {
+		if err := checkAuthorization(a, testVMUID); !errors.Is(err, errNetworkNotRealisable) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

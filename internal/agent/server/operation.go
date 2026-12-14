@@ -359,7 +359,7 @@ func (s *Server) checkNew(verified *grantverify.Verified, view opstore.HostView,
 		audit("refused", grantverify.ReasonGrantMismatch)
 		return refusal(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error())
 	}
-	if err := checkNetworkAuthorization(verified.Kind, verified.Request); err != nil {
+	if err := checkNetworkAuthorization(verified.Kind, verified.Request, body.GetVmUid()); err != nil {
 		audit("refused", grantverify.ReasonGrantMismatch)
 		// The cause tells the manager the request does not fit this host's
 		// network enforcement, so it stops delivering it again unchanged.

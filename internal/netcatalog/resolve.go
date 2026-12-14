@@ -30,6 +30,7 @@ import (
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/netclaim"
+	"github.com/projectbeskar/virtrigaud/internal/netmac"
 )
 
 // Identity is what a catalogue entry is on the wire: the part of its
@@ -379,6 +380,14 @@ func checkMAC(e *infrav1beta1.PoolNetworkRef, n NIC, i int, claims bool) (string
 	if err != nil || !netclaim.LocallyAdministered(hw) {
 		return "", refuse(true, k8s.ReasonNetworkMACNotPermitted,
 			"spec.networks[%d] (%s): macAddress must be a locally administered unicast MAC", i, n.Ref.Name)
+	}
+	// Tenant MACs never overlap the derived range (the first octet of every
+	// derived MAC, netmac), so a tenant cannot name another VM's derived MAC,
+	// nor the host side of a NIC's TAP (first octet 0xfe).
+	if hw[0] == netmac.DerivedFirstOctet || hw[0] == netmac.HostSideFirstOctet {
+		return "", refuse(true, k8s.ReasonNetworkMACNotPermitted,
+			"spec.networks[%d] (%s): macAddress must not start with %02x: or %02x: (reserved for derived guest MACs and "+
+				"host-side TAP MACs)", i, n.Ref.Name, netmac.DerivedFirstOctet, netmac.HostSideFirstOctet)
 	}
 	if !claims {
 		return "", refuse(true, k8s.ReasonNetworkClaimStoreUnavailable,
