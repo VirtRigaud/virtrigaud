@@ -138,16 +138,19 @@ func redactPairs(s string) string {
 		if m == nil {
 			break
 		}
-		keyStart, keyEnd := -1, -1
+		keyStart, keyEnd, group := -1, -1, 0
 		for g := 1; g <= 4; g++ {
 			if m[2*g] >= 0 {
-				keyStart, keyEnd = pos+m[2*g], pos+m[2*g+1]
+				keyStart, keyEnd, group = pos+m[2*g], pos+m[2*g+1], g
 				break
 			}
 		}
 		vStart := pos + m[1]
 		vEnd := vStart + valueEnd(s[vStart:])
-		if keyStart < 0 || !sensitiveKey(s[keyStart:keyEnd]) || strings.Contains(s[vStart:vEnd], Marker) {
+		// An Authorization header in its "Name: value" forms is authHeader's
+		// (which keeps the scheme): its scheme is not the credential.
+		header := group != 1 && keyStart >= 0 && strings.HasSuffix(strings.ToLower(s[keyStart:keyEnd]), "authorization")
+		if keyStart < 0 || header || !sensitiveKey(s[keyStart:keyEnd]) || strings.Contains(s[vStart:vEnd], Marker) {
 			// Resume after the key, so that a pair inside it (a flag
 			// followed by key=value) is still found.
 			pos = max(keyEnd, pos+m[0]+1)

@@ -50,6 +50,28 @@ func TestSanitizeProviderDetail(t *testing.T) {
 		})
 	}
 
+	t.Run("secrets are redacted", func(t *testing.T) {
+		got := sanitizeProviderDetail(errors.New("import https://images.example.com/a.qcow2?X-Amz-Signature=imgsig42 " +
+			"Authorization: Bearer imgbearer42imgbearer42\npassword=imgpw42"))
+		for _, s := range []string{"imgsig42", "imgbearer42", "imgpw42"} {
+			assert.NotContains(t, got, s)
+		}
+		assert.Equal(t, "import https://images.example.com/a.qcow2?X-Amz-Signature=[REDACTED] "+
+			"Authorization: Bearer [REDACTED] password=[REDACTED]", got)
+	})
+
+	t.Run("a secret across the bound is redacted whole and no marker is split", func(t *testing.T) {
+		for pad := 200; pad <= maxProviderDetailBytes; pad++ {
+			got := sanitizeProviderDetail(errors.New(strings.Repeat("p", pad) + " token=" + strings.Repeat("S", 40)))
+			assert.NotContains(t, got, "SS", "pad %d", pad)
+			assert.LessOrEqual(t, len(got), maxProviderDetailBytes)
+			body := strings.TrimSuffix(got, providerDetailEllipsis)
+			if i := strings.LastIndex(body, "["); i >= 0 {
+				assert.True(t, strings.HasPrefix(body[i:], "[REDACTED]"), "pad %d: %q", pad, body[i:])
+			}
+		}
+	})
+
 	t.Run("a long detail is cut on a rune boundary", func(t *testing.T) {
 		got := sanitizeProviderDetail(errors.New(strings.Repeat("é", 400)))
 		assert.LessOrEqual(t, len(got), maxProviderDetailBytes)
