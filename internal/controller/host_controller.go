@@ -614,7 +614,9 @@ func (r *HostReconciler) applyHostInfo(host *infravirtrigaudiov1beta1.Host, info
 	// were authoritative would be misleading, so the field stays owned by the
 	// future placement-sync rather than by this inventory sync.
 
-	now := metav1.Now()
+	// The inventory verdicts' clock (the wall clock unless a test sets
+	// one): AgentAnswerVerified expires against this stamp on that clock.
+	now := metav1.NewTime(r.inventoryNow())
 	host.Status.LastHeartbeatTime = &now
 	setHostReady(host, condStatus, reason, msg)
 }
@@ -686,6 +688,11 @@ func setHostReady(host *infravirtrigaudiov1beta1.Host, status metav1.ConditionSt
 // idempotent re-reconcile issues no write (a successful sync always changes
 // status because LastHeartbeatTime advances).
 func (r *HostReconciler) persist(ctx context.Context, host, base *infravirtrigaudiov1beta1.Host, requeueAfter time.Duration) (ctrl.Result, error) {
+	// A True AgentAnswerVerified whose last verified answer is older than
+	// the answer lifetime is Unknown, whichever path this sync took.
+	now := r.inventoryNow()
+	expireAgentAnswer(host, now)
+	requeueAfter = untilAgentAnswerExpiry(host, now, requeueAfter)
 	keepTransitionTimes(host, base)
 	if equality.Semantic.DeepEqual(host.Status, base.Status) {
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
