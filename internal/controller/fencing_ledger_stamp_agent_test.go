@@ -19,17 +19,21 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	"github.com/projectbeskar/virtrigaud/test/conformance/clustered/agenttarget"
 )
 
 // These tests run the host ledger's retirement, store-loss hold and network
@@ -219,4 +223,54 @@ func TestFencingManager_UnstampedAttemptHeld(t *testing.T) {
 	assert.Contains(t, readyMessage(vm), "never asked to retire it")
 	assert.Equal(t, retires, e.auth.retires.Load(), "no retirement is asked for an unstamped attempt")
 	assert.Zero(t, e.createOps(t), "never delivered again")
+}
+
+// TestFencingManager_FrozenPredecessorClosure: on a host in fencing mode, a
+// Create lost before it reached the agent, whose host then re-enrolled in
+// place (in fencing mode; its store keeps the earlier, now frozen,
+// enrolment's records): once the host activated the term's epoch under its
+// new enrolment, the agent signs, in the ledger's adopted session, that it
+// holds no record of the operation under the frozen enrolment, and the
+// attempt closes Retired (unknown_to_frozen_enrolment) without any grant; the
+// operation never ran.
+func TestFencingManager_FrozenPredecessorClosure(t *testing.T) {
+	e := newFencingAgentEnv(t)
+	ctx := context.Background()
+	a, _ := e.fencingLostCreate(t)
+	newEnrolment, err := e.tg.ReenrolHost(agentHost, agenttarget.StartEpoch+1)
+	require.NoError(t, err)
+	e.trust.mu.Lock()
+	tr := e.trust.trusts[agentHost]
+	tr.Predecessors = append(tr.Predecessors, tr.Enrolment.EnrolmentID)
+	tr.Enrolment.EnrolmentID = newEnrolment
+	tr.Enrolment.MintEpoch = operation.Epoch{Counter: agenttarget.StartEpoch + 1, Holder: bytes.Clone(newEnrolment)}
+	e.trust.trusts[agentHost] = tr
+	e.trust.mu.Unlock()
+	retires := e.auth.retires.Load()
+	var closed *infravirtrigaudiov1beta1.OperationAttempt
+	ok := assert.Eventually(t, func() bool {
+		e.r.HostAnswers.DriveHostLedger(ctx, e.provider, e.cli, agentHost)
+		if _, err := e.r.Reconcile(ctx, e.req); err != nil {
+			return false
+		}
+		c := findAttempt(e.vm(t), contracts.OperationKindCreate)
+		if c != nil && c.OpID == a.OpID && c.Phase == infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal {
+			closed = c
+			return true
+		}
+		return false
+	}, 30*time.Second, 300*time.Millisecond, "the frozen enrolment's attempt closes")
+	if !ok {
+		vm := e.vm(t)
+		t.Fatalf("not closed: %s: %s", readyReason(vm), readyMessage(vm))
+	}
+	assert.True(t, e.r.HostAnswers.readyAtTerm(e.provider, agentHost, newEnrolment), "the new enrolment activated the term's epoch")
+	assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeRetired, closed.Outcome)
+	assert.Equal(t, retiredUnknownToFrozenEnrolment, closed.OutcomeReason)
+	assert.Equal(t, retires, e.auth.retires.Load(), "closed without a retirement grant")
+	effects, err := e.host.Effects()
+	require.NoError(t, err)
+	for _, ef := range effects {
+		assert.NotEqual(t, a.OpID, ef.OpID, "the operation never ran")
+	}
 }
