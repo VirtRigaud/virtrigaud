@@ -30,6 +30,12 @@
 #                                      (from the host); writes host-cert.pem
 #                                      -> copy to the host, same path
 #   mh-ctl.sh enrol-wait HOST          the signed host answer verified
+#   mh-ctl.sh enrol-offline STEP HOST [NODE_IP PORT]
+#                                      one cluster-side part of an offline
+#                                      enrolment (ctl-host NODE_IP PORT,
+#                                      ws-manifest, ctl-request, ctl-wait;
+#                                      ../enrolment/enrol-offline.sh); the
+#                                      same hand-off files as online
 #   mh-ctl.sh components HOST...       needs $HANDOFF_ROOT/HOST/component-
 #                                      allow-list.json of every HOST (from
 #                                      the hosts); pins it, restarts the
@@ -58,7 +64,7 @@
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
-what=${1:?install|bundle|enrol-begin|enrol-sign|enrol-wait|components|wait-storage|objects|vm|status|managers|leader|fencing}
+what=${1:?install|bundle|enrol-begin|enrol-sign|enrol-wait|enrol-offline|components|wait-storage|objects|vm|status|managers|leader|fencing}
 shift
 LAB=${LAB:-/root/lab}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -141,6 +147,13 @@ enrol-begin)
   NODE_IP=$ip STEP=ctl-host bash "$EN/enrol-online.sh" "$H" "$P" ;;
 enrol-sign) STEP=ctl-sign bash "$EN/enrol-online.sh" "${1:?host}" ;;
 enrol-wait) STEP=ctl-wait bash "$EN/enrol-online.sh" "${1:?host}" ;;
+enrol-offline)
+  # enrol-offline STEP HOST [NODE_IP PORT]: one cluster-side part of
+  # ../enrolment/enrol-offline.sh (ctl-host, ws-manifest, ctl-request, ctl-wait).
+  st=${1:?step}; H=${2:?host}
+  case "$st" in ctl-host) NODE_IP=${3:?NODE_IP} STEP=ctl-host bash "$EN/enrol-offline.sh" "$H" "${4:?port}" ;;
+    ws-manifest|ctl-request|ctl-wait) STEP=$st bash "$EN/enrol-offline.sh" "$H" ;;
+    *) echo "enrol-offline: $st is not a cluster-side step" >&2; exit 2 ;; esac ;;
 
 components)
   [ "$#" -ge 1 ] || { echo "components needs the hosts" >&2; exit 2; }
