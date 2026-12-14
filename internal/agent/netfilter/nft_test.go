@@ -53,12 +53,27 @@ func readBack(t *testing.T, f *nfttest.Fake) (map[string]netfilter.Installed, []
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, orphans, err := netfilter.ReadBack(l)
+	// As the helper reads: the text listing only when the JSON one names
+	// no device for a base chain (nft 1.0.9).
+	need, err := netfilter.NeedsText(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text []byte
+	if need {
+		if text, err = f.ListText(netfilter.Family, netfilter.Table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in, orphans, err := netfilter.ReadBackWithText(l, text)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return in, orphans
 }
+
+// versions are the nft versions the fake lists as.
+var versions = []string{nfttest.V109, nfttest.V117}
 
 func TestValidate(t *testing.T) {
 	ok := strict(true)
@@ -177,9 +192,16 @@ func TestRenderPerMode(t *testing.T) {
 }
 
 func TestReadBackRoundTrip(t *testing.T) {
+	for _, v := range versions {
+		t.Run(v, func(t *testing.T) { testReadBackRoundTrip(t, v) })
+	}
+}
+
+func testReadBackRoundTrip(t *testing.T, version string) {
 	for _, s := range []netfilter.Spec{strict(true), strict(false),
 		{Device: dev, Mode: netfilter.ModeMACOnly, Active: true, MAC: mac}} {
 		f := nfttest.New()
+		f.Version = version
 		f.Devices[dev] = true
 		apply(t, f, s)
 		in, orphans := readBack(t, f)
@@ -204,6 +226,12 @@ func TestReadBackRoundTrip(t *testing.T) {
 // filter than the desired one (the helper's comparison), or, without the
 // base chain, an orphan.
 func TestReadBackDrift(t *testing.T) {
+	for _, v := range versions {
+		t.Run(v, func(t *testing.T) { testReadBackDrift(t, v) })
+	}
+}
+
+func testReadBackDrift(t *testing.T, version string) {
 	base := "a_" + dev
 	for name, mut := range map[string]func(ts map[string]*nfttest.Table){
 		"rule deleted": func(ts map[string]*nfttest.Table) {
@@ -228,6 +256,7 @@ func TestReadBackDrift(t *testing.T) {
 		},
 	} {
 		f := nfttest.New()
+		f.Version = version
 		f.Devices[dev] = true
 		apply(t, f, strict(true))
 		f.Mutate(mut)

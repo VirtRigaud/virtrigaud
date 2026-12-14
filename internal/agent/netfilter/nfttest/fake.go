@@ -36,6 +36,8 @@ type Chain struct {
 	Type, Hook, Policy, Dev string
 	Prio                    int
 	Base                    bool
+	// Handle is the chain's handle, given when it is made.
+	Handle int
 	// Rules are the rules' texts and comments.
 	Rules []Rule
 }
@@ -60,7 +62,18 @@ type Table struct {
 	Sets   map[string]*Set
 	// Flags are the table's flags ("dormant").
 	Flags []string
+	// Handle is the table's handle, given when it is made.
+	Handle int
 }
+
+// The nft versions the fake lists as.
+const (
+	// V109 is nft 1.0.9 (Ubuntu 24.04): its JSON listing leaves a netdev
+	// base chain's device out; the text listing prints it.
+	V109 = "1.0.9"
+	// V117 is nft 1.1.7: its JSON listing prints "dev".
+	V117 = "1.1.7"
+)
 
 // Fake is the stand-in. Its zero value is not usable: use New.
 type Fake struct {
@@ -80,18 +93,37 @@ type Fake struct {
 	// KeepBaseChains makes DeleteDevice keep the device's base chains, as
 	// a kernel does that attaches them again to a new device of the name.
 	KeepBaseChains bool
+	// Version is the nft version the fake lists as (V109 when empty): it
+	// decides whether the JSON listing names a base chain's device.
+	Version string
+	// FailListText makes ListText fail.
+	FailListText error
+	// TextDevices, when set for a chain name, replaces the devices the
+	// text listing prints for that chain (an nft or an actor that
+	// disagrees with the JSON listing).
+	TextDevices map[string][]string
 	// packets grows at every List: the counters' values differ between
 	// two listings, as on a host that forwards.
 	packets int
+	// handle is the last handle given.
+	handle int
 }
 
 // New returns an empty fake.
 func New() *Fake { return &Fake{Tables: map[string]*Table{}, Devices: map[string]bool{}} }
 
+// version is the version the fake lists as.
+func (f *Fake) version() string {
+	if f.Version == "" {
+		return V109
+	}
+	return f.Version
+}
+
 func (f *Fake) clone() map[string]*Table {
 	out := map[string]*Table{}
 	for k, t := range f.Tables {
-		nt := &Table{Chains: map[string]*Chain{}, Sets: map[string]*Set{}, Flags: slices.Clone(t.Flags)}
+		nt := &Table{Chains: map[string]*Chain{}, Sets: map[string]*Set{}, Flags: slices.Clone(t.Flags), Handle: t.Handle}
 		for n, c := range t.Chains {
 			cc := *c
 			cc.Rules = slices.Clone(c.Rules)
@@ -134,13 +166,14 @@ func (f *Fake) Run(script string, check bool) error {
 		return err
 	}
 	work := f.clone()
+	handle := f.handle
 	for _, line := range strings.Split(strings.TrimSpace(script), "\n") {
-		if err := apply(work, f.Devices, strings.TrimSpace(line)); err != nil {
+		if err := apply(work, f.Devices, strings.TrimSpace(line), &handle); err != nil {
 			return fmt.Errorf("nft: %q: %w", line, err)
 		}
 	}
 	if !check {
-		f.Tables = work
+		f.Tables, f.handle = work, handle
 	}
 	return nil
 }
@@ -153,10 +186,14 @@ func table(ts map[string]*Table, fam, name string) (*Table, error) {
 	return t, nil
 }
 
-func apply(ts map[string]*Table, devs map[string]bool, line string) error {
+// apply applies one line; handle is the last handle given (each new table
+// and chain gets the next one, as in the kernel, where a handle is never
+// given twice while its table exists).
+func apply(ts map[string]*Table, devs map[string]bool, line string, handle *int) error {
 	if m := addTable.FindStringSubmatch(line); m != nil {
 		if ts[m[1]+" "+m[2]] == nil {
-			ts[m[1]+" "+m[2]] = &Table{Chains: map[string]*Chain{}, Sets: map[string]*Set{}}
+			*handle++
+			ts[m[1]+" "+m[2]] = &Table{Chains: map[string]*Chain{}, Sets: map[string]*Set{}, Handle: *handle}
 		}
 		return nil
 	}
@@ -220,11 +257,13 @@ func apply(ts map[string]*Table, devs map[string]bool, line string) error {
 		if t.Chains[b[3]] == nil {
 			var prio int
 			_, _ = fmt.Sscanf(b[7], "%d", &prio)
-			t.Chains[b[3]] = &Chain{Type: b[4], Hook: b[5], Dev: b[6], Prio: prio, Policy: b[8], Base: true}
+			*handle++
+			t.Chains[b[3]] = &Chain{Type: b[4], Hook: b[5], Dev: b[6], Prio: prio, Policy: b[8], Base: true, Handle: *handle}
 		}
 	case addChain.MatchString(line):
 		if t.Chains[m[3]] == nil {
-			t.Chains[m[3]] = &Chain{}
+			*handle++
+			t.Chains[m[3]] = &Chain{Handle: *handle}
 		}
 	case flushChain.MatchString(line):
 		c := t.Chains[m[3]]
@@ -278,9 +317,9 @@ func (f *Fake) List(family, name string) ([]byte, error) {
 		return nil, errors.New("Error: No such file or directory")
 	}
 	var objs []map[string]any
-	objs = append(objs, map[string]any{"metainfo": map[string]any{"version": "1.0.9", "json_schema_version": 1}})
+	objs = append(objs, map[string]any{"metainfo": map[string]any{"version": f.version(), "json_schema_version": 1}})
 	f.packets++
-	to := map[string]any{"family": family, "name": name, "handle": 1}
+	to := map[string]any{"family": family, "name": name, "handle": t.Handle}
 	if len(t.Flags) == 1 {
 		to["flags"] = t.Flags[0]
 	} else if len(t.Flags) > 1 {
@@ -297,9 +336,12 @@ func (f *Fake) List(family, name string) ([]byte, error) {
 	}
 	for _, n := range names(t.Chains) {
 		c := t.Chains[n]
-		o := map[string]any{"family": family, "table": name, "name": n, "handle": 2}
+		o := map[string]any{"family": family, "table": name, "name": n, "handle": c.Handle}
 		if c.Base {
-			o["type"], o["hook"], o["prio"], o["policy"], o["dev"] = c.Type, c.Hook, c.Prio, c.Policy, c.Dev
+			o["type"], o["hook"], o["prio"], o["policy"] = c.Type, c.Hook, c.Prio, c.Policy
+			if f.version() != V109 {
+				o["dev"] = c.Dev
+			}
 		}
 		objs = append(objs, map[string]any{"chain": o})
 	}
@@ -350,6 +392,73 @@ func (f *Fake) expr(r Rule) []any {
 		out = append(out, map[string]any{v: nil})
 	}
 	return out
+}
+
+// ListText lists table family name as nft -a list table does (text, with
+// handles); an absent table is an error. Only the shape the read-back uses
+// is faithful: the headers with their handles and a base chain's hook line.
+func (f *Fake) ListText(family, name string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.FailListText != nil {
+		return nil, f.FailListText
+	}
+	t := f.Tables[family+" "+name]
+	if t == nil {
+		return nil, errors.New("Error: No such file or directory")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "table %s %s { # handle %d\n", family, name, t.Handle)
+	if len(t.Flags) > 0 {
+		fmt.Fprintf(&b, "\tflags %s\n", strings.Join(t.Flags, ","))
+	}
+	var sn []string
+	for k := range t.Sets {
+		sn = append(sn, k)
+	}
+	slices.Sort(sn)
+	for _, n := range sn {
+		s := t.Sets[n]
+		fmt.Fprintf(&b, "\tset %s { # handle 3\n\t\ttype %s\n", n, s.Type)
+		if len(s.Elems) > 0 {
+			fmt.Fprintf(&b, "\t\telements = { %s }\n", strings.Join(s.Elems, ", "))
+		}
+		b.WriteString("\t}\n\n")
+	}
+	var cn []string
+	for k := range t.Chains {
+		cn = append(cn, k)
+	}
+	slices.Sort(cn)
+	for _, n := range cn {
+		c := t.Chains[n]
+		fmt.Fprintf(&b, "\tchain %s { # handle %d\n", n, c.Handle)
+		if c.Base {
+			devs := []string{c.Dev}
+			if d, ok := f.TextDevices[n]; ok {
+				devs = d
+			}
+			fmt.Fprintf(&b, "\t\ttype %s hook %s", c.Type, c.Hook)
+			switch len(devs) {
+			case 0:
+			case 1:
+				fmt.Fprintf(&b, " device %q", devs[0])
+			default:
+				q := make([]string, len(devs))
+				for i, d := range devs {
+					q[i] = fmt.Sprintf("%q", d)
+				}
+				fmt.Fprintf(&b, " devices = { %s }", strings.Join(q, ", "))
+			}
+			fmt.Fprintf(&b, " priority %d; policy %s;\n", c.Prio, c.Policy)
+		}
+		for i, r := range c.Rules {
+			fmt.Fprintf(&b, "\t\t%s comment %q # handle %d\n", r.Text, r.Comment, 10+i)
+		}
+		b.WriteString("\t}\n")
+	}
+	b.WriteString("}\n")
+	return []byte(b.String()), nil
 }
 
 // DeleteDevice removes a device the way the kernel does: its base chains

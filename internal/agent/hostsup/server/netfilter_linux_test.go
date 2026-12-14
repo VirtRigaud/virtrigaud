@@ -43,6 +43,8 @@ type fakeNft struct {
 	noop bool
 	// listFails makes that many next lists fail.
 	listFails int
+	// texts counts the text listings.
+	texts int
 }
 
 func (a *fakeNft) sync() {
@@ -85,6 +87,12 @@ func (a *fakeNft) list() ([]byte, error) {
 	return a.nf.List(netfilter.Family, netfilter.Table)
 }
 
+func (a *fakeNft) listText() ([]byte, error) {
+	a.sync()
+	a.texts++
+	return a.nf.ListText(netfilter.Family, netfilter.Table)
+}
+
 func filterBackend(t *testing.T) (*netBackend, *fakeNet, *fakeNft) {
 	t.Helper()
 	f := newFakeNet()
@@ -122,7 +130,11 @@ func installed(t *testing.T, nft *fakeNft, name string) netfilter.Installed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, _, err := netfilter.ReadBack(l)
+	text, err := nft.listText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := netfilter.ReadBackWithText(l, text)
 	if err != nil {
 		t.Fatal(err)
 	}

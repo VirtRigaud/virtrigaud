@@ -57,6 +57,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/wire"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 )
 
@@ -228,8 +229,12 @@ func checkStamp(name, raw string) (netlife.Stamp, *netOutcome) {
 }
 
 // isAgentTap reports a link that is a tun device in TAP mode with a name of
-// the agent's shape.
+// the agent's shape, other than the filter start check's probe TAP (which
+// no verb lists or touches).
 func isAgentTap(l link) bool {
+	if l.Name == netfilter.ProbeDevice {
+		return false
+	}
 	if guard.Off(guard.HelperNetTunOnly) {
 		return netlife.ValidTapName(l.Name)
 	}

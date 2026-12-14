@@ -42,7 +42,10 @@ package netfilter
 // ReadBack gives a digest of every rule's expression (counter values left
 // out), which the helper records when it installs a filter and compares at
 // every later read-back, so a rule changed after it was installed (its
-// comment kept) is seen.
+// comment kept) is seen. A base chain's device comes from the JSON listing
+// or, for an nft that leaves it out there (1.0.9), from the text listing,
+// tied to the JSON one by the table's and chain's handles (text.go); a
+// device neither establishes leaves the filter not intact.
 //
 // A netdev base chain can only be made for an existing device, and the
 // kernel deletes it with its device (the sets and the regular chain stay):
@@ -50,6 +53,7 @@ package netfilter
 // enslaved, and deletes the rest after the TAP.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -300,6 +304,27 @@ func Probe() string {
 	return b.String()
 }
 
+// ProbeDevice is the name of the throwaway TAP the helper's start check
+// makes, filters and reads back (of the agent's TAP shape, so that Apply
+// accepts it; the agent never derives it in practice, and the helper never
+// reports it).
+const ProbeDevice = "vrfilterprobe22"
+
+// ProbeSpecs are the filters the start check installs on ProbeDevice, in
+// order, each read back with ReadBack: what the helper installs on a TAP
+// (deny-all, an active Strict filter with addresses of both families, an
+// active MACOnly one), so that an nft or kernel whose listing the read-back
+// cannot judge fails the check rather than every later filter.
+func ProbeSpecs() []Spec {
+	m := net.HardwareAddr{0x02, 0, 0, 0, 0, 1}
+	return []Spec{
+		{Device: ProbeDevice, Mode: ModeStrict, MAC: m},
+		{Device: ProbeDevice, Mode: ModeStrict, Active: true, MAC: m,
+			IPv4: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, IPv6: []netip.Addr{netip.MustParseAddr("2001:db8::1")}},
+		{Device: ProbeDevice, Mode: ModeMACOnly, Active: true, MAC: m},
+	}
+}
+
 // Installed is what the table holds for one endpoint.
 type Installed struct {
 	// Spec is the filter the objects were made for (from the header and
@@ -330,6 +355,7 @@ type (
 	nftChain struct {
 		Table  string          `json:"table"`
 		Name   string          `json:"name"`
+		Handle *int64          `json:"handle"`
 		Type   string          `json:"type"`
 		Hook   string          `json:"hook"`
 		Prio   *int            `json:"prio"`
@@ -351,6 +377,7 @@ type (
 	nftTable struct {
 		Family string          `json:"family"`
 		Name   string          `json:"name"`
+		Handle *int64          `json:"handle"`
 		Flags  json.RawMessage `json:"flags"`
 	}
 )
@@ -365,6 +392,11 @@ type objects struct {
 	ffExprs   [][]json.RawMessage
 	sets      map[string]*nftSet
 	device    string
+	// baseDev is the base chain's device, from the JSON listing or, when
+	// it names none, the text listing; devKnown is false when neither
+	// establishes it.
+	baseDev  string
+	devKnown bool
 	// dormant: the table is dormant (no chain of it is attached).
 	dormant bool
 }
@@ -374,14 +406,49 @@ type objects struct {
 // objects are incomplete without a base chain (the kernel deleted it with
 // its device): their sets and fragment chain remain, to be deleted. An
 // object of another table, or one whose name is not an endpoint's, is
-// ignored (never touched).
+// ignored (never touched). A base chain whose listing names no device (nft
+// 1.0.9) is not intact: ReadBackWithText reads its device from the text
+// listing.
 func ReadBack(listing []byte) (map[string]Installed, []string, error) {
+	return ReadBackWithText(listing, nil)
+}
+
+// NeedsText reports a JSON listing of the table with a base chain that
+// names no device (nft 1.0.9 prints none): its read-back needs the text
+// listing (nft -a list table netdev vrtg) too.
+func NeedsText(listing []byte) (bool, error) {
+	var d nftDump
+	if err := json.Unmarshal(listing, &d); err != nil {
+		return false, fmt.Errorf("netfilter: the table listing does not decode: %w", err)
+	}
+	for _, obj := range d.Objects {
+		if obj["chain"] == nil {
+			continue
+		}
+		var c nftChain
+		if err := json.Unmarshal(obj["chain"], &c); err != nil {
+			return false, fmt.Errorf("netfilter: a chain does not decode: %w", err)
+		}
+		if c.Table == Table && c.Hook != "" && !hasDev(c.Dev) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ReadBackWithText is ReadBack with the table's text listing with handles
+// (nft -a list table netdev vrtg), read right after the JSON one, from
+// which the device of a base chain the JSON listing names none of is taken
+// (text.go): only when the text listing holds the same table and a chain of
+// the same name and handle with exactly one device. text may be nil.
+func ReadBackWithText(listing, text []byte) (map[string]Installed, []string, error) {
 	var d nftDump
 	if err := json.Unmarshal(listing, &d); err != nil {
 		return nil, nil, fmt.Errorf("netfilter: the table listing does not decode: %w", err)
 	}
 	byDev := map[string]*objects{}
 	dormant := false
+	tableHandle := int64(-1)
 	get := func(name string) (*objects, string) {
 		dev, suffix, ok := splitName(name)
 		if !ok {
@@ -401,8 +468,14 @@ func ReadBack(listing []byte) (map[string]Installed, []string, error) {
 			if err := json.Unmarshal(obj["table"], &t); err != nil {
 				return nil, nil, fmt.Errorf("netfilter: a table does not decode: %w", err)
 			}
-			if t.Family == Family && t.Name == Table && hasFlag(t.Flags, "dormant") {
+			if t.Family != Family || t.Name != Table {
+				continue
+			}
+			if hasFlag(t.Flags, "dormant") {
 				dormant = true
+			}
+			if t.Handle != nil {
+				tableHandle = *t.Handle
 			}
 		case obj["chain"] != nil:
 			var c nftChain
@@ -453,12 +526,24 @@ func ReadBack(listing []byte) (map[string]Installed, []string, error) {
 	}
 	out := map[string]Installed{}
 	var orphans []string
+	var txt *textListing
+	parsed := false
 	for dev, o := range byDev {
 		if o.base == nil {
 			orphans = append(orphans, dev)
 			continue
 		}
 		o.dormant = dormant
+		switch b := o.base; {
+		case hasDev(b.Dev):
+			o.baseDev, o.devKnown = devName(b.Dev), true
+		case b.Handle != nil && tableHandle >= 0:
+			if !parsed {
+				txt, parsed = parseText(text), true
+			}
+			o.baseDev = txt.device(tableHandle, b.Name, *b.Handle)
+			o.devKnown = o.baseDev != ""
+		}
 		out[dev] = o.judge()
 	}
 	slices.Sort(orphans)
@@ -604,6 +689,12 @@ func splitName(name string) (dev, suffix string, ok bool) {
 	return "", "", false
 }
 
+// hasDev reports a chain listed with a "dev" member (not null).
+func hasDev(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) != 0 && !bytes.Equal(t, []byte("null"))
+}
+
 // devName reads a chain's device: a string, or a list of one.
 func devName(raw json.RawMessage) string {
 	var s string
@@ -654,7 +745,9 @@ func (o *objects) judge() Installed {
 		return notIntact("the table is dormant")
 	case b.Type != "filter" || b.Hook != "ingress" || b.Prio == nil || *b.Prio != Priority || b.Policy != "drop":
 		return notIntact("the base chain's type, hook, priority or policy changed")
-	case devName(b.Dev) != o.device:
+	case !o.devKnown:
+		return notIntact("the base chain's device is not established by the listings")
+	case o.baseDev != o.device:
 		return notIntact("the base chain is on another device")
 	case len(o.baseRules) == 0:
 		return notIntact("the base chain has no rules")

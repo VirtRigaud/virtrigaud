@@ -71,8 +71,10 @@ package server
 //     wrote no mark is known only from the table.
 //
 // A helper without a configured nft binary, or whose nft failed the start
-// check (every expression a Strict filter uses, in check mode, and the
-// table read), filters nothing: it refuses a filter (UNSUPPORTED_HOST
+// check (every expression a Strict filter uses, in check mode; each kind of
+// filter installed on a throwaway TAP, netfilter.ProbeDevice, and read back
+// intact by the same read-back every TAP's filter gets; and the table
+// read), filters nothing: it refuses a filter (UNSUPPORTED_HOST
 // filter) and TAP_LIST says filtering is false, so the agent reports no
 // anti-spoofing capability; TAP_LIST also says false while the table cannot
 // be read or a filtered TAP that lost its filter could not be set down.
@@ -107,6 +109,9 @@ type nftOps interface {
 	run(script string, check bool) error
 	// list lists the helper's table as JSON.
 	list() ([]byte, error)
+	// listText lists the helper's table as text with handles (an nft whose
+	// JSON listing names no base chain's device prints it there).
+	listText() ([]byte, error)
 }
 
 // Bounds of one nft run.
@@ -264,6 +269,10 @@ func (n realNft) list() ([]byte, error) {
 	return n.exec("", "-j", "list", "table", netfilter.Family, netfilter.Table)
 }
 
+func (n realNft) listText() ([]byte, error) {
+	return n.exec("", "-a", "list", "table", netfilter.Family, netfilter.Table)
+}
+
 // filters is the net role's filter state.
 type filters struct {
 	// nft runs nft; nil: no nft configured.
@@ -386,6 +395,12 @@ func (b *netBackend) startFilters() {
 		fail("cannot make the filter table", err)
 		return
 	}
+	if !guard.Off(guard.HelperNetFilterStartInstall) {
+		if err := b.probeInstall(); err != nil {
+			fail("nft cannot install a TAP filter and read it back", err)
+			return
+		}
+	}
 	in, orphans, err := b.readFilters()
 	if err != nil {
 		fail("cannot read the filter table", err)
@@ -434,6 +449,79 @@ func (b *netBackend) startFilters() {
 	b.listFilters(ls)
 }
 
+// probeInstall is the start check's install: it makes the throwaway TAP
+// netfilter.ProbeDevice (down, never enslaved, no address), installs each
+// of netfilter.ProbeSpecs on it in the helper's table exactly as a TAP's
+// filter is installed, reads each back (readFilters) and requires it intact
+// and the one installed; then it deletes the TAP and its filter's objects.
+// The check exercises the read-back of a netdev base chain on a device,
+// which the check-mode Probe (a regular chain) cannot. A probe TAP or
+// objects left by a helper that stopped during the check are deleted
+// first; a device of the probe's name that is not such a TAP fails the
+// check (it is never touched).
+func (b *netBackend) probeInstall() (err error) {
+	if err := b.dropProbe(); err != nil {
+		return err
+	}
+	if err := b.ops.createTap(netfilter.ProbeDevice); err != nil {
+		return fmt.Errorf("make the probe TAP: %w", err)
+	}
+	defer func() {
+		if derr := b.dropProbe(); derr != nil {
+			err = errors.Join(err, derr)
+		}
+	}()
+	for _, s := range netfilter.ProbeSpecs() {
+		script, err := netfilter.Apply(s)
+		if err != nil {
+			return err
+		}
+		if err := b.f.nft.run(script, false); err != nil {
+			return fmt.Errorf("install the probe filter: %w", err)
+		}
+		in, _, err := b.readFilters()
+		if err != nil {
+			return fmt.Errorf("read the probe filter back: %w", err)
+		}
+		if got := in[s.Device]; !got.Intact || !got.Spec.Equal(s) {
+			return fmt.Errorf("the probe filter read back is not the one installed (%s mode, active %v): %s", s.Mode, s.Active, got.Detail)
+		}
+	}
+	return nil
+}
+
+// dropProbe deletes the probe TAP, when there is one of the shape the
+// helper makes it (a TAP of the agent's shape, unstamped, down and on no
+// bridge), then the objects of its filter.
+func (b *netBackend) dropProbe() error {
+	l, err := b.ops.link(netfilter.ProbeDevice, 0)
+	switch {
+	case errors.Is(err, errNoLink):
+	case err != nil:
+		return fmt.Errorf("read the probe TAP: %w", err)
+	case l.Kind != iflaInfoKindTun || l.Tun.Type != tunTypeTap || !hasAgentShape(l) || l.Alias != "" || l.Up || l.Master != 0:
+		return fmt.Errorf("a device named %s exists that is not the helper's probe TAP", netfilter.ProbeDevice)
+	default:
+		if err := b.ops.del(l.Index); err != nil {
+			return fmt.Errorf("delete the probe TAP: %w", err)
+		}
+	}
+	lst, err := b.listTable()
+	if err != nil {
+		return fmt.Errorf("read the filter table: %w", err)
+	}
+	p, err := netfilter.Objects(lst)
+	if err != nil {
+		return err
+	}
+	if script := netfilter.Remove(netfilter.ProbeDevice, p[netfilter.ProbeDevice]); script != "" {
+		if err := b.f.nft.run(script, false); err != nil {
+			return fmt.Errorf("delete the probe filter: %w", err)
+		}
+	}
+	return nil
+}
+
 // addTableScript makes the helper's table (idempotent).
 var addTableScript = fmt.Sprintf("add table %s %s\n", netfilter.Family, netfilter.Table)
 
@@ -451,7 +539,21 @@ func (b *netBackend) readFilters() (map[string]netfilter.Installed, []string, er
 			return nil, nil, err
 		}
 	}
-	in, orphans, err := netfilter.ReadBack(l)
+	// nft 1.0.9 names no base chain's device in its JSON listing: the
+	// device is then read from the text listing, read right after it and
+	// tied to it by handles (netfilter.ReadBackWithText). A text listing
+	// that cannot be read is a table that cannot be read.
+	need, err := netfilter.NeedsText(l)
+	if err != nil {
+		return nil, nil, err
+	}
+	var text []byte
+	if need {
+		if text, err = b.f.nft.listText(); err != nil {
+			return nil, nil, fmt.Errorf("list the table as text: %w", err)
+		}
+	}
+	in, orphans, err := netfilter.ReadBackWithText(l, text)
 	if err != nil {
 		return nil, nil, err
 	}

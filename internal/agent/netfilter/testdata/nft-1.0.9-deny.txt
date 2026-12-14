@@ -1,0 +1,23 @@
+table netdev vrtg { # handle 4
+	set a_vraaaaaaaaaaaaa_v4 { # handle 1
+		type ipv4_addr
+	}
+
+	set a_vraaaaaaaaaaaaa_v6 { # handle 2
+		type ipv6_addr
+	}
+
+	chain a_vraaaaaaaaaaaaa_ff { # handle 3
+		udp dport 0-65535 counter packets 0 bytes 0 return comment "ff-udp" # handle 4
+		tcp dport 0-65535 counter packets 0 bytes 0 return comment "ff-tcp" # handle 5
+		icmpv6 type 0-255 counter packets 0 bytes 0 return comment "ff-icmpv6" # handle 6
+		meta l4proto { esp, ah, sctp } counter packets 0 bytes 0 return comment "ff-other" # handle 8
+		counter packets 0 bytes 0 drop comment "ff-l4-truncated" # handle 9
+	}
+
+	chain a_vraaaaaaaaaaaaa { # handle 10
+		type filter hook ingress device "vraaaaaaaaaaaaa" priority -500; policy drop;
+		counter packets 0 bytes 0 comment "vrtg1 strict deny 02:2e:ea:4d:4d:44" # handle 11
+		counter packets 0 bytes 0 drop comment "deny-all" # handle 12
+	}
+}

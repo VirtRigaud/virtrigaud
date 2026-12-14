@@ -1,0 +1,91 @@
+table netdev vrtg {
+	set a_vrsytg277h7llfi_v4 {
+		type ipv4_addr
+		elements = { 10.77.0.32 }
+	}
+
+	set a_vrsytg277h7llfi_v6 {
+		type ipv6_addr
+	}
+
+	set a_vrbinlsmjnpxqhe_v4 {
+		type ipv4_addr
+		elements = { 10.77.0.31 }
+	}
+
+	set a_vrbinlsmjnpxqhe_v6 {
+		type ipv6_addr
+	}
+
+	chain a_vrsytg277h7llfi_ff {
+		udp dport 0-65535 counter packets 0 bytes 0 return comment "ff-udp"
+		tcp dport 0-65535 counter packets 0 bytes 0 return comment "ff-tcp"
+		icmpv6 type 0-255 counter packets 0 bytes 0 return comment "ff-icmpv6"
+		meta l4proto { esp, ah, sctp } counter packets 0 bytes 0 return comment "ff-other"
+		counter packets 0 bytes 0 drop comment "ff-l4-truncated"
+	}
+
+	chain a_vrsytg277h7llfi {
+		type filter hook ingress device "vrsytg277h7llfi" priority -500; policy drop;
+		counter packets 22 bytes 1272 comment "vrtg1 strict active 02:ae:7d:27:ea:a3"
+		ether saddr != 02:ae:7d:27:ea:a3 counter packets 0 bytes 0 drop comment "mac"
+		ether type { 8021q, 8021ad, 0x88e7, 0x9100 } counter packets 0 bytes 0 drop comment "tagged"
+		udp sport 67 counter packets 0 bytes 0 drop comment "dhcp4-server"
+		udp dport 68 counter packets 0 bytes 0 drop comment "dhcp4-to-client"
+		udp sport 547 counter packets 0 bytes 0 drop comment "dhcp6-server"
+		udp dport 546 counter packets 0 bytes 0 drop comment "dhcp6-to-client"
+		icmpv6 type { nd-router-advert, nd-redirect, router-renumbering } counter packets 0 bytes 0 drop comment "ra-redirect"
+		exthdr frag exists frag frag-off 0 counter packets 0 bytes 0 jump a_vrsytg277h7llfi_ff comment "frag-first"
+		exthdr frag exists ip6 daddr { fe80::/10, ff00::/8 } counter packets 0 bytes 0 drop comment "frag-linkscope-dst"
+		exthdr frag exists ip6 saddr fe80::/10 counter packets 0 bytes 0 drop comment "frag-linklocal-src"
+		arp saddr ether != 02:ae:7d:27:ea:a3 counter packets 0 bytes 0 drop comment "arp-sha"
+		arp htype != 1 counter packets 0 bytes 0 drop comment "arp-htype"
+		arp saddr ip != 0.0.0.0 arp saddr ip != @a_vrsytg277h7llfi_v4 counter packets 0 bytes 0 drop comment "arp-spa"
+		meta protocol arp counter packets 5 bytes 140 accept comment "arp"
+		ip saddr 0.0.0.0 ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter packets 0 bytes 0 accept comment "dhcp4-client"
+		ip saddr @a_vrsytg277h7llfi_v4 counter packets 3 bytes 252 accept comment "ip4"
+		meta protocol ip counter packets 0 bytes 0 drop comment "ip4-other"
+		icmpv6 type nd-neighbor-advert icmpv6 taddr != fe80::/10 icmpv6 taddr != @a_vrsytg277h7llfi_v6 counter packets 0 bytes 0 drop comment "na-target"
+		ip6 saddr :: icmpv6 type { mld-listener-report, nd-neighbor-solicit, mld2-listener-report } counter packets 3 bytes 224 accept comment "dad-mld"
+		ip6 saddr fe80::/10 counter packets 11 bytes 656 accept comment "link-local"
+		ip6 saddr @a_vrsytg277h7llfi_v6 counter packets 0 bytes 0 accept comment "ip6"
+		meta protocol ip6 counter packets 0 bytes 0 drop comment "ip6-other"
+		counter packets 0 bytes 0 drop comment "other-ethertypes"
+	}
+
+	chain a_vrbinlsmjnpxqhe_ff {
+		udp dport 0-65535 counter packets 0 bytes 0 return comment "ff-udp"
+		tcp dport 0-65535 counter packets 0 bytes 0 return comment "ff-tcp"
+		icmpv6 type 0-255 counter packets 0 bytes 0 return comment "ff-icmpv6"
+		meta l4proto { esp, ah, sctp } counter packets 0 bytes 0 return comment "ff-other"
+		counter packets 20 bytes 1120 drop comment "ff-l4-truncated"
+	}
+
+	chain a_vrbinlsmjnpxqhe {
+		type filter hook ingress device "vrbinlsmjnpxqhe" priority -500; policy drop;
+		counter packets 265 bytes 16364 comment "vrtg1 strict active 02:7c:38:5e:d0:c1"
+		ether saddr != 02:7c:38:5e:d0:c1 counter packets 20 bytes 720 drop comment "mac"
+		ether type { 8021q, 8021ad, 0x88e7, 0x9100 } counter packets 40 bytes 1520 drop comment "tagged"
+		udp sport 67 counter packets 20 bytes 5360 drop comment "dhcp4-server"
+		udp dport 68 counter packets 0 bytes 0 drop comment "dhcp4-to-client"
+		udp sport 547 counter packets 0 bytes 0 drop comment "dhcp6-server"
+		udp dport 546 counter packets 0 bytes 0 drop comment "dhcp6-to-client"
+		icmpv6 type { nd-router-advert, nd-redirect, router-renumbering } counter packets 20 bytes 1120 drop comment "ra-redirect"
+		exthdr frag exists frag frag-off 0 counter packets 20 bytes 1120 jump a_vrbinlsmjnpxqhe_ff comment "frag-first"
+		exthdr frag exists ip6 daddr { fe80::/10, ff00::/8 } counter packets 0 bytes 0 drop comment "frag-linkscope-dst"
+		exthdr frag exists ip6 saddr fe80::/10 counter packets 0 bytes 0 drop comment "frag-linklocal-src"
+		arp saddr ether != 02:7c:38:5e:d0:c1 counter packets 20 bytes 560 drop comment "arp-sha"
+		arp htype != 1 counter packets 0 bytes 0 drop comment "arp-htype"
+		arp saddr ip != 0.0.0.0 arp saddr ip != @a_vrbinlsmjnpxqhe_v4 counter packets 20 bytes 560 drop comment "arp-spa"
+		meta protocol arp counter packets 5 bytes 140 accept comment "arp"
+		ip saddr 0.0.0.0 ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter packets 0 bytes 0 accept comment "dhcp4-client"
+		ip saddr @a_vrbinlsmjnpxqhe_v4 counter packets 3 bytes 252 accept comment "ip4"
+		meta protocol ip counter packets 23 bytes 972 drop comment "ip4-other"
+		icmpv6 type nd-neighbor-advert icmpv6 taddr != fe80::/10 icmpv6 taddr != @a_vrbinlsmjnpxqhe_v6 counter packets 20 bytes 1280 drop comment "na-target"
+		ip6 saddr :: icmpv6 type { mld-listener-report, nd-neighbor-solicit, mld2-listener-report } counter packets 3 bytes 224 accept comment "dad-mld"
+		ip6 saddr fe80::/10 counter packets 11 bytes 656 accept comment "link-local"
+		ip6 saddr @a_vrbinlsmjnpxqhe_v6 counter packets 0 bytes 0 accept comment "ip6"
+		meta protocol ip6 counter packets 20 bytes 960 drop comment "ip6-other"
+		counter packets 20 bytes 920 drop comment "other-ethertypes"
+	}
+}
