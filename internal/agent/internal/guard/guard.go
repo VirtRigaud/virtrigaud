@@ -1757,6 +1757,12 @@ const (
 	BusyReleaseNeedsTombstone Name = "busy-release-needs-tombstone"
 	// CHPrepareReleasesOwnClaim: a prepare-storage step that was not performed releases only the uid claim it made itself, never one that was already there.
 	CHPrepareReleasesOwnClaim Name = "ch-prepare-releases-own-claim"
+	// CHCapacityOnlyOwnClaim: a prepare-storage step refused at the leaf cap reports the capacity reason only when it made (and released) the VM's uid claim itself; with a claim of an earlier run kept on the host it is plain not performed.
+	CHCapacityOnlyOwnClaim Name = "ch-capacity-only-own-claim"
+	// CHShutdownNoNetworkQuiet: the host-shutdown stop, which has no network backend, does not fail a VM it stopped for its NICs' forwarding.
+	CHShutdownNoNetworkQuiet Name = "ch-shutdown-no-network-quiet"
+	// CHStopAllShutdownEveryVMM: StopAll asks every VMM still running to exit before it waits for any of them.
+	CHStopAllShutdownEveryVMM Name = "ch-stopall-shutdown-every-vmm"
 	// CapacityReasonCleanOnly: a capacity refusal ends an operation with the retryable capacity reason only while no Once or Irreversible step began (a clean failure); a dirty failure keeps reason not_performed.
 	CapacityReasonCleanOnly Name = "capacity-reason-clean-only"
 	// CHPrepareReservesLeaf: a Create's prepare-storage step creates the VM leaf (the helper's leaf cap) before the once-only launch step's intent, so a cap refusal is a clean failure.
@@ -2099,7 +2105,8 @@ func All() []Name {
 		VMMVMRequesterGone, VMMVMStartInFlight, VMMVMListenerBlocking,
 		VMMVMStartScanOrder, VMMVMScanFreshAfterStart, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
 		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking, CHDrainEAGAINRetried, VMMProcExitRaceSkipped,
-		DirtyHeldUnlessNotPerformed, BusyReleaseNeedsTombstone, CHPrepareReleasesOwnClaim,
+		DirtyHeldUnlessNotPerformed, BusyReleaseNeedsTombstone, CHPrepareReleasesOwnClaim, CHCapacityOnlyOwnClaim,
+		CHShutdownNoNetworkQuiet, CHStopAllShutdownEveryVMM,
 		CapacityReasonCleanOnly, CHPrepareReservesLeaf, CHPrepareRemovesOwnLeaf, CHSpawnRetryConfirmedEmpty,
 		CHSpawnRetryHelperLost, CHSpawnRetryAwaitsHelper, CHLeafCapIsCapacity, CHSpawnLostClassified,
 		CHBootReadSettles, CHBootUnreadDiscarded, StepErrorBounded, StepErrorRedacted,

@@ -41,10 +41,13 @@ const capacityExclusionWindow = 10 * time.Minute
 
 // capacityRefusedCreate returns the VM's latest Create attempt when it ended
 // FailedClean with outcome reason host_capacity: the host's agent signed
-// that it did nothing for it, refused before any once-only or irreversible
-// step, because the host had no room (its VM leaf cap; an existing leaf of
-// the VM is never refused for it, so the VM has no leaf there). Nil
-// otherwise.
+// that the attempt was not performed, refused before any once-only or
+// irreversible step because the host had no room (its VM leaf cap; an
+// existing leaf of the VM is never refused for it, so no VMM of the VM runs
+// there). The agent signs that reason only when the refused step made, and
+// released, the VM's uid claim itself; a claim (or a prepared binding) of an
+// earlier run kept on the host is reported not_performed instead. An agent
+// older than that rule may still leave such state behind. Nil otherwise.
 func capacityRefusedCreate(vm *infravirtrigaudiov1beta1.VirtualMachine) *infravirtrigaudiov1beta1.OperationAttempt {
 	a := findAttempt(vm, contracts.OperationKindCreate)
 	if a == nil || a.Phase != infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal ||
@@ -95,7 +98,7 @@ func withCapacityExclusion(excluded []string, host string, candidates []infravir
 // is left; otherwise the VM would be placed on the same host again, so it
 // keeps it and retries there after its backoff, as before.
 //
-// It releases only what provably holds nothing of the VM: no provider id, no
+// It releases only a VM whose refused host runs nothing of it: no provider id, no
 // bound host, no attempt in flight, and the latest Create attempt (one marker
 // per kind; a new attempt starts only once the previous one is Terminal and
 // not performed, and a FailedDirty Create holds the VM) a signed FailedClean
@@ -150,10 +153,10 @@ func (r *VirtualMachineReconciler) releaseCapacityRefusedPendingHost(ctx context
 	persisted := vm.DeepCopy()
 	pl.PendingHost = ""
 	pl.PendingResources = nil
-	// The VM holds nothing on the host: a leftover assumption of it there
+	// The VM no longer counts on the host: a leftover assumption of it there
 	// must not keep counting.
 	r.forgetPlacement(vm)
-	msg := fmt.Sprintf("%s attempt %d was refused by host %s for capacity (%s), so nothing of this VirtualMachine is on it; "+
+	msg := fmt.Sprintf("%s attempt %d was not performed on host %s, which signed that it had no room for it (%s); "+
 		"the pending host is released and the VM is re-scheduled without that host for %s",
 		a.Kind, a.Attempt, host, a.OutcomeReason, capacityExclusionWindow)
 	setPlacedCondition(vm, metav1.ConditionFalse, k8s.ReasonOperationHostAtCapacity, msg)

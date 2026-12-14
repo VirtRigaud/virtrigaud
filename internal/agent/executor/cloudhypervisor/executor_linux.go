@@ -744,6 +744,14 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 			return fmt.Errorf("cloudhypervisor: release the uid claim of a binding not prepared (%v): %w", err, rerr)
 		}
 	}
+	if errors.Is(err, executor.ErrNoCapacity) && !claimed && !guard.Off(guard.CHCapacityOnlyOwnClaim) {
+		// A claim made by an earlier run of the step (and maybe its
+		// prepared binding) is kept on this host: the step is not
+		// performed, but never with the capacity reason, which tells the
+		// manager that nothing of the VM is left here and lets it place
+		// the VM on another host.
+		return fmt.Errorf("%w: the VM's uid claim of an earlier run is kept (%v)", executor.ErrNotPerformed, err)
+	}
 	return err
 }
 
