@@ -172,6 +172,7 @@ func checkAuthorizedAddresses(addrs []*providerv1.AuthorizedAddress) error {
 		if ip.Is4In6() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 			return fmt.Errorf("address %d is not a valid unicast address", j)
 		}
+		// #nosec G115 -- BitLen is 32 or 128
 		if maxLen := uint32(ip.BitLen()); a.GetPrefixLen() < 1 || a.GetPrefixLen() > maxLen {
 			return fmt.Errorf("address %d has prefix length %d", j, a.GetPrefixLen())
 		}

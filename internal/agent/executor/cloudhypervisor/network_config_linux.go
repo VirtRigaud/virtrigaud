@@ -205,7 +205,7 @@ func checkStaticIPs(auth *providerv1.NetworkAuthorization, nets []networkJSON) e
 		ok := false
 		for _, a := range n.GetAddresses() {
 			if au, aok := netip.AddrFromSlice(a.GetIp()); aok && au.Unmap() == ip.Unmap() &&
-				(nets[i].Prefix == 0 || nets[i].Prefix == int32(a.GetPrefixLen())) {
+				(nets[i].Prefix == 0 || (nets[i].Prefix > 0 && uint32(nets[i].Prefix) == a.GetPrefixLen())) {
 				ok = true
 				break
 			}
