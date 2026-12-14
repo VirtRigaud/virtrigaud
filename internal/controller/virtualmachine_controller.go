@@ -1727,16 +1727,36 @@ func clearStaleDeleteHold(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 
 // removeFinalizer removes the VirtualMachine finalizer, completing deletion.
 func (r *VirtualMachineReconciler) removeFinalizer(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) (ctrl.Result, error) {
+	return r.removeFinalizerWith(ctx, vm, false)
+}
+
+// removeFinalizerForced is removeFinalizer for a VM released without a
+// confirmed provider delete (force-delete, orphan-on-delete): its network
+// address claims are settled when they can be, and otherwise left for the
+// claim controller, which orphans the sent claims of a gone owner (and
+// releases the never-sent ones) once the claims admission policy verifies
+// again. Neither ever releases a claim that may have reached a host.
+func (r *VirtualMachineReconciler) removeFinalizerForced(ctx context.Context,
+	vm *infravirtrigaudiov1beta1.VirtualMachine) (ctrl.Result, error) {
+	return r.removeFinalizerWith(ctx, vm, true)
+}
+
+// removeFinalizerWith removes the finalizer after settling the VM's network
+// address claims: a claim not released with proof by now is Orphaned, a
+// never-sent one released. Unless forced, the finalizer waits until every
+// claim is settled.
+func (r *VirtualMachineReconciler) removeFinalizerWith(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	forced bool) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	// The VM's network address claims are settled first: a claim not
-	// released with proof by now is Orphaned (never released while the old
-	// VM may still run), a never-sent one released. The finalizer waits
-	// until every claim is.
 	if done, err := r.settleNetworkClaims(ctx, vm, netclaim.ProofNone, nil); !done {
-		if err != nil {
-			logger.Info("The VM's network address claims are not settled; its finalizer is kept", "error", err.Error())
+		if !forced {
+			if err != nil {
+				logger.Info("The VM's network address claims are not settled; its finalizer is kept", "error", err.Error())
+			}
+			return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 		}
-		return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
+		logger.Info("The VM's network address claims are not settled; it is released anyway (force), and the claim "+
+			"controller orphans them", "error", fmt.Sprint(err))
 	}
 	if err := k8s.RemoveFinalizer(ctx, r.Client, vm, infravirtrigaudiov1beta1.VirtualMachineFinalizer); err != nil {
 		logger.Error(err, "Failed to remove finalizer")
@@ -1764,7 +1784,7 @@ func (r *VirtualMachineReconciler) orphanOnDelete(ctx context.Context, vm *infra
 	log.FromContext(ctx).Info("Orphan-on-delete: removing the finalizer without a provider Delete",
 		"id", vm.Status.ID, "provider", provider.String(), "annotation", infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation)
 	r.recordEvent(vm, corev1.EventTypeNormal, eventReasonOrphaned, msg)
-	return r.removeFinalizer(ctx, vm)
+	return r.removeFinalizerForced(ctx, vm)
 }
 
 // eventReasonVMLeftOnHypervisor is the Warning event reason recorded when the
@@ -1799,7 +1819,7 @@ func (r *VirtualMachineReconciler) releaseLeavingHypervisorVM(
 	log.FromContext(ctx).Info("force-delete: removing the finalizer without a confirmed provider delete; the hypervisor VM may remain",
 		"id", vm.Status.ID, "host", placementHostForLog(vm), "provider", provider.String(), "cause", why,
 		"annotation", forceDeleteAnnotation)
-	res, err := r.removeFinalizer(ctx, vm)
+	res, err := r.removeFinalizerForced(ctx, vm)
 	if err != nil {
 		return res, err
 	}

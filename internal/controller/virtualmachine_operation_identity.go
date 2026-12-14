@@ -1550,15 +1550,17 @@ func (r *VirtualMachineReconciler) releaseAfterDelete(ctx context.Context, vm *i
 	ia identityAttempt, opID string) (ctrl.Result, error) {
 	// The claims of the deleted binding are released with the host's signed
 	// answer that the placement is DELETED; until then the VM is held.
-	// Force-delete does not wait: removeFinalizer leaves them Orphaned.
+	// Force-delete does not wait: removeFinalizerForced leaves them Orphaned.
+	forced := false
 	if done, cerr := r.releaseClaimsAfterDelete(ctx, vm, ia, opID); !done {
 		if force, ferr := r.forceDeleteHonoured(ctx, vm); ferr != nil || !force {
 			log.FromContext(ctx).Info("The VM's network address claims wait for its host's signed answer that the placement is deleted",
 				"error", fmt.Sprint(cerr))
 			return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 		}
+		forced = true
 	}
-	res, err := r.removeFinalizer(ctx, vm)
+	res, err := r.removeFinalizerWith(ctx, vm, forced)
 	if err != nil {
 		return res, err
 	}

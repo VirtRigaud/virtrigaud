@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -33,6 +34,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/netclaim"
 	"github.com/projectbeskar/virtrigaud/internal/netmac"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -186,6 +188,10 @@ func (r *VirtualMachineReconciler) acquireNetworkClaims(ctx context.Context, vm 
 	h := claimHolder(vm, host)
 	if host == "" || h.Binding.ID == "" {
 		ref := claimStoreUnavailable(ctx, errors.New("the VM has no host binding to claim its addresses for"))
+		return heldClaims{}, &ref
+	}
+	if err := r.releaseLeftPendingClaims(ctx, vm, h); err != nil {
+		ref := claimStoreUnavailable(ctx, err)
 		return heldClaims{}, &ref
 	}
 	alts, err := r.heldAlternates(ctx, vm, g.decision, h, false)
@@ -491,7 +497,6 @@ func (r *VirtualMachineReconciler) settleNetworkClaims(ctx context.Context, vm *
 	if err := r.NetworkClaimPolicy.Verify(ctx); err != nil {
 		return false, fmt.Errorf("the claims admission policy: %w", err)
 	}
-	logger := log.FromContext(ctx)
 	for i := range claims {
 		c := &claims[i]
 		if _, err := netclaim.Check(c); err != nil {
@@ -499,37 +504,92 @@ func (r *VirtualMachineReconciler) settleNetworkClaims(ctx context.Context, vm *
 			continue
 		}
 		covered := proof != netclaim.ProofNone && b != nil && c.Spec.Owner.Binding == *b
-		for step := 0; step < 3; step++ {
-			facts := netclaim.Facts{Phase: c.Status.Phase, Deleting: !c.DeletionTimestamp.IsZero(), OwnerPresent: true}
-			if covered {
-				facts.Proof = proof
-			}
-			d := netclaim.Decide(facts)
-			if !covered && !facts.Deleting && (c.Status.Phase == infravirtrigaudiov1beta1.NetworkClaimPhaseInUse ||
-				c.Status.Phase == infravirtrigaudiov1beta1.NetworkClaimPhaseReleasing) {
-				d = netclaim.Decision{Action: netclaim.ActionOrphan, HoldReason: infravirtrigaudiov1beta1.NetworkClaimHoldOwnerGone}
-			}
-			if d.Action == netclaim.ActionKeep || d.Action == netclaim.ActionUnreleasedDelete {
-				break
-			}
-			if err := r.NetworkClaims.Apply(ctx, c, d); err != nil {
-				return false, err
-			}
-			logger.Info("Network address claim settled with its VM's deletion", "claim", c.Name, "action", d.Action.String())
-			if d.Action != netclaim.ActionReleasing && d.Action != netclaim.ActionHold {
-				break
-			}
-			got, err := r.NetworkClaims.Get(ctx, c.Name)
-			if apierrors.IsNotFound(err) {
-				break
-			}
-			if err != nil {
-				return false, fmt.Errorf("read claim %s: %w", c.Name, err)
-			}
-			c = got
+		if err := r.settleClaim(ctx, c, covered, proof); err != nil {
+			return false, err
 		}
 	}
 	return true, nil
+}
+
+// settleClaim ends one claim c of a VM that is going away, or of a binding
+// the VM left: covered by proof, it is released (InUse goes Releasing,
+// then is released with the proof); not covered, an InUse or Releasing
+// claim is Orphaned (never released: it may have reached a host). A
+// Reserved claim (never sent) is released either way.
+func (r *VirtualMachineReconciler) settleClaim(ctx context.Context, c *infravirtrigaudiov1beta1.NetworkAddressClaim,
+	covered bool, proof netclaim.Proof) error {
+	for step := 0; step < 3; step++ {
+		facts := netclaim.Facts{Phase: c.Status.Phase, Deleting: !c.DeletionTimestamp.IsZero(), OwnerPresent: true}
+		if covered {
+			facts.Proof = proof
+		}
+		d := netclaim.Decide(facts)
+		if !covered && !facts.Deleting && (c.Status.Phase == infravirtrigaudiov1beta1.NetworkClaimPhaseInUse ||
+			c.Status.Phase == infravirtrigaudiov1beta1.NetworkClaimPhaseReleasing) {
+			d = netclaim.Decision{Action: netclaim.ActionOrphan, HoldReason: infravirtrigaudiov1beta1.NetworkClaimHoldOwnerGone}
+		}
+		if d.Action == netclaim.ActionKeep || d.Action == netclaim.ActionUnreleasedDelete {
+			return nil
+		}
+		if err := r.NetworkClaims.Apply(ctx, c, d); err != nil {
+			return err
+		}
+		log.FromContext(ctx).Info("Network address claim settled", "claim", c.Name, "action", d.Action.String())
+		if d.Action != netclaim.ActionReleasing && d.Action != netclaim.ActionHold {
+			return nil
+		}
+		got, err := r.NetworkClaims.Get(ctx, c.Name)
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read claim %s: %w", c.Name, err)
+		}
+		c = got
+	}
+	return nil
+}
+
+// releaseLeftPendingClaims releases the claims vm holds for a pending
+// binding it left before any Create attempt was recorded (its pending host
+// moved: same binding id, another host, h being the current one). Nothing
+// was sent under them (an attempt is recorded before it is sent), so they
+// are released with the never-placed proof. A placement found by the
+// own-domain lookup (placementDiscovered) never is: a domain may run with
+// them. An error means nothing may be acquired.
+func (r *VirtualMachineReconciler) releaseLeftPendingClaims(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	h netclaim.Holder) error {
+	if findAttempt(vm, contracts.OperationKindCreate) != nil || placementDiscovered(vm) {
+		return nil
+	}
+	claims, err := r.ownedClaims(ctx, vm)
+	if err != nil {
+		return err
+	}
+	for i := range claims {
+		c := &claims[i]
+		b := c.Spec.Owner.Binding
+		if b.ID != h.Binding.ID || b.Host == h.Binding.Host || claimSettled(c) {
+			continue
+		}
+		if _, err := netclaim.Check(c); err != nil {
+			continue
+		}
+		if err := r.settleClaim(ctx, c, true, netclaim.ProofNeverPlaced); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// placementDiscovered reports whether vm's pending (or bound) host was
+// recorded from the own-domain lookup (a re-attach to a domain already
+// found on that host), not chosen by the scheduler: a domain of the VM may
+// run there whatever its attempts say, so its claims are never released by
+// the never-placed proof. A status edited or rolled back can hide this, as
+// it can hide a Create marker (the state-lost class of risks).
+func placementDiscovered(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
+	return vm.Status.Placement != nil && strings.HasPrefix(vm.Status.Placement.Reason, reattachReasonPrefix)
 }
 
 // claimBindingOfCreate is the binding the latest Create attempt of vm was
@@ -537,6 +597,11 @@ func (r *VirtualMachineReconciler) settleNetworkClaims(ctx context.Context, vm *
 // attempt): what proof that no Create was performed covers.
 func claimBindingOfCreate(vm *infravirtrigaudiov1beta1.VirtualMachine,
 	c *infravirtrigaudiov1beta1.OperationAttempt) *infravirtrigaudiov1beta1.NetworkClaimBinding {
+	if placementDiscovered(vm) {
+		// A domain of the VM was found on its host: no proof that nothing
+		// runs with its claims.
+		return nil
+	}
 	if c != nil {
 		if c.HostID == "" || c.BindingID == "" {
 			return nil
