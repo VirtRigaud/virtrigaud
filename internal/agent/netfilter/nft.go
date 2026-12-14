@@ -33,7 +33,16 @@ package netfilter
 // rule of the base chain is a counter whose comment records the Spec's
 // header ("vrtg1 <mode> <active|deny> <mac>"); with the sets' elements it
 // lets a read-back of the table rebuild the Spec and compare every object
-// against what that Spec renders (ReadBack).
+// against what that Spec renders (ReadBack): the chains' hook, device,
+// priority and policy, the rules' comments in order, each rule's verdict
+// and, for a rule without a match, that it has none (as nft prints the
+// rule's expression), and the sets' types and elements. A table that is
+// dormant (its chains not attached) holds no intact filter. The rules'
+// match expressions are as nft prints them, which depends on its version:
+// ReadBack gives a digest of every rule's expression (counter values left
+// out), which the helper records when it installs a filter and compares at
+// every later read-back, so a rule changed after it was installed (its
+// comment kept) is seen.
 //
 // A netdev base chain can only be made for an existing device, and the
 // kernel deletes it with its device (the sets and the regular chain stay):
@@ -41,6 +50,8 @@ package netfilter
 // enslaved, and deletes the rest after the TAP.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -294,13 +305,21 @@ type Installed struct {
 	// Spec is the filter the objects were made for (from the header and
 	// the sets); its Device is the endpoint.
 	Spec Spec
-	// Intact: every object of the endpoint is present and exactly what
-	// Spec renders (chain hook, device, priority, policy, the rules'
-	// comments in order, the sets' types and elements). False: the filter
-	// is not to be relied on (Detail says why) and is applied again.
+	// Intact: every object of the endpoint is present and what Spec
+	// renders (chain hook, device, priority, policy, the rules' comments
+	// in order, each rule's verdict and counter, no match on a rule that
+	// has none, the sets' types and elements) in a table that is not
+	// dormant. The rules' matches are compared through Digest, against the
+	// digest read when the filter was installed. False: the filter is not
+	// to be relied on (Detail says why) and is applied again.
 	Intact bool
 	// Detail explains a filter that is not intact (no address).
 	Detail string
+	// Digest is a digest of every rule's expression as nft printed it, the
+	// base chain's then the fragment chain's, with the counters' values left
+	// out: equal digests read at two times mean no rule changed in between.
+	// Empty when a rule's expression cannot be read.
+	Digest string
 }
 
 // The read-back's JSON shapes (nft -j list table netdev vrtg).
@@ -324,9 +343,15 @@ type (
 		Elem  []json.RawMessage `json:"elem"`
 	}
 	nftRule struct {
-		Table   string `json:"table"`
-		Chain   string `json:"chain"`
-		Comment string `json:"comment"`
+		Table   string            `json:"table"`
+		Chain   string            `json:"chain"`
+		Comment string            `json:"comment"`
+		Expr    []json.RawMessage `json:"expr"`
+	}
+	nftTable struct {
+		Family string          `json:"family"`
+		Name   string          `json:"name"`
+		Flags  json.RawMessage `json:"flags"`
 	}
 )
 
@@ -335,8 +360,13 @@ type objects struct {
 	base, ff  *nftChain
 	baseRules []string
 	ffRules   []string
+	// baseExprs and ffExprs are the rules' expressions, in order.
+	baseExprs [][]json.RawMessage
+	ffExprs   [][]json.RawMessage
 	sets      map[string]*nftSet
 	device    string
+	// dormant: the table is dormant (no chain of it is attached).
+	dormant bool
 }
 
 // ReadBack parses a listing of the table (nft -j list table netdev vrtg)
@@ -351,6 +381,7 @@ func ReadBack(listing []byte) (map[string]Installed, []string, error) {
 		return nil, nil, fmt.Errorf("netfilter: the table listing does not decode: %w", err)
 	}
 	byDev := map[string]*objects{}
+	dormant := false
 	get := func(name string) (*objects, string) {
 		dev, suffix, ok := splitName(name)
 		if !ok {
@@ -365,6 +396,14 @@ func ReadBack(listing []byte) (map[string]Installed, []string, error) {
 	}
 	for _, obj := range d.Objects {
 		switch {
+		case obj["table"] != nil:
+			var t nftTable
+			if err := json.Unmarshal(obj["table"], &t); err != nil {
+				return nil, nil, fmt.Errorf("netfilter: a table does not decode: %w", err)
+			}
+			if t.Family == Family && t.Name == Table && hasFlag(t.Flags, "dormant") {
+				dormant = true
+			}
 		case obj["chain"] != nil:
 			var c nftChain
 			if err := json.Unmarshal(obj["chain"], &c); err != nil {
@@ -404,8 +443,10 @@ func ReadBack(listing []byte) (map[string]Installed, []string, error) {
 				switch sfx {
 				case "":
 					o.baseRules = append(o.baseRules, r.Comment)
+					o.baseExprs = append(o.baseExprs, r.Expr)
 				case "_ff":
 					o.ffRules = append(o.ffRules, r.Comment)
+					o.ffExprs = append(o.ffExprs, r.Expr)
 				}
 			}
 		}
@@ -417,10 +458,132 @@ func ReadBack(listing []byte) (map[string]Installed, []string, error) {
 			orphans = append(orphans, dev)
 			continue
 		}
+		o.dormant = dormant
 		out[dev] = o.judge()
 	}
 	slices.Sort(orphans)
 	return out, orphans, nil
+}
+
+// Live moves the endpoints of devices that do not exist (exists reports
+// false) from in to orphans: a kernel that keeps a netdev base chain after
+// its device is deleted (and attaches it again to a new device of the same
+// name) leaves a filter no endpoint has, which is never a live endpoint's
+// and is to be deleted. in is changed in place; the orphans are sorted.
+func Live(in map[string]Installed, orphans []string, exists func(device string) bool) []string {
+	for dev := range in {
+		if !exists(dev) {
+			delete(in, dev)
+			orphans = append(orphans, dev)
+		}
+	}
+	slices.Sort(orphans)
+	return slices.Compact(orphans)
+}
+
+// hasFlag reports a table's flags (a string, or a list of them) naming
+// flag.
+func hasFlag(raw json.RawMessage, flag string) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		return one == flag
+	}
+	var many []string
+	return json.Unmarshal(raw, &many) == nil && slices.Contains(many, flag)
+}
+
+// verdictOf is a rule's verdict statement as nft prints it ("" for none):
+// "drop", "accept", "return" or "jump <chain>".
+func verdictOf(stmt json.RawMessage) string {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(stmt, &m) != nil || len(m) != 1 {
+		return ""
+	}
+	for k, v := range m {
+		switch k {
+		case "drop", "accept", "return":
+			return k
+		case "jump":
+			var j struct {
+				Target string `json:"target"`
+			}
+			if json.Unmarshal(v, &j) == nil && j.Target != "" {
+				return "jump " + j.Target
+			}
+		}
+	}
+	return ""
+}
+
+// isCounter reports a counter statement.
+func isCounter(stmt json.RawMessage) bool {
+	var m map[string]json.RawMessage
+	return json.Unmarshal(stmt, &m) == nil && len(m) == 1 && m["counter"] != nil
+}
+
+// checkExprs compares the rules' expressions with what rs render: each rule
+// ends with its verdict (none for a counter only), after its counter, and a
+// rule without a match is its counter and verdict only.
+func checkExprs(exprs [][]json.RawMessage, rs []rule) bool {
+	if len(exprs) != len(rs) {
+		return false
+	}
+	for i, r := range rs {
+		e := exprs[i]
+		want := 1
+		if r.verdict != "" {
+			want = 2
+		}
+		switch {
+		case r.match == "" && len(e) != want:
+			return false
+		case r.match != "" && len(e) <= want:
+			return false
+		case r.verdict == "" && !isCounter(e[len(e)-1]):
+			return false
+		case r.verdict != "" && (verdictOf(e[len(e)-1]) != r.verdict || !isCounter(e[len(e)-2])):
+			return false
+		}
+		for _, st := range e[:len(e)-want] {
+			if verdictOf(st) != "" {
+				// A verdict before the rule's own (an early accept).
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// digest is the digest of the rules' expressions with the counters' values
+// left out ("" when one cannot be read).
+func digest(chains ...[][]json.RawMessage) string {
+	h := sha256.New()
+	for _, rs := range chains {
+		h.Write([]byte{0xff})
+		for _, e := range rs {
+			h.Write([]byte{0xfe})
+			for _, st := range e {
+				if isCounter(st) {
+					h.Write([]byte(`{"counter":null}`))
+					continue
+				}
+				var v any
+				if json.Unmarshal(st, &v) != nil {
+					return ""
+				}
+				b, err := json.Marshal(v)
+				if err != nil {
+					return ""
+				}
+				h.Write(b)
+				h.Write([]byte{0})
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // splitName splits an object name into its device and suffix ("", "_ff",
@@ -487,6 +650,8 @@ func (o *objects) judge() Installed {
 	}
 	b := o.base
 	switch {
+	case o.dormant:
+		return notIntact("the table is dormant")
 	case b.Type != "filter" || b.Hook != "ingress" || b.Prio == nil || *b.Prio != Priority || b.Policy != "drop":
 		return notIntact("the base chain's type, hook, priority or policy changed")
 	case devName(b.Dev) != o.device:
@@ -513,13 +678,18 @@ func (o *objects) judge() Installed {
 		return Installed{Spec: s, Detail: "the filter read back is not a valid one"}
 	}
 	d := s.Device
-	if !slices.Equal(o.baseRules, tags(rules(s, ffChain(d), v4Set(d), v6Set(d)))) {
+	want := rules(s, ffChain(d), v4Set(d), v6Set(d))
+	if !slices.Equal(o.baseRules, tags(want)) || !checkExprs(o.baseExprs, want) {
 		return Installed{Spec: s, Detail: "the base chain's rules are not the ones its filter renders"}
 	}
-	if !slices.Equal(o.ffRules, tags(ffRules)) {
+	if !slices.Equal(o.ffRules, tags(ffRules)) || !checkExprs(o.ffExprs, ffRules) {
 		return Installed{Spec: s, Detail: "the fragment chain's rules are not the ones the filter renders"}
 	}
-	return Installed{Spec: s, Intact: true}
+	dg := digest(o.baseExprs, o.ffExprs)
+	if dg == "" {
+		return Installed{Spec: s, Detail: "a rule's expression cannot be read"}
+	}
+	return Installed{Spec: s, Intact: true, Digest: dg}
 }
 
 // Remove is the transaction that deletes the objects of device that the

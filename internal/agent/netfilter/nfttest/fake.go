@@ -43,6 +43,9 @@ type Chain struct {
 // Rule is one rule.
 type Rule struct {
 	Text, Comment string
+	// Expr, when set, replaces the expression List prints for the rule
+	// (an external change that keeps the rule's text and comment).
+	Expr []any
 }
 
 // Set is a set of the fake table.
@@ -55,6 +58,8 @@ type Set struct {
 type Table struct {
 	Chains map[string]*Chain
 	Sets   map[string]*Set
+	// Flags are the table's flags ("dormant").
+	Flags []string
 }
 
 // Fake is the stand-in. Its zero value is not usable: use New.
@@ -72,6 +77,12 @@ type Fake struct {
 	Runs, Checks int
 	// Scripts are the transactions run, in order.
 	Scripts []string
+	// KeepBaseChains makes DeleteDevice keep the device's base chains, as
+	// a kernel does that attaches them again to a new device of the name.
+	KeepBaseChains bool
+	// packets grows at every List: the counters' values differ between
+	// two listings, as on a host that forwards.
+	packets int
 }
 
 // New returns an empty fake.
@@ -80,7 +91,7 @@ func New() *Fake { return &Fake{Tables: map[string]*Table{}, Devices: map[string
 func (f *Fake) clone() map[string]*Table {
 	out := map[string]*Table{}
 	for k, t := range f.Tables {
-		nt := &Table{Chains: map[string]*Chain{}, Sets: map[string]*Set{}}
+		nt := &Table{Chains: map[string]*Chain{}, Sets: map[string]*Set{}, Flags: slices.Clone(t.Flags)}
 		for n, c := range t.Chains {
 			cc := *c
 			cc.Rules = slices.Clone(c.Rules)
@@ -268,7 +279,14 @@ func (f *Fake) List(family, name string) ([]byte, error) {
 	}
 	var objs []map[string]any
 	objs = append(objs, map[string]any{"metainfo": map[string]any{"version": "1.0.9", "json_schema_version": 1}})
-	objs = append(objs, map[string]any{"table": map[string]any{"family": family, "name": name, "handle": 1}})
+	f.packets++
+	to := map[string]any{"family": family, "name": name, "handle": 1}
+	if len(t.Flags) == 1 {
+		to["flags"] = t.Flags[0]
+	} else if len(t.Flags) > 1 {
+		to["flags"] = t.Flags
+	}
+	objs = append(objs, map[string]any{"table": to})
 	names := func(m map[string]*Chain) []string {
 		var out []string
 		for k := range m {
@@ -301,18 +319,48 @@ func (f *Fake) List(family, name string) ([]byte, error) {
 	for _, n := range names(t.Chains) {
 		for i, r := range t.Chains[n].Rules {
 			objs = append(objs, map[string]any{"rule": map[string]any{"family": family, "table": name, "chain": n,
-				"handle": 10 + i, "comment": r.Comment, "expr": []any{}}})
+				"handle": 10 + i, "comment": r.Comment, "expr": f.expr(r)}})
 		}
 	}
 	return json.Marshal(map[string]any{"nftables": objs})
 }
 
+// expr is the rule's expression as nft -j prints it, in the stand-in's
+// shape: the match (one statement holding its text), a counter, the
+// verdict.
+func (f *Fake) expr(r Rule) []any {
+	if r.Expr != nil {
+		return r.Expr
+	}
+	counter := map[string]any{"counter": map[string]any{"packets": f.packets, "bytes": 64 * f.packets}}
+	match, verdict, found := strings.Cut(r.Text, "counter")
+	if !found {
+		return []any{map[string]any{"match": r.Text}}
+	}
+	var out []any
+	if m := strings.TrimSpace(match); m != "" {
+		out = append(out, map[string]any{"match": map[string]any{"op": "==", "text": m}})
+	}
+	out = append(out, counter)
+	switch v := strings.TrimSpace(verdict); {
+	case v == "":
+	case strings.HasPrefix(v, "jump "):
+		out = append(out, map[string]any{"jump": map[string]any{"target": strings.TrimPrefix(v, "jump ")}})
+	default:
+		out = append(out, map[string]any{v: nil})
+	}
+	return out
+}
+
 // DeleteDevice removes a device the way the kernel does: its base chains
-// go with it (sets and regular chains stay).
+// go with it (sets and regular chains stay), unless KeepBaseChains.
 func (f *Fake) DeleteDevice(dev string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.Devices, dev)
+	if f.KeepBaseChains {
+		return
+	}
 	for _, t := range f.Tables {
 		for n, c := range t.Chains {
 			if c.Base && c.Dev == dev {

@@ -313,3 +313,84 @@ func TestProbeIsCheckOnly(t *testing.T) {
 		t.Error("a check-mode run changed the tables")
 	}
 }
+
+// TestReadBackComparesExpressions: a rule changed with its comment kept is
+// seen: its verdict, a match added to a rule that has none, a verdict
+// placed before its own; a dormant table holds no intact filter; a changed
+// match (whose text depends on nft's version) changes the digest, and the
+// counters' values do not. (Comparing the comments only, as before, took
+// every one of these for the desired filter.)
+func TestReadBackComparesExpressions(t *testing.T) {
+	base := "a_" + dev
+	last := func(c *nfttest.Chain) *nfttest.Rule { return &c.Rules[len(c.Rules)-1] }
+	for name, mut := range map[string]func(ts map[string]*nfttest.Table){
+		"final drop made accept": func(ts map[string]*nfttest.Table) {
+			last(ts["netdev vrtg"].Chains[base]).Text = "counter accept"
+		},
+		"mac drop made accept": func(ts map[string]*nfttest.Table) {
+			c := ts["netdev vrtg"].Chains[base]
+			c.Rules[1].Text = strings.Replace(c.Rules[1].Text, "drop", "accept", 1)
+		},
+		"match added to the final drop": func(ts map[string]*nfttest.Table) {
+			last(ts["netdev vrtg"].Chains[base]).Text = "ip saddr 192.0.2.1 counter drop"
+		},
+		"early accept in a rule": func(ts map[string]*nfttest.Table) {
+			c := ts["netdev vrtg"].Chains[base]
+			c.Rules[1].Expr = []any{map[string]any{"accept": nil}, map[string]any{"counter": nil}, map[string]any{"drop": nil}}
+		},
+		"ff truncated drop made return": func(ts map[string]*nfttest.Table) {
+			last(ts["netdev vrtg"].Chains[base+"_ff"]).Text = "counter return"
+		},
+		"jump elsewhere": func(ts map[string]*nfttest.Table) {
+			for i, r := range ts["netdev vrtg"].Chains[base].Rules {
+				if strings.Contains(r.Text, "jump") {
+					ts["netdev vrtg"].Chains[base].Rules[i].Text = strings.Replace(r.Text, "jump "+base+"_ff", "jump other", 1)
+				}
+			}
+		},
+		"table dormant": func(ts map[string]*nfttest.Table) { ts["netdev vrtg"].Flags = []string{"dormant"} },
+	} {
+		f := nfttest.New()
+		f.Devices[dev] = true
+		apply(t, f, strict(true))
+		f.Mutate(mut)
+		if in, _ := readBack(t, f); in[dev].Intact {
+			t.Errorf("%s: read back intact", name)
+		}
+	}
+	// A match changed with its verdict kept: the digest changes; the
+	// counters (which grow at every listing) do not change it.
+	f := nfttest.New()
+	f.Devices[dev] = true
+	apply(t, f, strict(true))
+	a, _ := readBack(t, f)
+	b, _ := readBack(t, f)
+	if !a[dev].Intact || a[dev].Digest == "" || a[dev].Digest != b[dev].Digest {
+		t.Fatalf("two listings of one filter: %q %q", a[dev].Digest, b[dev].Digest)
+	}
+	f.Mutate(func(ts map[string]*nfttest.Table) {
+		c := ts["netdev vrtg"].Chains[base]
+		c.Rules[1].Text = "ether saddr != 02:00:00:00:00:99 counter drop"
+	})
+	if c, _ := readBack(t, f); c[dev].Digest == a[dev].Digest {
+		t.Error("a changed match left the digest as it was")
+	}
+}
+
+// TestLiveOrphansChainsOfDeletedDevices: on a kernel that keeps a base
+// chain after its device is deleted, the chain is no live endpoint's.
+func TestLiveOrphansChainsOfDeletedDevices(t *testing.T) {
+	f := nfttest.New()
+	f.KeepBaseChains = true
+	f.Devices[dev] = true
+	apply(t, f, strict(true))
+	f.DeleteDevice(dev)
+	in, orphans := readBack(t, f)
+	if !in[dev].Intact || len(orphans) != 0 {
+		t.Fatalf("the kept chain reads %+v %v", in[dev], orphans)
+	}
+	orphans = netfilter.Live(in, orphans, func(d string) bool { return f.Devices[d] })
+	if _, ok := in[dev]; ok || len(orphans) != 1 || orphans[0] != dev {
+		t.Fatalf("live: %v orphans %v", in, orphans)
+	}
+}
