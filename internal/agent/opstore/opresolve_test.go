@@ -321,3 +321,32 @@ func TestOperationAdmin_OncePerRequest(t *testing.T) {
 	_, err := o.apply(t, o.req(opstore.AdminActionOperationRelease, "req-1"))
 	wantFencingRefusal(t, err, opstore.ReasonRequestConsumed)
 }
+
+// TestOperationAdmin_VMRecordChecks: an operation whose VM record names
+// another busy operation, or another binding, than the operation's record is
+// refused for both actions and nothing changes.
+func TestOperationAdmin_VMRecordChecks(t *testing.T) {
+	for name, edit := range map[string]func(o heldOp) error{
+		"another busy operation": func(o heldOp) error { return opstore.EditVMRecord(t.Context(), o.h.s, o.r.VMUID, rid(), nil) },
+		"another binding":        func(o heldOp) error { return opstore.EditVMRecord(t.Context(), o.h.s, o.r.VMUID, nil, rid()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newHeldOp(t, kPowerOn)
+			o.effect(lastStep(kPowerOn), true)
+			if err := edit(o); err != nil {
+				t.Fatal(err)
+			}
+			for _, action := range []string{opstore.AdminActionOperationReinspect, opstore.AdminActionOperationRelease} {
+				if _, err := o.apply(t, o.req(action, "req-"+action)); !errors.Is(err, opstore.ErrOperationIdentity) {
+					t.Fatalf("%s: err %v, want ErrOperationIdentity", action, err)
+				}
+			}
+			if v, _ := o.h.lookup(o.r); v.State != opstore.StateOutcomeUnknown {
+				t.Fatalf("the operation changed: %v{%s}", v.State, v.Reason)
+			}
+			if st := fencingState(t, o.h); st.ConsumedRequests != 0 {
+				t.Fatalf("a refused action journalled its request")
+			}
+		})
+	}
+}

@@ -47,8 +47,8 @@ const (
 	// ActionJumpApproval authorises one activation of a host beyond its
 	// agent's jump bound.
 	ActionJumpApproval FencingRecoveryAction = "jump_approval"
-	// ActionOperationReinspect asks the host to inspect again, read-only,
-	// one VM operation held with its outcome unknown, and to record it
+	// ActionOperationReinspect asks the host to inspect again, without
+	// running any step, one VM operation held with its outcome unknown, and to record it
 	// completed only when every step's effect is proven. Otherwise the hold
 	// is kept and the missing evidence reported.
 	ActionOperationReinspect FencingRecoveryAction = "operation_reinspect"

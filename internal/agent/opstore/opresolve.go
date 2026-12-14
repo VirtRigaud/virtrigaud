@@ -34,7 +34,8 @@ import (
 // development builds): an administrative grant that names one operation of
 // the active enrolment held OutcomeUnknown.
 //
-//   - operation_reinspect inspects again, read-only, every step of the
+//   - operation_reinspect inspects again, without running any step (the
+//     probes are restart recovery's), every step of the
 //     operation (its journalled flags, its witness, and the executor's
 //     Inspect or Goal). Only when every step is proven does it record the
 //     operation COMPLETED{reinspected}, in one commit with its tombstone, the
@@ -358,8 +359,9 @@ func identityMatches(id *pb.OpIdentity, r OperationAdminRequest) bool {
 		bytes.Equal(id.GetBindingId(), r.BindingID)
 }
 
-// reinspect probes every step of rec (read-only: the witness, then Inspect
-// or Goal where the step's facts call for one). proven is true when every
+// reinspect probes every step of rec without running one (the witness,
+// then Inspect or Goal where the step's facts call for one, as recovery
+// does). proven is true when every
 // step is proven; otherwise why is the first unproven step's reason.
 func (s *Store) reinspect(ctx context.Context, rec *pb.OpRecord) (out []StepProof, proven bool, why string, err error) {
 	id := rec.GetIdentity()

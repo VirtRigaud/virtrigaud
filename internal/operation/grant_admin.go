@@ -45,8 +45,9 @@ type AdminMintRequest struct {
 	// EALSeq is the sequence number of the external authority log head the
 	// manager verified while preparing the grant, at least 1.
 	EALSeq uint64
-	// Action is grantverify.AdminActionQuarantine or
-	// grantverify.AdminActionJumpApproval.
+	// Action is one of grantverify's administrative actions other than
+	// the clock-floor reset (quarantine, jump_approval,
+	// operation_reinspect, operation_release).
 	Action string
 	// RequestUID is the approved request's metadata.uid.
 	RequestUID string

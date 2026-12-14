@@ -56,7 +56,9 @@ type AdminRequest struct {
 	Epoch Epoch
 	// Generation is the grant's authority generation.
 	Generation uint64
-	// Action is AdminActionQuarantine or AdminActionJumpApproval.
+	// Action is AdminActionQuarantine or AdminActionJumpApproval for Admin,
+	// AdminActionOperationReinspect or AdminActionOperationRelease for
+	// OperationAdmin.
 	Action string
 	// RequestUID is the approved request the grant executes.
 	RequestUID string

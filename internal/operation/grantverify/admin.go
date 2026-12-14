@@ -40,7 +40,7 @@ const (
 	// epoch beyond its activation jump bound; the request carries the host
 	// action record that authorises it.
 	AdminActionJumpApproval = "jump_approval"
-	// AdminActionOperationReinspect: the host inspects again, read-only,
+	// AdminActionOperationReinspect: the host inspects again, running no step,
 	// every step of the one operation the grant names (op_id, vm_uid,
 	// binding_id, kind, attempt), held OutcomeUnknown, and records it
 	// COMPLETED only when every step's effect is proven.
@@ -80,7 +80,8 @@ var adminActions = []string{AdminActionQuarantine, AdminActionJumpApproval, Admi
 // AdminGrant is what a verified version 3 administrative grant asks of the
 // host.
 type AdminGrant struct {
-	// Action is AdminActionQuarantine or AdminActionJumpApproval.
+	// Action is AdminActionQuarantine, AdminActionJumpApproval,
+	// AdminActionOperationReinspect or AdminActionOperationRelease.
 	Action string
 	// RequestUID is the approved request the grant executes.
 	RequestUID string
@@ -122,8 +123,10 @@ type AdminOperation struct {
 // (23) of SpecDigestLen bytes, single_use_nonce (24) of IDLen bytes,
 // precondition (25) naming exactly a 16-byte store_id, eal_seq (26) at least
 // 1; a ceremony_record_digest (29) of CeremonyRecordDigestLen bytes exactly
-// for a jump approval and unset for a quarantine; and every other field
-// unset: the operation fields, reset_floor, the ledger fields 32 and 33,
+// for a jump approval and unset otherwise; for an operation action exactly
+// one operation's op_id, binding_id, vm_uid, kind and attempt
+// (checkAdminOperationFields); and every other field unset: the other
+// operation fields, reset_floor, the ledger fields 32 and 33,
 // attestation_id, issued_floor and ledger_hw_acked. A release build refuses
 // every body (FencingGrantVersion is not implemented there).
 func CheckAdminBody(b *providerv1.GrantBody) *Refusal {
