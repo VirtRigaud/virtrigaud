@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 16:00] - Access VLAN and MTU for Cloud Hypervisor VM NICs (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/config/storage_dev.go`: `cloudHypervisor.network.accessVLAN` (1 to 4094) and `.mtu` (1280 to 9216) in the agent's storage configuration: the one VLAN every VM NIC on the host's physical network is an untagged access port of, and the physical network's MTU. Both are host administrator settings; no VirtualMachine or VMNetworkAttachment field selects them, and a network entry naming a VLAN is still refused.
+- `internal/agent/hostsup/config/config.go`: `network.accessVLANs` in the host helper configuration, the helper's own per-bridge allow-list of access VLANs. The agent refuses to start with an access VLAN the helper does not allow on the bridge.
+- `internal/agent/hostsup/server/net_linux.go`, `internal/agent/hostsup/server/rtnl_linux.go`, `internal/agent/hostsup/hostsuppb/hostsup.proto`: `TAP_ENSURE` takes an access VLAN and an MTU. On a bridge that filters VLANs with 802.1Q, the TAP is made exactly an access port of the VLAN (PVID, egress untagged, every other VLAN including the bridge's default PVID removed) while it is down, and read back. The helper refuses a VLAN it does not allow on the bridge, a VLAN on a bridge without 802.1Q VLAN filtering, no VLAN on a filtering bridge, an MTU that is not the bridge's, and an MTU larger than a port of the bridge has. A TAP whose VLANs cannot be made or read back exactly is left or set down. TAP answers and `TAP_LIST` report each TAP's bridge VLANs.
+- `internal/agent/netlife/naming.go`, `internal/agent/netlife/linuxbridge/linuxbridge_linux.go`: an attachment carries its segment (access VLAN and MTU). The Linux bridge backend realises it only on its physical network's configured segment and refuses another (`ErrSegment`), and reports access segmentation and the MTU in its capabilities.
+- `internal/agent/executor/cloudhypervisor/network_linux.go`: each NIC records its VLAN and MTU when its Create first makes it. Power-on, recovery after an agent restart and re-creation after a host reboot use the recorded VLAN and MTU. A recorded NIC is never moved to another VLAN or MTU: after a reconfiguration, a power-on is not performed and the reconcile reports drift; a new Create releases the earlier TAP and makes it on the new segment.
+- `internal/agent/internal/guard/guard.go`: eight mutation guards for these checks, each killed by a test.
+- `test/agent-lab/ch-boot/network.sh`, `test/agent-lab/ch-boot/README.md`: a VLAN and MTU mode (`VLAN=`, `MTU=`) for the lab network check, and `check-isolation` (a probe on another VLAN of the same bridge must not reach the guest).
+
+### Changed
+- `docs/per-host-agent-development.md`: VM networking documents the access VLAN and MTU, what the access VLAN isolates (other VLANs of the bridge) and what it does not (tenants on the same VLAN; no anti-spoofing yet), and the guest MTU (the VMM is given none; the guest sets it through DHCP or cloud-init).
+
+### Why
+VLAN access and MTU are part of the Cloud Hypervisor networking milestone. The VLAN is a host-side administrator setting so that no tenant-controlled field selects a host VLAN; per-namespace network grants need the planned network catalogue.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only
 ## [2026-12-14 02:30] - Network catalogue API for Cloud Hypervisor: HostPool catalogue entries, cloudHypervisor attachment block, NIC addresses and the HostPool webhook (API only)
 **Author:** @wrkode (William Rizzo)
 
@@ -125,6 +147,7 @@ In a two-host lab run, after a host lost power and came back, the manager powere
 - [ ] Breaking change
 - [x] Requires cluster rollout
 - [ ] Config change only
+
 - [ ] Documentation only
 
 ## [2026-12-13 23:30] - Host.status.agent.mode shows `fencing` for a host enrolled in fencing mode (development builds only)
