@@ -149,6 +149,7 @@ spec:
                       - None
                       - MACOnly
                       - Strict
+                      maxLength: 8
                       type: string
                     consumerNamespaceSelector:
                       description: |-
@@ -276,6 +277,7 @@ spec:
                           enum:
                           - Deny
                           - Allow
+                          maxLength: 5
                           type: string
                       type: object
                     mtu:
@@ -303,6 +305,7 @@ spec:
                         entry's NICs attach to. Each host's agent maps it to a bridge in its own
                         configuration and reports whether it can realise it. Setting it makes
                         the item a catalogue entry. Immutable per entry name.
+                      maxLength: 32
                       pattern: ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$
                       type: string
                     segmentation:
@@ -317,6 +320,7 @@ spec:
                           enum:
                           - Access
                           - Untagged
+                          maxLength: 8
                           type: string
                         vlanID:
                           description: VLANID is the access VLAN (1 to 4094) for mode

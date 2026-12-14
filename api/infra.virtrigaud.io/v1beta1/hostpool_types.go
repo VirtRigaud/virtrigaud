@@ -147,6 +147,7 @@ type PoolNetworkRef struct {
 	// configuration and reports whether it can realise it. Setting it makes
 	// the item a catalogue entry. Immutable per entry name.
 	// +optional
+	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`
 	PhysicalNetwork string `json:"physicalNetwork,omitempty"`
 
@@ -169,6 +170,7 @@ type PoolNetworkRef struct {
 	// entry, so a VM is never placed where its entry would be weakened.
 	// Required on a catalogue entry. Immutable per entry name.
 	// +optional
+	// +kubebuilder:validation:MaxLength=8
 	// +kubebuilder:validation:Enum=None;MACOnly;Strict
 	AntiSpoof string `json:"antiSpoof,omitempty"`
 
@@ -204,6 +206,7 @@ type PoolNetworkRef struct {
 type NetworkSegmentation struct {
 	// Mode is Access (one access VLAN) or Untagged (a bridge that does not
 	// filter VLANs). Trunk ports are not supported.
+	// +kubebuilder:validation:MaxLength=8
 	// +kubebuilder:validation:Enum=Access;Untagged
 	Mode string `json:"mode"`
 
@@ -249,6 +252,7 @@ type CatalogMACPolicy struct {
 	// Defaults to Deny.
 	// +optional
 	// +kubebuilder:default=Deny
+	// +kubebuilder:validation:MaxLength=5
 	// +kubebuilder:validation:Enum=Deny;Allow
 	TenantSupplied string `json:"tenantSupplied,omitempty"`
 }

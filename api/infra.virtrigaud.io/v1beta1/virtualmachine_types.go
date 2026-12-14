@@ -1045,13 +1045,13 @@ type VMNetworkRef struct {
 	MACAddress string `json:"macAddress,omitempty"`
 
 	// Addresses are the NIC's static IPv4 and IPv6 addresses with their
-	// prefix lengths, for a cloudhypervisor Provider (development builds):
-	// each is to be claimed (unique on its network segment, cluster-wide)
-	// before the VM is realised, configured in the guest by cloud-init, and,
-	// on a Strict catalogue entry, be the only source addresses the NIC may
-	// use. Other Provider types read ipAddress/prefix and ignore it. Mutually
-	// exclusive with ipAddress. In this release the API server validates it;
-	// no controller acts on it yet.
+	// prefix lengths, for a cloudhypervisor Provider (development builds).
+	// Each address is meant to be claimed (unique on its network segment,
+	// cluster-wide) before the VM is realised, configured in the guest by
+	// cloud-init and, on a Strict catalogue entry, to be the only source
+	// address the NIC may use. Other Provider types read ipAddress/prefix and
+	// ignore it. Mutually exclusive with ipAddress. In this release the API
+	// server validates it; no controller acts on it yet.
 	// +optional
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
