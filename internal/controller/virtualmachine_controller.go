@@ -329,8 +329,12 @@ type VirtualMachineReconciler struct {
 	// waiters is the FIFO record of the clustered VMs waiting for capacity,
 	// per Provider (placement_wake.go).
 	waiters placementWaiters
+	// transientHolds paces the recheck of operation holds whose cause
+	// usually clears within seconds (virtualmachine_operation_hold_wake.go).
+	transientHolds transientHolds
 	// placementWake is the channel through which a reconcile wakes a VM
-	// waiting for capacity (wakePlacementWaiter); nil without a manager.
+	// waiting for capacity (wakePlacementWaiter), or held for a host answer
+	// (wakeHostHolds); nil without a manager.
 	placementWake chan event.TypedGenericEvent[*infravirtrigaudiov1beta1.VirtualMachine]
 	// reconfigureRetry paces re-sending a failed Reconfigure, per VM: from
 	// providerErrorRetryInterval doubling to reconfigureRetryMaxInterval
@@ -3764,11 +3768,15 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := indexHostReadyWaiters(mgr); err != nil {
 		return err
 	}
+	if err := indexOperationHostHolds(mgr); err != nil {
+		return err
+	}
 	r.placementIndex = placementVMIndexer(mgr)
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&infravirtrigaudiov1beta1.VirtualMachine{})
 	b = r.withCreateRefusalWatches(b)
 	b = r.withCapacityWakeWatches(b, mgr)
+	b = r.withOperationHoldWakes(b)
 	return withConsumerGrantWatches(b, r.vmsForGrantChange).
 		WithEventFilter(predicate.Funcs{
 			UpdateFunc: func(e event.UpdateEvent) bool {

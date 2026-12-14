@@ -101,7 +101,7 @@ func (r *VirtualMachineReconciler) grantEnrolment(ctx context.Context, vm *infra
 		// deposed, or no fencing authority): nothing is minted.
 		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable, fmt.Sprintf(
 			"host %s is in fencing mode and the manager holds no epoch for its Provider (see the Provider's %s condition); "+
-				"nothing new is signed for it", host, ProviderConditionFencingAuthorityHeld), operationHoldRecheckInterval), false
+				"nothing new is signed for it", host, ProviderConditionFencingAuthorityHeld), r.transientHoldRecheck(vm)), false
 	}
 	if orphans := r.HostAnswers.orphanHold(ia.providerCR, host, string(vm.UID)); len(orphans) > 0 {
 		// The host holds an operation for this VM from an earlier epoch that
@@ -120,10 +120,15 @@ func (r *VirtualMachineReconciler) grantEnrolment(ctx context.Context, vm *infra
 		_, err = r.HostAnswers.grantReady(ia.providerCR, host, hr.trust.Enrolment.EnrolmentID)
 	}
 	if err != nil {
+		recheck := operationHoldRecheckInterval
+		if errors.Is(err, errLedgerNotAttested) {
+			recheck = r.transientHoldRecheck(vm)
+		}
 		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable,
 			fmt.Sprintf("host %s has no recent verified signed host answer (%s); nothing new is signed for it", host, err.Error()),
-			operationHoldRecheckInterval), false
+			recheck), false
 	}
+	r.transientHolds.clear(vm.UID)
 	return hr.trust.Enrolment, stepWaiting, ctrl.Result{}, true
 }
 

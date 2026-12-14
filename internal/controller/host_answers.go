@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -636,6 +637,12 @@ type HostAnswers struct {
 	// in clock probation carries proofs from; the host leaves probation on
 	// a proof from one it pins that the reset did not use.
 	TimeProvers []TimeProver
+
+	// sendReadyHook, set with OnSendReady, is called when a host becomes
+	// ready to be sent operations; sendReady records the last state seen of
+	// each host (hostAnswerKey).
+	sendReadyHook atomic.Pointer[SendReadyFunc]
+	sendReady     sync.Map
 
 	mu    sync.Mutex
 	hosts map[string]*hostAnswerState
@@ -1278,7 +1285,39 @@ func (h *HostAnswers) refreshHost(ctx context.Context, provider *infravirtrigaud
 	if hr.ledgerVersion > 0 && h.Ledger != nil {
 		h.driveLedger(ctx, provider, reader, hostID, hr, v)
 	}
+	h.noteSendReady(ctx, provider, hostID)
 	return out, nil
+}
+
+// SendReadyFunc is called when the host hostID of provider becomes ready to
+// be sent operations (sendVersion's ok turned true): for a host the host
+// ledger drives, its agent is attested in the ledger's session and, in
+// fencing mode, activated at the term's epoch.
+type SendReadyFunc func(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string)
+
+// OnSendReady sets the function called when a host becomes ready to be sent
+// operations (nil: none). The VirtualMachine controller wakes the VMs held
+// until then with it.
+func (h *HostAnswers) OnSendReady(f SendReadyFunc) {
+	if f == nil {
+		h.sendReadyHook.Store(nil)
+		return
+	}
+	h.sendReadyHook.Store(&f)
+}
+
+// noteSendReady records whether the host is ready to be sent operations
+// after a verified host answer, and calls the OnSendReady function, outside
+// every lock, when it just became so.
+func (h *HostAnswers) noteSendReady(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string) {
+	_, ready := h.sendVersion(provider, hostID)
+	prev, _ := h.sendReady.Swap(hostAnswerKey(provider, hostID), ready)
+	if was, ok := prev.(bool); !ready || (ok && was) {
+		return
+	}
+	if f := h.sendReadyHook.Load(); f != nil {
+		(*f)(ctx, provider, hostID)
+	}
 }
 
 // auditSignedDecision writes the audit record of a decision a signed answer

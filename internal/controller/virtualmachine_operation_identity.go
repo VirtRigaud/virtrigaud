@@ -1086,8 +1086,9 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 	if errors.Is(err, errLedgerNotAttested) {
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable,
 			fmt.Sprintf("host %s is not attested in its host ledger (%s); nothing is sent to it", a.HostID, err.Error()),
-			operationHoldRecheckInterval), nil
+			r.transientHoldRecheck(vm)), nil
 	}
+	r.transientHolds.clear(vm.UID)
 	if r.operationCrashed(ctx, crashAfterSend) {
 		return stepWaiting, ctrl.Result{}, errOperationCrashed
 	}
