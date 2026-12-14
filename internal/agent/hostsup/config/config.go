@@ -133,7 +133,9 @@ type Network struct {
 	// Nft is the absolute path of the nft binary the net role filters TAPs
 	// with (anti-spoofing). Empty: the role filters nothing and refuses a
 	// TAP filter. The binary must be a regular file owned by root and
-	// writable by nobody else; the role checks it at every run.
+	// writable by nobody else, as must be every directory above it (no
+	// symbolic link on the way); the role checks it through descriptors at
+	// every run and executes the file it checked.
 	Nft string `json:"nft,omitempty"`
 }
 

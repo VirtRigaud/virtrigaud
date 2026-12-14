@@ -67,7 +67,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -101,17 +103,91 @@ const (
 )
 
 // realNft runs the configured nft binary.
-type realNft struct{ path string }
+type realNft struct {
+	// path is the binary's clean absolute path.
+	path string
+	// owner is the uid that must own the binary and every directory above
+	// it (0; tests use their own).
+	owner uint32
+	// chainRoot is the first directory checked (default "/"; tests start
+	// below their temporary directory).
+	chainRoot string
+}
 
-// verify checks the binary before every run: a regular file owned by root
-// that nobody else may write.
-func (n realNft) verify() error {
-	var st unix.Stat_t
-	if err := unix.Stat(n.path, &st); err != nil {
-		return fmt.Errorf("stat the nft binary: %w", err)
+// nftExecPath is what the child executes: its descriptor 3, the first of
+// its extra files, which is the binary that was checked (never a path looked
+// up again).
+const nftExecPath = "/proc/self/fd/3"
+
+// errNftUnverified: the nft binary is not installed as it must be.
+var errNftUnverified = errors.New("the nft binary is not verified")
+
+// open opens the binary for one run and checks it through its descriptors:
+// every directory from the root down is opened in turn below the previous
+// one (O_PATH, never following a symbolic link) and must be a directory
+// owned by root and writable by root only; the binary is opened the same way
+// and must be a regular file owned by root, writable by root only, without
+// set-id bits. The descriptor returned is what the child executes, so no
+// path is resolved twice.
+func (n realNft) open() (*os.File, error) {
+	if !filepath.IsAbs(n.path) || filepath.Clean(n.path) != n.path {
+		return nil, fmt.Errorf("%w: %q is not a clean absolute path", errNftUnverified, n.path)
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != 0 || st.Mode&0o022 != 0 {
-		return errors.New("the nft binary is not a regular file owned by root and writable by root only")
+	root := n.chainRoot
+	if root == "" {
+		root = "/"
+	}
+	rel, err := filepath.Rel(root, n.path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return nil, fmt.Errorf("%w: %s is not below %s", errNftUnverified, n.path, root)
+	}
+	const flags = unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	dir, err := unix.Open(root, flags|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open %s: %w", errNftUnverified, root, err)
+	}
+	parts := strings.Split(rel, "/")
+	for i, name := range parts {
+		if err := n.checkFD(dir, root, true); err != nil {
+			_ = unix.Close(dir)
+			return nil, err
+		}
+		fl := flags
+		if i < len(parts)-1 {
+			fl |= unix.O_DIRECTORY
+		}
+		next, err := unix.Openat(dir, name, fl, 0)
+		_ = unix.Close(dir)
+		if err != nil {
+			return nil, fmt.Errorf("%w: open %s below its directory (a symbolic link is refused): %w", errNftUnverified, name, err)
+		}
+		dir = next
+		root = filepath.Join(root, name)
+	}
+	if err := n.checkFD(dir, n.path, false); err != nil {
+		_ = unix.Close(dir)
+		return nil, err
+	}
+	return os.NewFile(uintptr(dir), n.path), nil
+}
+
+// checkFD checks one open directory (isDir) or the binary.
+func (n realNft) checkFD(fd int, what string, isDir bool) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("%w: stat %s: %w", errNftUnverified, what, err)
+	}
+	kind := uint32(unix.S_IFREG)
+	if isDir {
+		kind = unix.S_IFDIR
+	}
+	switch {
+	case st.Mode&unix.S_IFMT != kind:
+		return fmt.Errorf("%w: %s is not a regular file or directory as expected", errNftUnverified, what)
+	case st.Uid != n.owner || st.Mode&0o022 != 0:
+		return fmt.Errorf("%w: %s is not owned and writable by uid %d only", errNftUnverified, what, n.owner)
+	case !isDir && st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0:
+		return fmt.Errorf("%w: %s has a set-id bit", errNftUnverified, what)
 	}
 	return nil
 }
@@ -133,13 +209,17 @@ func (l *limited) Write(p []byte) (int, error) {
 }
 
 func (n realNft) exec(stdin string, args ...string) ([]byte, error) {
-	if err := n.verify(); err != nil {
+	bin, err := n.open()
+	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = bin.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), nftTimeout)
 	defer cancel()
-	// #nosec G204 -- the configured, verified nft binary, with fixed arguments; the script is rendered from validated input
-	cmd := exec.CommandContext(ctx, n.path, args...)
+	// #nosec G204 -- the verified nft binary's descriptor, with fixed arguments; the script is rendered from validated input
+	cmd := exec.CommandContext(ctx, nftExecPath, args...)
+	cmd.Args[0] = "nft"
+	cmd.ExtraFiles = []*os.File{bin}
 	cmd.Env = []string{}
 	cmd.Dir = "/"
 	cmd.Stdin = strings.NewReader(stdin)
