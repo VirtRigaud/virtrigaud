@@ -305,6 +305,8 @@ func (r *VirtualMachineReconciler) waitersForHost(ctx context.Context, obj clien
 // withCapacityWakeWatches adds to b the watches that wake the VMs waiting for
 // capacity: other VMs releasing capacity, Hosts whose capacity may have risen,
 // and the in-process hand-over channel of the FIFO rule (wakePlacementWaiter).
+// The same Host watch also wakes the VMs whose power-on or Create is held
+// until their Host is Ready (holdUntilHostReady), once it is.
 // The VM watch and the channel are raw sources, so the controller's event
 // filter — which drops VM deletes and status-only VM updates — does not apply
 // to them; their goroutines are the controller's and stop with the manager.
@@ -321,8 +323,46 @@ func (r *VirtualMachineReconciler) withCapacityWakeWatches(b *builder.Builder, m
 			handler.TypedEnqueueRequestsFromMapFunc(r.waitersForReleasedVM), capacityReleased())).
 		WatchesRawSource(source.Channel(r.placementWake,
 			&handler.TypedEnqueueRequestForObject[*infravirtrigaudiov1beta1.VirtualMachine]{})).
-		Watches(&infravirtrigaudiov1beta1.Host{}, handler.EnqueueRequestsFromMapFunc(r.waitersForHost),
-			builder.WithPredicates(hostCapacityRose()))
+		Watches(&infravirtrigaudiov1beta1.Host{}, handler.EnqueueRequestsFromMapFunc(r.vmsToWakeForHost),
+			builder.WithPredicates(hostWakes()))
+}
+
+// hostWakes is the predicate of the Host watch: hostCapacityRose for the VMs
+// that wait for capacity, or a Host that became Ready for a power-on
+// (hostBecameReady) for the VMs held until it is (holdUntilHostReady).
+func hostWakes() predicate.Funcs {
+	capacity := hostCapacityRose()
+	return predicate.Funcs{
+		CreateFunc: capacity.CreateFunc,
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			if capacity.UpdateFunc(e) {
+				return true
+			}
+			oldHost, okOld := e.ObjectOld.(*infravirtrigaudiov1beta1.Host)
+			newHost, okNew := e.ObjectNew.(*infravirtrigaudiov1beta1.Host)
+			return okOld && okNew && hostBecameReady(oldHost, newHost)
+		},
+		DeleteFunc:  capacity.DeleteFunc,
+		GenericFunc: capacity.GenericFunc,
+	}
+}
+
+// vmsToWakeForHost maps a Host event that passed hostWakes to the VMs waiting
+// for capacity on its Provider (waitersForHost) and the VMs held until this
+// Host is Ready (hostReadyWaitersOf). A VM woken that has nothing new to do
+// gets the same (unchanged, so unwritten) condition again.
+func (r *VirtualMachineReconciler) vmsToWakeForHost(ctx context.Context, obj client.Object) []reconcile.Request {
+	reqs := r.waitersForHost(ctx, obj)
+	h, ok := obj.(*infravirtrigaudiov1beta1.Host)
+	if !ok || !hostReadyForPowerOn(h) {
+		return reqs
+	}
+	for _, q := range hostReadyWaitersOf(ctx, r.Client, client.ObjectKeyFromObject(h)) {
+		if !slices.Contains(reqs, q) {
+			reqs = append(reqs, q)
+		}
+	}
+	return reqs
 }
 
 // wakePlacementWaiter enqueues the VM key at once through the hand-over

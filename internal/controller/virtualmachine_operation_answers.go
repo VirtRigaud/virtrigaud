@@ -362,7 +362,13 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		}
 		// The host signed that it has no record under its current
 		// enrolment: a delivery may be lost, so the same op_id is
-		// delivered again under a fresh grant.
+		// delivered again under a fresh grant. For a PowerOn or a Create
+		// that delivery would execute it anew, so it waits, like a new
+		// one, until the host is Ready; a PowerOn the spec no longer asks
+		// for is superseded instead (holdRedeliveryUntilHostReady).
+		if step, res, done, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); done || err != nil {
+			return step, res, err
+		}
 		return r.sendAttempt(ctx, vm, ia, a, prepared, false)
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNKNOWN_TO_AGENT:
 		if isDelete {

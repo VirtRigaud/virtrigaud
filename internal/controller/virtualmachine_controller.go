@@ -2022,6 +2022,13 @@ func (r *VirtualMachineReconciler) createVMOn(
 		if res, held, err := r.holdInheritedCreate(ctx, vm, providerCR, vmClass); held {
 			return res, err
 		}
+		// The Create of a VM of a Provider whose type runs a per-host agent
+		// is sent only while its host is Ready: a retry on a pending host
+		// that went down since it was chosen, or the re-attach of a domain
+		// found on a host that is not Ready, waits for it there.
+		if res, held, err := r.holdUntilHostReady(ctx, vm, providerCR, host, hostReadyOpCreate); held || err != nil {
+			return res, err
+		}
 	} else {
 		// A single-host Create is sent only once its marker is recorded.
 		res, ok := r.requestCreate(ctx, vm, providerCR, attempt)
@@ -2557,9 +2564,17 @@ func requiredNetworksForScheduling(networks []*infravirtrigaudiov1beta1.VMNetwor
 
 // setPowerState sends the power operation desiredState asks for to the VM ref
 // addresses: as a signed attempt for a Provider that requires operation
-// identity (startIdentityPower), otherwise as before (adjustPowerState).
+// identity (startIdentityPower), otherwise as before (adjustPowerState). A
+// power-on of a VM of a Provider whose type runs a per-host agent is held,
+// with nothing sent, until the VM's Host is Ready (holdUntilHostReady); any
+// other power operation is never held by that gate.
 func (r *VirtualMachineReconciler) setPowerState(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, provider contracts.Provider, ref contracts.VMRef, desiredState string) (ctrl.Result, error) {
+	if desiredState == string(infravirtrigaudiov1beta1.PowerStateOn) && ref.Routed() {
+		if res, held, err := r.holdUntilHostReady(ctx, vm, providerCR, ref.HostID, hostReadyOpPowerOn); held || err != nil {
+			return res, err
+		}
+	}
 	if identityRequired(providerCR) {
 		return r.startIdentityPower(ctx, vm, providerCR, provider, ref, desiredState)
 	}
@@ -3724,6 +3739,9 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	if err := indexPlacementWaiters(mgr); err != nil {
+		return err
+	}
+	if err := indexHostReadyWaiters(mgr); err != nil {
 		return err
 	}
 	r.placementIndex = placementVMIndexer(mgr)

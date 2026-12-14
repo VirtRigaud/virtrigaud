@@ -86,6 +86,14 @@ const (
 	// or Unknown. The manager neither powers it on or off nor reconfigures it
 	// until it is running or powered off.
 	ReasonPowerStateUnmanaged = "PowerStateUnmanaged"
+	// ReasonWaitingForHostReady is Ready=False on a VirtualMachine of a
+	// Provider whose type runs a per-host agent whose power-on (or first
+	// Create) is held because its Host is not Ready: its Ready condition is
+	// not True for its current generation, or a reported StorageReady or
+	// ComponentsReady is not True. Nothing is sent to the host until it is
+	// Ready; the VM is reconciled again as soon as its Host becomes Ready.
+	// Power-off, shutdown and delete are never held this way.
+	ReasonWaitingForHostReady = "WaitingForHostReady"
 	// ReasonRestartRequired is Reconfiguring=True on a VirtualMachine whose
 	// last Reconfigure the provider applied to the VM's persistent definition
 	// only: the new size takes effect at the VM's next power cycle (power off,

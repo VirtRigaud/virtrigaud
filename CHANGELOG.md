@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 00:15] - A VM's power-on waits for its Host to be Ready (per-host agent Providers)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_host_ready_gate.go`, `internal/controller/virtualmachine_controller.go`: For a VM of a Provider whose type runs a per-host agent (Cloud Hypervisor), a power-on is sent only while the VM's Host is Ready: its `Ready` condition `True` for the Host's current generation, and `StorageReady` and `ComponentsReady`, when present, `True`. Until then nothing is sent and the VM shows `Ready=False/WaitingForHostReady`, naming the host and the condition that is not met, re-checked every 30 s. This covers the recovery power-on (spec `On`, observed off) and a power-on a user asks for, and also the Create of a VM whose pending host is not Ready. Power-off, graceful shutdown, reboot, delete and orphan-on-delete are never held. Other Providers are unchanged.
+- `internal/controller/virtualmachine_operation_answers.go`, `internal/controller/virtualmachine_operation_identity_kinds.go`, `internal/controller/virtualmachine_operation_identity.go`: The re-delivery of a signed PowerOn or Create the host has no record of waits the same way, without holding a stop or a removal behind it: a Delete supersedes a held PowerOn and is sent at once; force-delete releases a VM whose PowerOn or Create re-delivery is held; when `spec.powerState` no longer asks the VM to run, the held PowerOn is superseded (Warning event `OperationSuperseded`, intent Secret kept as evidence), never delivered again, and a later power-on is a new attempt.
+- `internal/controller/placement_wake.go`: The Host watch that wakes VMs waiting for capacity also wakes the VMs held for a Host as soon as it becomes Ready (including a `Ready` condition catching up with a new generation), through a new cache index of the held VMs by Host.
+- `internal/k8s/conditions.go`: `ReasonWaitingForHostReady`.
+- `internal/controller/virtualmachine_host_ready_gate_test.go`, `internal/controller/virtualmachine_controller_placement_test.go`, `internal/controller/virtualmachine_operation_identity_envtest_test.go`: tests for the hold, the wake, power-off and delete not held, other Providers unaffected, a pending Create and a PowerOn re-delivery held; the test Host fixtures carry the `Ready` condition the Host controller writes.
+- `docs/clustered-provider-inventory.md`, `docs/per-host-agent-development.md`: the rule.
+
+### Why
+In a two-host lab run, after a host lost power and came back, the manager powered a VM on while its Host was still `Ready=False` (storage recovering, components not yet verified): the VM reported Ready before its host did.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-13 23:30] - Host.status.agent.mode shows `fencing` for a host enrolled in fencing mode (development builds only)
 **Author:** @wrkode (William Rizzo)
 
