@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/netmac"
 )
 
 // Names and stamps.
@@ -115,15 +116,13 @@ func TapName(id AttachmentID) (string, error) {
 }
 
 // DeriveMAC returns the attachment's guest MAC when no other source names
-// one: locally administered, unicast (first octet 0x02), the other 40 bits
-// from a hash of the VM UID and the NIC. It is stable for the attachment, so
+// one: netmac.Derive's original derivation (locally administered, unicast,
+// first octet 0x02, the other 40 bits from a hash of the VM UID and the
+// NIC), which the manager computes too. It is stable for the attachment, so
 // a VM keeps its MAC across restarts and relaunches; the agent records it
 // anyway.
 func DeriveMAC(id AttachmentID) net.HardwareAddr {
-	h := sha256.New()
-	h.Write([]byte("virtrigaud-mac/1\x00" + id.VMUID + "\x00" + id.NIC))
-	sum := h.Sum(nil)
-	return net.HardwareAddr{0x02, sum[0], sum[1], sum[2], sum[3], sum[4]}
+	return netmac.Derive(id.VMUID, id.NIC, 0)
 }
 
 // HostMAC returns the host-side MAC of a TAP whose guest uses mac: the guest
