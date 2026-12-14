@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/projectbeskar/virtrigaud/internal/redact"
 )
@@ -281,8 +282,11 @@ func TestWindow(t *testing.T) {
 			}
 		}
 	}
-	if got := redact.Window(strings.Repeat("x", 100), 50); got != m {
-		t.Fatalf("one long token: %q", got)
+	if got := redact.Window(strings.Repeat("x", 100), 50); got != strings.Repeat("x", 39)+" "+m {
+		t.Fatalf("one long token keeps its start: %q", got)
+	}
+	if got := redact.Window("ab "+strings.Repeat("é", 50), 50); len(got) > 50 || !utf8.ValidString(got) {
+		t.Fatalf("a long token is cut at a rune boundary: %q", got)
 	}
 }
 

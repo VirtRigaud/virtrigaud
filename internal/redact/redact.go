@@ -545,12 +545,13 @@ func redactPairs(s string) string {
 }
 
 // Window returns s when it is at most n bytes long. Otherwise it returns the
-// start of s up to the last white space at or before byte n-len(Marker)-1,
-// followed by a space and Marker: the token the cut would have split is
-// dropped whole (so that a secret that crosses the edge, such as a URL's
-// userinfo cut before its '@', is never kept in part), and the marker says
-// that the rest was dropped. A text without white space there is Marker
-// alone.
+// start of s, up to byte n-len(Marker)-1, followed by a space and Marker
+// (which says that the rest was dropped). The token the cut would split is
+// dropped whole, back to the white space before it, so that a secret that
+// crosses the edge (a URL's userinfo cut before its '@') is never kept in
+// part; only a token longer than n/2 is cut instead (at a rune boundary,
+// dropping a URL authority the cut left unfinished), so that a long run
+// without white space keeps its start.
 func Window(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -560,6 +561,12 @@ func Window(s string, n int) string {
 	for i > 0 && !isSpace(s[i-1]) {
 		i--
 	}
+	if cut-i > n/2 {
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		i = cut - len(unfinishedAuthority(s[i:cut]))
+	}
 	for i > 0 && isSpace(s[i-1]) {
 		i--
 	}
@@ -567,6 +574,22 @@ func Window(s string, n int) string {
 		return Marker
 	}
 	return s[:i] + " " + Marker
+}
+
+// unfinishedAuthority returns the end of tok that is the authority of a URL
+// the cut left unfinished (after the last "://", with no '/', '?' or '#'
+// after it): it may hold userinfo whose '@' was cut off, so Window drops it.
+// It is "" when tok holds no such authority.
+func unfinishedAuthority(tok string) string {
+	j := strings.LastIndex(tok, "://")
+	if j < 0 {
+		return ""
+	}
+	rest := tok[j+len("://"):]
+	if strings.ContainsAny(rest, "/?#") {
+		return ""
+	}
+	return rest
 }
 
 // Text returns s with every secret it recognises replaced by Marker: PEM
