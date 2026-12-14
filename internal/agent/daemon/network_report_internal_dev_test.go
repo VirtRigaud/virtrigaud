@@ -49,6 +49,31 @@ func fakeBridge(t *testing.T, dir, name, mtu, filtering string) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.MkdirAll(filepath.Join(dir, name, "brif"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakePort adds port (with mtu; a TAP when tap) to bridge's ports under dir.
+// An empty mtu leaves it unreadable.
+func fakePort(t *testing.T, dir, bridge, port, mtu string, tap bool) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, bridge, "brif", port), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, port), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if mtu != "" {
+		if err := os.WriteFile(filepath.Join(dir, port, "mtu"), []byte(mtu+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tap {
+		if err := os.WriteFile(filepath.Join(dir, port, "tun_flags"), []byte("0x1002\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestNetReporter_Check(t *testing.T) {
@@ -73,6 +98,25 @@ func TestNetReporter_Check(t *testing.T) {
 			&providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetCheckerFailed}},
 		"MTU garbage": {func(dir string) { fakeBridge(t, dir, "br0", "lots", "0") },
 			&providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetCheckerFailed}},
+		"uplink at the bridge MTU": {func(dir string) {
+			fakeBridge(t, dir, "br0", "9000", "0")
+			fakePort(t, dir, "br0", "eno1", "9000", false)
+			fakePort(t, dir, "br0", "vtap0", "1500", true)
+		}, &providerv1.PhysnetState{Name: "datacenter", Ready: true, Mtu: 9000, Untagged: true}},
+		"uplink below the bridge MTU": {func(dir string) {
+			fakeBridge(t, dir, "br0", "9000", "0")
+			fakePort(t, dir, "br0", "eno1", "1500", false)
+		}, &providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetMTUMismatch}},
+		"port MTU unreadable": {func(dir string) {
+			fakeBridge(t, dir, "br0", "1500", "0")
+			fakePort(t, dir, "br0", "eno1", "", false)
+		}, &providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetCheckerFailed}},
+		"port list unreadable": {func(dir string) {
+			fakeBridge(t, dir, "br0", "1500", "0")
+			if err := os.Remove(filepath.Join(dir, "br0", "brif")); err != nil {
+				t.Fatal(err)
+			}
+		}, &providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetCheckerFailed}},
 		"filtering unreadable": {func(dir string) { fakeBridge(t, dir, "br0", "1500", "") },
 			&providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetCheckerFailed}},
 	} {

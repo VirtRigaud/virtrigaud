@@ -98,9 +98,11 @@ func (r *netReporter) notReady(reason string) *providerv1.PhysnetState {
 }
 
 // check reads the bridge's state: it must exist and be a Linux bridge
-// (BRIDGE_MISSING), have an MTU within the contract's bounds (MTU_MISMATCH)
-// and not filter VLANs (FILTERING: this agent puts VM NICs on the untagged
-// segment only). A read that fails otherwise is CHECKER_FAILED. A ready
+// (BRIDGE_MISSING), have an MTU within the contract's bounds (MTU_MISMATCH),
+// not filter VLANs (FILTERING: this agent puts VM NICs on the untagged
+// segment only), and have no port other than a TAP with a smaller MTU than
+// its own (MTU_MISMATCH: an uplink at 1500 under a bridge set to 9000 would
+// carry 1500). A read that fails otherwise is CHECKER_FAILED. A ready
 // physical network reports no capability: this agent enforces no
 // anti-spoofing yet.
 func (r *netReporter) check() *providerv1.PhysnetState {
@@ -125,7 +127,38 @@ func (r *netReporter) check() *providerv1.PhysnetState {
 	if filtering != 0 {
 		return r.notReady(hostidentity.PhysnetFiltering)
 	}
+	if reason := r.checkPorts(dir, mtu); reason != "" {
+		return r.notReady(reason)
+	}
 	return &providerv1.PhysnetState{Name: r.physnet, Ready: true, Mtu: uint32(mtu), Untagged: true}
+}
+
+// checkPorts checks the ports of the bridge at dir (its brif directory)
+// against the bridge's MTU: any port that is not a TAP (a TAP has a
+// tun_flags attribute; the VMs' TAPs take the bridge's MTU) with a smaller
+// MTU is MTU_MISMATCH; a port list or port MTU that cannot be read is
+// CHECKER_FAILED. It returns "" when every port fits.
+func (r *netReporter) checkPorts(dir string, mtu uint64) string {
+	ports, err := os.ReadDir(filepath.Join(dir, "brif"))
+	if err != nil {
+		return hostidentity.PhysnetCheckerFailed
+	}
+	for _, p := range ports {
+		port := filepath.Join(r.sysfs, p.Name())
+		if _, err := os.Stat(filepath.Join(port, "tun_flags")); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return hostidentity.PhysnetCheckerFailed
+		}
+		pm, err := readSysUint(filepath.Join(port, "mtu"))
+		if err != nil {
+			return hostidentity.PhysnetCheckerFailed
+		}
+		if pm < mtu {
+			return hostidentity.PhysnetMTUMismatch
+		}
+	}
+	return ""
 }
 
 // readSysUint reads a sysfs attribute holding one unsigned decimal number.
