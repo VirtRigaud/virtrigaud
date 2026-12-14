@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -84,7 +85,7 @@ func TestShutdownStopperCloudHypervisor(t *testing.T) {
 	require.ErrorIs(t, bare.StopAll(ctx), chexec.ErrNoVMM, "the executor alone has no VMM")
 
 	scope, open := fakeScope(t)
-	x, err := newShutdownStopper(cfg, open)
+	x, err := newShutdownStopper(cfg, open, logr.Discard())
 	require.NoError(t, err)
 	s, ok := x.(*chexec.Executor)
 	require.True(t, ok)
@@ -108,7 +109,7 @@ func TestShutdownStopperCloudHypervisor(t *testing.T) {
 	assert.Error(t, err)
 
 	// The production entry point builds the same.
-	p, err := NewShutdownStopper(cfg)
+	p, err := NewShutdownStopper(cfg, logr.Discard())
 	require.NoError(t, err)
 	assert.IsType(t, &chexec.Executor{}, p)
 }

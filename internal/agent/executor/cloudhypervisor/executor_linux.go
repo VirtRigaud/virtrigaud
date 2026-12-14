@@ -1602,13 +1602,33 @@ func (e *Executor) StopAll(ctx context.Context) error {
 		}
 		return true, nil
 	})
-	// The kills run even when ctx ended, bounded by PowerOffWait.
-	kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.o.PowerOffWait)
-	defer cancel()
+	// The kills run even when ctx ended, each VM's bounded by PowerOffWait.
+	// Every VMM still running is asked to exit first (vmm.shutdown), so a
+	// slow one never keeps the others from being asked.
+	kctx := context.WithoutCancel(ctx)
+	left := map[string]error{}
 	for vm := range all {
-		if _, found, err := e.find(kctx, v, vm); err != nil || found {
-			errs = append(errs, err, e.kill(kctx, vm))
+		fctx, cancel := context.WithTimeout(kctx, e.o.PowerOffWait)
+		_, found, err := e.find(fctx, v, vm)
+		cancel()
+		if err != nil || found {
+			left[vm] = err
 		}
+	}
+	if !guard.Off(guard.CHStopAllShutdownEveryVMM) {
+		for vm := range left {
+			if c, err := e.client(vm); err == nil {
+				sctx, cancel := context.WithTimeout(kctx, e.o.PowerOffWait)
+				_ = c.ShutdownVMM(sctx)
+				cancel()
+				c.Close()
+			}
+		}
+	}
+	for vm, ferr := range left {
+		vctx, cancel := context.WithTimeout(kctx, e.o.PowerOffWait)
+		errs = append(errs, ferr, e.kill(vctx, vm))
+		cancel()
 	}
 	return errors.Join(errs...)
 }

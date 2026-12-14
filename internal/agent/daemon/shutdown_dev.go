@@ -22,6 +22,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/go-logr/logr"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/cgroupfs"
@@ -32,7 +34,7 @@ import (
 // shutdownVMMExecutor is an executor whose VMs are real processes and that
 // can stop them outside the agent (the cloudhypervisor executor).
 type shutdownVMMExecutor interface {
-	AttachShutdownVMM(leaves chexec.LeafReader) error
+	AttachShutdownVMM(leaves chexec.LeafReader, log logr.Logger) error
 }
 
 var _ shutdownVMMExecutor = (*chexec.Executor)(nil)
@@ -43,12 +45,12 @@ var _ shutdownVMMExecutor = (*chexec.Executor)(nil)
 // itself from the VM scope (layout.ScopeDir). The host
 // helpers are not asked: they serve the agent's unit only. Without it the
 // executor has no VMM and its StopAll stops nothing.
-func NewShutdownStopper(cfg *config.Config) (config.Executor, error) {
-	return newShutdownStopper(cfg, nil)
+func NewShutdownStopper(cfg *config.Config, log logr.Logger) (config.Executor, error) {
+	return newShutdownStopper(cfg, nil, log)
 }
 
 // newShutdownStopper is NewShutdownStopper with the VM scope's opener.
-func newShutdownStopper(cfg *config.Config, openScope func() (cgroupfs.Dir, error)) (config.Executor, error) {
+func newShutdownStopper(cfg *config.Config, openScope func() (cgroupfs.Dir, error), log logr.Logger) (config.Executor, error) {
 	exec, err := cfg.NewExecutor()
 	if err != nil {
 		return nil, err
@@ -69,7 +71,7 @@ func newShutdownStopper(cfg *config.Config, openScope func() (cgroupfs.Dir, erro
 	if err != nil {
 		return nil, fmt.Errorf("the host-shutdown VMM's leaves: %w", err)
 	}
-	if err := sx.AttachShutdownVMM(leaves); err != nil {
+	if err := sx.AttachShutdownVMM(leaves, log); err != nil {
 		return nil, err
 	}
 	return exec, nil

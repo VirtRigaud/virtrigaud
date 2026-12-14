@@ -102,7 +102,12 @@ type fakeVMM struct {
 	addNetDrop   bool // vm.add-net answers 204 and keeps nothing
 	addNetFail   bool // vm.add-net answers 500
 	shutdownLost bool // vmm.shutdown exits the VMM before it answers (v55: a fatal vCPU stop or thread join during shutdown exits 1)
-	addNets      int  // vm.add-net calls
+	// shutdownStuck are the VMs whose VMM answers vmm.shutdown and does not
+	// exit (a slow or hung VMM).
+	shutdownStuck map[string]bool
+	// shutdownDelay is how long a VMM takes to exit after vmm.shutdown.
+	shutdownDelay time.Duration
+	addNets       int // vm.add-net calls
 	// lostSpawns is how many more spawns are lost to the helper
 	// (ErrHelperLost) before any process starts; lostAfterStart makes them
 	// start the VMM first (the answer is lost, the VMM runs).
@@ -636,7 +641,15 @@ func (f *fakeVMM) handler(p *fakeProc) http.Handler {
 			panic(http.ErrAbortHandler)
 		}
 		w.WriteHeader(http.StatusNoContent)
-		go f.exit(p)
+		if !knob(func() bool { return f.shutdownStuck[p.vm] }) {
+			f.mu.Lock()
+			d := f.shutdownDelay
+			f.mu.Unlock()
+			go func() {
+				time.Sleep(d)
+				f.exit(p)
+			}()
+		}
 	})
 	return mux
 }

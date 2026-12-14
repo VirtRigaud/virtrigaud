@@ -57,7 +57,7 @@ func shutdownCommand(args []string, log logr.Logger, stderr io.Writer) int {
 		// The executor of real VMMs gets the host-shutdown VMM: without one
 		// its StopAll refuses and every VM is left to the VM scope's
 		// SIGKILL.
-		return daemon.NewShutdownStopper(cfg)
+		return daemon.NewShutdownStopper(cfg, log)
 	}, log)
 }
 

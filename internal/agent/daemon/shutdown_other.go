@@ -18,10 +18,14 @@ limitations under the License.
 
 package daemon
 
-import "github.com/projectbeskar/virtrigaud/internal/agent/config"
+import (
+	"github.com/go-logr/logr"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+)
 
 // NewShutdownStopper returns the executor of "vrtg-agent shutdown-vms": the
 // configured executor (no executor of real VMMs in this build).
-func NewShutdownStopper(cfg *config.Config) (config.Executor, error) {
+func NewShutdownStopper(cfg *config.Config, _ logr.Logger) (config.Executor, error) {
 	return cfg.NewExecutor()
 }

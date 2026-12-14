@@ -22,7 +22,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
+
+	"github.com/go-logr/logr"
 )
 
 // ErrShutdownOnly is returned by every VMM verb the host-shutdown stop does
@@ -52,12 +53,28 @@ type LeafReader interface {
 //     systemd runs after the shutdown unit's.
 //   - EnsureLeaf, Spawn, Remove and Probe refuse (ErrShutdownOnly).
 //
-// It must never be attached in the agent itself.
-func (e *Executor) AttachShutdownVMM(leaves LeafReader) error {
+// The stop has no network backend: a VM it stopped is not failed for its
+// NICs' forwarding (the host's shutdown takes the TAPs). log receives the
+// executor's records. It must never be attached in the agent itself.
+func (e *Executor) AttachShutdownVMM(leaves LeafReader, log logr.Logger) error {
 	if leaves == nil {
 		return fmt.Errorf("%w: the host-shutdown VMM needs a leaf reader", ErrNoVMM)
 	}
-	return e.AttachVMM(&shutdownVMM{e: e, leaves: leaves})
+	if err := e.AttachVMM(&shutdownVMM{e: e, leaves: leaves}); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.log = log
+	e.mu.Unlock()
+	return nil
+}
+
+// shutdownOnly reports whether the executor's VMM is the host-shutdown one.
+func (e *Executor) shutdownOnly() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.vmm.(*shutdownVMM)
+	return ok
 }
 
 // shutdownVMM is the VMM of AttachShutdownVMM.
@@ -94,7 +111,7 @@ func (v *shutdownVMM) Find(ctx context.Context, vmUID string, _ uint32) (Process
 }
 
 // Kill implements VMM: vmm.shutdown on the VM's API socket, then the leaf
-// read until it is empty, within ctx.
+// read until it is empty, within ctx and the executor's PowerOffWait.
 func (v *shutdownVMM) Kill(ctx context.Context, vmUID string) error {
 	if absent, err := v.leaves.Absent(ctx, vmUID); err == nil && absent {
 		return nil
@@ -104,15 +121,11 @@ func (v *shutdownVMM) Kill(ctx context.Context, vmUID string) error {
 		_ = c.ShutdownVMM(ctx)
 		c.Close()
 	}
-	return v.e.poll(ctx, maxShutdownKillWait, errShutdownKillTimeout, func(ctx context.Context) (bool, error) {
+	return v.e.poll(ctx, v.e.o.PowerOffWait, errShutdownKillTimeout, func(ctx context.Context) (bool, error) {
 		absent, err := v.leaves.Absent(ctx, vmUID)
 		return err == nil && absent, nil
 	})
 }
-
-// maxShutdownKillWait bounds Kill on top of the caller's context (the
-// executor's PowerOffWait).
-const maxShutdownKillWait = time.Minute
 
 // errShutdownKillTimeout is a VMM that did not exit after vmm.shutdown in
 // time: the VM scope's stop ends it.
