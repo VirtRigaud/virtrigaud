@@ -2145,6 +2145,12 @@ func (r *VirtualMachineReconciler) createVMOn(
 			host = p.hostID
 			req = reattachRequest(vm, req)
 		} else {
+			// A Create the pending host's agent refused for capacity (signed,
+			// nothing done) releases the host, so that the VM is re-scheduled
+			// onto one with room instead of retrying here.
+			if res, released, rerr := r.releaseCapacityRefusedPendingHost(ctx, vm, providerCR, host); released {
+				return res, rerr
+			}
 			// A re-attach (ADR-0007 A6, R4) is sent at the size of the domain
 			// it binds, which is the size recorded with its pending host.
 			req = reattachRequest(vm, req)
@@ -2547,6 +2553,9 @@ func (r *VirtualMachineReconciler) resolveClusterPlacement(
 		currentBinding = vm.Status.Placement.Host
 		excludedHosts = vm.Status.Placement.ExcludedHosts
 	}
+	// The host whose agent refused this VM's Create for capacity is left
+	// out for a while, when another candidate is left.
+	excludedHosts = withCapacityExclusion(excludedHosts, capacityExcludedHost(vm, r.now()), candidates)
 	// A migration target whose migration already imported its disk to a host
 	// (importTarget.host) is placed on that host only (ADR-0007 Addendum B):
 	// a pending host an administrator cleared, or the target of a retry that

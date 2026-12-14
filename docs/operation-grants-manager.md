@@ -874,6 +874,17 @@ per-host agent's VM leaf cap) reports `Ready=False/OperationHostAtCapacity` inst
 host and the time of the next attempt, and is retried the same way; the reason is also on
 the attempt's `status.operationAttempts[].outcomeReason`.
 
+On a clustered Provider, a VM whose latest Create attempt failed clean for capacity on its
+pending host is re-placed when another schedulable Host of the Provider (in the same pool) is
+left: the manager releases `status.placement.pendingHost` (`Placed=False/OperationHostAtCapacity`)
+and the scheduler leaves that host out of the VM's placement for 10 minutes from the refusal.
+The next attempt (after the same backoff, with the same binding id) goes to the host the
+scheduler picks. The exclusion is not recorded in `status.placement.excludedHosts`: after the
+10 minutes, or when no other schedulable Host is left, the VM is placed on, or keeps, the
+host that refused it and retries there. The pending host is kept, as before, for a VM with
+a provider id, a re-attach of its own domain, a migration target whose disk was imported to
+that host, and a VM whose NICs hold network address claims (they are bound to the host).
+
 ### Crash points for lab tests
 
 A development manager can be made to exit at an exact point of an attempt's lifecycle, so
