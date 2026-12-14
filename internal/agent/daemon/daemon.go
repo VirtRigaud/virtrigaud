@@ -455,6 +455,13 @@ func (a *attestation) Admin(ctx context.Context, r opstore.AdminRequest) (opstor
 	return a.st.Admin(ctx, r)
 }
 
+// OperationAdmin implements server.OperationAdministrator:
+// opstore.Store.OperationAdmin (operation_reinspect and operation_release).
+// Without it the server refuses every operation action store_busy.
+func (a *attestation) OperationAdmin(ctx context.Context, r opstore.OperationAdminRequest) (opstore.OperationAdminResult, error) {
+	return a.st.OperationAdmin(ctx, r)
+}
+
 // Inherited implements server.Authority: opstore.Store.Inherited.
 func (a *attestation) Inherited(ctx context.Context, after []byte) ([]opstore.InheritedOp, bool, error) {
 	return a.st.Inherited(ctx, after)
@@ -532,6 +539,11 @@ func (a *agentState) Alarms() clockfloor.Alarms {
 }
 
 var _ server.Authority = (*attestation)(nil)
+
+// The server type-asserts the optional interfaces of its Authority: the
+// attestation must implement every one, or the server silently refuses
+// what it serves.
+var _ server.OperationAdministrator = (*attestation)(nil)
 
 var _ server.Agent = (*agentState)(nil)
 
