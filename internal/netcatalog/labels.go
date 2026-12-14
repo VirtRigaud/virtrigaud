@@ -94,6 +94,9 @@ func ReportedLabels(nw *providerv1.HostNetwork, networks []infrav1beta1.PoolNetw
 func canRealise(p *providerv1.PhysnetState, e *infrav1beta1.PoolNetworkRef) bool {
 	switch e.Segmentation.Mode {
 	case infrav1beta1.NetworkSegmentationAccess:
+		if e.Segmentation.VLANID == nil || *e.Segmentation.VLANID < 1 {
+			return false
+		}
 		if p.GetUntagged() || !hostidentity.PhysnetAllowsVLAN(p, uint32(*e.Segmentation.VLANID)) {
 			return false
 		}
@@ -104,7 +107,7 @@ func canRealise(p *providerv1.PhysnetState, e *infrav1beta1.PoolNetworkRef) bool
 	default:
 		return false
 	}
-	if p.GetMtu() != uint32(*e.MTU) {
+	if e.MTU == nil || *e.MTU < 1 || p.GetMtu() != uint32(*e.MTU) {
 		return false
 	}
 	for _, c := range requiredCapabilities(e) {
