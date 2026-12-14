@@ -5774,6 +5774,13 @@ ordered against the agent's unit either (`After=` would only order the two,
 never pull the agent in). That ordering is decided when the agent runs real
 VMs.
 
+With the `cloudhypervisor` executor, `shutdown-vms` asks no host helper (the
+helpers serve the agent's unit only). It reads the VM leaves of the VM scope
+itself, presses the power button of every running VM on that VM's API
+socket, waits for the guests to stop, and then asks each VMM still running to
+exit (`vmm.shutdown`) on the same socket. A VMM still running after that is
+ended by the stop of the VM scope, which is ordered after the shutdown unit.
+
 `vrtg-agent-setup.service`: a `oneshot` unit (`RemainAfterExit=yes`, no
 default dependencies) that runs `systemd-sysusers virtrigaud-agent.conf`, an
 owner check, and `systemd-tmpfiles --create virtrigaud-agent.conf`, ordered

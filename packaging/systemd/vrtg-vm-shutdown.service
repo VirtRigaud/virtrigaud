@@ -11,6 +11,14 @@
 # ordered against the agent's unit is decided when the agent runs real VMs; it
 # is not ordered against it today.
 #
+# With the cloudhypervisor executor the stop action asks no host helper
+# (they serve the agent's unit only), so it needs none of their sockets: it
+# reads the VM leaves of the VM scope itself, presses each running VM's power
+# button on the VM's API socket and, for a guest that has not stopped in
+# time, asks its VMM to exit (vmm.shutdown) on the same socket. A VMM still
+# running after that is ended by the VM scope's own stop, which the scope
+# helper orders after this unit's (the scope is Before= this unit).
+#
 # Its stop action runs as the agent's user: vrtg-agent-setup.service, which
 # it wants and starts after, creates that user first (on a host where the
 # units come from a system extension merged after systemd-sysusers ran). It

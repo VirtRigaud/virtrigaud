@@ -1049,3 +1049,43 @@ func TestFindExpectsClaimedUID(t *testing.T) {
 	assert.Equal(t, 1, spawns)
 	assert.Zero(t, kills)
 }
+
+// leafFunc is a LeafReader over a function.
+type leafFunc func(ctx context.Context, vm string) (bool, error)
+
+func (f leafFunc) Absent(ctx context.Context, vm string) (bool, error) { return f(ctx, vm) }
+
+// The host-shutdown stop (vrtg-agent shutdown-vms) runs in another process
+// than the agent, with a fresh executor on the agent's directories and the
+// host-shutdown VMM: it presses every running VM's power button, and a guest
+// that ignores it is stopped with vmm.shutdown on its API socket. Without
+// that VMM, StopAll refuses (ErrNoVMM) and stops nothing.
+func TestStopAllHostShutdownVMM(t *testing.T) {
+	x := newHx(t)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-a", rid(), kCreate, payload(t, smallClass)).State)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-b", rid(), kCreate, payload(t, smallClass)).State)
+
+	bare, err := ch.New(x.opts)
+	require.NoError(t, err)
+	require.ErrorIs(t, bare.StopAll(context.Background()), ch.ErrNoVMM, "no VMM: the shutdown stop stops nothing")
+	assert.NotNil(t, x.vmm.proc("vm-a"))
+
+	shut, err := ch.New(x.opts)
+	require.NoError(t, err)
+	require.ErrorIs(t, shut.AttachShutdownVMM(nil), ch.ErrNoVMM)
+	require.NoError(t, shut.AttachShutdownVMM(leafFunc(func(_ context.Context, vm string) (bool, error) {
+		return !x.vmm.present(vm), nil
+	})))
+	// It starts nothing.
+	err = shut.Run(context.Background(), executor.Operation{OpID: rid(), VMUID: "vm-c", BindingID: rid(), Kind: kCreate},
+		executor.Step{Name: ch.StepLaunch})
+	assert.Error(t, err)
+
+	x.vmm.knobs(func(f *fakeVMM) { f.ignoreButton = true })
+	_, _, kills, _ := x.vmm.counts()
+	require.NoError(t, shut.StopAll(context.Background()))
+	assert.Nil(t, x.vmm.proc("vm-a"))
+	assert.Nil(t, x.vmm.proc("vm-b"))
+	_, _, after, _ := x.vmm.counts()
+	assert.Equal(t, kills, after, "no helper kill: vmm.shutdown on the API socket stopped them")
+}

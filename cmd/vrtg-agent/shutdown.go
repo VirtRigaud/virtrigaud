@@ -26,6 +26,7 @@ import (
 	"github.com/go-logr/logr"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/systemd"
 )
@@ -53,7 +54,10 @@ func shutdownCommand(args []string, log logr.Logger, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	return shutdownVMs(ctx, systemd.Systemctl{}, systemd.Systemctl{}, func() (executor.Stopper, error) {
-		return cfg.NewExecutor()
+		// The executor of real VMMs gets the host-shutdown VMM: without one
+		// its StopAll refuses and every VM is left to the VM scope's
+		// SIGKILL.
+		return daemon.NewShutdownStopper(cfg)
 	}, log)
 }
 
