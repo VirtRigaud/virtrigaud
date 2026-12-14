@@ -619,8 +619,10 @@ const maxStepErrorBytes = 512
 // cut at maxStepErrorBytes (at a rune boundary and never inside a marker,
 // marked with an ellipsis), with every byte of invalid UTF-8 and every
 // control or non-printable rune written as '?', so that it is one bounded
-// printable line. The text is redacted before it is cut, so a secret that
-// crosses the bound is still found whole. Nil is "".
+// printable line. The text is redacted before it is cut, from a window of
+// redact.WindowFactor times the bound (redact.Window, so the scan is
+// bounded whatever the error's length), so a secret that crosses the bound
+// is still found whole. Nil is "".
 //
 // The executors' errors name steps, files and states, never request bytes,
 // keys or credentials (an executor's request errors never quote request
@@ -631,6 +633,12 @@ func StepErrorText(err error) string {
 		return ""
 	}
 	text := err.Error()
+	if !guard.Off(guard.StepErrorBounded) {
+		// A bounded scan: the text is redacted from a window of
+		// redact.WindowFactor times the bound, the token at the window's
+		// edge dropped whole.
+		text = redact.Window(text, redact.WindowFactor*maxStepErrorBytes)
+	}
 	if !guard.Off(guard.StepErrorRedacted) {
 		text = redact.Text(text)
 	}

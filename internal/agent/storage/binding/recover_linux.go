@@ -623,7 +623,7 @@ func (m *Manager) verifyAll(ctx context.Context, poolName string) error {
 			// that the verification below sees the rewritten record.
 			switch nb, err := m.completePending(ctx, k.vm, k.b, true); {
 			case err != nil:
-				m.audit(AuditEvent{Event: "binding_ready_pending", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: "retry", Detail: err.Error()})
+				m.audit(AuditEvent{Event: "binding_ready_pending", Pool: poolName, VM: k.vm, Binding: hexID(k.b), Reason: "retry", Detail: opstore.StepErrorText(err)})
 			case nb == nil || nb.GetState() != pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE:
 				held.Release()
 				continue

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -191,5 +192,19 @@ func TestStepErrorText_RedactBeforeBound(t *testing.T) {
 		if i := strings.LastIndex(body, "["); i >= 0 && !strings.HasPrefix(body[i:], "[REDACTED]") {
 			t.Fatalf("pad %d: the cut splits a marker: %q", pad, body[i:])
 		}
+	}
+}
+
+// TestStepErrorText_LargeInput: a very large error text costs a bounded scan
+// and is still redacted and bounded.
+func TestStepErrorText_LargeInput(t *testing.T) {
+	in := "boot: password=hunter2 " + strings.Repeat("a=", 2<<20)
+	start := time.Now()
+	got := opstore.StepErrorText(errors.New(in))
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("%v for %d bytes", d, len(in))
+	}
+	if strings.Contains(got, "hunter2") || len(got) > 512 || !strings.HasPrefix(got, "boot: password=[REDACTED] a=") {
+		t.Fatalf("%q", got)
 	}
 }

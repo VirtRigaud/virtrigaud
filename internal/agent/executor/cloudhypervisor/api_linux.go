@@ -56,9 +56,9 @@ const (
 	// maxErrorText bounds the text of an error body kept in an error.
 	maxErrorText = 256
 	// redactWindow bounds the start of an error body that is redacted
-	// before it is cut to maxErrorText: four times the bound, so that a
+	// before it is cut to maxErrorText (redact.Bound's window), so that a
 	// secret that starts within the bound is seen whole.
-	redactWindow = 4 * maxErrorText
+	redactWindow = redact.WindowFactor * maxErrorText
 	// maxSocketPath is the longest path a unix socket address holds
 	// (sun_path is 108 bytes with its terminating NUL).
 	maxSocketPath = 107
@@ -378,18 +378,18 @@ func (c *Client) do(ctx context.Context, method, call string, timeout time.Durat
 // printable is the start of b with every secret internal/redact recognises
 // replaced by redact.Marker and every byte outside printable ASCII replaced,
 // so an error never carries control characters or a credential the VMM
-// quoted back. The body is redacted before it is cut to maxErrorText (from a
-// prefix of redactWindow bytes, so a large body costs a bounded scan), and
+// quoted back. The body is redacted and bounded to maxErrorText by
+// redact.Bound: from a window of redact.WindowFactor times the bound, whose
+// edge never keeps part of a token (so a large body costs a bounded scan and
+// a credential cut at the window's edge is dropped, not kept in part), and
 // the cut never falls inside a marker.
 func printable(b []byte) string {
 	if len(b) > redactWindow {
-		b = b[:redactWindow]
+		// One byte more than the window, so that redact.Window sees
+		// that the body goes on.
+		b = b[:redactWindow+1]
 	}
-	s := redact.Text(string(b))
-	if len(s) > maxErrorText {
-		s = s[:redact.SafeCut(s, maxErrorText)]
-	}
-	out := []byte(s)
+	out := []byte(redact.Bound(string(b), maxErrorText, ""))
 	for i, c := range out {
 		if c < 0x20 || c > 0x7e {
 			out[i] = '?'

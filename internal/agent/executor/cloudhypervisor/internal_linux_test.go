@@ -362,6 +362,12 @@ func TestClientErrorTextRedacted(t *testing.T) {
 	long := strings.Repeat("e", maxErrorText-12) + " token=" + strings.Repeat("S", 600)
 	sock := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
+		if r.URL.Path == "/api/v1/vm.shutdown" {
+			// A userinfo that starts within the bound and runs past the
+			// window's edge: its '@' is never seen.
+			_, _ = w.Write([]byte("Error: https://admin:hunt" + strings.Repeat("P", 2000) + "@img.example/x"))
+			return
+		}
 		if r.URL.Path == "/api/v1/vm.reboot" {
 			_, _ = w.Write([]byte(long))
 			return
@@ -377,6 +383,11 @@ func TestClientErrorTextRedacted(t *testing.T) {
 	}
 	assert.Contains(t, se.Text, "The VM could not be created: open https://[REDACTED]@img.example/x?token=[REDACTED]")
 	assert.LessOrEqual(t, len(se.Text), maxErrorText)
+
+	require.ErrorAs(t, c.Shutdown(context.Background()), &se)
+	assert.NotContains(t, se.Text, "hunt", "a userinfo cut at the window's edge is dropped")
+	assert.NotContains(t, se.Text, "admin")
+	assert.True(t, strings.HasPrefix(se.Text, "Error: https://"), "%q", se.Text)
 
 	require.ErrorAs(t, c.Reboot(context.Background()), &se)
 	assert.NotContains(t, se.Text, "SS")
