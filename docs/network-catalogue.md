@@ -143,7 +143,12 @@ table: a TAP's chain deleted by another privileged actor while the helper
 runs leaves that TAP forwarding unfiltered until the helper's next read of
 its table, at the agent's next report (at most about 30 seconds; a lab run
 measured 20 seconds), when the filter is installed again or the TAP set
-down.
+down. In the same class: a root actor who deletes the helper's table (or
+flushes the ruleset) while the helper is **not** running leaves every
+filtered TAP that is up forwarding unfiltered until the helper starts
+again; the helper then sets each such TAP down before it answers anything
+(see below), and the agent brings it back up with its filter at its next
+report.
 
 When the helper starts (after a crash, an upgrade, or a restart during
 which the ruleset was flushed, for example by a firewall service loading
@@ -160,7 +165,10 @@ expression nft cannot load, a probe filter that does not read back as
 installed, a table that cannot be made or read) filters nothing, sets every
 marked TAP that is up down, refuses to set one up, and retries the check
 with a growing delay; the host then reports no anti-spoofing capability, so
-no `MACOnly` or `Strict` NIC is placed on it. A
+no `MACOnly` or `Strict` NIC is placed on it. Each failure is logged ("TAPs
+are not filtered until the check passes", with its cause); a check that
+passes logs `filter start check passed: TAPs are filtered` once, with the
+nft version and whether the devices came from the text listing. A
 filter counts only when it is of the TAP's marked mode (a `MACOnly` filter
 on a TAP marked `Strict` does not). A filter whose TAP is gone (a kernel that
 keeps a device's chain after the device is deleted) is deleted at the next

@@ -283,6 +283,13 @@ type filters struct {
 	// last filter it installed (after a restart, what the table holds, or
 	// only the mode of the TAP's filter mark when the table holds nothing).
 	filtered map[string]netfilter.Spec
+	// version is the nft version the last table listing named (logs only).
+	version string
+	// textDevices: the last read took base chains' devices from the text
+	// listing (an nft, such as 1.0.9, whose JSON leaves them out).
+	textDevices bool
+	// probeTextDevices: the start check's read-back did (logs only).
+	probeTextDevices bool
 	// digests are the rules' expression digests read back when the helper
 	// installed each TAP's filter (netfilter.Installed.Digest).
 	digests map[string]string
@@ -443,6 +450,8 @@ func (b *netBackend) startFilters() {
 		}
 	}
 	b.f.ok, b.f.backoff = true, 0
+	b.log.Info("filter start check passed: TAPs are filtered", "role", role.Net.String(), "nft_version", b.f.version,
+		"devices_from_text_listing", b.f.probeTextDevices)
 	// The table may have been flushed while the helper was down: a
 	// filtered TAP that is up without its filter is repaired now, not at
 	// the agent's next list.
@@ -486,6 +495,7 @@ func (b *netBackend) probeInstall() (err error) {
 		if got := in[s.Device]; !got.Intact || !got.Spec.Equal(s) {
 			return fmt.Errorf("the probe filter read back is not the one installed (%s mode, active %v): %s", s.Mode, s.Active, got.Detail)
 		}
+		b.f.probeTextDevices = b.f.textDevices
 	}
 	return nil
 }
@@ -553,6 +563,7 @@ func (b *netBackend) readFilters() (map[string]netfilter.Installed, []string, er
 			return nil, nil, fmt.Errorf("list the table as text: %w", err)
 		}
 	}
+	b.f.version, b.f.textDevices = netfilter.Version(l), need
 	in, orphans, err := netfilter.ReadBackWithText(l, text)
 	if err != nil {
 		return nil, nil, err

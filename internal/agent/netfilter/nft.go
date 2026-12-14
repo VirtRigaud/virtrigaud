@@ -436,6 +436,40 @@ func NeedsText(listing []byte) (bool, error) {
 	return false, nil
 }
 
+// Version is the nft version a JSON listing names in its metainfo ("" when
+// it names none or does not decode); for logs only.
+func Version(listing []byte) string {
+	var d nftDump
+	if json.Unmarshal(listing, &d) != nil {
+		return ""
+	}
+	for _, obj := range d.Objects {
+		if obj["metainfo"] == nil {
+			continue
+		}
+		var m struct {
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(obj["metainfo"], &m) == nil && validVersion(m.Version) {
+			return m.Version
+		}
+	}
+	return ""
+}
+
+// validVersion reports a short version string of digits and dots.
+func validVersion(v string) bool {
+	if v == "" || len(v) > 16 {
+		return false
+	}
+	for _, r := range v {
+		if (r < '0' || r > '9') && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 // ReadBackWithText is ReadBack with the table's text listing with handles
 // (nft -a list table netdev vrtg), read right after the JSON one, from
 // which the device of a base chain the JSON listing names none of is taken

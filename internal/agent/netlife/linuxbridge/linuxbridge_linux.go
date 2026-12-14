@@ -121,17 +121,32 @@ func (b *Backend) FilterCapabilities(ctx context.Context) []string {
 // its filters.
 type filterObservation struct {
 	filtering bool
-	at        time.Time
+	// at is when the call that got the answer started.
+	at time.Time
+	// seq orders the calls by their start.
+	seq uint64
 }
 
 // listTaps lists the TAPs and keeps what the answer says about the
 // helper's filters (a list that fails: not filtering), whichever call asked
-// (List, the network reconcile, CheckReadiness, FilterCapabilities).
+// (List, the network reconcile, CheckReadiness, FilterCapabilities). Of two
+// calls that overlap, the answer of the one that started later is kept
+// whatever order they end in: an older "filtering" never replaces a newer
+// "not filtering".
 func (b *Backend) listTaps(ctx context.Context) ([]client.TapInfo, bool, error) {
+	o := &filterObservation{at: b.now(), seq: b.listSeq.Add(1)}
 	taps, filtering, err := b.h.ListTapsFiltering(ctx)
-	filtering = filtering && err == nil
-	b.filter.Store(&filterObservation{filtering: filtering, at: b.now()})
-	return taps, filtering, err
+	o.filtering = filtering && err == nil
+	for {
+		held := b.filter.Load()
+		if held != nil && held.seq > o.seq && !guard.Off(guard.NetFilterLiveOrdered) {
+			break
+		}
+		if b.filter.CompareAndSwap(held, o) {
+			break
+		}
+	}
+	return taps, o.filtering, err
 }
 
 // LiveFilterCapabilities reports the anti-spoofing capabilities from the
@@ -164,6 +179,8 @@ type Backend struct {
 	physnets map[string]Physnet
 	// filter is the helper's latest TAP_LIST answer about its filters.
 	filter atomic.Pointer[filterObservation]
+	// listSeq numbers the TAP_LIST calls as they start.
+	listSeq atomic.Uint64
 	// now is the clock (time.Now; tests set their own).
 	now func() time.Time
 }

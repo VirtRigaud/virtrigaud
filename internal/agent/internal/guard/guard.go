@@ -1885,6 +1885,8 @@ const (
 	HelperNetFilterStartInstall Name = "helper-net-filter-start-install"
 	// NetFilterLiveCapabilities: the reported anti-spoofing capabilities follow the net helper's latest TAP_LIST answer, not the last report's snapshot.
 	NetFilterLiveCapabilities Name = "net-filter-live-capabilities"
+	// NetFilterLiveOrdered: of two overlapping TAP_LIST calls, the answer of the one that started later is kept, whatever order they end in.
+	NetFilterLiveOrdered Name = "net-filter-live-ordered"
 	// CHNetReconcileStopsWithVMs: once the executor stops every VM (StopAll), the network reconcile acts on no VM any more.
 	CHNetReconcileStopsWithVMs Name = "ch-net-reconcile-stops-with-vms"
 	// CHNetNICActiveUnlessDenied: a NIC is reported not active only when its TAP is down or its filter is an intact deny-all.
@@ -2191,6 +2193,6 @@ func All() []Name {
 		NetFilterActivated, NetFilterDriftReactivates, CHNetAntiSpoofCapability, CHNetNICStateEnforced, CHNetResumedPowerOnStrict,
 		HelperNetFilterMark, HelperNetFilterDownWhenNotReady, HelperNetFilterModeMatch, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
 		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
-		HelperNetFilterStartInstall, NetFilterLiveCapabilities,
+		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered,
 	}
 }

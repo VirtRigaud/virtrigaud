@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter/nfttest"
 )
@@ -41,6 +43,44 @@ func probeBackend(t *testing.T, version string, prepare func(*fakeNet, *fakeNft)
 	b := &netBackend{cfg: netCfg(t), ops: f}
 	b.initFilters(nft)
 	return b, f, nft
+}
+
+// TestFilterStartCheckLogsSuccess: a start check that passes says so once,
+// with the nft version and whether devices came from the text listing; one
+// that fails does not.
+func TestFilterStartCheckLogsSuccess(t *testing.T) {
+	for _, c := range []struct {
+		version string
+		fail    bool
+		want    string
+	}{
+		{nfttest.V109, false, `"nft_version":"1.0.9","devices_from_text_listing":true`},
+		{nfttest.V117, false, `"nft_version":"1.1.7","devices_from_text_listing":false`},
+		{nfttest.V109, true, ""},
+	} {
+		var lines []string
+		f := newFakeNet()
+		nft := &fakeNft{nf: nfttest.New(), net: f}
+		nft.nf.Version = c.version
+		if c.fail {
+			nft.nf.FailListText = errors.New("nft: list failed")
+		}
+		b := &netBackend{cfg: netCfg(t), ops: f,
+			log: funcr.NewJSON(func(obj string) { lines = append(lines, obj) }, funcr.Options{})}
+		b.initFilters(nft)
+		passed := 0
+		for _, l := range lines {
+			if strings.Contains(l, "filter start check passed") {
+				passed++
+				if !strings.Contains(l, c.want) {
+					t.Errorf("%s: %s", c.version, l)
+				}
+			}
+		}
+		if want := map[bool]int{false: 1, true: 0}[c.fail]; passed != want {
+			t.Errorf("%s fail=%v: %d success lines, want %d", c.version, c.fail, passed, want)
+		}
+	}
 }
 
 // noProbeLeft checks that the start check left neither its TAP nor any of

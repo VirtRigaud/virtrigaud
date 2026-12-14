@@ -16,23 +16,24 @@ limitations under the License.
 
 package netfilter_test
 
-// The read-back against listings printed by real nft (a lab run of the
-// development build):
+// The read-back against listings captured from real nft on lab hosts (the
+// development build's helper made every object). Each capture is
+// normalised only in its TAP names, MACs and addresses; handles, object
+// order and nft's formatting are as printed, and each JSON/text pair was
+// listed together, so their handles agree.
 //
-//   - testdata/nft-1.0.9-active.json and nft-1.0.9-deny.json: "nft -j list
-//     table" from nft 1.0.9 (Ubuntu 24.04, package 1.0.9-1ubuntu0.2), an
-//     active Strict filter and a deny-all one (the table renamed vrtg; the
-//     lab listed a separate probe table). The base chain has no "dev".
+//   - testdata/nft-1.0.9-active.json and .txt: captured from nftables
+//     1.0.9-1ubuntu0.2 (Ubuntu 24.04), "nft -j list table netdev vrtg" and
+//     "nft -a list table netdev vrtg", two TAPs with active Strict filters.
+//     The JSON base chains have no "dev"; the text lists every set, then
+//     every chain.
+//   - testdata/nft-1.0.9-deny.json and .txt: the same, after one TAP was
+//     narrowed to deny-all (the other still active).
 //   - testdata/nft-1.1.7-table.json: "nft -j list table netdev vrtg" from
-//     nft 1.1.7, two active Strict filters; the base chains have "dev".
+//     nft 1.1.7 (built from source), two active Strict filters; the base
+//     chains have "dev".
 //   - testdata/nft-1.1.7-table.txt: "nft list table netdev vrtg" (text,
 //     without handles) from nft 1.1.7.
-//
-// testdata/nft-1.0.9-active.txt and nft-1.0.9-deny.txt are the matching
-// text listings with handles ("nft -a list table netdev vrtg"), written in
-// nft's text format (the hook line as the 1.1.7 listing prints it; the lab
-// recorded that 1.0.9's text listing prints device "<tap>" too) with the
-// handles of the JSON listings: they were not captured from a host.
 
 import (
 	"bytes"
@@ -56,25 +57,47 @@ func fixture(t *testing.T, name string) []byte {
 	return b
 }
 
-const labDev = "vraaaaaaaaaaaaa"
+// The two TAPs of the nft 1.0.9 captures.
+const (
+	tapA = "vraaaaaaaaaaaaa"
+	tapB = "vrbbbbbbbbbbbbb"
+)
 
-var labMAC = net.HardwareAddr{0x02, 0x2e, 0xea, 0x4d, 0x4d, 0x44}
+var (
+	macA = net.HardwareAddr{0x02, 0, 0, 0, 0x0a, 0x01}
+	macB = net.HardwareAddr{0x02, 0, 0, 0, 0x0b, 0x01}
+)
+
+func activeB() netfilter.Spec {
+	return netfilter.Spec{Device: tapB, Mode: netfilter.ModeStrict, Active: true, MAC: macB,
+		IPv4: []netip.Addr{netip.MustParseAddr("192.0.2.22")}}
+}
+
+// nft109Captures are the 1.0.9 captures and the filters each holds.
+func nft109Captures() map[string]map[string]netfilter.Spec {
+	return map[string]map[string]netfilter.Spec{
+		"active": {
+			tapA: {Device: tapA, Mode: netfilter.ModeStrict, Active: true, MAC: macA,
+				IPv4: []netip.Addr{netip.MustParseAddr("192.0.2.21")}},
+			tapB: activeB(),
+		},
+		"deny": {
+			tapA: {Device: tapA, Mode: netfilter.ModeStrict, MAC: macA},
+			tapB: activeB(),
+		},
+	}
+}
 
 // TestReadBackNft109: nft 1.0.9's JSON listing names no device; the device
-// comes from the text listing, tied to it by the table's and chain's
-// handles. The JSON listing alone never makes the filter intact.
+// of each TAP's base chain comes from the text listing, tied to it by the
+// table's and chain's handles, and every TAP of the real captures reads back
+// intact as the filter it holds. The JSON listing alone never makes a filter
+// intact.
 func TestReadBackNft109(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		want netfilter.Spec
-	}{
-		{"active", netfilter.Spec{Device: labDev, Mode: netfilter.ModeStrict, Active: true, MAC: labMAC,
-			IPv4: []netip.Addr{netip.MustParseAddr("10.77.0.21")}}},
-		{"deny", netfilter.Spec{Device: labDev, Mode: netfilter.ModeStrict, MAC: labMAC}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			js := fixture(t, "nft-1.0.9-"+c.name+".json")
-			txt := fixture(t, "nft-1.0.9-"+c.name+".txt")
+	for name, want := range nft109Captures() {
+		t.Run(name, func(t *testing.T) {
+			js := fixture(t, "nft-1.0.9-"+name+".json")
+			txt := fixture(t, "nft-1.0.9-"+name+".txt")
 			if need, err := netfilter.NeedsText(js); err != nil || !need {
 				t.Fatalf("NeedsText = %v, %v; want true", need, err)
 			}
@@ -82,66 +105,103 @@ func TestReadBackNft109(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := in[labDev]
-			if !got.Intact || !got.Spec.Equal(c.want) || len(orphans) != 0 || got.Digest == "" {
-				t.Fatalf("read back %+v (orphans %v), want intact %+v", got, orphans, c.want)
+			if len(in) != len(want) || len(orphans) != 0 {
+				t.Fatalf("read back %v (orphans %v)", in, orphans)
 			}
-			// The JSON listing alone does not establish the device.
+			for d, w := range want {
+				if got := in[d]; !got.Intact || !got.Spec.Equal(w) || got.Digest == "" {
+					t.Errorf("%s: read back %+v, want intact %+v", d, got, w)
+				}
+			}
+			// The JSON listing alone does not establish the devices.
 			in, _, err = netfilter.ReadBack(js)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if in[labDev].Intact || !strings.Contains(in[labDev].Detail, "device") {
-				t.Errorf("without the text listing: %+v", in[labDev])
-			}
-			// Every disagreement between the listings, or a text listing
-			// of another shape, leaves the filter not intact.
-			s := string(txt)
-			hook := `device "` + labDev + `"`
-			for name, bad := range map[string]string{
-				"another device":        strings.Replace(s, hook, `device "vrbbbbbbbbbbbbb"`, 1),
-				"two devices":           strings.Replace(s, hook, `devices = { "`+labDev+`", "vrbbbbbbbbbbbbb" }`, 1),
-				"no device":             strings.Replace(s, " "+hook, "", 1),
-				"another chain handle":  strings.Replace(s, "chain a_"+labDev+" { # handle 10", "chain a_"+labDev+" { # handle 11", 1),
-				"another table handle":  strings.Replace(s, "table netdev vrtg { # handle 4", "table netdev vrtg { # handle 5", 1),
-				"another table":         strings.Replace(s, "table netdev vrtg {", "table netdev other {", 1),
-				"no handles":            strings.ReplaceAll(strings.ReplaceAll(s, " # handle 10", ""), " # handle 4", ""),
-				"chain missing":         strings.Replace(s, "chain a_"+labDev+" {", "chain a_vrbbbbbbbbbbbbb {", 1),
-				"chain listed twice":    s + "\tchain a_" + labDev + " { # handle 10\n\t\ttype filter hook ingress device \"" + labDev + "\" priority -500; policy drop;\n\t}\n",
-				"hook line unreadable":  strings.Replace(s, hook+" priority", hook+" prio", 1),
-				"empty":                 "",
-				"garbage":               "Error: syntax error\n",
-				"table listed twice":    s + "table netdev vrtg { # handle 4\n}\n",
-				"device not a TAP name": strings.Replace(s, hook, `device "eth0"`, 1),
-			} {
-				in, _, err := netfilter.ReadBackWithText(js, []byte(bad))
-				if err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-				if in[labDev].Intact {
-					t.Errorf("%s: read back intact", name)
+			for d := range want {
+				if in[d].Intact || !strings.Contains(in[d].Detail, "device") {
+					t.Errorf("%s without the text listing: %+v", d, in[d])
 				}
 			}
 		})
 	}
 }
 
-// TestReadBackNft109Tampered: a rule of the real 1.0.9 listing changed (the
-// final drop made accept) is not intact even with a text listing that
-// establishes the device.
+// TestReadBackNft109TextDisagrees: every disagreement between the real
+// listings, or a text listing of another shape, leaves the filter it
+// concerns not intact (one TAP's chain: that TAP only; the table: every
+// TAP).
+func TestReadBackNft109TextDisagrees(t *testing.T) {
+	js := fixture(t, "nft-1.0.9-active.json")
+	s := string(fixture(t, "nft-1.0.9-active.txt"))
+	hookA := `device "` + tapA + `"`
+	headA := "chain a_" + tapA + " { # handle 166"
+	if !strings.Contains(s, hookA) || !strings.Contains(s, headA) || !strings.Contains(s, "table netdev vrtg { # handle 2\n") {
+		t.Fatal("the capture changed shape")
+	}
+	both := []string{tapA, tapB}
+	for name, c := range map[string]struct {
+		text   string
+		broken []string
+	}{
+		"another device":         {strings.Replace(s, hookA, `device "vrzzzzzzzzzzzzz"`, 1), []string{tapA}},
+		"the other TAP's device": {strings.Replace(s, hookA, `device "`+tapB+`"`, 1), []string{tapA}},
+		"two devices":            {strings.Replace(s, hookA, `devices = { "`+tapA+`", "vrzzzzzzzzzzzzz" }`, 1), []string{tapA}},
+		"no device":              {strings.Replace(s, " "+hookA, "", 1), []string{tapA}},
+		"device not a TAP name":  {strings.Replace(s, hookA, `device "eth0"`, 1), []string{tapA}},
+		"another chain handle":   {strings.Replace(s, headA, "chain a_"+tapA+" { # handle 167", 1), []string{tapA}},
+		"chain missing":          {strings.Replace(s, headA, "chain a_vrzzzzzzzzzzzzz { # handle 166", 1), []string{tapA}},
+		"hook line unreadable":   {strings.Replace(s, hookA+" priority", hookA+" prio", 1), []string{tapA}},
+		"chain listed twice": {s + "\tchain a_" + tapA + " { # handle 166\n\t\ttype filter hook ingress " + hookA +
+			" priority -500; policy drop;\n\t}\n", []string{tapA}},
+		"another table handle": {strings.Replace(s, "table netdev vrtg { # handle 2\n", "table netdev vrtg { # handle 3\n", 1), both},
+		"another table":        {strings.Replace(s, "table netdev vrtg {", "table netdev other {", 1), both},
+		"table listed twice":   {s + "table netdev vrtg { # handle 2\n}\n", both},
+		"no handles":           {strings.ReplaceAll(s, " # handle ", " # h "), both},
+		"empty":                {"", both},
+		"garbage":              {"Error: syntax error\n", both},
+		// Two listings of different moments: the other capture's text
+		// (another table handle, other chain handles).
+		"another capture's text": {string(fixture(t, "nft-1.0.9-deny.txt")), both},
+	} {
+		in, _, err := netfilter.ReadBackWithText(js, []byte(c.text))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, d := range both {
+			broken := false
+			for _, b := range c.broken {
+				broken = broken || b == d
+			}
+			if in[d].Intact == broken {
+				t.Errorf("%s: %s intact = %v", name, d, in[d].Intact)
+			}
+		}
+	}
+}
+
+// TestReadBackNft109Tampered: a rule of the real 1.0.9 listing changed (a
+// TAP's final drop made accept) is not intact even with the text listing
+// that establishes the device.
 func TestReadBackNft109Tampered(t *testing.T) {
 	js := fixture(t, "nft-1.0.9-active.json")
-	bad := bytes.Replace(js, []byte(`"comment": "other-ethertypes", "expr": [{"counter": {"packets": 0, "bytes": 0}}, {"drop": null}]`),
-		[]byte(`"comment": "other-ethertypes", "expr": [{"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]`), 1)
+	old := []byte(`"comment": "other-ethertypes", "expr": [{"counter": {"packets": 0, "bytes": 0}}, {"drop": null}]`)
+	bad := bytes.Replace(js, old, []byte(`"comment": "other-ethertypes", "expr": [{"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]`), 1)
 	if bytes.Equal(bad, js) {
-		t.Fatal("the fixture changed shape")
+		t.Fatal("the capture changed shape")
 	}
 	in, _, err := netfilter.ReadBackWithText(bad, fixture(t, "nft-1.0.9-active.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in[labDev].Intact {
-		t.Errorf("a final accept read back intact: %+v", in[labDev])
+	intact := 0
+	for _, i := range in {
+		if i.Intact {
+			intact++
+		}
+	}
+	if len(in) != 2 || intact != 1 {
+		t.Errorf("a final accept: %d of %d read back intact, want 1 of 2", intact, len(in))
 	}
 }
 
@@ -155,15 +215,21 @@ func TestReadBackNft117(t *testing.T) {
 	if need, err := netfilter.NeedsText(js); err != nil || need {
 		t.Fatalf("NeedsText = %v, %v; want false", need, err)
 	}
+	if v, v109 := netfilter.Version(js), netfilter.Version(fixture(t, "nft-1.0.9-active.json")); v != "1.1.7" || v109 != "1.0.9" {
+		t.Errorf("Version = %q, %q", v, v109)
+	}
+	if v := netfilter.Version([]byte(`{"nftables":[{"metainfo":{"version":"1.0.9\nx"}}]}`)); v != "" {
+		t.Errorf("a malformed version: %q", v)
+	}
 	in, orphans, err := netfilter.ReadBack(js)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]netfilter.Spec{
-		"vrsytg277h7llfi": {Device: "vrsytg277h7llfi", Mode: netfilter.ModeStrict, Active: true,
-			MAC: net.HardwareAddr{0x02, 0xae, 0x7d, 0x27, 0xea, 0xa3}, IPv4: []netip.Addr{netip.MustParseAddr("10.77.0.32")}},
-		"vrbinlsmjnpxqhe": {Device: "vrbinlsmjnpxqhe", Mode: netfilter.ModeStrict, Active: true,
-			MAC: net.HardwareAddr{0x02, 0x7c, 0x38, 0x5e, 0xd0, 0xc1}, IPv4: []netip.Addr{netip.MustParseAddr("10.77.0.31")}},
+		"vrccccccccccccc": {Device: "vrccccccccccccc", Mode: netfilter.ModeStrict, Active: true,
+			MAC: net.HardwareAddr{0x02, 0, 0, 0, 0x0c, 0x01}, IPv4: []netip.Addr{netip.MustParseAddr("192.0.2.32")}},
+		"vrddddddddddddd": {Device: "vrddddddddddddd", Mode: netfilter.ModeStrict, Active: true,
+			MAC: net.HardwareAddr{0x02, 0, 0, 0, 0x0d, 0x01}, IPv4: []netip.Addr{netip.MustParseAddr("192.0.2.31")}},
 	}
 	if len(in) != len(want) || len(orphans) != 0 {
 		t.Fatalf("read back %v (orphans %v)", in, orphans)
@@ -175,8 +241,8 @@ func TestReadBackNft117(t *testing.T) {
 	}
 
 	// The device changed in the JSON listing.
-	moved := bytes.Replace(js, []byte(`"dev": "vrsytg277h7llfi"`), []byte(`"dev": "vrbinlsmjnpxqhe"`), 1)
-	if in, _, _ := netfilter.ReadBack(moved); in["vrsytg277h7llfi"].Intact {
+	moved := bytes.Replace(js, []byte(`"dev": "vrccccccccccccc"`), []byte(`"dev": "vrddddddddddddd"`), 1)
+	if in, _, _ := netfilter.ReadBack(moved); in["vrccccccccccccc"].Intact {
 		t.Error("a base chain on another device read back intact")
 	}
 	// The device left out (as 1.0.9 prints it): not intact without a text

@@ -489,3 +489,48 @@ func TestLiveFilterCapabilities(t *testing.T) {
 		t.Errorf("from a stale answer: %v", c)
 	}
 }
+
+// gatedHelper answers each TAP_LIST call with what is sent on the gate the
+// call hands out when it starts: two calls can be made to overlap and end
+// in either order.
+type gatedHelper struct {
+	*fakeHelper
+	started chan chan bool
+}
+
+func (g *gatedHelper) ListTapsFiltering(context.Context) ([]client.TapInfo, bool, error) {
+	gate := make(chan bool)
+	g.started <- gate
+	return nil, <-gate, nil
+}
+
+// TestLiveFilterCapabilitiesOverlap: of two overlapping TAP_LIST calls,
+// the later one's answer is kept even when the earlier one ends last: an
+// older "filtering" never replaces a newer "not filtering".
+func TestLiveFilterCapabilitiesOverlap(t *testing.T) {
+	g := &gatedHelper{fakeHelper: newFakeHelper(), started: make(chan chan bool)}
+	b, err := New(g, map[string]Physnet{"dev": {Bridge: "vrtgbr0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	older := make(chan struct{})
+	go func() {
+		defer close(older)
+		b.FilterCapabilities(ctx)
+	}()
+	olderGate := <-g.started // the older call has its place in the order
+	newer := make(chan struct{})
+	go func() {
+		defer close(newer)
+		b.FilterCapabilities(ctx)
+	}()
+	newerGate := <-g.started
+	newerGate <- false // the newer call: not filtering, ends first
+	<-newer
+	olderGate <- true // the older call: filtering, ends last
+	<-older
+	if c := b.LiveFilterCapabilities(time.Minute); c != nil {
+		t.Errorf("an older answer replaced a newer one: %v", c)
+	}
+}
