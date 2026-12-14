@@ -154,7 +154,7 @@ crash-arm)
   pt=${1:?POINT[:N]}
   case "$pt" in *[!a-z0-9:-]*) echo "bad crash point '$pt'" >&2; exit 2 ;; esac
   [ ! -s "$CRASH_STATE" ] || { echo "already armed: $(cat "$CRASH_STATE") (crash-disarm first)" >&2; exit 1; }
-  read -r lu lp < <(leader) || { echo "no replica holds the Lease" >&2; exit 1; }
+  read -r lu _ < <(leader) || { echo "no replica holds the Lease" >&2; exit 1; }
   f=$(units | tr -s " " "\n" | grep -v -x -e "$lu" -e "" | head -n 1 || true)
   [ -n "$f" ] || { echo "only one replica" >&2; exit 1; }
   es=$(exec_start "$f"); [ -n "$es" ] || { echo "no ExecStart in $f's unit file" >&2; exit 1; }
