@@ -1871,6 +1871,8 @@ const (
 	NetFilterDriftReactivates Name = "net-filter-drift-reactivates"
 	// CHNetAntiSpoofCapability: the executor realises an anti-spoofing mode only on a physical network that reports its capabilities.
 	CHNetAntiSpoofCapability Name = "ch-net-antispoof-capability"
+	// CHNetResumedPowerOnStrict: a power-on resumed without its request never activates a Strict NIC from its recorded addresses.
+	CHNetResumedPowerOnStrict Name = "ch-net-resumed-power-on-strict"
 	// CHNetNICStateEnforced: a NIC's reported allow-set is the one the host read back, never the recorded one.
 	CHNetNICStateEnforced Name = "ch-net-nic-state-enforced"
 	// HelperNetTapNameDerived: the net helper acts only on the TAP whose name is derived from the stamp's VM and NIC.
@@ -2160,6 +2162,6 @@ func All() []Name {
 		HelperNetNoReenslave, HelperNetUpRechecksVLAN,
 		NetSegmentMatch, NetSegmentReadBack, CHNetSegmentRecorded,
 		HelperNetFilterReadBack, HelperNetFilterMACOfTap, HelperNetFilterLostSetsDown, HelperNetFilterFailClosed, HelperNetFilterRequired,
-		NetFilterActivated, NetFilterDriftReactivates, CHNetAntiSpoofCapability, CHNetNICStateEnforced,
+		NetFilterActivated, NetFilterDriftReactivates, CHNetAntiSpoofCapability, CHNetNICStateEnforced, CHNetResumedPowerOnStrict,
 	}
 }

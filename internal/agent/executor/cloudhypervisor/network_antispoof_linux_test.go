@@ -200,3 +200,20 @@ func TestNetworkVMNetworkState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, none)
 }
+
+// A power-on resumed without its request never starts a Strict NIC from its
+// recorded addresses (they may have been released while it was stopped); a
+// reboot resumed without its request (the VM runs: its addresses are held)
+// is performed.
+func TestNetworkAntiSpoofResumedPowerOn(t *testing.T) {
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	vm, b := "vm-a", rid()
+	auth := modeAuth(strictMode, addr4(192, 0, 2, 10, 24))
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, auth)).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kReboot, nil).State, "a resumed reboot of the running VM")
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	v := x.run(vm, b, kPowerOn, nil)
+	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+	assert.False(t, n.tap(vm).up)
+}

@@ -376,6 +376,16 @@ func (e *Executor) checkRecordedAuthorization(op executor.Operation) error {
 		if n.Physnet != n.Authorized.PhysicalNetwork {
 			return fmt.Errorf("%w: %w: NIC %d is on another physical network than authorised", executor.ErrNotPerformed, errRequest, i)
 		}
+		// A stopped VM's Strict NIC is never activated from its recorded
+		// addresses: while it was stopped the manager may have released
+		// an address the record still names (its NIC was not active), and
+		// another VM may hold it now. Only a power-on that carries its
+		// authorisation starts it.
+		if op.Kind == providerv1.OperationKind_OPERATION_KIND_POWER_ON && !guard.Off(guard.CHNetResumedPowerOnStrict) &&
+			providerv1.AntiSpoofMode(n.Authorized.AntiSpoof) == providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_STRICT {
+			return fmt.Errorf("%w: %w: NIC %d is Strict and the power-on's authorisation was not kept: its recorded addresses "+
+				"may have been released since", executor.ErrNotPerformed, errRequest, i)
+		}
 		auth.Nics = append(auth.Nics, n.Authorized.wire(n.Name))
 	}
 	if len(auth.GetNics()) == 0 {

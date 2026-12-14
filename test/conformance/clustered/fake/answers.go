@@ -222,6 +222,9 @@ func (p *provider) signedHostInfo(req *providerv1.GetHostInfoRequest, hs *hostSt
 	}
 	if p.physnets != nil {
 		a.AgentApiVersion = hostidentity.NetworkAgentAPIVersion
+		if p.vmNetwork != nil {
+			a.AgentApiVersion = hostidentity.VMNetworkAgentAPIVersion
+		}
 		if v := req.GetStorageVersion(); v >= 1 {
 			a.Storage = &providerv1.HostStorage{RequestedVersion: v, Version: min(v, hostidentity.StorageVersion)}
 		}
@@ -431,8 +434,14 @@ func (p *provider) signedDescribe(req *providerv1.DescribeRequest) (*providerv1.
 		a.Presence = providerv1.VMPresence_VM_PRESENCE_DELETED
 		a.DeleteOpId, _ = hex.DecodeString(del)
 		a.DeleteEnrolmentId, a.DeleteSeq = append([]byte(nil), p.ident.enrolments[host]...), hs.answers.seq
-	case owned != nil && bytes.Equal(p.placements.Binding(host, uid), binding):
+	// With WithVMNetwork the fake does not track the manager's binding of a
+	// placement: any binding of an owned VM is its placement.
+	case owned != nil && (bytes.Equal(p.placements.Binding(host, uid), binding) || p.vmNetwork != nil):
 		a.Presence, resp.Exists, resp.PowerState = providerv1.VMPresence_VM_PRESENCE_PRESENT, true, powerName(owned.running)
+		if v := req.GetNetworkVersion(); v >= 1 && p.vmNetwork != nil {
+			a.Network = &providerv1.VMNetworkState{RequestedVersion: v, Version: min(v, hostidentity.VMNetworkVersion),
+				Nics: p.vmNetwork(uid, owned.running)}
+		}
 	case owned != nil:
 		a.Presence, resp.Exists = providerv1.VMPresence_VM_PRESENCE_OTHER_BINDING, true
 	case p.v(DeletedWithoutTombstone):

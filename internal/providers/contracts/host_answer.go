@@ -111,6 +111,10 @@ type VMAnswerQuery struct {
 	ContinuitySeq uint64
 	// LedgerVersion is as in OperationAnswerQuery.
 	LedgerVersion uint32
+	// NetworkVersion asks for the state of the VM's NICs in the answer
+	// (VMAnswer.network): the VM network version, or 0 for none. Sent only
+	// to an agent of hostidentity.VMNetworkAgentAPIVersion or later.
+	NetworkVersion uint32
 }
 
 // HostAnswerReader is an optional capability of a Provider client: reads that

@@ -89,7 +89,8 @@ func (c *Client) VMAnswer(ctx context.Context, q contracts.VMAnswerQuery) (contr
 	ctx, cancel := context.WithTimeout(ctx, describeCallTimeout)
 	defer cancel()
 	resp, err := c.client.Describe(ctx, &providerv1.DescribeRequest{Id: q.VM.ID, TargetHostId: q.VM.HostID, Owner: vmOwner(q.VM),
-		AnswerNonce: nonce, BindingId: q.BindingID, ContinuitySeq: q.ContinuitySeq, LedgerVersion: q.LedgerVersion})
+		AnswerNonce: nonce, BindingId: q.BindingID, ContinuitySeq: q.ContinuitySeq, LedgerVersion: q.LedgerVersion,
+		NetworkVersion: q.NetworkVersion})
 	if err != nil {
 		read.Answer = answerFromStatus(err)
 		return contracts.DescribeResponse{}, read, c.mapGRPCError("describe", err)

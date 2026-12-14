@@ -120,6 +120,9 @@ type provider struct {
 	// physnets, when non-nil, make signed host answers those of an agent of
 	// the network API version, reporting them (WithHostNetwork).
 	physnets []*providerv1.PhysnetState
+	// vmNetwork, when set, makes signed VM answers carry NICs
+	// (WithVMNetwork).
+	vmNetwork VMNetworkFunc
 	// memOps holds the operation records in the provider's memory
 	// (TombstonesInProviderMemory).
 	memOps map[string]map[string]*opRecord
