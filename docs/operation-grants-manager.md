@@ -500,6 +500,18 @@ count, and a `NO_RECORD` can close an attempt `Retired` (see
 | a store quarantined on a retirement (a trace or witness of an unknown operation) | the host and the VM held as `OperationOutcomeUnknown` |
 | any answer about an attempt prepared under a store a new store replaced | held as `OperationOutcomeUnknown` (`store_lost`) |
 
+"Continuous with the ledger" reads the host ledger (store and generation) that the
+attempt's authenticated intent records. The manager records it for every attempt it
+prepares for a host it signs at grant version 2 or, for a host in fencing mode, at grant
+version 3: both are sent only while the host is attested in the ledger's adopted session.
+An attempt whose intent records no ledger (one prepared by an earlier manager, or for a host
+the ledger does not drive) is never continuous: it is never retired, never closed by the
+frozen-enrolment rule and never held as `store_lost`; it keeps the rules of the table
+above. A host in fencing mode records no receipt (see
+[Fencing activation](fencing-activation.md#not-implemented-yet)), so its attempts never
+count as ledgered, and its retirements are signed at grant version 3 under the term's
+epoch, once the host has activated it.
+
 The answer to a send, success or refusal, never decides an attempt, whatever its reason:
 a refusal of a mutating call carries no signed answer, and a grant or Provider refusal is
 definite for that delivery only. The send only records, on the `Sent` marker, the task
