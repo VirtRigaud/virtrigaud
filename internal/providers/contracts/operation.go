@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // OperationKind names one of the operations the manager can send as a signed
@@ -101,6 +103,10 @@ type OperationRequest struct {
 	// Spec is the VM to create (Create) or its desired configuration
 	// (Reconfigure); unused by the other kinds.
 	Spec CreateRequest
+	// NetworkAuthorization is the NIC authorisation a PowerOn or Reboot is
+	// made under (PowerRequest.network_authorization); nil for the other
+	// kinds, which refuse one. A Create carries its own in Spec.
+	NetworkAuthorization *providerv1.NetworkAuthorization
 }
 
 // PreparedOperation is an operation serialised once, ready to be sent and
