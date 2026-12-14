@@ -364,7 +364,7 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 	// before its host (which then signs NO_RECORD), until the PowerOn
 	// attempt is in flight.
 	lostPowerOn := func(e *netEnv, key client.ObjectKey) *infravirtrigaudiov1beta1.OperationAttempt {
-		lost := error(status.Error(codes.Unavailable, "lost in transit"))
+		lost := status.Error(codes.Unavailable, "lost in transit")
 		e.failPower.Store(&lost)
 		before := e.delivered(providerv1.Provider_Power_FullMethodName)
 		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
