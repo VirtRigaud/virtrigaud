@@ -6,6 +6,12 @@
 # finish within STEP_TIMEOUT seconds (default 300) is logged as a timeout
 # and the loop asks the same step again.
 #
+# For a Provider that requires operation identity the manager spaces repeated
+# power attempts of one kind on one VM (a gap that doubles over consecutive
+# successes within ten minutes), so a tight loop measures that spacing after
+# a few cycles, not the host: read a step's duration as end-to-end latency
+# including it. PAUSE seconds (default 0) are waited after each On.
+#
 #   power-loop.sh run VM OUT     appends to OUT; writes its pid to OUT.pid
 #   power-loop.sh stop OUT       stops it (that pid only) after the current
 #                                step and prints the counts
@@ -44,6 +50,7 @@ run)
       d=$(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')
       if [ -n "$ok" ]; then echo "$(now) $vm done $want ${d}s" >> "$out"; else echo "$(now) $vm timeout $want ${d}s state=$s" >> "$out"; fi
     done
+    [ -n "$stop" ] || [ "${PAUSE:-0}" = 0 ] || sleep "$PAUSE"
   done
   rm -f "$out.pid" ;;
 

@@ -6,8 +6,10 @@
 #
 # reads the agent's JSON log lines (journalctl -u vrtg-agent-HOST, from SINCE,
 # default the unit's whole journal) and prints, per operation id: its kind,
-# VM, how many times it was accepted, every step with how many times it
-# started and ended, and its terminal events. Then one summary line:
+# VM, how many times it was accepted (an acceptance the agent logs again,
+# marked replayed, when it replays its journal after a restart is counted
+# apart), every step with how many times it started and ended, and its
+# terminal events. Then one summary line:
 #
 #   ops=N accepted-twice=N step-started-twice=N no-terminal=N
 #
@@ -27,7 +29,7 @@ import collections, json, sys
 ops = collections.OrderedDict()
 def op(i):
     if i not in ops:
-        ops[i] = {"kind": "", "vm": "", "accepted": [], "steps": collections.OrderedDict(), "terminal": []}
+        ops[i] = {"kind": "", "vm": "", "accepted": [], "replayed": 0, "steps": collections.OrderedDict(), "terminal": []}
     return ops[i]
 for line in sys.stdin:
     if not line.startswith("{"):
@@ -45,7 +47,9 @@ for line in sys.stdin:
     t = e.get("time", "")
     if e.get("msg") == "operation event":
         ev = e.get("event")
-        if ev == "accepted":
+        if ev == "accepted" and e.get("replayed"):
+            o["replayed"] += 1
+        elif ev == "accepted":
             o["accepted"].append(t)
         elif ev == "terminal":
             o["terminal"].append("%s %s%s" % (t, e.get("state", ""), " replayed" if e.get("replayed") else ""))
@@ -61,8 +65,8 @@ twice_acc = twice_step = noterm = 0
 repeats = []
 for i, o in ops.items():
     steps = " ".join("%s:%d/%d%s" % (k, len(v["start"]), len(v["end"]), "!" * v["failed"]) for k, v in o["steps"].items())
-    print("op=%s kind=%s vm=%s accepted=%d steps=[%s] terminal=%s" % (i, o["kind"].replace("OPERATION_KIND_", ""), o["vm"][:8],
-          len(o["accepted"]), steps, "; ".join(o["terminal"]) or "-"))
+    print("op=%s kind=%s vm=%s accepted=%d replayed=%d steps=[%s] terminal=%s" % (i, o["kind"].replace("OPERATION_KIND_", ""), o["vm"][:8],
+          len(o["accepted"]), o["replayed"], steps, "; ".join(o["terminal"]) or "-"))
     if len(o["accepted"]) > 1:
         twice_acc += 1
         repeats.append("REPEAT op=%s what=accepted times=%s" % (i, ",".join(o["accepted"])))
