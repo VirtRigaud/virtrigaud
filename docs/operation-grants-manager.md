@@ -810,7 +810,7 @@ attempt:
 | `OperationIntentTampered` | An intent Secret does not authenticate, or names another VM, Provider, host, binding, attempt or target than its marker (also after the anchor key was rotated). The Secret is kept. | Operator: investigate who wrote Secrets in the Provider's namespace (the Secret is the evidence), check the host by hand, release the VM as below, then delete the Secret by hand: `kubectl -n <provider namespace> delete secret vrtg-op-<opID>`. The sweeper also keeps, and announces once with an `OperationIntentKept` Warning event on the Provider, an intent Secret whose VM annotations disagree with its VM-UID label; delete it by hand the same way once investigated. |
 | `OperationHostRevoked` | The host of an attempt in flight is revoked (its Host's `spec.revoked` is `true`, or its `AgentEnrolled` condition is `False/Revoked`), so the enrolment the attempt's intent names is retired. Nothing is sent; the intent Secret is kept as evidence. Reported instead of `OperationIntentTampered` for this cause only. The VM's `status.powerState` is the last one known before the revoke (the message says so): a revoked host is never asked again, so nothing confirms it. | Operator: check the VM on the host by hand, then release it as below (or re-enrol the host). |
 | `OperationRequestTooLarge` | The request (with its user data) is over 768 KiB. | Make the user data smaller. |
-| `OperationFailedDirty` | The Provider reported the operation failed after an irreversible step began. | For a power or Reconfigure attempt: check the VM on its host, then acknowledge that exact attempt with `kubectl annotate vm <name> virtrigaud.io/acknowledge-operation=<its opID>` (from `status.operationAttempts`). The manager removes the annotation, records an `OperationAcknowledged` event, and, after the next Describe, a new attempt of that kind may follow. The annotation does nothing for another op_id or for a Create or Delete. For a Create or Delete: operator. A Create on a per-host agent whose failing step the agent recorded definitely not performed (its `not_performed` reason, such as a VMM helper killed during the launch) does not hold the VM on its host: deleting the VirtualMachine sends a Delete that removes what the Create left. |
+| `OperationFailedDirty` | The Provider reported the operation failed after an irreversible step began. | For a power or Reconfigure attempt: check the VM on its host, then acknowledge that exact attempt with `kubectl annotate vm <name> virtrigaud.io/acknowledge-operation=<its opID>` (from `status.operationAttempts`). The manager removes the annotation, records an `OperationAcknowledged` event, and, after the next Describe, a new attempt of that kind may follow. The annotation does nothing for another op_id or for a Create or Delete. For a Create or Delete: operator. A Create on a per-host agent whose failing step the agent recorded definitely not performed (its `not_performed` reason, such as a VMM helper killed during the launch, or a net helper that refused the VM's TAP) does not hold the VM on its host, and the condition message says so: delete the VirtualMachine **without** `orphan-on-delete` or `force-delete`. The signed Delete removes what the Create left (the prepared disks and seed, the VM's uid binding and cgroup leaf, its records and runtime directory), the host signs the placement `DELETED`, and the VM's network address claims are released with that proof. See "A Create that failed dirty on a step not performed" below. |
 | `OperationOutcomeUnknown` | The Provider cannot tell what the attempt did (an `Unknown` outcome, or a refusal of a re-delivery that proves nothing about an earlier one). The same attempt is asked about, or re-sent, every 5 minutes. | Resolves itself if the Provider later reports a terminal outcome; otherwise operator. |
 | `OperationUnknownToAgent` | The host has no record of the attempt's task. | Operator. |
 | `OperationProviderMismatch` | The host refused the operation as coming from another Provider. The same attempt is re-sent every 5 minutes. | Fix the host's enrolment, or operator. |
@@ -878,6 +878,31 @@ with `virtrigaud.io/orphan-on-delete=true` (leave whatever is on the host) or
 `virtrigaud.io/force-delete=true` (the controller stops waiting; remove anything left by
 hand) and delete it. Do not remove or edit `status.operationAttempts` to retry: that is
 itself held as `OperationStateLost`.
+
+**A Create that failed dirty on a step not performed.** A per-host agent records a Create
+`FAILED_DIRTY` with reason `not_performed` when its failing step did nothing (for the
+Cloud Hypervisor executor, a `launch` refused before or after the VMM was spawned, whose
+VMM was then killed and its leaf read empty) after earlier steps succeeded. It stays dirty,
+because those steps' effects are on the host: the prepared disks and seed (cloud-init
+user-data included), the VM's uid binding and cgroup leaf (a uid binding counts against
+the host's VM cap), its records and its runtime directory. It does not hold the VM on its
+host: the host admits its Delete. The VM is held `OperationFailedDirty` (no new Create is
+sent) and its message says to delete it without `orphan-on-delete` or `force-delete`:
+
+- a plain delete sends the signed Delete, which removes all of the above; the host then
+  signs the placement `DELETED` and the VM's address claims are released with that proof;
+- `orphan-on-delete` keeps its meaning, "leave whatever is on the host": it sends nothing,
+  so all of the above stays on the host and the sent claims become `Orphaned`. It is not
+  turned into a cleanup, for two reasons. The signed answer says only that the failing step
+  did nothing, not which step it was or that no VMM ever ran (a `not_performed` boot
+  follows a spawned, killed VMM). And `orphan-on-delete` must release a VM whose host is
+  unreachable, which a host Delete could not do;
+- `force-delete` also sends nothing (the claims are orphaned by the claim controller).
+
+The Create is not recorded `FAILED_CLEAN` instead, with its storage undone inside the
+step: the storage layer's delete writes a storage tombstone for the binding, so a later
+Create attempt under the same binding id would be refused; and a launch refused after
+the spawn did start a VMM.
 
 A not-performed outcome is not a hold: the VM reports `Ready=False/OperationRetryBackoff`
 until the next attempt is sent, and `OperationInProgress` while an attempt is in flight. A

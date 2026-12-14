@@ -1057,9 +1057,16 @@ executor reported definitely not performed (`not_performed`) does not:
 every step before it is done and that step did nothing, so nothing is in
 doubt. It stays dirty, because the earlier steps' effects are on the host
 (for a Create: its storage and uid claim), so the VM's record is kept. The
-VM is no longer held: its Delete is admitted and removes them. Other
-operations are admitted too; the manager sends a Delete after a dirty
-Create failure, and each operation's own checks (one VMM per VM, kill
+VM is no longer held: its Delete is admitted and removes them (for the
+Cloud Hypervisor executor: the binding, the VM's leaf, uid binding,
+record, runtime directory and TAPs), and the store then answers the
+placement `DELETED`, the proof the manager releases the VM's address
+claims with. Other operations are admitted too; the manager sends no new
+Create after a dirty Create failure and sends the Delete when the
+VirtualMachine is deleted without `orphan-on-delete` or `force-delete`
+(which never reach the host and leave all of this in place; see
+docs/operation-grants-manager.md, "A Create that failed dirty on a step
+not performed"). Each operation's own checks (one VMM per VM, kill
 confirmed before storage removal) still apply. An agent from before this rule
 kept such a VM busy; admission reads the busy operation's tombstone and
 admits the next operation all the same.
