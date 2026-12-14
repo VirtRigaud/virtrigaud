@@ -266,7 +266,7 @@ func TestRecoveryExample(t *testing.T) {
 		cl, _ := as(t, cfg, testUser{name: id.Username, uid: id.UID, groups: groups})
 		require.NoError(t, cl.Create(ctx, obj, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict)), head.Kind)
 	}
-	assert.Equal(t, 2, n, "a request and an approval")
+	assert.Equal(t, 3, n, "two requests and an approval")
 }
 
 // newApproval returns an approval of req by id.

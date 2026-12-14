@@ -23,6 +23,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // TestBusyReleased: a VM's busy mark is taken for released only from the
@@ -45,6 +46,7 @@ func TestBusyReleased(t *testing.T) {
 	for i, tc := range []struct {
 		name      string
 		tombstone *pb.Tombstone
+		kind      providerv1.OperationKind
 		want      bool
 	}{
 		{name: "no tombstone"},
@@ -53,6 +55,15 @@ func TestBusyReleased(t *testing.T) {
 		{name: "dirty goal not observed", tombstone: &pb.Tombstone{State: StateFailedDirty, Reason: ReasonGoalNotObserved, Irrev: true}},
 		{name: "completed but marked busy", tombstone: &pb.Tombstone{State: StateCompleted}},
 		{name: "clean failure but marked busy", tombstone: &pb.Tombstone{State: StateFailedClean, Reason: ReasonNotPerformed}},
+		// An approved release lets a Delete in, and nothing else.
+		{name: "released: a Delete", tombstone: &pb.Tombstone{State: StateFailedDirty, Reason: ReasonOperationRelease, Irrev: true},
+			kind: providerv1.OperationKind_OPERATION_KIND_DELETE, want: true},
+		{name: "released: a Create", tombstone: &pb.Tombstone{State: StateFailedDirty, Reason: ReasonOperationRelease, Irrev: true},
+			kind: providerv1.OperationKind_OPERATION_KIND_CREATE},
+		{name: "released: a PowerOn", tombstone: &pb.Tombstone{State: StateFailedDirty, Reason: ReasonOperationRelease},
+			kind: providerv1.OperationKind_OPERATION_KIND_POWER_ON},
+		{name: "a release reason on a completed operation", tombstone: &pb.Tombstone{State: StateCompleted, Reason: ReasonOperationRelease},
+			kind: providerv1.OperationKind_OPERATION_KIND_DELETE},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			op := make([]byte, idLen)
@@ -69,7 +80,7 @@ func TestBusyReleased(t *testing.T) {
 			var got bool
 			if err := j.View(ctx, func(tx *journal.Tx) error {
 				var err error
-				got, err = busyReleased(tx, vm)
+				got, err = busyReleased(tx, vm, tc.kind)
 				return err
 			}); err != nil {
 				t.Fatal(err)

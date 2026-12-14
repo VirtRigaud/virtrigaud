@@ -28,6 +28,8 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/yaml"
+
+	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 )
 
 // recoveryManagerRole is the chart's manager ClusterRole for recovery
@@ -113,7 +115,20 @@ func TestChart_FencingRecovery(t *testing.T) {
 		}
 		assert.NotContains(t, r.Resources, "clusterroles", "no RBAC listing by default")
 	}
-	for _, name := range []string{RecoveryRequesterRole, RecoveryApproverRole} {
+	operationVerbs := []string{string(infrav1alpha1.ActionOperationReinspect), string(infrav1alpha1.ActionOperationRelease)}
+	for name, r := range roles {
+		for _, rule := range r.Rules {
+			if slices.Contains(rule.Resources, "providers/fencing") && name != RecoveryOperationRequesterRole {
+				for _, v := range operationVerbs {
+					assert.NotContains(t, rule.Verbs, v, "only %s grants the VM operation actions (%s)", RecoveryOperationRequesterRole, name)
+				}
+			}
+			if name == RecoveryOperationRequesterRole && slices.Contains(rule.Resources, "providers/fencing") {
+				assert.ElementsMatch(t, operationVerbs, rule.Verbs, "the operation requester role grants only the operation actions")
+			}
+		}
+	}
+	for _, name := range []string{RecoveryRequesterRole, RecoveryOperationRequesterRole, RecoveryApproverRole} {
 		r, ok := roles[name]
 		require.True(t, ok, name)
 		for _, rule := range r.Rules {

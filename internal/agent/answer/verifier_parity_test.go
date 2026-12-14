@@ -75,3 +75,12 @@ func TestFencingAuthorityReasonsMatchVerifier(t *testing.T) {
 		t.Fatalf("agent reasons %v, verifier reasons %v", fencingOutcomeReasons, hostidentity.FencingAuthorityReasons)
 	}
 }
+
+// TestOperationAuthorityReasonsMatchVerifier: the outcome reasons of an
+// answer to an operation action are exactly the ones the manager's verifier
+// accepts from a host in fencing mode.
+func TestOperationAuthorityReasonsMatchVerifier(t *testing.T) {
+	if !slices.Equal(operationOutcomeReasons, hostidentity.OperationAuthorityReasons) {
+		t.Fatalf("agent reasons %v, verifier reasons %v", operationOutcomeReasons, hostidentity.OperationAuthorityReasons)
+	}
+}

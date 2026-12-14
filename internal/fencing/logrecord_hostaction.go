@@ -17,6 +17,7 @@ limitations under the License.
 package fencing
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"time"
@@ -53,7 +54,8 @@ type HostActionRecord struct {
 	RequestUID string
 	SpecDigest string
 	// StoreID (hex, 16 bytes) is the host's operation store the action
-	// requires: set for a quarantine and a jump approval only.
+	// requires: set for a quarantine, a jump approval and an operation
+	// action only.
 	StoreID string
 	// TargetCounter is the one epoch counter a jump approval lets the host
 	// activate at beyond its jump bound (jump approvals only).
@@ -69,6 +71,11 @@ type HostActionRecord struct {
 	// RekeyRequest is a re-enrolment's exact re-key request annotation
 	// value (an RFC 3339 time), set on its per-host records only.
 	RekeyRequest string
+	// Operation is, for an operation action's per-host record, the VM
+	// operation attempt the request acts on, as the manager read it before
+	// writing the record; nil otherwise. After the record, the operation is
+	// named from it, never from the VM's status.
+	Operation *HostActionOperation
 }
 
 // maxHostActionNameLen bounds the host name a host action record names (a
@@ -77,7 +84,7 @@ const maxHostActionNameLen = 253
 
 // hostActionNeedsStore reports whether action requires the host's store.
 func hostActionNeedsStore(action string) bool {
-	return action == HostActionQuarantine || action == HostActionJumpApproval
+	return action == HostActionQuarantine || action == HostActionJumpApproval || operationHostAction(action)
 }
 
 // checkHostAction refuses a host action record that does not name its
@@ -90,7 +97,8 @@ func checkHostAction(rec LogRecord) error {
 		return fmt.Errorf("%w: a host action record has no content", errRecordInvalid)
 	}
 	switch h.Action {
-	case HostActionQuarantine, HostActionFence, HostActionJumpApproval, HostActionReenrol:
+	case HostActionQuarantine, HostActionFence, HostActionJumpApproval, HostActionReenrol, HostActionOperationReinspect,
+		HostActionOperationRelease:
 	default:
 		return fmt.Errorf("%w: a host action record names the unknown action %q", errRecordInvalid, h.Action)
 	}
@@ -106,6 +114,8 @@ func checkHostAction(rec LogRecord) error {
 	}
 	if rec.HostID == "" && rec.EnrolmentID == "" {
 		switch {
+		case h.Operation != nil:
+			return fmt.Errorf("%w: a Provider-level host action record names an operation", errRecordInvalid)
 		case h.Finished && (len(store) != 0 || h.TargetCounter != 0 || h.Counter != 0 || h.RekeyRequest != ""):
 			return fmt.Errorf("%w: a finished record names a host action's fields", errRecordInvalid)
 		case !h.Finished && (h.Action != HostActionFence || h.Counter == 0 || len(store) != 0 || h.TargetCounter != 0 ||
@@ -131,6 +141,11 @@ func checkHostAction(rec LogRecord) error {
 			errRecordInvalid)
 	case (h.Action == HostActionFence) != (h.Counter != 0):
 		return fmt.Errorf("%w: a fence counter in a record that is not a fence, or a fence without one", errRecordInvalid)
+	case operationHostAction(h.Action) != (h.Operation != nil):
+		return fmt.Errorf("%w: an operation in a record that is not an operation action, or an operation action without one",
+			errRecordInvalid)
+	case h.Operation != nil && !h.Operation.valid():
+		return fmt.Errorf("%w: an operation action's record names a malformed operation", errRecordInvalid)
 	case (h.Action == HostActionReenrol) != (h.RekeyRequest != ""):
 		return fmt.Errorf("%w: a re-key request value in a record that is not a re-enrolment, or a re-enrolment without one",
 			errRecordInvalid)
@@ -152,8 +167,13 @@ func hostActionMessage(h HostActionRecord) (*providerv1.HostAction, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &providerv1.HostAction{Action: h.Action, StoreId: store, TargetCounter: h.TargetCounter, Counter: h.Counter,
-		Finished: h.Finished, Completed: h.Completed, RekeyRequest: h.RekeyRequest}, nil
+	m := &providerv1.HostAction{Action: h.Action, StoreId: store, TargetCounter: h.TargetCounter, Counter: h.Counter,
+		Finished: h.Finished, Completed: h.Completed, RekeyRequest: h.RekeyRequest}
+	if o := h.Operation; o != nil {
+		m.Operation = &providerv1.HostActionOperation{OpId: bytes.Clone(o.OpID), BindingId: bytes.Clone(o.BindingID), VmUid: o.VMUID,
+			Kind: o.Kind, Attempt: o.Attempt}
+	}
+	return m, nil
 }
 
 // hostActionRecordOf is the payload p of a record of request (uid, spec
@@ -164,6 +184,10 @@ func hostActionRecordOf(p *providerv1.HostAction, requestUID string, specDigest 
 		RekeyRequest: p.GetRekeyRequest()}
 	if len(p.GetStoreId()) != 0 {
 		h.StoreID = hex.EncodeToString(p.GetStoreId())
+	}
+	if o := p.GetOperation(); o != nil {
+		h.Operation = &HostActionOperation{OpID: bytes.Clone(o.GetOpId()), BindingID: bytes.Clone(o.GetBindingId()), VMUID: o.GetVmUid(),
+			Kind: o.GetKind(), Attempt: o.GetAttempt()}
 	}
 	return h
 }
@@ -198,6 +222,23 @@ func hostActionOf(m *providerv1.EALRecord, rec *LogRecord) error {
 	}
 	rec.HostAction = hostActionRecordOf(p, m.GetRequestUid(), m.GetSpecDigest())
 	return checkHostAction(*rec)
+}
+
+// Equal reports whether h and o name the same host action, field by field
+// (the operation by its content).
+func (h HostActionRecord) Equal(o HostActionRecord) bool {
+	ho, oo := h.Operation, o.Operation
+	h.Operation, o.Operation = nil, nil
+	if h != o || (ho == nil) != (oo == nil) {
+		return false
+	}
+	return ho == nil || (bytes.Equal(ho.OpID, oo.OpID) && bytes.Equal(ho.BindingID, oo.BindingID) && ho.VMUID == oo.VMUID &&
+		ho.Kind == oo.Kind && ho.Attempt == oo.Attempt)
+}
+
+// Equal reports whether s and o are the same carried record.
+func (s HostActionSummary) Equal(o HostActionSummary) bool {
+	return s.Position == o.Position && s.HostID == o.HostID && s.EnrolmentID == o.EnrolmentID && s.HostAction.Equal(o.HostAction)
 }
 
 // HostActionSummary is a per-host host action record a checkpoint carries

@@ -698,8 +698,8 @@ message EALRecord {
 // the fence's counter floor.
 message HostAction {
   // action is the request's action, from a closed set of lower-case words
-  // joined by underscores: "quarantine", "fence", "jump_approval" or
-  // "reenrol".
+  // joined by underscores: "quarantine", "fence", "jump_approval",
+  // "reenrol", "operation_reinspect" or "operation_release".
   string action = 1;
   // store_id is the random 16-byte identifier of the host's operation store
   // the action requires (quarantine and jump approval); empty otherwise.
@@ -720,4 +720,25 @@ message HostAction {
   // annotation value (an RFC 3339 time) the manager sets on the Host; empty
   // otherwise. Additive.
   string rekey_request = 7;
+  // operation is, for an operation action ("operation_reinspect",
+  // "operation_release"), the VM operation attempt the request acts on, as
+  // the manager read it before it wrote the record; unset otherwise. A
+  // restarted manager names the operation from the record, never from the
+  // VM's status. Additive.
+  HostActionOperation operation = 8;
+}
+
+// HostActionOperation is the identity of the one VM operation an operation
+// action names; the host matches every field against its own record.
+message HostActionOperation {
+  // op_id is the operation's 16-byte identifier.
+  bytes op_id = 1;
+  // binding_id is the VM's 16-byte placement identifier.
+  bytes binding_id = 2;
+  // vm_uid is the VirtualMachine's metadata.uid.
+  string vm_uid = 3;
+  // kind is the operation's kind.
+  OperationKind kind = 4;
+  // attempt is the operation's attempt number, at least 1.
+  uint64 attempt = 5;
 }

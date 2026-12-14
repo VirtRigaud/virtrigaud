@@ -69,6 +69,12 @@ var msgCreateNotPerformedUnconfirmed = "the VM's latest Create is recorded not p
 	"(its stored intent is gone, or the host has no record of it under its current enrolment), so the finalizer is kept; " +
 	operationHoldRecovery
 
+// outcomeUnknownRecovery ends the hold message of an attempt its host signs
+// OUTCOME_UNKNOWN: the approved recovery requests that settle it.
+const outcomeUnknownRecovery = "; on a host in fencing mode an approved operation_reinspect (records it completed only on " +
+	"proof) or operation_release (lets a Delete of the VM in, nothing else) recovery request can settle it " +
+	"(docs/fencing-recovery-requests.md)"
+
 // msgHostStoreRegressed is the hold of a VM whose host's store regressed.
 var msgHostStoreRegressed = "the host's operation store was replaced, rolled back or forked since the manager last verified it; " +
 	"nothing it answers is acted on until it is re-enrolled; " + operationHoldRecovery
@@ -384,8 +390,8 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			}
 		}
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown,
-			fmt.Sprintf("the host signed that it cannot tell what %s attempt %d did (%s); it is asked again periodically; %s", a.Kind,
-				a.Attempt, poll.v.Operation.GetOutcomeReason(), operationHoldRecovery), operationHoldRecheckInterval), nil
+			fmt.Sprintf("the host signed that it cannot tell what %s attempt %d did (%s); it is asked again periodically; %s%s", a.Kind,
+				a.Attempt, poll.v.Operation.GetOutcomeReason(), operationHoldRecovery, outcomeUnknownRecovery), operationHoldRecheckInterval), nil
 	}
 }
 

@@ -140,11 +140,15 @@ const (
 )
 
 // RequiredApprovers is how many distinct approvers besides the requester a
-// request for action needs under profile: one, or two for an action that
-// advances the authority generation in the regulated profile. Every
-// consumed request record therefore names at least two distinct people.
+// request for action needs under profile: one, or two in the regulated
+// profile for an action that advances the authority generation and for
+// operation_release (an administrative decision that ends a VM operation
+// whose outcome nobody established). operation_reinspect needs one there
+// too: it records only an effect the host itself proved, as its own
+// recovery would. Every consumed request record therefore names at least
+// two distinct people.
 func RequiredApprovers(profile RecoveryProfile, action infrav1alpha1.FencingRecoveryAction) int {
-	if profile == RecoveryProfileRegulated && action.GenerationBumping() {
+	if profile == RecoveryProfileRegulated && (action.GenerationBumping() || action == infrav1alpha1.ActionOperationRelease) {
 		return 2
 	}
 	return 1

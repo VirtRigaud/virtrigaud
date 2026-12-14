@@ -21,7 +21,7 @@ import (
 )
 
 // FencingRecoveryAction is what a recovery request asks for.
-// +kubebuilder:validation:Enum=authority_restore;clock_floor_reset;wkey_rotate;site_restore;fence;quarantine;reenrol;jump_approval
+// +kubebuilder:validation:Enum=authority_restore;clock_floor_reset;wkey_rotate;site_restore;fence;quarantine;reenrol;jump_approval;operation_reinspect;operation_release
 type FencingRecoveryAction string
 
 // Recovery actions.
@@ -47,7 +47,22 @@ const (
 	// ActionJumpApproval authorises one activation of a host beyond its
 	// agent's jump bound.
 	ActionJumpApproval FencingRecoveryAction = "jump_approval"
+	// ActionOperationReinspect asks the host to inspect again, without
+	// running any step, one VM operation held with its outcome unknown, and to record it
+	// completed only when every step's effect is proven. Otherwise the hold
+	// is kept and the missing evidence reported.
+	ActionOperationReinspect FencingRecoveryAction = "operation_reinspect"
+	// ActionOperationRelease ends one VM operation held with its outcome
+	// unknown as a dirty failure after which the host admits a Delete of the
+	// VM and nothing else.
+	ActionOperationRelease FencingRecoveryAction = "operation_release"
 )
+
+// OperationAction reports whether a names one VM operation
+// (operation_reinspect, operation_release).
+func (a FencingRecoveryAction) OperationAction() bool {
+	return a == ActionOperationReinspect || a == ActionOperationRelease
+}
 
 // GenerationBumping reports whether a advances the installation's authority
 // generation (and so needs the larger approval count and may cover several
@@ -181,6 +196,33 @@ type JumpApprovalParameters struct {
 	TargetCounter int64 `json:"targetCounter"`
 }
 
+// RecoveryVMRef names a VirtualMachine.
+type RecoveryVMRef struct {
+	// Namespace is the VirtualMachine's namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+	// Name is the VirtualMachine's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// UID must equal the VirtualMachine's metadata.uid.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	UID string `json:"uid"`
+}
+
+// OperationParameters are the parameters of an operation_reinspect or an
+// operation_release: the one held operation attempt the request acts on.
+type OperationParameters struct {
+	// VM is the VirtualMachine whose attempt is held. It must use the
+	// request's target Provider.
+	VM RecoveryVMRef `json:"vm"`
+	// OpID is the held attempt's op_id (status.operationAttempts[].opID).
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
+	OpID string `json:"opID"`
+}
+
 // RecoveryParameters holds at most one member, the one that matches the
 // request's action.
 type RecoveryParameters struct {
@@ -196,6 +238,10 @@ type RecoveryParameters struct {
 	// JumpApproval parameterises a jump_approval (required for it).
 	// +optional
 	JumpApproval *JumpApprovalParameters `json:"jumpApproval,omitempty"`
+	// Operation parameterises an operation_reinspect or an
+	// operation_release (required for them).
+	// +optional
+	Operation *OperationParameters `json:"operation,omitempty"`
 }
 
 // FencingRecoveryRequestSpec is an immutable request for a fencing recovery
@@ -206,6 +252,8 @@ type RecoveryParameters struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.clockFloorReset)) == (self.action == 'clock_floor_reset')",message="parameters.clockFloorReset is required for clock_floor_reset and only for it"
 // +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.jumpApproval)) == (self.action == 'jump_approval')",message="parameters.jumpApproval is required for jump_approval and only for it"
 // +kubebuilder:validation:XValidation:rule="!(self.action in ['fence', 'quarantine', 'reenrol']) || (has(self.hosts) && size(self.hosts) > 0)",message="fence, quarantine and reenrol need hosts"
+// +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.operation)) == (self.action in ['operation_reinspect', 'operation_release'])",message="parameters.operation is required for operation_reinspect and operation_release and only for them"
+// +kubebuilder:validation:XValidation:rule="!(self.action in ['operation_reinspect', 'operation_release']) || (has(self.hosts) && size(self.hosts) == 1)",message="operation_reinspect and operation_release name exactly one host, the attempt's"
 // +kubebuilder:validation:XValidation:rule="!has(self.additionalProviders) || size(self.additionalProviders) == 0 || self.action in ['authority_restore', 'clock_floor_reset', 'wkey_rotate', 'site_restore']",message="additionalProviders is only for actions that advance the authority generation"
 // +kubebuilder:validation:XValidation:rule="!has(self.excludedHosts) || size(self.excludedHosts) == 0 || self.action in ['authority_restore', 'clock_floor_reset', 'wkey_rotate', 'site_restore']",message="excludedHosts is only for actions that advance the authority generation"
 type FencingRecoveryRequestSpec struct {
@@ -236,7 +284,9 @@ type FencingRecoveryRequestSpec struct {
 	// +optional
 	AdditionalProviders []RecoveryAdditionalProvider `json:"additionalProviders,omitempty"`
 
-	// Hosts scope a host action (fence, quarantine, reenrol).
+	// Hosts scope a host action (fence, quarantine, reenrol; for
+	// operation_reinspect and operation_release exactly the held attempt's
+	// host).
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=256
 	// +kubebuilder:validation:items:MaxLength=253

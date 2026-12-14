@@ -1034,8 +1034,11 @@ present, even empty, wherever it is not implemented.
   purpose, an `ActivateRequest` (an `after_op_id` of 0 or 16 bytes) and a
   `TimeSyncRequest`, as well as an `authority_record` on an `AttestRequest` or
   `ActivateRequest` (judged with the grant), and an `AdminRequest`, and still refuses a
-  `RESET` challenge. A version 3 `ADMIN` grant names the action `quarantine` or
-  `jump_approval` and a precondition with exactly a 16-byte `store_id`; a jump approval
+  `RESET` challenge. A version 3 `ADMIN` grant names the action `quarantine`,
+  `jump_approval`, `operation_reinspect` or `operation_release` and a precondition with
+  exactly a 16-byte `store_id`; the two operation actions name one operation's `op_id`,
+  `binding_id`, `vm_uid`, `kind` and `attempt` and no other operation field (see
+  [Operation actions](per-host-agent-development.md#operation-actions)); a jump approval
   names and carries a host action record (`EAL_RECORD_KIND_HOST_ACTION`) bound to the
   grant (rule `admin_record`; see
   [Administrative grants](per-host-agent-development.md#administrative-grants)). A

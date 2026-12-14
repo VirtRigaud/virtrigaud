@@ -833,17 +833,21 @@ advance never enters restored mode, whatever its cause.
 ### Administrative grants
 
 A host in fencing mode serves `HostAuthority/Admin`: an `ADMIN` grant at grant version 3
-carrying one host's part of an approved recovery request. Two actions exist:
+carrying one host's part of an approved recovery request. Four actions exist:
 
 - **`quarantine`**: the host quarantines its operation store;
 - **`jump_approval`**: the host may activate once at the grant's epoch even when that
-  epoch is more than 2^20 above its activated one.
+  epoch is more than 2^20 above its activated one;
+- **`operation_reinspect`** and **`operation_release`**: the host settles one operation
+  held `OutcomeUnknown` (see
+  [Operation actions](#operation-actions) below).
 
 The grant verifier checks, beyond the common fields (an epoch holder that is not all
 zero): `target_namespace` (1 to 63 bytes), `request_uid` (1 to 253 bytes), `action` (one
 of the two), `spec_digest` (32 bytes), `single_use_nonce` (16 bytes), `precondition`
 naming exactly a 16-byte `store_id` (no other precondition field), and `eal_seq` of at
-least 1. No operation field, `reset_floor`, ledger field, `attestation_id`,
+least 1. No operation field (except the operation identity of an operation action, below),
+`reset_floor`, ledger field, `attestation_id`,
 `issued_floor` or `ledger_hw_acked` may be set. A quarantine names no
 `ceremony_record_digest` and carries no `authority_record`. A jump approval must name one
 and carry the record it names: a host action record (`EAL_RECORD_KIND_HOST_ACTION`,
@@ -892,6 +896,48 @@ Not implemented yet: the clock-floor reset with its probation. The manager side 
 with the authority half, activation, inherited operations, time synchronisation,
 version 3 grants) and the Cloud Hypervisor Provider's routing of `Activate`,
 `TimeSync` and `Admin` are described in [Fencing activation](fencing-activation.md).
+
+
+### Operation actions
+
+`operation_reinspect` and `operation_release` are administrative grants that name one
+operation: `op_id` and `binding_id` (16 bytes each), `vm_uid` (1 to 128 bytes), `kind`
+(one the verifier implements) and `attempt` (at least 1). Every other operation field
+(`intent_digest`, `digest_salt`, `mint_epoch`, `expect_known`) stays unset, and every other
+administrative action names none of them. The agent applies them under the store's rules
+for administrative grants (store precondition, generation, epoch, consumed requests), and
+then:
+
+1. the operation's record (or tombstone) under the grant's enrolment, which must be the
+   active one, must carry exactly the grant's kind, attempt, VM UID and binding: no record
+   is refused `op_not_found`, other identity fields `op_known`;
+2. a request the store journalled already is answered `ALREADY_APPLIED` while the
+   operation is in the action's state, and refused `REQUEST_CONSUMED` otherwise;
+3. an operation that is not `OutcomeUnknown` is answered `NOT_APPLICABLE` with its state;
+   its VM record must name it as busy under its binding (`op_known` otherwise), and it
+   must have no runner (`store_busy`);
+4. **`operation_reinspect`** probes every step and never runs one (the probes are those of
+   restart recovery; a goal check may drop a kept boot handle of a VM whose VMM is gone, as
+   recovery does): a step done in the journal is
+   proven; a step whose intent is durable is proven by the executor's `Inspect` (a once or
+   idempotent step: effect present) or `Goal` (an irreversible step: goal state holds); a
+   step that never began (no intent, or a once step's intent without its witness) is not.
+   Only when every step is proven does the store record the operation
+   `COMPLETED{reinspected}` (its tombstone, the VM record's update and the request uid in
+   one commit; answer `APPLIED`). Otherwise nothing changes, and the answer is
+   `NOT_APPLICABLE` with state `OUTCOME_UNKNOWN` and the first unproven step's reason:
+   `evidence_absent` (an effect or goal positively absent), `evidence_undecided` (a probe
+   failed or could not decide, or a witness without its intent), `step_not_started`. No
+   step ever runs, and an absent effect is never taken for "not performed": it may still
+   appear;
+5. **`operation_release`** records the operation `FAILED_DIRTY{operation_release}` in such
+   a commit (answer `APPLIED`). The VM stays busy for every kind but a Delete: the next
+   operation the store admits for that VM is a Delete of the same placement, which removes
+   whatever the released operation may have begun.
+
+The signed answer names the operation (`op_id`) and its state after the grant. Each step's
+proof is logged by the agent with the request uid, and the store's audit log records the
+commit with the actor `recovery-request/<uid>`.
 
 ## Operations
 

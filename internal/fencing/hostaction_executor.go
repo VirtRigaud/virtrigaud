@@ -91,7 +91,8 @@ import (
 // HostAction reports whether a is a host action this executor carries out.
 func HostAction(a infrav1alpha1.FencingRecoveryAction) bool {
 	switch a {
-	case infrav1alpha1.ActionQuarantine, infrav1alpha1.ActionFence, infrav1alpha1.ActionJumpApproval, infrav1alpha1.ActionReenrol:
+	case infrav1alpha1.ActionQuarantine, infrav1alpha1.ActionFence, infrav1alpha1.ActionJumpApproval, infrav1alpha1.ActionReenrol,
+		infrav1alpha1.ActionOperationReinspect, infrav1alpha1.ActionOperationRelease:
 		return true
 	}
 	return false
@@ -118,7 +119,8 @@ type HostActionView struct {
 
 // HostActionAttempt is one administrative grant a host is to receive now.
 type HostActionAttempt struct {
-	// Action is HostActionQuarantine or HostActionJumpApproval.
+	// Action is HostActionQuarantine, HostActionJumpApproval,
+	// HostActionOperationReinspect or HostActionOperationRelease.
 	Action string
 	// RequestUID and SpecDigest (32 bytes) name the request.
 	RequestUID string
@@ -136,6 +138,9 @@ type HostActionAttempt struct {
 	// Record is the stored SignedBlob of the host's record, for a jump
 	// approval (nil for a quarantine).
 	Record []byte
+	// Operation is, for an operation action, the operation the grant
+	// names; nil otherwise.
+	Operation *HostActionOperation
 }
 
 // Host action execution reasons (the Execution condition).
@@ -198,6 +203,13 @@ type hostActionRun struct {
 	fence     uint64
 	hosts     map[string]*hostActionHost
 	recordsAt time.Time
+	// op is, for an operation action whose host has no record yet, the
+	// operation read from the VM's attempt marker when the run began (nil
+	// when it could not be named, or when the record names it already: the
+	// record, not the VM, names it from then on).
+	op *HostActionOperation
+	// opWhy is why op is nil.
+	opWhy string
 }
 
 // hostActionHost is one host's progress.
@@ -263,6 +275,9 @@ func hostsOf(fr *infrav1alpha1.FencingRecoveryRequest) ([]string, string) {
 	}
 	if len(hosts) == 0 {
 		return nil, "a host action names its hosts"
+	}
+	if fr.Spec.Action.OperationAction() && len(hosts) != 1 {
+		return nil, "an operation action names exactly one host, the held attempt's"
 	}
 	slices.Sort(hosts)
 	return slices.Compact(hosts), ""
@@ -384,6 +399,10 @@ func (x *HostActionExecutor) preconditions(ctx context.Context, fr *infrav1alpha
 		}
 	}
 	switch fr.Spec.Action {
+	case infrav1alpha1.ActionOperationReinspect, infrav1alpha1.ActionOperationRelease:
+		if _, why, final := operationTarget(ctx, x.Client, fr, hosts[0], true); why != "" {
+			return why, final
+		}
 	case infrav1alpha1.ActionFence:
 		if st := x.Authority.Evaluate(ctx, fr.Spec.ProviderUID); st.Held {
 			return fmt.Sprintf("the Provider is held (%s); a fence acquires a new epoch, which a held Provider cannot", st.Reason), false
@@ -527,6 +546,17 @@ func (x *HostActionExecutor) runOf(ctx context.Context, fr *infrav1alpha1.Fencin
 		notAfter: fr.Spec.NotAfter.Time, hosts: map[string]*hostActionHost{}, recordsAt: x.clock()}
 	if fr.Spec.Action == infrav1alpha1.ActionJumpApproval {
 		run.target = uint64(fr.Spec.Parameters.JumpApproval.TargetCounter) // #nosec G115 -- checked positive by hostsOf
+	}
+	if _, recorded := recs[hosts[0]]; fr.Spec.Action.OperationAction() && !recorded {
+		// Before the host's record is written the attempt is read from the
+		// VM once per run (it need not be in flight any more, but it must
+		// still be the one the request names). Once the record is written
+		// the operation is named from the record only.
+		op, why, final := operationTarget(ctx, x.Client, fr, hosts[0], false)
+		if why != "" && !final {
+			return nil, errors.New(why)
+		}
+		run.op, run.opWhy = op, why
 	}
 	for _, h := range hosts {
 		hh := &hostActionHost{step: infrav1alpha1.HostStepPending}
@@ -737,7 +767,7 @@ func (x *HostActionExecutor) Observe(ctx context.Context, providerUID, host stri
 	}
 	defer x.release(h)
 	if err := x.ensureRecord(ctx, run, host, h, v); err != nil {
-		x.fail(h, err.Error(), false)
+		x.fail(h, err.Error(), isFinalHostError(err))
 		return
 	}
 	x.mu.Lock()
@@ -798,6 +828,13 @@ func (x *HostActionExecutor) ensureRecord(ctx context.Context, run *hostActionRu
 	if run.action == HostActionReenrol {
 		ha.RekeyRequest = x.clock().UTC().Truncate(time.Second).Format(time.RFC3339)
 	}
+	if operationHostAction(run.action) {
+		if run.op == nil {
+			return finalHostError{fmt.Errorf("the held attempt cannot be named: %s", run.opWhy)}
+		}
+		op := *run.op
+		ha.Operation = &op
+	}
 	rec, err := x.Authority.AppendHostAction(ctx, run.provider.UID, LogRecord{HostID: host,
 		EnrolmentID: hex.EncodeToString(v.EnrolmentID), HostAction: ha})
 	if err != nil {
@@ -848,7 +885,7 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 		}
 	}()
 	if err := x.ensureRecord(ctx, run, host, h, v); err != nil {
-		x.fail(h, err.Error(), false)
+		x.fail(h, err.Error(), isFinalHostError(err))
 		return HostActionAttempt{}, false
 	}
 	x.mu.Lock()
@@ -868,6 +905,17 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 	}
 	a.EnrolmentID, _ = hex.DecodeString(rec.EnrolmentID)
 	a.StoreID, _ = hex.DecodeString(rec.HostAction.StoreID)
+	if operationHostAction(run.action) {
+		// The operation the host's record names (written before anything
+		// was sent), never the VM's status: after a restart the VM's attempt
+		// marker may have been replaced, or the VM deleted.
+		if rec.HostAction.Operation == nil {
+			x.fail(h, "the host's record names no operation", true)
+			return HostActionAttempt{}, false
+		}
+		op := *rec.HostAction.Operation
+		a.Operation = &op
+	}
 	if run.action == HostActionJumpApproval {
 		if st.Epoch.Counter != rec.HostAction.TargetCounter && !mutationOff(guardHostActionJumpTarget) {
 			x.fail(h, fmt.Sprintf("the term's epoch counter %d is not the approved target counter %d", st.Epoch.Counter,
@@ -914,4 +962,14 @@ func (x *HostActionExecutor) Delivered(providerUID, host string, applied, final 
 		return
 	}
 	x.fail(h, reason, final)
+}
+
+// finalHostError is an ensureRecord error that no later answer changes: the
+// host fails for good.
+type finalHostError struct{ error }
+
+// isFinalHostError reports whether err is a finalHostError.
+func isFinalHostError(err error) bool {
+	var f finalHostError
+	return errors.As(err, &f)
 }

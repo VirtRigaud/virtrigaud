@@ -255,3 +255,74 @@ func TestAdminGrant_Mint(t *testing.T) {
 	_, err = MintAdminGrant(ctx, nil, r)
 	require.ErrorIs(t, err, ErrNoSigner)
 }
+
+// operationBody makes b an operation action of action naming one operation.
+func operationBody(action string) func(*providerv1.GrantBody) {
+	return func(b *providerv1.GrantBody) {
+		b.Action, b.OpId, b.BindingId, b.VmUid = action, bytesOf(0x0A, IDLen), bytesOf(0x0B, IDLen), "vm-uid-1"
+		b.Kind, b.Attempt = providerv1.OperationKind_OPERATION_KIND_POWER_ON, 3
+	}
+}
+
+// TestAdminGrant_OperationActions: a reinspection and a release verify only
+// naming exactly one operation's identity (op_id, binding, VM, kind,
+// attempt) and nothing else of an operation grant; the verified grant
+// carries that identity. Every other administrative action names none.
+func TestAdminGrant_OperationActions(t *testing.T) {
+	pki := ceremonyPKI(t)
+	v := ceremonyVerifier(t, pki)
+	for _, action := range []string{grantverify.AdminActionOperationReinspect, grantverify.AdminActionOperationRelease} {
+		got, err := v.VerifyAuthority(adminMethod, adminCall(t, pki, nil, operationBody(action)), nil)
+		require.NoError(t, err, action)
+		require.NotNil(t, got.Admin.Operation, action)
+		op := got.Admin.Operation
+		assert.Equal(t, action, got.Admin.Action)
+		assert.Equal(t, bytesOf(0x0A, IDLen), op.OpID)
+		assert.Equal(t, bytesOf(0x0B, IDLen), op.BindingID)
+		assert.Equal(t, "vm-uid-1", op.VMUID)
+		assert.Equal(t, providerv1.OperationKind_OPERATION_KIND_POWER_ON, op.Kind)
+		assert.Equal(t, uint64(3), op.Attempt)
+
+		for name, tc := range map[string]struct {
+			edit func(*providerv1.GrantBody)
+			rule Rule
+		}{
+			"no op_id":         {func(b *providerv1.GrantBody) { b.OpId = nil }, RuleMalformedField},
+			"short binding":    {func(b *providerv1.GrantBody) { b.BindingId = bytesOf(1, 15) }, RuleMalformedField},
+			"no VM":            {func(b *providerv1.GrantBody) { b.VmUid = "" }, RuleMalformedField},
+			"long VM":          {func(b *providerv1.GrantBody) { b.VmUid = string(bytesOf('v', 129)) }, RuleMalformedField},
+			"no kind":          {func(b *providerv1.GrantBody) { b.Kind = 0 }, RuleUnspecifiedEnum},
+			"no attempt":       {func(b *providerv1.GrantBody) { b.Attempt = 0 }, RuleCounterZero},
+			"intent digest":    {func(b *providerv1.GrantBody) { b.IntentDigest = bytesOf(1, 32) }, RuleFieldNotForKind},
+			"salt":             {func(b *providerv1.GrantBody) { b.DigestSalt = bytesOf(1, 16) }, RuleFieldNotForKind},
+			"expect_known":     {func(b *providerv1.GrantBody) { b.ExpectKnown = true }, RuleFieldNotForKind},
+			"a record digest":  {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFieldNotForKind},
+			"a quarantine too": {func(b *providerv1.GrantBody) { b.Action = grantverify.AdminActionQuarantine }, RuleFieldNotForKind},
+		} {
+			edit := func(b *providerv1.GrantBody) {
+				operationBody(action)(b)
+				tc.edit(b)
+			}
+			_, err := v.VerifyAuthority(adminMethod, adminCall(t, pki, nil, edit), nil)
+			require.Error(t, err, action+": "+name)
+			assert.Equal(t, tc.rule, ruleOf(t, err), action+": "+name)
+		}
+	}
+	// A minted operation action verifies with the identity it names.
+	g, err := MintAdminGrant(context.Background(), pki, AdminMintRequest{ProviderUID: testProviderUID,
+		TargetNamespace: "tenant-a", HostID: testHostID, EnrolmentID: testEnrolment,
+		Epoch: Epoch{Counter: adminCounter, Holder: bytesOf(0xC9, IDLen)}, EALSeq: 7, Action: grantverify.AdminActionOperationRelease,
+		RequestUID: adminRequestID, SpecDigest: adminSpec, StoreID: adminStore, IssuedAt: testEpoch,
+		Operation: &grantverify.AdminOperation{OpID: bytesOf(0x0A, IDLen), BindingID: bytesOf(0x0B, IDLen), VMUID: "vm-uid-1",
+			Kind: providerv1.OperationKind_OPERATION_KIND_DELETE, Attempt: 2}})
+	require.NoError(t, err)
+	body := &providerv1.GrantBody{}
+	require.NoError(t, proto.Unmarshal(g.GetBody(), body))
+	assert.Equal(t, providerv1.OperationKind_OPERATION_KIND_DELETE, body.GetKind())
+	assert.Equal(t, uint64(2), body.GetAttempt())
+	_, err = MintAdminGrant(context.Background(), pki, AdminMintRequest{ProviderUID: testProviderUID,
+		TargetNamespace: "tenant-a", HostID: testHostID, EnrolmentID: testEnrolment,
+		Epoch: Epoch{Counter: adminCounter, Holder: bytesOf(0xC9, IDLen)}, EALSeq: 7, Action: grantverify.AdminActionOperationRelease,
+		RequestUID: adminRequestID, SpecDigest: adminSpec, StoreID: adminStore, IssuedAt: testEpoch})
+	require.Error(t, err, "an operation action naming no operation is never signed")
+}

@@ -93,6 +93,10 @@ func (a *authProxy) Admin(ctx context.Context, r opstore.AdminRequest) (opstore.
 	return a.store().Admin(ctx, r)
 }
 
+func (a *authProxy) OperationAdmin(ctx context.Context, r opstore.OperationAdminRequest) (opstore.OperationAdminResult, error) {
+	return a.store().OperationAdmin(ctx, r)
+}
+
 func (a *authProxy) TimeSync(ctx context.Context, r opstore.TimeSyncRequest) (opstore.TimeSyncResult, error) {
 	return a.store().TimeSync(ctx, r)
 }

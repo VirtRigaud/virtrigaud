@@ -4,8 +4,8 @@
 # and only a development manager started with --dev-fencing-authority
 # evaluates them). See docs/fencing-recovery-requests.md.
 #
-# The manager evaluates the request up to Approved; nothing carries out an
-# approved request yet, so it stays Approved until notAfter.
+# The manager evaluates each request up to Approved, then carries out the
+# actions docs/fencing-recovery-requests.md describes as implemented.
 #
 # Before use, replace:
 #   - requester / approver: your own identity exactly as the API server reports
@@ -58,3 +58,38 @@ spec:
   specDigest: "0000000000000000000000000000000000000000000000000000000000000000"
   decision: approve
   comment: checked the restore runbook and the snapshot time
+---
+# A reinspection of one VM operation held with its outcome unknown
+# (Ready=False/OperationOutcomeUnknown on the VirtualMachine). hosts names the
+# attempt's host (status.operationAttempts[].hostID); parameters.operation
+# names the VirtualMachine (its metadata.uid) and the attempt's opID. Use
+# action: operation_release instead to end the operation so that the host
+# admits a Delete of the VM and nothing else. It is approved like the request
+# above, by someone other than the requester.
+apiVersion: infra.virtrigaud.io/v1alpha1
+kind: FencingRecoveryRequest
+metadata:
+  name: reinspect-web-1-poweron
+  namespace: tenant-a
+spec:
+  requester:
+    username: alice@example.com
+    groups:
+      - system:authenticated
+      - sre
+  action: operation_reinspect
+  providerRef:
+    name: ch
+  providerUID: 00000000-0000-0000-0000-000000000000
+  hosts:
+    - host-a
+  parameters:
+    operation:
+      vm:
+        namespace: tenant-a
+        name: web-1
+        uid: 00000000-0000-0000-0000-000000000002
+      opID: 0123456789abcdef0123456789abcdef
+  reason: the host lost power during a power-on; checking what the host has before resuming
+  ticket: INC-5678
+  notAfter: "2030-01-01T00:00:00Z"

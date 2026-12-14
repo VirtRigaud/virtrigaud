@@ -69,6 +69,8 @@ spec:
                 - quarantine
                 - reenrol
                 - jump_approval
+                - operation_reinspect
+                - operation_release
                 type: string
               additionalProviders:
                 description: |-
@@ -117,7 +119,10 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
               hosts:
-                description: Hosts scope a host action (fence, quarantine, reenrol).
+                description: |-
+                  Hosts scope a host action (fence, quarantine, reenrol; for
+                  operation_reinspect and operation_release exactly the held attempt's
+                  host).
                 items:
                   maxLength: 253
                   type: string
@@ -216,6 +221,44 @@ spec:
                     required:
                     - host
                     - targetCounter
+                    type: object
+                  operation:
+                    description: |-
+                      Operation parameterises an operation_reinspect or an
+                      operation_release (required for them).
+                    properties:
+                      opID:
+                        description: OpID is the held attempt's op_id (status.operationAttempts[].opID).
+                        pattern: ^[0-9a-f]{32}$
+                        type: string
+                      vm:
+                        description: |-
+                          VM is the VirtualMachine whose attempt is held. It must use the
+                          request's target Provider.
+                        properties:
+                          name:
+                            description: Name is the VirtualMachine's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: Namespace is the VirtualMachine's namespace.
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          uid:
+                            description: UID must equal the VirtualMachine's metadata.uid.
+                            maxLength: 128
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        - namespace
+                        - uid
+                        type: object
+                    required:
+                    - opID
+                    - vm
                     type: object
                   wkeyRotate:
                     description: WKeyRotate parameterises a wkey_rotate.
@@ -330,6 +373,14 @@ spec:
             - message: fence, quarantine and reenrol need hosts
               rule: '!(self.action in [''fence'', ''quarantine'', ''reenrol'']) ||
                 (has(self.hosts) && size(self.hosts) > 0)'
+            - message: parameters.operation is required for operation_reinspect and
+                operation_release and only for them
+              rule: (has(self.parameters) && has(self.parameters.operation)) == (self.action
+                in ['operation_reinspect', 'operation_release'])
+            - message: operation_reinspect and operation_release name exactly one
+                host, the attempt's
+              rule: '!(self.action in [''operation_reinspect'', ''operation_release''])
+                || (has(self.hosts) && size(self.hosts) == 1)'
             - message: additionalProviders is only for actions that advance the authority
                 generation
               rule: '!has(self.additionalProviders) || size(self.additionalProviders)

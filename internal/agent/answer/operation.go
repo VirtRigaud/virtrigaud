@@ -58,6 +58,12 @@ var recordStates = map[opstore.OpState]providerv1.OperationRecordState{
 	opstore.StateRetired:        providerv1.OperationRecordState_OPERATION_RECORD_STATE_RETIRED,
 }
 
+// OpRecordState is the answer state of the store's operation state st
+// (UNSPECIFIED for a state outside the map).
+func OpRecordState(st opstore.OpState) providerv1.OperationRecordState {
+	return recordStates[st]
+}
+
 // RecordState is the answer state of what the store holds: the operation's
 // state when the store holds it, NO_RECORD when it holds the enrolment but
 // no trace of the op_id, and UNKNOWN_TO_AGENT when it does not hold the

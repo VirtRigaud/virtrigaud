@@ -100,6 +100,31 @@ var FencingAuthorityReasons = []string{"STALE_EPOCH", "STALE_ISSUED", "EPOCH_NOT
 	"HW_REGRESSED", AuthorityReasonClockUncorroborated, "REQUEST_CONSUMED", "REQUEST_JOURNAL_FULL", "PRECONDITION_FAILED", "SITE_RESTORED",
 	"CLOCK_PROBATION"}
 
+// Outcome reasons of an answer to an operation action (operation_reinspect,
+// operation_release; host-scoped fencing, development builds): the evidence
+// the host could not establish, or why it did not act on the operation.
+const (
+	// AuthorityReasonEvidenceAbsent: a step's effect (or goal) is positively
+	// absent; the operation stays OutcomeUnknown (an absent effect may still
+	// appear, so it is never "not performed").
+	AuthorityReasonEvidenceAbsent = "evidence_absent"
+	// AuthorityReasonEvidenceUndecided: a step's inspection or goal check
+	// failed or could not decide.
+	AuthorityReasonEvidenceUndecided = "evidence_undecided"
+	// AuthorityReasonStepNotStarted: a step of the operation never began, so
+	// inspection cannot show the operation completed.
+	AuthorityReasonStepNotStarted = "step_not_started"
+	// AuthorityReasonOpNotFound: the host holds no record of the operation
+	// under the grant's enrolment.
+	AuthorityReasonOpNotFound = "op_not_found"
+)
+
+// OperationAuthorityReasons are the outcome reasons of an answer to an
+// operation action, accepted only in an answer of a host in fencing mode;
+// they equal the set such an agent signs.
+var OperationAuthorityReasons = []string{AuthorityReasonEvidenceAbsent, AuthorityReasonEvidenceUndecided, AuthorityReasonStepNotStarted,
+	AuthorityReasonOpNotFound}
+
 // AuthorityReasonClockUncorroborated is the fencing reason of an attestation
 // that would leave the host's clock floor uncorroborated, or of a time
 // synchronisation whose corroboration was stale or disagreed.
@@ -277,7 +302,8 @@ func checkAuthorityAnswer(a *providerv1.AuthorityAnswer, exp AnswerExpectation, 
 		(fencing && (kind == providerv1.GrantKind_GRANT_KIND_ACTIVATE || kind == providerv1.GrantKind_GRANT_KIND_TIME_SYNC ||
 			kind == providerv1.GrantKind_GRANT_KIND_ADMIN))
 	knownReason := slices.Contains(AuthorityReasons, a.GetOutcomeReason()) ||
-		((fencing || mutationOff(guardAnswerFencingReasons)) && slices.Contains(FencingAuthorityReasons, a.GetOutcomeReason()))
+		((fencing || mutationOff(guardAnswerFencingReasons)) && slices.Contains(FencingAuthorityReasons, a.GetOutcomeReason())) ||
+		(fencing && kind == providerv1.GrantKind_GRANT_KIND_ADMIN && slices.Contains(OperationAuthorityReasons, a.GetOutcomeReason()))
 	switch {
 	case !knownKind || kind != exp.GrantKind:
 		return refuse("the authority answer names another grant kind than the request's")
@@ -290,9 +316,12 @@ func checkAuthorityAnswer(a *providerv1.AuthorityAnswer, exp AnswerExpectation, 
 	case len(a.GetGrantDigest()) != 0 && (len(exp.GrantDigest) == 0 ||
 		subtle.ConstantTimeCompare(a.GetGrantDigest(), exp.GrantDigest) != 1):
 		return refuse("the authority answer names another grant than the one sent")
-	case kind != providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN && (len(a.GetOpId()) != 0 ||
-		a.GetOpState() != providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNSPECIFIED):
-		return refuse("an operation in an authority answer that is not a retirement")
+	case kind != providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN && kind != providerv1.GrantKind_GRANT_KIND_ADMIN &&
+		(len(a.GetOpId()) != 0 || a.GetOpState() != providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNSPECIFIED):
+		return refuse("an operation in an authority answer that is not a retirement or an operation action")
+	case kind == providerv1.GrantKind_GRANT_KIND_ADMIN && ((len(a.GetOpId()) != 0 && len(a.GetOpId()) != IDLen) ||
+		(len(a.GetOpId()) == 0) != (a.GetOpState() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNSPECIFIED)):
+		return refuse("an administrative answer's operation is not a %d-byte op_id with a state", IDLen)
 	case kind == providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN && a.GetMark() != nil:
 		return refuse("a mark in a retirement answer")
 	case kind == providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN && len(a.GetOpId()) != 0 && len(a.GetOpId()) != IDLen:
