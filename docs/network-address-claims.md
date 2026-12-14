@@ -24,7 +24,7 @@ an address is to be authorised on a NIC only while its VM holds its claim.
 | `spec.segment.physicalNetwork`, `spec.segment.vlanID` | The uniqueness domain: an IP address is unique per physical network and access VLAN (absent: untagged), a MAC per physical network (never a `vlanID`). Uniqueness is cluster-wide, across entries and Providers. |
 | `spec.address` | The canonical address: dotted IPv4, RFC 5952 IPv6, or a lower-case colon-separated MAC |
 | `spec.owner` | The holder: the VM's `uid`, `namespace` and `name`, its host `binding` (`host` and the 32-hexadecimal binding `id`), and the NIC (`interface`, a `spec.networks[].name`) |
-| `status.phase` | `Reserved`, `InUse`, `Releasing` or `Orphaned` (empty: `Reserved`) |
+| `status.phase` | `Reserved`, `InUse`, `Releasing`, `Orphaned` or `Released` (empty: `Reserved`) |
 | `status.holdReason` | Why a `Releasing` or `Orphaned` claim is held: `HostUnreachable`, `OperationInDoubt`, `StillAuthorised` or `OwnerGone` |
 
 The whole `spec` is immutable (CRD validation): a claim never passes to
@@ -76,7 +76,15 @@ Ownership is decided only through authoritative API operations:
   and sends nothing.
 - **Release**: every delete and status change carries the `resourceVersion`
   of the read it was decided on, so a decision taken on an object that has
-  changed since never applies.
+  changed since never applies. The manager first records phase `Released`,
+  then deletes the claim, then removes its finalizer. **Only a deleted claim
+  in phase `Released` loses its finalizer.** A claim deleted any other way
+  (by someone while the admission policy was absent, or by the API server
+  when the CRD is deleted) keeps its finalizer, and so keeps its address
+  taken; the manager reports it (Warning event `NetworkClaimUnreleasedDelete`,
+  metric `virtrigaud_network_claims_unreleased_deletes_total`) and never
+  marks it `Released` afterwards. A `Released` claim is never adopted again;
+  a manager that restarts after the mark completes the release.
 
 Nothing is kept in memory: a manager that restarts between any two steps
 finds the claims as the API server holds them (a claim created without its
@@ -87,12 +95,14 @@ pass).
 
 | Phase | Situation | Action |
 |---|---|---|
-| `Reserved` | its VM is gone, or no longer wants it | deleted (nothing carrying it was sent) |
+| `Reserved` | its VM is gone, or no longer wants it | released (nothing carrying it was sent) |
 | `InUse` | its VM no longer wants it | `Releasing` |
-| `Releasing` | signed proof from the claim's binding that the VM is deleted on its host, or that no NIC there still authorises the address; or the VM was never placed | deleted |
+| `Releasing` | signed proof from the claim's binding that the VM is deleted on its host, or that no NIC there still authorises the address; or the VM was never placed | released |
 | `Releasing` | no such proof | held (`holdReason`) |
 | `InUse`, `Releasing` | its VM object is gone, or the name now holds another VM | `Orphaned` (`OwnerGone`), Warning event `NetworkClaimOrphaned`, metric `virtrigaud_network_claims_orphaned_total` |
 | `Orphaned` | anything but an approved recovery request | kept: never released, never reused |
+| `Released` | any | deleted and finalized (a release resumed) |
+| any but `Released`, deleted | any | finalizer kept, Warning event, metric |
 | any | a delete by anyone but the manager | refused by the admission policy |
 
 An orphaned address is never released or reused automatically: a VM deleted
@@ -103,7 +113,7 @@ quarantine evidence of the old host or a signed answer that the VM is gone,
 will release it; that action is not implemented yet.
 
 In this release the claim controller applies the rows for a gone owner and
-finishes deletes the manager started; the rows that need the VM's signed
+completes the releases the manager recorded; the rows that need the VM's signed
 host answers come with the VirtualMachine controller's use of claims.
 
 ## Who may write claims
@@ -117,21 +127,35 @@ changing the policy or its binding gets around it.
 
 | Values | Renders |
 |---|---|
-| `experimental.networkClaims.enabled: true` and `developmentBuild: true` | The manager's ClusterRole and binding (claims `get`, `list`, `watch`, `create`, `update`, `delete`; `networkaddressclaims/status` `update`, `patch`; `networkaddressclaims/finalizers` `update`; `get` on the policy and its binding by name), the policy and its binding, the opt-in ClusterRole `virtrigaud-network-claims-viewer` (`get`, `list`, `watch`, bound to nobody), and `--dev-network-claims` on the manager |
+| Helm: `experimental.networkClaims.enabled: true` and `developmentBuild: true` | The manager's ClusterRole and binding (claims `get`, `list`, `watch`, `create`, `update`, `delete`; `networkaddressclaims/status` `update`, `patch`; `networkaddressclaims/finalizers` `update`; `get` on the policy and its binding by name), the policy and its binding, the opt-in ClusterRole `virtrigaud-network-claims-viewer` (`get`, `list`, `watch`, bound to nobody), and `--dev-network-claims` on the manager |
 
 No role is aggregated to `edit`, `admin` or `view`: tenants cannot read or
 write claims. Claim events and messages name no other tenant's object.
 
-`netclaim.CheckPolicy` verifies that the installed policy and binding are
-exactly the ones the chart renders for the manager (failure policy `Fail`,
-same rules and validation, `Deny`, nothing narrowed). The VirtualMachine
-controller's use of claims (not in this release) acquires no claim while it
-fails.
+The default manager role (`config/rbac/role.yaml`, applied by
+`config/default`) grants nothing on claims. A kustomize install that wants
+them applies the opt-in overlay `config/rbac/network-claims` as a whole: the
+same grants, the policy and its binding, and the viewer role (see its
+README).
+
+The manager changes no claim (no release, orphaning or finalizer removal)
+unless the installed policy and binding are exactly the ones expected for its
+own identity (failure policy `Fail`, same rules and validation, `Deny`,
+nothing narrowed; checked through the API server at most every 30 seconds).
+While they are missing or differ it logs, records the Warning event
+`NetworkClaimPolicyUnverified` and the metric
+`virtrigaud_network_claims_policy_unverified_total`, and retries every
+minute. Someone who can write claims while the policy is absent can still
+forge the `Released` mark; keep the policy installed whenever claims exist.
 
 ## Upgrades and downgrades
 
-- Deleting the `NetworkAddressClaim` CRD deletes every claim, and with them
-  all knowledge of who owns which address. Do not remove or downgrade the CRD
-  while Cloud Hypervisor VMs use catalogue entries.
+- Deleting the `NetworkAddressClaim` CRD deletes the claims without the
+  manager's release mark: they keep their finalizers, so the CRD deletion
+  does not complete until an administrator removes them by hand, which
+  discards all knowledge of who owns which address. Do not remove or
+  downgrade the CRD while Cloud Hypervisor VMs use catalogue entries.
+- Turning `experimental.networkClaims` off removes the policy but leaves the
+  claims: a claim deleted meanwhile keeps its finalizer and its address.
 - A manager without `--dev-network-claims` ignores claims and leaves them
   untouched.
