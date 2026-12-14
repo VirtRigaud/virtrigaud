@@ -5,6 +5,35 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 23:30] - MACOnly and Strict anti-spoofing enforced on Cloud Hypervisor NICs, and address release with proof P2 (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/netfilter/`: the backend-neutral per-NIC anti-spoofing contract (`Spec`: device, mode, active or deny-all, guest MAC, authorised addresses) and its nftables realisation: per-TAP netdev ingress chains in the helper's own table `netdev vrtg`, each change one transaction, a read-back that rebuilds and checks every object, and a check-mode probe of every expression. `nfttest`: an in-memory stand-in for `nft` for tests.
+- `internal/agent/hostsup/server/netfilter_linux.go`, `hostsuppb/hostsup.proto` (`TapFilter`, `TapFilterState`, `TapEnsure.filter`, `TapSetState.filter`, `TapInfo.filter`, `TapListResult.filtering`), `hostsup/config/config.go` (`network.nft`), `hostsup/role/net.go` (reason `filter`): the net helper filters the TAPs the agent asks for: deny-all before a TAP is enslaved, the active allow-set installed and read back before it is set up (else it stays or goes down), deny-all again when it is set down, objects deleted after the TAP; it validates every filter itself (mode, addresses, and the guest MAC the TAP was made for), sets up no filtered TAP without its filter, and on every TAP list installs again a running TAP's filter changed by somebody else (or sets the TAP down). Without a working `nft` it filters nothing and says so.
+- `internal/agent/netlife/`, `netlife/linuxbridge/`, `hostsup/client/net_linux.go`: attachments carry their anti-spoofing mode and are activated with their allow-set; the reconcile activates again a running attachment whose filter read back is not its desired one; `FilterCapabilities` reports `antispoof-mac`, `antispoof-ipv4`, `antispoof-ipv6` only while the helper filters.
+- `proto/provider/v1/provider.proto` (`DescribeRequest.network_version`), `host_answer.proto` (`VMAnswer.network`: `VMNetworkState`, `NICState`, `EnforcedAntiSpoof`), `internal/hostidentity/vmnetwork.go` (`VerifyVMNetwork`), `internal/agent/answer`, `internal/agent/server/reads.go`, `internal/agent/executor/cloudhypervisor/network_linux.go` (`VMNetworkState`): the agent (API version 9) answers a signed Describe that asks for it with each NIC's state as read back from the host: active, the enforced mode, the enforced addresses. Additive.
+- `internal/netclaim/proof.go` (`NotAuthorised`), `internal/controller/virtualmachine_network_release.go`: proof P2: a claim a living VM no longer wants goes `Releasing` and is released once a fresh signed answer of its binding shows no active NIC carrying it, with no attempt in flight and no pending host; held `StillAuthorised`, `OperationInDoubt` or `HostUnreachable` otherwise.
+- `test/agent-lab/antispoof/`: the lab check (two VMs on one host, spoofing attacks from a guest, drift, restart, narrowing).
+- Tests: `netfilter` (rules per mode, read-back of every drift, removal, probe), helper (`netfilter_linux_test.go`: order against enslaving, fail closed, activation, MAC binding, removal, drift repair, restart rebuild, probe failure, wire refusals), netlife and Linux bridge, agent admission, executor (capabilities, power changes, resumed power-on, NIC state), network report, `hostidentity`, `answer`, server Describe, `netclaim.NotAuthorised`, and an envtest of P2 (`virtualmachine_network_release_envtest_test.go`). Mutation guards for each key check (`internal/agent/internal/guard`).
+
+### Changed
+- `internal/agent/server/network_auth.go`, `internal/agent/executor/cloudhypervisor/network_auth_linux.go`: `MACOnly` and `Strict` are admitted only on a physical network whose current report carries the mode's capabilities (all three for `Strict`), checked again at every power-on and reboot; a NIC's mode never changes; a power-on of a stopped VM may replace its authorised addresses, a reboot may not; a power-on resumed without its request never starts a `Strict` NIC from its recorded addresses.
+- `internal/agent/daemon/network_report_dev.go`: the network report carries the anti-spoofing capabilities while the net helper filters.
+- `internal/agent/answer/answer.go`, `internal/providers/cloudhypervisor/hello.go`: agent API version 9; the Provider routes agents of versions 9 and 8.
+- `internal/providers/contracts/host_answer.go`, `internal/transport/grpc/client_answer.go`: `VMAnswerQuery.NetworkVersion`.
+- `packaging/systemd/vrtg-helper-net.service`: comment on the helper's own nftables table.
+- `docs/network-catalogue.md` (what each mode enforces and does not), `docs/network-address-claims.md` (P2), `docs/per-host-agent-development.md` (`network.nft`, filter refusals).
+
+### Why
+Tenant-granted catalogue entries must be `MACOnly` or `Strict`, which only a host that enforces them can realise: this makes them realisable, fail closed at every step, and lets the manager release an address only when the host signs it is enforced nowhere.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 21:30] - Fencing-mode attempts record the host ledger, so retirement, the frozen-enrolment closure and store-loss detection work (development builds only)
 **Author:** @wrkode (William Rizzo)
 
