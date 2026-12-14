@@ -916,7 +916,9 @@ then:
 3. an operation that is not `OutcomeUnknown` is answered `NOT_APPLICABLE` with its state;
    its VM record must name it as busy under its binding (`op_known` otherwise), and it
    must have no runner (`store_busy`);
-4. **`operation_reinspect`** probes every step, read-only: a step done in the journal is
+4. **`operation_reinspect`** probes every step and never runs one (the probes are those of
+   restart recovery; a goal check may drop a kept boot handle of a VM whose VMM is gone, as
+   recovery does): a step done in the journal is
    proven; a step whose intent is durable is proven by the executor's `Inspect` (a once or
    idempotent step: effect present) or `Goal` (an irreversible step: goal state holds); a
    step that never began (no intent, or a once step's intent without its witness) is not.

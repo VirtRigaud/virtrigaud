@@ -77,8 +77,9 @@ With `experimental.fencing.enabled` the chart renders, besides the
   `make gen-dev-crds`, which `make gen-crds` runs);
 - the `ValidatingAdmissionPolicy` `virtrigaud-fencing-recovery-seal` and its binding;
 - the manager's grants to evaluate requests;
-- the opt-in ClusterRoles `virtrigaud-fencing-requester` and
-  `virtrigaud-fencing-approver`, bound to nobody.
+- the opt-in ClusterRoles `virtrigaud-fencing-requester`,
+  `virtrigaud-fencing-operation-requester` and `virtrigaud-fencing-approver`, bound to
+  nobody.
 
 The CRDs carry `helm.sh/resource-policy: keep`: `helm uninstall`, or turning the value
 off, **leaves them, and every request and approval, in place**. They are the audit
@@ -95,8 +96,8 @@ This deletes every request and approval. The authority log keeps the
 `request_consumed` and `recovery_policy` records either way.
 
 **One release per cluster.** The admission policy `virtrigaud-fencing-recovery-seal`,
-the opt-in ClusterRoles `virtrigaud-fencing-requester` and
-`virtrigaud-fencing-approver` and the two CRDs have fixed, cluster-wide names: two
+the opt-in ClusterRoles `virtrigaud-fencing-requester`,
+`virtrigaud-fencing-operation-requester` and `virtrigaud-fencing-approver` and the two CRDs have fixed, cluster-wide names: two
 releases with the development fencing values in one cluster would collide. The
 ClusterRole `virtrigaud-ceremony` (for `vrtg authority certify-issuer`, see
 [fencing-authority-issuer.md](fencing-authority-issuer.md)) is a fixed cluster-wide name
@@ -212,7 +213,8 @@ Provider namespace, to named people or groups.
 
 | Role | Grants |
 |---|---|
-| `virtrigaud-fencing-requester` | `create`, `get`, `list`, `watch` on requests; read approvals; the action verbs (`authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`, `operation_reinspect`, `operation_release`) on `providers/fencing` |
+| `virtrigaud-fencing-requester` | `create`, `get`, `list`, `watch` on requests; read approvals; the action verbs (`authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`) on `providers/fencing` |
+| `virtrigaud-fencing-operation-requester` | the same on requests and approvals, and only the VM operation verbs `operation_reinspect` and `operation_release` on `providers/fencing` (a separate role, so that binding the requester role grants neither) |
 | `virtrigaud-fencing-approver` | `create`, `get`, `list`, `watch` on approvals; read requests; `approve` on `providers/fencing` |
 
 Neither grants `update` or `delete`, or any write of a request's status. **Whoever can
@@ -277,8 +279,11 @@ request's status. In order, failing closed:
 
 **Approval count:** one approver besides the requester in the standard profile (the
 only one a manager runs today). The regulated profile needs two for an action that
-advances the authority generation, and a verified approver signature on each, which is
-not implemented: in that profile no approval counts yet. Every consumed request record
+advances the authority generation and for `operation_release` (an administrative decision
+about a VM operation whose outcome nobody established), and a verified approver signature
+on each, which is not implemented: in that profile no approval counts yet.
+`operation_reinspect` needs one in both profiles: it records only an effect the host
+itself proved, as its own restart recovery would. Every consumed request record
 names at least two distinct people (the requester and an approver).
 
 `Rejected` and `Expired` are final. An `Approved` request is evaluated again until its
@@ -608,7 +613,8 @@ the recovery policy and its continuity, and distinct people.
    before anything is sent to the host or done for it. The record names the host, the
    enrolment from that signed answer, the request's uid and spec digest, and only the
    fields the action uses:
-   - the store, for a quarantine or a jump approval;
+   - the store, for a quarantine, a jump approval or an operation action;
+   - the operation (op_id, binding, VM UID, kind, attempt), for an operation action;
    - the target counter, for a jump approval;
    - the fence's counter floor, for a fence.
 
@@ -947,7 +953,7 @@ Two host actions settle it, each one host, one VM, one attempt:
 
 | Action | What the host does | When the request completes |
 |---|---|---|
-| `operation_reinspect` | Inspects again, **read-only**, every step of the operation: its journal record, its witness, and the executor's own inspection of the effect. For Cloud Hypervisor that is: for a launch, the VM's runtime record naming this operation as its launcher and its VMM process; for a boot, wait or reboot, the VM running (never while a boot's lock confirmation is unfinished); for a stop, shutdown or power-off, the VM stopped or its VMM gone; for a Delete, the VMM gone, the storage deleted and the records forgotten; for storage preparation, the prepared disks. It records the operation `COMPLETED` only when every step is proven; it never runs a step and never decides "not performed". | The host signs the operation `COMPLETED`. The VM controller then reads that signed state as for any attempt and closes the attempt `Succeeded`; nothing is sent again. |
+| `operation_reinspect` | Inspects again, **without running any step**, every step of the operation: its journal record, its witness, and the executor's own inspection of the effect (the same probes the agent's restart recovery uses; a probe may drop a kept, unconfirmed boot handle of a VM whose VMM is gone, as recovery does, and starts nothing). For Cloud Hypervisor that is: for a launch, the VM's runtime record naming this operation as its launcher and its VMM process; for a boot, wait or reboot, the VM running (never while a boot's lock confirmation is unfinished); for a stop, shutdown or power-off, the VM stopped or its VMM gone; for a Delete, the VMM gone, the storage deleted and the records forgotten; for storage preparation, the prepared disks. It records the operation `COMPLETED` only when every step is proven; it never runs a step and never decides "not performed". | The host signs the operation `COMPLETED`. The VM controller then reads that signed state as for any attempt and closes the attempt `Succeeded`; nothing is sent again. |
 | `operation_release` | Ends the operation as a dirty failure with the reason `operation_release`. The VM stays fenced at the host for every kind but a Delete. | The host signs the operation `FAILED_DIRTY`. The attempt closes `FailedDirty` and the VM stays held; delete the VM to remove whatever the operation began (the host admits that Delete, and a Delete released this way is followed by a new Delete attempt). |
 
 ```yaml
@@ -978,18 +984,29 @@ seal policy and the recovery policy in force. **Before anything is consumed** th
 checks, and rejects the request (`PreconditionFailed`) otherwise, that:
 
 - the VirtualMachine exists with the uid the request names and uses the request's Provider;
-- it has an attempt with the request's `opID`, in flight (`Prepared`, `Sent` or
-  `Accepted`), sent to the request's one host.
+- it has an attempt with the request's `opID`, sent to the request's one host, that is in
+  flight (`Prepared`, `Sent` or `Accepted`) or that the VM's Delete superseded
+  (`Terminal`/`Superseded`: a VM deleted while the attempt was held, whose Delete the host
+  refuses `VM_BUSY`; release it so that the Delete goes through). An attempt that ended any
+  other way is refused here; the host acts only on an operation it holds `OutcomeUnknown`
+  anyway.
 
-The host's record is written to the authority log at its next verified answer (naming its
-enrolment and store), and the administrative grant then names the attempt's identity as the
-VM's attempt marker records it: `op_id`, binding, VM UID, kind and attempt number. **The
+The host's record is written to the authority log at its next verified answer. It names the
+host's enrolment and store and the attempt's identity as the VM's attempt marker records it
+then: `op_id`, binding, VM UID, kind and attempt number. Every grant of the request names
+what that record names, never the VM's status: a manager that restarts after the host
+applied the action (the VM's marker since replaced by a new Delete attempt, or the VM gone)
+sends the same grant again and completes on the host's `ALREADY_APPLIED`. **The
 host matches every one of them against its own record** under its active enrolment, and
 acts only on an operation held `OutcomeUnknown` that its VM record holds under that
 binding, with no runner, at the store the record names and an epoch it has activated.
-What it refuses (an `op_id` it holds with other fields, `op_known`; one it does not hold,
-`op_not_found`; another store, `PRECONDITION_FAILED`; a request it already used on
-something else, `REQUEST_CONSUMED`) fails the request, and nothing changes.
+What it refuses (an `op_id` it holds with other fields, or a VM record that does not hold
+it under that binding, `op_known`; one it does not hold, `op_not_found`; another store,
+`PRECONDITION_FAILED`) fails the request, and nothing changes. Each request is applied once
+per enrolment: its uid joins the host's consumed request journal in the commit that changes
+the operation. The same request sent again is answered `ALREADY_APPLIED` while the
+operation is still in the state the action recorded, and `REQUEST_CONSUMED` once that state
+no longer matches.
 
 **When the outcome cannot be established, the hold is kept.** The host answers
 `NOT_APPLICABLE` with the missing evidence, and the request becomes `Failed` (reason
@@ -1009,10 +1026,14 @@ re-enrolment), cannot be settled this way; such VMs stay held.
 **Why this cannot start a VM twice.** A reinspection never runs a step and records only
 effects it found, so a VM whose operation actually succeeded is recorded as such and the
 operation is never sent again; an operator who wants it "retried" has no action that does
-so. A release never frees the VM's busy slot for anything but a Delete, whose steps can
-only stop and remove what runs: a new Create of the same VM (on this or another host), a
-power-on or a reconfigure is refused at the host. The manager's own holds stay as they are
-(a released Create or power operation is `FailedDirty` and is not retried). The earlier
+so. A release never frees the VM's busy slot on the released host for anything but a
+Delete, whose steps can only stop and remove what runs: a new Create of the same placement,
+a power-on or a reconfigure is refused there. Another host has no record of the VM and
+would admit a Create of it, but the manager never sends one: a released Create is
+`FailedDirty`, which holds the VM (no Create attempt follows a dirty Create, and an
+acknowledgement does not apply to a Create), and the VM's placement on the released host
+cannot be changed while its Create may have done something. A released power or
+Reconfigure attempt is `FailedDirty` and is not retried either. The earlier
 exits, orphan-on-delete and force-delete, still exist and leave whatever the operation
 began on the host; `operation_release` followed by deleting the VM removes it instead.
 
@@ -1196,13 +1217,17 @@ Against envtest's API server (`internal/fencing`):
 - operation actions: per kind, a reinspection completes only on proof and keeps the hold on
   an absent effect or an undecided probe, without running a step; a later step never begun
   keeps the hold; every identity mismatch (`op_id`, kind, attempt, VM, binding, enrolment,
-  store, epoch) is refused and changes nothing; a release admits a Delete and refuses every
+  store, epoch, a VM record naming another busy operation or binding) is refused and changes
+  nothing; a release admits a Delete and refuses every
   other kind (`VM_BUSY`); an operation that actually succeeded is never run again, whether
   reinspected or released; a request is applied once (`internal/agent/opstore`); the
   verifier's operation identity rules (`internal/operation`); the agent's signed answers
-  (`internal/agent/server`); on envtest, the preconditions, the requester's own verb and a
-  self-approval that does not count, and the grant naming the attempt
-  (`internal/fencing`); the judgement of the host's answers, a reinspected attempt closing
+  (`internal/agent/server`); on envtest, the preconditions (a superseded attempt accepted, an
+  attempt that ended otherwise refused), the requester's own verb and a self-approval that
+  does not count, the grant naming the attempt, the record naming the operation (through a
+  checkpoint) and a restart after the host applied the action, with the VM's marker
+  replaced and the VM deleted, completing from the record; the chart's separate operation
+  requester role (`internal/fencing`); the judgement of the host's answers, a reinspected attempt closing
   `Succeeded` with nothing sent again, a released power operation never retried, and a
   released Delete followed by one new Delete (`internal/controller`);
 - mutation guards (`internal/fencing/mutation_guard.go`,
