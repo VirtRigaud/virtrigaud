@@ -426,3 +426,33 @@ func TestPortVLANMsg(t *testing.T) {
 		}
 	}
 }
+
+// TestNetUpRefusesNonBridgeMaster: a TAP whose master is not a Linux bridge
+// (a bond, a VRF, an Open vSwitch port) is never set up.
+func TestNetUpRefusesNonBridgeMaster(t *testing.T) {
+	for _, kind := range []string{"bond", "vrf", "openvswitch"} {
+		c, f := netCfg(t), newFakeNet()
+		b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+		r := ensureReq(c, testAttachment(1))
+		if o := b.ensure(r); o.status != pb.Status_OK {
+			t.Fatal(o.err)
+		}
+		f.ls[kind] = &link{Index: 40, Name: kind, Kind: kind, MTU: 1450, Up: true}
+		f.ls[r.Name].Master = 40
+		if o := b.setState(upReq(r)); o.status != pb.Status_UNSUPPORTED_HOST || o.reason != role.ReasonBridge || f.ls[r.Name].Up {
+			t.Errorf("%s master: %v/%s up=%v", kind, o.status, o.reason, f.ls[r.Name].Up)
+		}
+	}
+}
+
+// TestNetUntaggedRefusedOnVLANBridge: an untagged request on a bridge that
+// has access VLANs configured is refused at TAP_ENSURE even while the bridge
+// does not filter VLANs, before any write.
+func TestNetUntaggedRefusedOnVLANBridge(t *testing.T) {
+	c, f := vlanCfg(t), newFakeNet()
+	r := ensureReq(c, testAttachment(1))
+	o := (&netBackend{cfg: c, ops: f, log: logr.Discard()}).ensure(r)
+	if o.status != pb.Status_UNSUPPORTED_HOST || o.reason != role.ReasonVLAN || len(f.writes) != 0 {
+		t.Fatalf("%v/%s %v writes %v", o.status, o.reason, o.err, f.writes)
+	}
+}

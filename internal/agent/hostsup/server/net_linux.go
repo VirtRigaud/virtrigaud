@@ -340,6 +340,8 @@ func (b *netBackend) checkSegment(br link, vlan uint16, mtu uint32) *netOutcome 
 			return refuse(role.ReasonVLAN, "the bridge does not filter VLANs with 802.1Q: an access VLAN cannot be enforced on it")
 		case vlan == 0 && br.Bridge.VLANFiltering:
 			return refuse(role.ReasonVLAN, "the bridge filters VLANs and the request names none")
+		case vlan == 0 && len(b.cfg.Network.AccessVLANs[br.Name]) != 0:
+			return refuse(role.ReasonVLAN, "the bridge has access VLANs configured and the request names none (and the bridge does not filter VLANs)")
 		}
 	}
 	if mtu == 0 || guard.Off(guard.HelperNetMTUChecked) {
@@ -627,7 +629,8 @@ func (b *netBackend) setState(r *pb.TapSetState) netOutcome {
 //     no VLAN or only the bridge's default PVID (it was never made an access
 //     port).
 //
-// A TAP on no bridge forwards nowhere and may be set up.
+// A TAP on no bridge forwards nowhere and may be set up; a TAP whose master
+// is not a Linux bridge (a bond, a VRF, Open vSwitch) is refused.
 func (b *netBackend) checkForwarding(l link) *netOutcome {
 	refuse := func(why string) *netOutcome {
 		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonVLAN, errors.New(why))
@@ -643,6 +646,12 @@ func (b *netBackend) checkForwarding(l link) *netOutcome {
 	br, err := b.ops.link("", l.Master)
 	if err != nil {
 		return internal(fmt.Errorf("read the TAP's bridge: %w", err))
+	}
+	if br.Kind != iflaInfoKindBridge {
+		// A bond, a VRF or an Open vSwitch port: no backend of the helper's
+		// makes one, and its VLANs are not the bridge's.
+		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the TAP's master is not a Linux bridge"))
+		return &o
 	}
 	all, err := b.ops.portVLANs()
 	if err != nil {
