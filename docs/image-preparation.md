@@ -196,8 +196,11 @@ Artifacts are now identified by the `VMImage`'s **UID** and a **digest of its
   `ImageArtifactPrepareStalled`.
 - **Provider messages.** The provider's detail in these messages (a rejected source, a
   conflict, a failed import) follows a message of the manager's own, with URL userinfo
-  removed, control characters replaced and a 256-byte cap: a shared `VMImage`'s status and
-  events are read in other namespaces too.
+  removed, other secrets (credential query parameters, `Authorization` and credential
+  headers, bearer credentials, PEM blocks, cloud-init user data, `password=`/`token=` style
+  values) replaced by `[REDACTED]`, control characters replaced and a 256-byte cap applied
+  after the redaction: a shared `VMImage`'s status and events are read in other namespaces
+  too.
 - **A re-created `VMImage`** (deleted and created again under the same name) has a new
   UID, so it gets a new artifact and never inherits its predecessor's. A reconcile that
   read the deleted object never records anything on its successor.

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -49,6 +50,36 @@ func TestSanitizeProviderDetail(t *testing.T) {
 			assert.Equal(t, tc.want, sanitizeProviderDetail(tc.err))
 		})
 	}
+
+	t.Run("secrets are redacted", func(t *testing.T) {
+		got := sanitizeProviderDetail(errors.New("import https://images.example.com/a.qcow2?X-Amz-Signature=imgsig42 " +
+			"Authorization: Bearer imgbearer42imgbearer42\npassword=imgpw42"))
+		for _, s := range []string{"imgsig42", "imgbearer42", "imgpw42"} {
+			assert.NotContains(t, got, s)
+		}
+		assert.Equal(t, "import https://images.example.com/a.qcow2?X-Amz-Signature=[REDACTED] "+
+			"Authorization: Bearer [REDACTED] password=[REDACTED]", got)
+	})
+
+	t.Run("a secret across the bound is redacted whole and no marker is split", func(t *testing.T) {
+		for pad := 200; pad <= maxProviderDetailBytes; pad++ {
+			got := sanitizeProviderDetail(errors.New(strings.Repeat("p", pad) + " token=" + strings.Repeat("S", 40)))
+			assert.NotContains(t, got, "SS", "pad %d", pad)
+			assert.LessOrEqual(t, len(got), maxProviderDetailBytes)
+			body := strings.TrimSuffix(got, providerDetailEllipsis)
+			if i := strings.LastIndex(body, "["); i >= 0 {
+				assert.True(t, strings.HasPrefix(body[i:], "[REDACTED]"), "pad %d: %q", pad, body[i:])
+			}
+		}
+	})
+
+	t.Run("a very large detail costs a bounded scan", func(t *testing.T) {
+		start := time.Now()
+		got := sanitizeProviderDetail(errors.New("import password=imgpw42 " + strings.Repeat("a=", 2<<20)))
+		assert.Less(t, time.Since(start), 2*time.Second)
+		assert.NotContains(t, got, "imgpw42")
+		assert.LessOrEqual(t, len(got), maxProviderDetailBytes)
+	})
 
 	t.Run("a long detail is cut on a rune boundary", func(t *testing.T) {
 		got := sanitizeProviderDetail(errors.New(strings.Repeat("é", 400)))

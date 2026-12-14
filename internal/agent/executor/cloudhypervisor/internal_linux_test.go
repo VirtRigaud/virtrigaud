@@ -351,6 +351,50 @@ func TestClientTimeoutsAndErrors(t *testing.T) {
 	assert.ErrorContains(t, err, "unknown state")
 }
 
+// An error answer that quotes a secret back (a credential in a URL, a
+// password pair, an Authorization header, a PEM key) keeps none of it in the
+// StatusError's text, which is what a step records and logs; a body longer
+// than the bound is redacted before it is cut, and the cut never splits a
+// marker.
+func TestClientErrorTextRedacted(t *testing.T) {
+	body := "Error from API: The VM could not be created: open https://u:chpw42@img.example/x?token=chtok42: " +
+		"password=chpass42 Authorization: Bearer chbearer42chbearer42 -----BEGIN PRIVATE KEY-----\nchkey42\n-----END PRIVATE KEY-----"
+	long := strings.Repeat("e", maxErrorText-12) + " token=" + strings.Repeat("S", 600)
+	sock := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		if r.URL.Path == "/api/v1/vm.shutdown" {
+			// A userinfo that starts within the bound and runs past the
+			// window's edge: its '@' is never seen.
+			_, _ = w.Write([]byte("Error: https://admin:hunt" + strings.Repeat("P", 2000) + "@img.example/x"))
+			return
+		}
+		if r.URL.Path == "/api/v1/vm.reboot" {
+			_, _ = w.Write([]byte(long))
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	})
+	c, err := NewClient(sock, ClientOptions{Peer: self()})
+	require.NoError(t, err)
+	var se *StatusError
+	require.ErrorAs(t, c.Boot(context.Background()), &se)
+	for _, s := range []string{"chpw42", "chtok42", "chpass42", "chbearer42", "chkey42"} {
+		assert.NotContains(t, se.Error(), s)
+	}
+	assert.Contains(t, se.Text, "The VM could not be created: open https://[REDACTED]@img.example/x?token=[REDACTED]")
+	assert.LessOrEqual(t, len(se.Text), maxErrorText)
+
+	require.ErrorAs(t, c.Shutdown(context.Background()), &se)
+	assert.NotContains(t, se.Text, "hunt", "a userinfo cut at the window's edge is dropped")
+	assert.NotContains(t, se.Text, "admin")
+	assert.True(t, strings.HasPrefix(se.Text, "Error: https://"), "%q", se.Text)
+
+	require.ErrorAs(t, c.Reboot(context.Background()), &se)
+	assert.NotContains(t, se.Text, "SS")
+	assert.True(t, strings.HasSuffix(se.Text, "token=") || strings.HasSuffix(se.Text, "token=[REDACTED]"), "%q", se.Text)
+	assert.LessOrEqual(t, len(se.Text), maxErrorText)
+}
+
 // The VMM's serial output is a pipe the agent drains into its bounded file:
 // the VMM gets a write end, never the file, and the drain ends with the
 // last write end.

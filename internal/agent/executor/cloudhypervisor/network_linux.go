@@ -64,6 +64,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+	"github.com/projectbeskar/virtrigaud/internal/redact"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -491,7 +492,8 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 		for _, n := range rec.NICs {
 			a, err := attachment(vm, &rec, n)
 			if err != nil {
-				skipped = append(skipped, netlife.Finding{Detail: err.Error()})
+				// The detail is logged: redacted and bounded.
+				skipped = append(skipped, netlife.Finding{Detail: redact.Bound(err.Error(), maxErrorText, "...")})
 				continue
 			}
 			desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing})

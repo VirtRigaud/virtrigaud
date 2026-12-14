@@ -20,6 +20,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/projectbeskar/virtrigaud/internal/redact"
 )
 
 // maxProviderDetailBytes caps the provider-supplied detail that image
@@ -34,9 +36,15 @@ const providerDetailEllipsis = "…"
 // sanitizeProviderDetail returns the message of a provider error err (as
 // providerErrorMessage renders it) made safe to copy into status, events and
 // conditions: the userinfo of every URL in it is removed (it may be a
-// credential), control characters (newlines included) and invalid UTF-8
-// become spaces, runs of whitespace collapse to one space, and the result is
-// cut to maxProviderDetailBytes on a rune boundary.
+// credential), every other secret internal/redact recognises (credential
+// query parameters, Authorization and credential headers, bearer
+// credentials, PEM blocks, cloud-init user-data bodies, password=, token=,
+// secret= style pairs) is replaced by redact.Marker, control characters
+// (newlines included) and invalid UTF-8 become spaces, runs of whitespace
+// collapse to one space, and the result is cut to maxProviderDetailBytes on
+// a rune boundary, never inside a marker. The text is redacted before it is
+// cut (from a window of redact.WindowFactor times the bound, so the scan is
+// bounded), so a secret that crosses the bound is still found whole.
 //
 // The messages of the image-prepare paths are written by the manager; the
 // provider's detail is appended to them, never used alone. Providers already
@@ -48,7 +56,10 @@ func sanitizeProviderDetail(err error) string {
 	if err == nil {
 		return ""
 	}
-	msg := stripURLUserinfoInText(providerErrorMessage(err))
+	// A bounded scan: the detail is redacted from a window of
+	// redact.WindowFactor times the bound (whose edge drops the token it
+	// would split), however long the provider's text is.
+	msg := redact.Text(stripURLUserinfoInText(redact.Window(providerErrorMessage(err), redact.WindowFactor*maxProviderDetailBytes)))
 	msg = strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || unicode.IsControl(r) {
 			return ' '
@@ -63,7 +74,7 @@ func sanitizeProviderDetail(err error) string {
 	for cut > 0 && !utf8.RuneStart(msg[cut]) {
 		cut--
 	}
-	return msg[:cut] + providerDetailEllipsis
+	return msg[:redact.SafeCut(msg, cut)] + providerDetailEllipsis
 }
 
 // stripURLUserinfoInText removes the userinfo ("user:password@") of every

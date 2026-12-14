@@ -1809,7 +1809,7 @@ func (d *daemon) auditEvent(ev opstore.AuditEvent) {
 // (or a crash-recovery harness) reads to see which step an operation is in.
 //
 // A failed step, and a failed inspection of one, are also logged at WARN
-// with the error's bounded text (opstore.StepErrorText), the cause an
+// with the error's redacted, bounded text (opstore.StepErrorText), the cause an
 // OutcomeUnknown{probe_error} or a failure reason alone does not tell.
 func (d *daemon) stepEvent(ev opstore.StepEvent) {
 	op := hex.EncodeToString(ev.Ref.OpID)

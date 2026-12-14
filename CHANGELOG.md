@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 03:30] - Secrets are redacted from step error texts and provider error texts
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `internal/redact/redact.go`: New deterministic scrubber. Its cost is linear in its input (each rule is one regular-expression pass or one scan that never re-reads a value), and it caps its input at 64 KiB itself. It is idempotent whenever its output is at most 64 KiB. `redact.Text` replaces with `[REDACTED]`: PEM blocks (to their END line, or to the end of a cut text), cloud-init user-data bodies (`#cloud-config`, a boothook, an include, a part handler or a script) to the end of the text, `Cookie` and credential `X-` header values, bearer credentials, URL userinfo, JSON Web Tokens, AWS access key ids, and the values of sensitive pairs (password, secret, token, API and access keys, credential, signature, `sig`, auth, session) written as `key=value` or `key = value` (a presigned URL's query, an environment, a command line, an INI line), JSON (also escaped, as `%q` writes it), a Go map, `http.Header` or `url.Values` (`%v`), YAML, `--flag value`, or `password: value` in prose. A weak key that is also an ordinary word (`sig`, `pass`, `session`, `cookie`) at the start of a line, and a `token`-like key in prose, are redacted only before a credential-like value. An `Authorization` value keeps its scheme in every form; in prose or at a line start it is redacted only when it has a scheme or looks like a credential. A value is redacted to its end (quoted, bracketed, or up to white space or `&`); an unclosed quoted or bracketed value ends before a marker another rule (or the window) wrote later on the line, so it is redacted, never skipped. A quoted credential X- header value and a JSON Web Token cut before its signature are redacted too. Ordinary error texts (steps, paths, exit codes, `signal=`, digests, "parse token:", "sig: verified") are unchanged. `redact.Window` cuts a text to a window and drops the token the cut would split (a URL authority left unfinished included); `redact.Bound` redacts a window of four times a bound and cuts at a rune boundary, never inside a marker.
+- `internal/agent/opstore/steps.go`: `StepErrorText` redacts a step's run error and its inspection's or goal check's error from a 2 KiB window before it bounds them to 512 bytes, so the scan is bounded, a secret that crosses the bound is removed whole and the cut never ends inside a marker (guard `step-error-redacted`). This covers every sink of those texts: the journal's `Step.error` and `Step.inspect_error`, the step trace and the agent's WARN lines (`operation step failed`, `operation step inspection failed`). The texts still never reach the manager, whose attempt status keeps the closed-set `outcomeReason` only.
+- `internal/agent/executor/cloudhypervisor/api_linux.go`: An error answer of the VMM's API is redacted and bounded (`redact.Bound`) before 256 bytes of it are kept in the error.
+- `internal/agent/storage/binding/recover_linux.go`, `internal/agent/executor/cloudhypervisor/network_linux.go`: The binding recovery's audit detail and the network reconcile's finding detail are redacted and bounded.
+- `internal/transport/grpc/client.go`: A provider's gRPC status message, task error text and `Validate` message are redacted and bounded to 4 KiB (from a 16 KiB window) before they are copied into an error, and so into VM conditions, events and the manager's log. The status's code and details, the typed category and the transport's markers are kept.
+- `internal/controller/image_prepare_detail.go`: The provider detail copied into `VMImage` status, events and VM conditions is redacted from a bounded window before it is bounded, in addition to the existing URL userinfo removal.
+- `internal/agent/internal/guard/guard.go`: Guard `step-error-redacted`.
+- `internal/redact/redact_test.go`, `internal/redact/bench_test.go`, `internal/agent/opstore/steperror_test.go`, `internal/agent/daemon/steperror_internal_test.go`, `internal/agent/executor/cloudhypervisor/internal_linux_test.go`, `internal/transport/grpc/client_redact_test.go`, `internal/controller/image_prepare_detail_test.go`: Table, fuzz, timing and benchmark tests for the scrubber, and per-sink tests that a secret in an executor, VMM or provider error does not reach the recorded, traced, logged or mapped text, and that a multi-megabyte text costs a bounded scan.
+- `docs/per-host-agent-development.md`, `docs/task-status-outcomes.md`, `docs/image-preparation.md`: The redaction and its limits.
+
+### Why
+A step's error text comes from helpers, libraries and the VMM, and was recorded and logged whole up to its bound; a provider's error text was copied into conditions and events. Either could carry a credential, a token or user data quoted by a component VirtRigaud does not control. Regulated deployments must never log, persist or expose secrets. The scan is bounded, so a provider that sends a very large message cannot stall a reconcile worker.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 00:30] - Host `AgentAnswerVerified` turns `Unknown` when the last verified answer is stale
 **Author:** @wrkode (William Rizzo)
 

@@ -30,6 +30,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
+	"github.com/projectbeskar/virtrigaud/internal/redact"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -611,25 +612,45 @@ func (s *Store) resolveByInspection(ctx context.Context, rec *pb.OpRecord, i int
 const maxStepErrorBytes = 512
 
 // StepErrorText renders err for a step record and the agent's log: its
-// text, cut at maxStepErrorBytes (at a rune boundary, marked with an
-// ellipsis), with every byte of invalid UTF-8 and every control or
-// non-printable rune written as '?', so that it is one bounded printable
-// line. Nil is "". The executors' errors name steps, files and states, never
-// request bytes, keys or credentials (an executor's request errors never
-// quote request content).
+// text with every secret internal/redact recognises replaced by
+// redact.Marker (URL userinfo and credential query parameters,
+// Authorization and credential headers, bearer credentials, PEM blocks,
+// cloud-init user-data bodies, password=, token=, secret= style pairs), then
+// cut at maxStepErrorBytes (at a rune boundary and never inside a marker,
+// marked with an ellipsis), with every byte of invalid UTF-8 and every
+// control or non-printable rune written as '?', so that it is one bounded
+// printable line. The text is redacted before it is cut, from a window of
+// redact.WindowFactor times the bound (redact.Window, so the scan is
+// bounded whatever the error's length), so a secret that crosses the bound
+// is still found whole. Nil is "".
+//
+// The executors' errors name steps, files and states, never request bytes,
+// keys or credentials (an executor's request errors never quote request
+// content); the redaction is defence in depth against a helper, a library
+// or the VMM that quotes one anyway.
 func StepErrorText(err error) string {
 	if err == nil {
 		return ""
 	}
+	text := err.Error()
+	if !guard.Off(guard.StepErrorBounded) {
+		// A bounded scan: the text is redacted from a window of
+		// redact.WindowFactor times the bound, the token at the window's
+		// edge dropped whole.
+		text = redact.Window(text, redact.WindowFactor*maxStepErrorBytes)
+	}
+	if !guard.Off(guard.StepErrorRedacted) {
+		text = redact.Text(text)
+	}
 	if guard.Off(guard.StepErrorBounded) {
-		return err.Error()
+		return text
 	}
 	clean := strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || !unicode.IsPrint(r) {
 			return '?'
 		}
 		return r
-	}, err.Error())
+	}, text)
 	if len(clean) <= maxStepErrorBytes {
 		return clean
 	}
@@ -637,7 +658,7 @@ func StepErrorText(err error) string {
 	for cut > 0 && !utf8.RuneStart(clean[cut]) {
 		cut--
 	}
-	return clean[:cut] + stepErrorCut
+	return clean[:redact.SafeCut(clean, cut)] + stepErrorCut
 }
 
 // stepErrorCut marks a step error text cut at its bound.

@@ -39,6 +39,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	"github.com/projectbeskar/virtrigaud/internal/redact"
 	"github.com/projectbeskar/virtrigaud/internal/resilience"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 	sdktasks "github.com/projectbeskar/virtrigaud/sdk/provider/tasks"
@@ -666,7 +667,7 @@ func (c *Client) Validate(ctx context.Context) error {
 	}
 
 	if !resp.Ok {
-		return fmt.Errorf("provider validation failed: %s", resp.Message)
+		return fmt.Errorf("provider validation failed: %s", providerText(resp.GetMessage()))
 	}
 
 	return nil
@@ -1161,7 +1162,18 @@ var taskOutcomes = map[providerv1.TaskOutcome]contracts.TaskOutcome{
 //     reads IsCompleted and Error alone sees a failure, never a success;
 //   - UNSPECIFIED, or a value this manager does not know: done and error
 //     unchanged, Outcome TaskOutcomeUnspecified.
+//
+// The error text is redacted and bounded (providerText): a provider's task
+// error reaches the VM's conditions, events and the manager's log, and must
+// never carry a secret the provider quoted.
 func readTaskStatus(resp *providerv1.TaskStatusResponse) contracts.TaskStatus {
+	st := readTaskOutcome(resp)
+	st.Error = providerText(st.Error)
+	return st
+}
+
+// readTaskOutcome is readTaskStatus before the error text is redacted.
+func readTaskOutcome(resp *providerv1.TaskStatusResponse) contracts.TaskStatus {
 	legacy := contracts.TaskStatus{IsCompleted: resp.GetDone(), Error: resp.GetError()}
 	outcome, typed := taskOutcomes[resp.GetOutcome()]
 	if !typed {
@@ -2125,7 +2137,12 @@ func (c *Client) convertPowerOp(op contracts.PowerOp) (providerv1.PowerOp, error
 // status that carries contracts.CreateNotPerformedReason (the provider made
 // nothing) is also marked with contracts.ErrCreateNotPerformed, whatever its
 // code, so contracts.IsCreateNotPerformed sees it.
+//
+// The provider's status message is redacted first (redactStatus): the mapped
+// error's text, and the status read from it, never carry a secret the
+// provider quoted, whatever condition, event or log it is copied into.
 func (c *Client) mapGRPCError(operation string, err error) error {
+	err = redactStatus(err)
 	mapped := c.mapGRPCStatus(operation, err)
 	if contracts.HasErrorInfoReason(err, contracts.CreateNotPerformedReason) {
 		return contracts.MarkCreateNotPerformed(mapped)
@@ -2275,6 +2292,59 @@ func (c *Client) mapGRPCStatus(operation string, err error) error {
 	default:
 		return &untypedRPCError{msg: fmt.Sprintf("%s failed: %s", operation, st.Message()), cause: err}
 	}
+}
+
+// maxProviderTextBytes bounds a provider's text (a status message, a task
+// error, a validation message) the manager copies into an error, and so into
+// VM conditions, events and its log.
+const maxProviderTextBytes = 4 << 10
+
+// providerTextCut marks a provider text cut at maxProviderTextBytes.
+const providerTextCut = "..."
+
+// providerText returns a provider's text redacted and bounded
+// (redact.Bound): the scan is bounded whatever the provider sent (a gRPC
+// message may hold megabytes), no secret it quoted is kept, and the text is
+// at most maxProviderTextBytes.
+func providerText(s string) string {
+	return redact.Bound(s, maxProviderTextBytes, providerTextCut)
+}
+
+// redactedStatusError is a provider's gRPC status error whose message held
+// a secret or was too long (providerText changed it). Its text and its
+// status (GRPCStatus, read by status.FromError) carry the redacted message,
+// with the original code and details; it unwraps to the original error, so errors.Is and
+// errors.As of the transport's markers still see it.
+type redactedStatusError struct {
+	st   *status.Status
+	orig error
+}
+
+// Error returns the redacted status text.
+func (e *redactedStatusError) Error() string { return e.st.Err().Error() }
+
+// GRPCStatus returns the redacted status.
+func (e *redactedStatusError) GRPCStatus() *status.Status { return e.st }
+
+// Unwrap returns the original error.
+func (e *redactedStatusError) Unwrap() error { return e.orig }
+
+// redactStatus returns err with its gRPC status message redacted and
+// bounded (providerText): a redactedStatusError when the message changed,
+// err itself otherwise (an error without a status, or a short message
+// without a secret, is returned unchanged).
+func redactStatus(err error) error {
+	st, ok := status.FromError(err)
+	if !ok || err == nil {
+		return err
+	}
+	msg := providerText(st.Message())
+	if msg == st.Message() {
+		return err
+	}
+	p := st.Proto()
+	p.Message = msg
+	return &redactedStatusError{st: status.FromProto(p), orig: err}
 }
 
 // untypedRPCError is a provider answer mapGRPCError does not categorize. Its
