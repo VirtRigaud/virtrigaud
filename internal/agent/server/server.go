@@ -299,6 +299,10 @@ type Options struct {
 	// (an agent that runs no local storage, a release build) answers with no
 	// pools and no allocatable storage.
 	Storage StorageSource
+	// Network supplies the state of the host's physical networks for VM NICs
+	// for a GetHostInfo that asks for it; nil (an agent that runs no VM
+	// networking, a release build) answers with no physical networks.
+	Network NetworkSource
 	// Throttle sets the pre-handshake limits (see Throttle); zero fields
 	// take their defaults.
 	Throttle Throttle
@@ -468,6 +472,15 @@ type StorageSource interface {
 	// must never wait: no lock a storage operation holds, no file system
 	// access and no read of the store.
 	StorageState(ctx context.Context) StorageState
+}
+
+// NetworkSource gives the state of the host's physical networks for VM NICs.
+type NetworkSource interface {
+	// NetworkState returns the physical networks' state, in configuration
+	// order, from a snapshot refreshed off the request path. It is called on
+	// the request path of GetHostInfo, so it must never wait. Names and
+	// reasons only: never a bridge or interface name.
+	NetworkState(ctx context.Context) []*providerv1.PhysnetState
 }
 
 // Defaults of the per-identity answer limit, below the signer's answer budget
@@ -797,14 +810,15 @@ func (s *Server) helloAnswer(ctx context.Context, nonce []byte) *providerv1.Sign
 
 // hostAnswerAsks are the versions a GetHostInfo asked for (0: none).
 type hostAnswerAsks struct {
-	inventory, renewal, storeCapacity, ledger, fencing, storage uint32
+	inventory, renewal, storeCapacity, ledger, fencing, storage, network uint32
 }
 
 // hostAnswerWithInventory is hostAnswer for a request that asked for the host
 // inventory in version a.inventory, for the pending renewal request in
 // version a.renewal, for the store's capacity in version a.storeCapacity,
-// for the host ledger state in version a.ledger and for the storage state in
-// version a.storage (0: it asked for none). See signWith for what happens
+// for the host ledger state in version a.ledger, for the storage state in
+// version a.storage and for the network state in version a.network (0: it
+// asked for none). See signWith for what happens
 // when the inventory cannot be signed. The capacity is read just after the
 // store's view (Agent.StoreCapacity: two counters, not a scan); the answer
 // carries it only when the request asked for it (answer.HostAnswer). The
@@ -823,6 +837,10 @@ func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, cont
 		h.StorageRequested = a.storage
 		if a.storage != 0 {
 			h.StoragePools = s.storageState(ctx).Pools
+		}
+		h.NetworkRequested = a.network
+		if a.network != 0 && s.opts.Network != nil {
+			h.Physnets = s.opts.Network.NetworkState(ctx)
 		}
 		return answer.HostAnswer(h)
 	})

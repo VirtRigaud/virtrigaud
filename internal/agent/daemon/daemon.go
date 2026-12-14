@@ -930,7 +930,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	srv, err := server.New(server.Options{Agent: agent, Credentials: d.creds, Version: d.o.Version,
 		JournalSchemaVersion: schema, Log: d.log.WithName("server"), Operations: ops, Inventory: coll, Freezes: freezes,
 		Renewals: renewals, LogProviderRefusals: config.DevBuild, Authority: authority, Storage: d.stor.source(),
-		Clock: corroborator})
+		Network: d.stor.netSource(), Clock: corroborator})
 	if err != nil {
 		closeStore()
 		return err

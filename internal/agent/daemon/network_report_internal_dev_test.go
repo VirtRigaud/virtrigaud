@@ -1,0 +1,133 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package daemon
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+)
+
+// fakeBridge writes a bridge's sysfs attributes under dir.
+func fakeBridge(t *testing.T, dir, name, mtu, filtering string) {
+	t.Helper()
+	b := filepath.Join(dir, name, "bridge")
+	if err := os.MkdirAll(b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if mtu != "" {
+		if err := os.WriteFile(filepath.Join(dir, name, "mtu"), []byte(mtu+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if filtering != "" {
+		if err := os.WriteFile(filepath.Join(b, "vlan_filtering"), []byte(filtering+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestNetReporter_Check(t *testing.T) {
+	n := &config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}
+	for name, tc := range map[string]struct {
+		setup func(dir string)
+		want  *providerv1.PhysnetState
+	}{
+		"ready untagged": {func(dir string) { fakeBridge(t, dir, "br0", "9000", "0") },
+			&providerv1.PhysnetState{Name: "datacenter", Ready: true, Mtu: 9000, Untagged: true}},
+		"missing": {func(string) {}, &providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetBridgeMissing}},
+		"not a bridge": {func(dir string) {
+			if err := os.MkdirAll(filepath.Join(dir, "br0"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, &providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetBridgeMissing}},
+		"filtering": {func(dir string) { fakeBridge(t, dir, "br0", "1500", "1") },
+			&providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetFiltering}},
+		"MTU too small": {func(dir string) { fakeBridge(t, dir, "br0", "1000", "0") },
+			&providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetMTUMismatch}},
+		"MTU unreadable": {func(dir string) { fakeBridge(t, dir, "br0", "", "0") },
+			&providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetCheckerFailed}},
+		"MTU garbage": {func(dir string) { fakeBridge(t, dir, "br0", "lots", "0") },
+			&providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetCheckerFailed}},
+		"filtering unreadable": {func(dir string) { fakeBridge(t, dir, "br0", "1500", "") },
+			&providerv1.PhysnetState{Name: "datacenter", Reason: hostidentity.PhysnetCheckerFailed}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.setup(dir)
+			r := newNetReporter(n, dir, time.Now)
+			if got := r.check(); !proto.Equal(got, tc.want) {
+				t.Fatalf("check = %v, want %v", got, tc.want)
+			}
+			// Every state the reporter makes passes the contract.
+			nw := &providerv1.HostNetwork{RequestedVersion: 1, Version: 1, Physnets: []*providerv1.PhysnetState{r.check()}}
+			if err := hostidentity.VerifyNetwork(nw, 1, hostidentity.NetworkAgentAPIVersion); err != nil {
+				t.Fatalf("the report breaks the contract: %v", err)
+			}
+		})
+	}
+}
+
+// TestNetReporter_Stale: no snapshot, or one older than netReportMaxAge, is
+// reported not ready.
+func TestNetReporter_Stale(t *testing.T) {
+	dir := t.TempDir()
+	fakeBridge(t, dir, "br0", "1500", "0")
+	now := time.Unix(1_800_000_000, 0)
+	r := newNetReporter(&config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}, dir, func() time.Time { return now })
+	if got := r.state(); got.GetReady() || got.GetReason() != hostidentity.PhysnetCheckerFailed {
+		t.Fatalf("no snapshot: %v", got)
+	}
+	r.refresh()
+	if !r.state().GetReady() {
+		t.Fatal("a fresh snapshot is not ready")
+	}
+	now = now.Add(netReportMaxAge + time.Second)
+	if got := r.state(); got.GetReady() || got.GetReason() != hostidentity.PhysnetCheckerFailed {
+		t.Fatalf("stale snapshot: %v", got)
+	}
+}
+
+// TestNetworkState_NotAttached: before the network is attached the
+// configured physical network is reported not ready; without a network
+// section there is no source.
+func TestNetworkState_NotAttached(t *testing.T) {
+	sc := &config.StorageConfig{CloudHypervisor: &config.CloudHypervisorConfig{
+		Network: &config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}}}
+	s := &agentStorage{sc: sc}
+	got := s.netSource().NetworkState(context.Background())
+	if len(got) != 1 || got[0].GetName() != "datacenter" || got[0].GetReason() != hostidentity.PhysnetHelperUnavailable {
+		t.Fatalf("not attached: %v", got)
+	}
+	if (&agentStorage{sc: &config.StorageConfig{}}).netSource() != nil {
+		t.Fatal("a source without a network section")
+	}
+	var none *agentStorage
+	if none.netSource() != nil {
+		t.Fatal("a source without storage")
+	}
+}
