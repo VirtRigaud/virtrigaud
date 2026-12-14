@@ -54,9 +54,10 @@ import (
 //     NO_RECORD is no proof it will not run (a delivery may still be in
 //     transit under its grant), so the attempt is held, never delivered
 //     again (networkRefusedCreate); it is closed only on durable evidence:
-//     on a host the host ledger drives, the host signs its retirement
-//     (retireUnknown, RETIRED: Retired), which a Delete of the VM also
-//     accepts. One the host ran is recorded (id and placement) when its
+//     on a host the host ledger drives (identity or fencing mode), for an
+//     attempt prepared under its host ledger, the host signs its
+//     retirement (retireUnknown, RETIRED: Retired), which a Delete of the
+//     VM also accepts. One the host ran is recorded (id and placement) when its
 //     record shows it, and the VM is then kept powered off and held
 //     (holdExistingUnsupportedNetworks); one whose outcome is unknown stays
 //     in the operation-identity hold, with the security reason added to its
@@ -98,12 +99,33 @@ const (
 	networkRefusalNotResent = "not sent again: a network attachment asks for a security control the Provider does not enforce"
 	// msgNetworkCreateHeld is the hold of an in-flight Create the host has
 	// no record of whose VM's network attachments ask for a security
-	// control the Provider does not enforce (followed by the detail).
+	// control the Provider does not enforce (followed by the detail), for
+	// an attempt its host can be asked to retire: one prepared under the
+	// host ledger of a host it drives (identity or fencing mode).
 	msgNetworkCreateHeld = "Create attempt %d is held and never delivered again: its host signs it holds no record of it, which " +
-		"does not prove a delivery still in transit will not run; it closes only when its host signs its retirement (a host " +
-		"the host ledger drives), and the VM is recorded and kept powered off if its host ever shows it ran. Remove the " +
+		"does not prove a delivery still in transit will not run; it closes when its host signs its retirement (asked for " +
+		"again at each re-check), and the VM is recorded and kept powered off if its host ever shows it ran. Remove the " +
 		"refused fields to let it complete, or force-delete the VM (any VM it made is then left on the host): "
+	// msgNetworkCreateHeldNoRetirement is that hold for an attempt its host
+	// is never asked to retire (no host ledger drives the host, or the
+	// attempt was prepared without the host ledger recorded in it).
+	msgNetworkCreateHeldNoRetirement = "Create attempt %d is held and never delivered again: its host signs it holds no record " +
+		"of it, which does not prove a delivery still in transit will not run; its host is never asked to retire it (the " +
+		"attempt was not prepared under a host ledger), so it stays held, and the VM is recorded and kept powered off if its " +
+		"host ever shows it ran. Remove the refused fields to let it complete, or force-delete the VM (any VM it made is " +
+		"then left on the host): "
 )
+
+// networkCreateHeldMessage is the hold message of in-flight Create attempt a
+// (prepared as p) that networkRefusedCreate holds on a bare NO_RECORD: ledger
+// is true when the answer came from a host the host ledger drives; only an
+// attempt stamped with a host ledger can then be retired.
+func networkCreateHeldMessage(a *infravirtrigaudiov1beta1.OperationAttempt, p contracts.PreparedOperation, ledger bool) string {
+	if ledger && p.LedgerGeneration != 0 {
+		return fmt.Sprintf(msgNetworkCreateHeld, a.Attempt)
+	}
+	return fmt.Sprintf(msgNetworkCreateHeldNoRetirement, a.Attempt)
+}
 
 // cloudHypervisorSecurityFields lists, for one attachment, the security
 // controls a cloudhypervisor Provider does not enforce.

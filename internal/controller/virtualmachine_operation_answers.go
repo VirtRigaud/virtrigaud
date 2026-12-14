@@ -408,7 +408,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			// the next Describe sees it and the VM is powered off.
 			if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate {
 				return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonNetworkNotSupported,
-					fmt.Sprintf(msgNetworkCreateHeld, a.Attempt)+ia.networkRefusal, operationHoldRecheckInterval), nil
+					networkCreateHeldMessage(a, prepared, poll.ledger)+ia.networkRefusal, operationHoldRecheckInterval), nil
 			}
 			return r.closeAttempt(ctx, vm, ia, a, infravirtrigaudiov1beta1.OperationAttemptOutcomeCancelled, networkRefusalNotResent, "")
 		}
