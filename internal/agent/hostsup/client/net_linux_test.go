@@ -24,6 +24,7 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -278,17 +279,18 @@ func TestClientTapFilterOlderHelper(t *testing.T) {
 	name, _ := a.TapName()
 	stamp := a.Stamp().String()
 	v4 := netip.MustParseAddr("10.20.0.10")
-	var echo *pb.TapFilterState
-	var says bool
+	// The fake helper answers on its own goroutine.
+	var echo atomic.Pointer[pb.TapFilterState]
+	var says atomic.Bool
 	rc := &recorder{resp: func(r role.Role, req *pb.Request) *pb.Response {
 		if req.GetIdentify() != nil {
-			if says {
+			if says.Load() {
 				return filteringHelper(r, req)
 			}
 			return honest(r, req)
 		}
 		ti := &pb.TapInfo{Name: name, Stamp: stamp, OwnerUid: netlife.TapOwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp(),
-			Filter: echo}
+			Filter: echo.Load()}
 		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Tap{Tap: ti}}
 	}}
 	c := vmClient(t, rc)
@@ -309,7 +311,7 @@ func TestClientTapFilterOlderHelper(t *testing.T) {
 	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, TapSegment{Filter: &f}); !errors.Is(err, ErrNoTapFilters) || sent() != 1 {
 		t.Fatalf("an older helper: %v, %d sent", err, sent())
 	}
-	says = true
+	says.Store(true)
 	if _, err := c.Identify(ctx, role.Net); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +323,7 @@ func TestClientTapFilterOlderHelper(t *testing.T) {
 		"another address": {Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, Intact: true, GuestMac: a.MAC,
 			Addresses: [][]byte{netip.MustParseAddr("10.20.0.11").AsSlice()}},
 	} {
-		echo = st
+		echo.Store(st)
 		before := sent()
 		if _, err := c.ActivateTap(ctx, name, stamp, f); !errors.Is(err, ErrProtocol) {
 			t.Errorf("%s: %v", what, err)
@@ -330,11 +332,11 @@ func TestClientTapFilterOlderHelper(t *testing.T) {
 			t.Errorf("%s: the TAP was not set down after the answer", what)
 		}
 	}
-	echo = &pb.TapFilterState{Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, Intact: true, GuestMac: a.MAC, Addresses: [][]byte{v4.AsSlice()}}
+	echo.Store(&pb.TapFilterState{Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, Intact: true, GuestMac: a.MAC, Addresses: [][]byte{v4.AsSlice()}})
 	if _, err := c.ActivateTap(ctx, name, stamp, f); err != nil {
 		t.Fatal(err)
 	}
-	echo = nil
+	echo.Store(nil)
 	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, TapSegment{Filter: &f}); !errors.Is(err, ErrProtocol) {
 		t.Fatalf("ensure without the filter answered: %v", err)
 	}
