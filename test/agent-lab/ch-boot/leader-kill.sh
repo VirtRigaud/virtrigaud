@@ -165,7 +165,11 @@ crash-arm)
   systemctl restart "$f"
   for _ in $(seq 1 300); do [ -n "$(identity "$f")" ] && break; sleep 0.2; done
   fid=$(identity "$f"); [ -n "$fid" ] || { echo "$f did not log its identity" >&2; exit 1; }
-  armed=$(journalctl _SYSTEMD_UNIT="$f.service" _PID="$(mainpid "$f")" -o cat --no-pager | grep -c 'exits at an operation crash point' || true)
+  armed=0
+  for _ in $(seq 1 50); do
+    armed=$(journalctl _SYSTEMD_UNIT="$f.service" _PID="$(mainpid "$f")" -o cat --no-pager | grep -c 'exits at an operation crash point' || true)
+    [ "${armed:-0}" -ge 1 ] && break; sleep 0.2
+  done
   [ "${armed:-0}" -ge 1 ] || { echo "$f did not log that the crash hook is armed" >&2; exit 1; }
   log "$f pid $(mainpid "$f") armed at $pt (identity $fid); handing it the Lease"
   systemctl stop "$lu"
@@ -193,7 +197,9 @@ crash-disarm)
   rm -f "/run/systemd/system/$f.service.d/$CRASH_DROPIN" "$CRASH_STATE"
   systemctl daemon-reload
   systemctl reset-failed "$f" 2>/dev/null || true
-  systemctl start "$f"
+  # restart, not start: an armed replica that never reached its point is
+  # still running with the flag.
+  systemctl restart "$f"
   log "$f started again, unarmed (pid $(mainpid "$f"))" ;;
 
 *) echo "unknown step $what" >&2; exit 2 ;;
