@@ -84,6 +84,16 @@ type identityEnv struct {
 	// full method; calls counts every call (signed or not) per full method.
 	opIDsByMethod map[string][]string
 	calls         sync.Map
+	// netAuths records the network authorisation (nil: none) of every
+	// signed Create and Power delivered, per full method.
+	netAuths map[string][]*providerv1.NetworkAuthorization
+}
+
+// netAuthsOf is the network authorisations delivered on method, in order.
+func (e *identityEnv) netAuthsOf(method string) []*providerv1.NetworkAuthorization {
+	e.opIDsMu.Lock()
+	defer e.opIDsMu.Unlock()
+	return append([]*providerv1.NetworkAuthorization(nil), e.netAuths[method]...)
 }
 
 // called is the number of calls (signed or not) of method the fake received.
@@ -146,6 +156,22 @@ func (e *identityEnv) countingInterceptor(ctx context.Context, req any, info *gr
 				e.opIDsByMethod = map[string][]string{}
 			}
 			e.opIDsByMethod[info.FullMethod] = append(e.opIDsByMethod[info.FullMethod], id)
+			var inner interface {
+				proto.Message
+				GetNetworkAuthorization() *providerv1.NetworkAuthorization
+			}
+			switch info.FullMethod {
+			case providerv1.Provider_Create_FullMethodName:
+				inner = &providerv1.CreateRequest{}
+			case providerv1.Provider_Power_FullMethodName:
+				inner = &providerv1.PowerRequest{}
+			}
+			if inner != nil && proto.Unmarshal(m.GetOperationEnvelope().GetRequest(), inner) == nil {
+				if e.netAuths == nil {
+					e.netAuths = map[string][]*providerv1.NetworkAuthorization{}
+				}
+				e.netAuths[info.FullMethod] = append(e.netAuths[info.FullMethod], inner.GetNetworkAuthorization())
+			}
 			e.opIDsMu.Unlock()
 		}
 	}

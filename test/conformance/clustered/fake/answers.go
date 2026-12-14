@@ -220,6 +220,18 @@ func (p *provider) signedHostInfo(req *providerv1.GetHostInfoRequest, hs *hostSt
 	if p.inventory && req.GetInventoryVersion() >= 1 {
 		a.Inventory = FakeInventory(req.GetInventoryVersion())
 	}
+	if p.physnets != nil {
+		a.AgentApiVersion = hostidentity.NetworkAgentAPIVersion
+		if v := req.GetStorageVersion(); v >= 1 {
+			a.Storage = &providerv1.HostStorage{RequestedVersion: v, Version: min(v, hostidentity.StorageVersion)}
+		}
+		if v := req.GetNetworkVersion(); v >= 1 {
+			a.Network = &providerv1.HostNetwork{RequestedVersion: v, Version: min(v, hostidentity.NetworkVersion)}
+			for _, ps := range p.physnets {
+				a.Network.Physnets = append(a.Network.Physnets, proto.CloneOf(ps))
+			}
+		}
+	}
 	if v := req.GetStoreCapacityVersion(); v >= 1 {
 		// An agent of the current API version always answers the capacity
 		// it is asked for (a manager refuses its answer without it).

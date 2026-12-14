@@ -39,6 +39,9 @@ type Target struct {
 	placements *clustered.Placements
 	// inventory makes the hosts report a host inventory (WithHostInventory).
 	inventory bool
+	// physnets, when set, make the hosts an agent of the network API
+	// version reporting them (WithHostNetwork).
+	physnets []*providerv1.PhysnetState
 }
 
 // Option configures New.
@@ -58,6 +61,20 @@ func WithViolations(vs ...Violation) Option {
 // (FakeInventory), as a per-host agent does. Without it they ignore the
 // request's inventory version, as an agent that reports none does.
 func WithHostInventory() Option { return func(t *Target) { t.inventory = true } }
+
+// WithHostNetwork makes the fake's hosts (in operation-identity mode) agents
+// of API version hostidentity.NetworkAgentAPIVersion that report physnets in
+// the signed answer of every GetHostInfo that asks for the network state (and
+// an empty storage state when asked for one, as an agent with no local
+// storage does). Without it they report an API version that predates both.
+func WithHostNetwork(physnets ...*providerv1.PhysnetState) Option {
+	return func(t *Target) {
+		t.physnets = physnets
+		if t.physnets == nil {
+			t.physnets = []*providerv1.PhysnetState{}
+		}
+	}
+}
 
 // Synchronous makes the fake's routed calls synchronous: they return no task.
 func Synchronous() Option { return func(t *Target) { t.async = false } }
@@ -134,7 +151,7 @@ func (t *Target) newProvider() *provider {
 	return &provider{
 		w: t.w, violations: t.violations, async: t.async, notOwned: true,
 		memTasks: map[string]*task{}, ident: t.ident, memOps: map[string]map[string]*opRecord{},
-		placements: t.placements, inventory: t.inventory,
+		placements: t.placements, inventory: t.inventory, physnets: t.physnets,
 	}
 }
 

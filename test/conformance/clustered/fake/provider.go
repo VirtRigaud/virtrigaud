@@ -117,6 +117,9 @@ type provider struct {
 	ident *identityMode
 	// inventory makes signed host answers carry a host inventory when asked.
 	inventory bool
+	// physnets, when non-nil, make signed host answers those of an agent of
+	// the network API version, reporting them (WithHostNetwork).
+	physnets []*providerv1.PhysnetState
 	// memOps holds the operation records in the provider's memory
 	// (TombstonesInProviderMemory).
 	memOps map[string]map[string]*opRecord
