@@ -19,6 +19,7 @@ package netclaim
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,4 +96,24 @@ func TestCheckPolicy_Tampered(t *testing.T) {
 	}
 	empty := fake.NewClientBuilder().WithScheme(s).Build()
 	assert.Error(t, CheckPolicy(context.Background(), empty, mgr), "missing")
+}
+
+// The gate trusts a successful check for policyGateTTL, never a failed one,
+// and sees a policy removed once the TTL has passed.
+func TestPolicyGate(t *testing.T) {
+	const mgr = "system:serviceaccount:ns:mgr"
+	s := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(s))
+	p, b := Policy(mgr)
+	c := fake.NewClientBuilder().WithScheme(s).Build()
+	now := time.Unix(1000, 0)
+	g := &PolicyGate{Reader: c, ManagerUsername: mgr, Now: func() time.Time { return now }}
+	require.Error(t, g.Verify(context.Background()), "missing")
+	require.NoError(t, c.Create(context.Background(), p))
+	require.NoError(t, c.Create(context.Background(), b))
+	require.NoError(t, g.Verify(context.Background()), "a failure is not cached")
+	require.NoError(t, c.Delete(context.Background(), b))
+	require.NoError(t, g.Verify(context.Background()), "within the TTL")
+	now = now.Add(policyGateTTL)
+	require.Error(t, g.Verify(context.Background()), "the TTL has passed")
 }

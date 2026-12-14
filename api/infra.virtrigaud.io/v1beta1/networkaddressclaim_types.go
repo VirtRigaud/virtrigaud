@@ -50,6 +50,11 @@ const (
 	// reuses it on its own: only an approved recovery request with evidence
 	// that the previous VM can no longer use it releases it.
 	NetworkClaimPhaseOrphaned = "Orphaned"
+	// NetworkClaimPhaseReleased: the manager decided to release the claim
+	// and recorded it before deleting it. Only a deleted claim in this phase
+	// loses its finalizer: a claim deleted by anyone else (or by the API
+	// server when the CRD is deleted) keeps it, and so keeps its address.
+	NetworkClaimPhaseReleased = "Released"
 )
 
 // Hold reasons (NetworkAddressClaimStatus.HoldReason) of a Releasing or
@@ -166,9 +171,10 @@ type NetworkClaimBinding struct {
 
 // NetworkAddressClaimStatus is the lifecycle state of a claim.
 type NetworkAddressClaimStatus struct {
-	// Phase is Reserved, InUse, Releasing or Orphaned (empty: Reserved).
+	// Phase is Reserved, InUse, Releasing, Orphaned or Released (empty:
+	// Reserved).
 	// +optional
-	// +kubebuilder:validation:Enum=Reserved;InUse;Releasing;Orphaned
+	// +kubebuilder:validation:Enum=Reserved;InUse;Releasing;Orphaned;Released
 	Phase string `json:"phase,omitempty"`
 
 	// HoldReason says why a Releasing or Orphaned claim is still held.

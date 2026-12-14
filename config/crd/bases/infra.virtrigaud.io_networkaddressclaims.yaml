@@ -250,13 +250,15 @@ spec:
                 - OwnerGone
                 type: string
               phase:
-                description: 'Phase is Reserved, InUse, Releasing or Orphaned (empty:
-                  Reserved).'
+                description: |-
+                  Phase is Reserved, InUse, Releasing, Orphaned or Released (empty:
+                  Reserved).
                 enum:
                 - Reserved
                 - InUse
                 - Releasing
                 - Orphaned
+                - Released
                 type: string
             type: object
         type: object

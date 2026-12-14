@@ -30,3 +30,27 @@ var networkClaimsOrphanedTotal = registerer.NewCounter(prometheus.CounterOpts{
 
 // RecordNetworkClaimOrphaned counts one claim marked Orphaned.
 func RecordNetworkClaimOrphaned() { networkClaimsOrphanedTotal.Inc() }
+
+// networkClaimsUnreleasedDeletesTotal counts reconciles that found a claim
+// deleted without the manager's release mark (by someone else while the
+// claims admission policy was absent, or by the API server deleting the
+// CRD). The claim keeps its finalizer and its address stays taken; an
+// administrator must find out who deleted it.
+var networkClaimsUnreleasedDeletesTotal = registerer.NewCounter(prometheus.CounterOpts{
+	Name: "virtrigaud_network_claims_unreleased_deletes_total",
+	Help: "Reconciles of network address claims deleted without the manager's release mark; the claim keeps its finalizer and its address stays taken.",
+})
+
+// RecordNetworkClaimUnreleasedDelete counts one such reconcile.
+func RecordNetworkClaimUnreleasedDelete() { networkClaimsUnreleasedDeletesTotal.Inc() }
+
+// networkClaimsPolicyUnverifiedTotal counts claim changes the manager did
+// not make because the claims admission policy is missing or differs from
+// the expected one.
+var networkClaimsPolicyUnverifiedTotal = registerer.NewCounter(prometheus.CounterOpts{
+	Name: "virtrigaud_network_claims_policy_unverified_total",
+	Help: "Network address claim changes not made because the claims admission policy is missing or not as expected.",
+})
+
+// RecordNetworkClaimPolicyUnverified counts one claim change not made.
+func RecordNetworkClaimPolicyUnverified() { networkClaimsPolicyUnverifiedTotal.Inc() }

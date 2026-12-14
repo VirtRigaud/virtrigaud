@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -165,4 +167,43 @@ func sameRules(got, want []admissionregistrationv1.NamedRuleWithOperations) bool
 		}
 	}
 	return true
+}
+
+// policyGateTTL is how long a successful policy check is trusted. A failed
+// check is never cached.
+const policyGateTTL = 30 * time.Second
+
+// PolicyGate checks the claims admission policy before the manager changes
+// a claim: no claim is acquired, released, orphaned or finalized while the
+// policy is missing or differs from Policy (fail closed). A successful check
+// is reused for policyGateTTL. Safe for concurrent use.
+type PolicyGate struct {
+	// Reader reads from the API server (uncached).
+	Reader client.Reader
+	// ManagerUsername is the manager's user name (a SelfSubjectReview).
+	ManagerUsername string
+	// Now returns the current time (nil: time.Now).
+	Now func() time.Time
+
+	mu     sync.Mutex
+	okTill time.Time
+}
+
+// Verify returns nil when the policy is installed as expected.
+func (g *PolicyGate) Verify(ctx context.Context) error {
+	now := time.Now
+	if g.Now != nil {
+		now = g.Now
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if now().Before(g.okTill) {
+		return nil
+	}
+	if err := CheckPolicy(ctx, g.Reader, g.ManagerUsername); err != nil {
+		g.okTill = time.Time{}
+		return err
+	}
+	g.okTill = now().Add(policyGateTTL)
+	return nil
 }

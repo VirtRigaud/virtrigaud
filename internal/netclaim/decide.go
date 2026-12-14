@@ -52,8 +52,8 @@ const (
 type Facts struct {
 	// Phase is the claim's status.phase ("" is Reserved).
 	Phase string
-	// Deleting: the claim has a deletion timestamp (only the manager can
-	// have deleted it).
+	// Deleting: the claim has a deletion timestamp. Who deleted it is not
+	// known: only the phase Released says the manager decided it.
 	Deleting bool
 	// OwnerPresent: a VirtualMachine with the claim's owner namespace, name
 	// and uid exists.
@@ -75,10 +75,11 @@ type Action int
 const (
 	// ActionKeep: nothing.
 	ActionKeep Action = iota
-	// ActionDelete: delete the claim (it is released) and remove its
-	// finalizer.
+	// ActionDelete: release the claim: record phase Released, delete it and
+	// remove its finalizer.
 	ActionDelete
-	// ActionFinalize: the manager already deleted it; remove the finalizer.
+	// ActionFinalize: the manager released and deleted it; remove the
+	// finalizer.
 	ActionFinalize
 	// ActionReleasing: set phase Releasing (with the hold reason).
 	ActionReleasing
@@ -86,11 +87,16 @@ const (
 	ActionHold
 	// ActionOrphan: set phase Orphaned with hold reason OwnerGone.
 	ActionOrphan
+	// ActionUnreleasedDelete: the claim was deleted without the manager's
+	// release mark (by someone else while the admission policy was absent,
+	// or by the API server deleting the CRD). Its finalizer stays, so its
+	// address stays taken; the caller warns.
+	ActionUnreleasedDelete
 )
 
 // String names the action.
 func (a Action) String() string {
-	return [...]string{"Keep", "Delete", "Finalize", "Releasing", "Hold", "Orphan"}[a]
+	return [...]string{"Keep", "Delete", "Finalize", "Releasing", "Hold", "Orphan", "UnreleasedDelete"}[a]
 }
 
 // Decision is an Action and, for Releasing and Hold, the hold reason.
@@ -107,17 +113,26 @@ func normalPhase(p string) string {
 	return p
 }
 
-// Decide is the release decision table. A claim is deleted only:
+// Decide is the release decision table. A claim is released only:
 //   - Reserved (never sent): when its owner is gone or no longer wants it;
 //   - Releasing: with proof P1, P2 or P3;
 //   - Orphaned or held Releasing: with an approved recovery request.
 //
 // An InUse or Releasing claim whose owner is gone becomes Orphaned and is
 // never released without a recovery request: the previous VM may still run
-// on an unreachable host. An unknown phase is kept.
+// on an unreachable host. A release first records phase Released, then
+// deletes; a Released claim is deleted (again) and, once deleted,
+// finalized. A deleted claim in any other phase keeps its finalizer. An
+// unknown phase is kept.
 func Decide(f Facts) Decision {
-	if f.Deleting {
+	released := f.Phase == infrav1beta1.NetworkClaimPhaseReleased
+	switch {
+	case f.Deleting && released:
 		return Decision{Action: ActionFinalize}
+	case f.Deleting:
+		return Decision{Action: ActionUnreleasedDelete}
+	case released:
+		return Decision{Action: ActionDelete}
 	}
 	hold := f.HoldReason
 	switch hold {

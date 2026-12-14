@@ -27,9 +27,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
@@ -43,14 +45,25 @@ var _ = Describe("NetworkAddressClaim controller", func() {
 	)
 	ctx := context.Background()
 
+	// policyInstalled says whether the gate of new reconcilers finds the
+	// claims admission policy (a fake reader that holds it, or nothing).
+	policyInstalled := true
 	// newReconciler is a fresh controller instance (a manager restart).
 	newReconciler := func() *NetworkAddressClaimReconciler {
-		return &NetworkAddressClaimReconciler{Client: k8sClient, APIReader: k8sClient, Recorder: recorder}
+		b := fake.NewClientBuilder().WithScheme(scheme.Scheme)
+		if policyInstalled {
+			p, pb := netclaim.Policy(testClaimsManager)
+			b = b.WithObjects(p, pb)
+		}
+		return &NetworkAddressClaimReconciler{Client: k8sClient, APIReader: k8sClient, Recorder: recorder,
+			Policy: &netclaim.PolicyGate{Reader: b.Build(), ManagerUsername: testClaimsManager}}
 	}
-	reconcileClaim := func(name string) {
-		_, err := newReconciler().Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name}})
+	reconcileResult := func(name string) ctrl.Result {
+		res, err := newReconciler().Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: name}})
 		Expect(err).NotTo(HaveOccurred())
+		return res
 	}
+	reconcileClaim := func(name string) { reconcileResult(name) }
 	getClaim := func(name string) *infravirtrigaudiov1beta1.NetworkAddressClaim {
 		c := &infravirtrigaudiov1beta1.NetworkAddressClaim{}
 		err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, c)
@@ -104,6 +117,7 @@ var _ = Describe("NetworkAddressClaim controller", func() {
 		ns = "nac-" + rand.String(6)
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		recorder = record.NewFakeRecorder(16)
+		policyInstalled = true
 	})
 
 	It("leaves the claims of a present owner alone, whatever their phase", func() {
@@ -168,11 +182,21 @@ var _ = Describe("NetworkAddressClaim controller", func() {
 		Expect(getClaim(n).Status.Phase).To(Equal(infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned))
 	})
 
-	It("finishes a delete the manager started, and does not act on a mismatched object", func() {
+	It("finishes a release the manager started, and does not act on a mismatched object", func() {
 		vm := newVM("app")
+		// Released and deleted, finalizer not removed yet (crash).
 		n := acquire(vm, 40, infravirtrigaudiov1beta1.NetworkClaimPhaseReserved)
-		Expect(k8sClient.Delete(ctx, getClaim(n))).To(Succeed())
-		Expect(getClaim(n).DeletionTimestamp.IsZero()).To(BeFalse())
+		c := getClaim(n)
+		c.Status.Phase = infravirtrigaudiov1beta1.NetworkClaimPhaseReleased
+		Expect(k8sClient.Status().Update(ctx, c)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, c)).To(Succeed())
+		reconcileClaim(n)
+		Expect(getClaim(n)).To(BeNil())
+		// Released, not deleted yet (crash), owner present: completed.
+		n = acquire(vm, 42, infravirtrigaudiov1beta1.NetworkClaimPhaseInUse)
+		c = getClaim(n)
+		c.Status.Phase = infravirtrigaudiov1beta1.NetworkClaimPhaseReleased
+		Expect(k8sClient.Status().Update(ctx, c)).To(Succeed())
 		reconcileClaim(n)
 		Expect(getClaim(n)).To(BeNil())
 
@@ -191,12 +215,69 @@ var _ = Describe("NetworkAddressClaim controller", func() {
 		Expect(getClaim(bad.Name).ResourceVersion).To(Equal(before))
 		Expect(recorder.Events).To(Receive(ContainSubstring(EventReasonNetworkClaimCollision)))
 		// Clean up the hand-made object.
-		c := getClaim(bad.Name)
+		c = getClaim(bad.Name)
 		c.Finalizers = nil
 		Expect(k8sClient.Update(ctx, c)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, c)).To(Succeed())
 	})
+
+	It("keeps the finalizer of a claim deleted without the manager's release, with or without the policy", func() {
+		vm := newVM("cache")
+		inUse := acquire(vm, 50, infravirtrigaudiov1beta1.NetworkClaimPhaseInUse)
+		orphan := acquire(vm, 51, infravirtrigaudiov1beta1.NetworkClaimPhaseInUse)
+		deleteVM(vm)
+		reconcileClaim(orphan)
+		Expect(getClaim(orphan).Status.Phase).To(Equal(infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned))
+		Expect(recorder.Events).To(Receive(ContainSubstring(EventReasonNetworkClaimOrphaned)))
+		// No admission policy in this API server: a cluster administrator
+		// deletes both claims.
+		for _, n := range []string{inUse, orphan} {
+			Expect(k8sClient.Delete(ctx, getClaim(n))).To(Succeed())
+		}
+		for _, installed := range []bool{true, false} {
+			policyInstalled = installed
+			for _, n := range []string{inUse, orphan} {
+				reconcileClaim(n)
+				reconcileClaim(n)
+				c := getClaim(n)
+				Expect(c).NotTo(BeNil())
+				Expect(c.Finalizers).To(ConsistOf(infravirtrigaudiov1beta1.NetworkClaimFinalizer))
+				Expect(c.Status.Phase).NotTo(Equal(infravirtrigaudiov1beta1.NetworkClaimPhaseReleased))
+				Expect(recorder.Events).To(Receive(ContainSubstring(EventReasonNetworkClaimUnreleasedDelete)))
+			}
+		}
+		// Clean up.
+		for _, n := range []string{inUse, orphan} {
+			c := getClaim(n)
+			c.Finalizers = nil
+			Expect(k8sClient.Update(ctx, c)).To(Succeed())
+		}
+	})
+
+	It("changes no claim while the admission policy is missing", func() {
+		vm := newVM("gate")
+		reserved := acquire(vm, 60, infravirtrigaudiov1beta1.NetworkClaimPhaseReserved)
+		inUse := acquire(vm, 61, infravirtrigaudiov1beta1.NetworkClaimPhaseInUse)
+		deleteVM(vm)
+		policyInstalled = false
+		for _, n := range []string{reserved, inUse} {
+			before := getClaim(n).ResourceVersion
+			Expect(reconcileResult(n).RequeueAfter).To(Equal(networkClaimPolicyRetryInterval))
+			Expect(getClaim(n).ResourceVersion).To(Equal(before))
+			Expect(recorder.Events).To(Receive(ContainSubstring(EventReasonNetworkClaimPolicyUnverified)))
+		}
+		// Restored: the owner-gone rows apply.
+		policyInstalled = true
+		reconcileClaim(reserved)
+		Expect(getClaim(reserved)).To(BeNil())
+		reconcileClaim(inUse)
+		Expect(getClaim(inUse).Status.Phase).To(Equal(infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned))
+	})
 })
+
+// testClaimsManager is the manager identity of the claim controller tests'
+// policy gate.
+const testClaimsManager = "system:serviceaccount:virtrigaud-system:virtrigaud-controller-manager"
 
 // itoa formats a small int.
 func itoa(i int) string { return fmt.Sprint(i) }

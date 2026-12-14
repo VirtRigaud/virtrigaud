@@ -159,9 +159,12 @@ func TestEnv_AlreadyExistsWhileDeleting(t *testing.T) {
 	r, err := s.Acquire(context.Background(), a, []Want{{Key: k, Interface: "net0"}})
 	require.NoError(t, err)
 	require.Equal(t, Held, r.Outcome)
-	// The manager deleted it; the finalizer is not removed yet (a crash
-	// between the two steps).
-	require.NoError(t, s.Client.Delete(context.Background(), read(t, k)))
+	// The manager released it (recorded Released, deleted); the finalizer
+	// is not removed yet (a crash between the two steps).
+	c0 := read(t, k)
+	c0.Status.Phase = infrav1beta1.NetworkClaimPhaseReleased
+	require.NoError(t, s.Client.Status().Update(context.Background(), c0))
+	require.NoError(t, s.Client.Delete(context.Background(), c0))
 	require.False(t, read(t, k).DeletionTimestamp.IsZero())
 
 	r, err = managerStore(t).Acquire(context.Background(), b, []Want{{Key: k, Interface: "net0"}})
@@ -339,4 +342,67 @@ func sortKeys(ks []Key) {
 			}
 		}
 	}
+}
+
+// A claim deleted without the manager's release mark (the API server
+// deleting the CRD, or anyone while the admission policy was absent; here
+// simulated by a plain delete) keeps its finalizer whatever its phase: no
+// decision finalizes it, a release attempt does not mark it afterwards, and
+// its address stays taken.
+func TestEnv_UnreleasedDeleteKeepsFinalizer(t *testing.T) {
+	testEnv(t)
+	ctx := context.Background()
+	a, b := holder("a-"+rand.String(6), "h1"), holder("b-"+rand.String(6), "h1")
+	for _, phase := range []string{infrav1beta1.NetworkClaimPhaseReserved, infrav1beta1.NetworkClaimPhaseInUse,
+		infrav1beta1.NetworkClaimPhaseOrphaned} {
+		k := uniqueIP(t, 70)
+		s := managerStore(t)
+		_, err := s.Acquire(ctx, a, []Want{{Key: k, Interface: "net0"}})
+		require.NoError(t, err)
+		if phase != infrav1beta1.NetworkClaimPhaseReserved {
+			require.NoError(t, s.MarkInUse(ctx, a, []string{Name(k)}))
+		}
+		if phase == infrav1beta1.NetworkClaimPhaseOrphaned {
+			require.NoError(t, s.Apply(ctx, read(t, k), Decision{Action: ActionOrphan, HoldReason: infrav1beta1.NetworkClaimHoldOwnerGone}))
+		}
+		require.NoError(t, s.Client.Delete(ctx, read(t, k)))
+
+		c := read(t, k)
+		d := Decide(Facts{Phase: c.Status.Phase, Deleting: true, Proof: ProofRecoveryApproved})
+		assert.Equal(t, ActionUnreleasedDelete, d.Action, phase)
+		require.NoError(t, managerStore(t).Apply(ctx, c, d))
+		require.NoError(t, managerStore(t).Apply(ctx, read(t, k), Decision{Action: ActionDelete}))
+		require.NoError(t, managerStore(t).Apply(ctx, read(t, k), Decision{Action: ActionFinalize}))
+		c = read(t, k)
+		require.NotNil(t, c, phase)
+		assert.Equal(t, []string{infrav1beta1.NetworkClaimFinalizer}, c.Finalizers, phase)
+		assert.Equal(t, phase, c.Status.Phase, "never marked Released afterwards")
+		r, err := managerStore(t).Acquire(ctx, b, []Want{{Key: k, Interface: "net0"}})
+		require.NoError(t, err)
+		assert.Equal(t, Conflict, r.Outcome, "the address stays taken")
+	}
+}
+
+// The manager's release records Released before it deletes: a crash after
+// the mark resumes to the end, and a Released claim is never adopted again.
+func TestEnv_ReleaseMarksFirst(t *testing.T) {
+	testEnv(t)
+	ctx := context.Background()
+	a := holder("a-"+rand.String(6), "h1")
+	k := uniqueIP(t, 80)
+	s := managerStore(t)
+	_, err := s.Acquire(ctx, a, []Want{{Key: k, Interface: "net0"}})
+	require.NoError(t, err)
+	c := read(t, k)
+	c.Status.Phase = infrav1beta1.NetworkClaimPhaseReleased
+	require.NoError(t, s.Client.Status().Update(ctx, c))
+	// Crash here. The owner's next pass does not adopt it...
+	r, err := managerStore(t).Acquire(ctx, a, []Want{{Key: k, Interface: "net0"}})
+	require.NoError(t, err)
+	assert.Equal(t, Conflict, r.Outcome)
+	require.ErrorIs(t, managerStore(t).MarkInUse(ctx, a, []string{Name(k)}), ErrNotHeld)
+	// ...and the release resumes to the end.
+	c = read(t, k)
+	require.NoError(t, managerStore(t).Apply(ctx, c, Decide(Facts{Phase: c.Status.Phase, OwnerPresent: true, Wanted: true})))
+	assert.Nil(t, read(t, k))
 }

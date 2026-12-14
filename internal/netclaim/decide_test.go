@@ -30,6 +30,7 @@ const (
 	pInUse     = infrav1beta1.NetworkClaimPhaseInUse
 	pReleasing = infrav1beta1.NetworkClaimPhaseReleasing
 	pOrphaned  = infrav1beta1.NetworkClaimPhaseOrphaned
+	pReleased  = infrav1beta1.NetworkClaimPhaseReleased
 )
 
 // expectDecision is the release table written out independently of Decide
@@ -48,8 +49,12 @@ func expectDecision(f Facts) Decision {
 	recovery := f.Proof == ProofRecoveryApproved
 	ownerProof := f.Proof == ProofVMDeleted || f.Proof == ProofNotAuthorised || f.Proof == ProofNeverPlaced
 	switch {
-	case f.Deleting:
+	case f.Deleting && phase == pReleased:
 		return Decision{Action: ActionFinalize}
+	case f.Deleting:
+		return Decision{Action: ActionUnreleasedDelete}
+	case phase == pReleased:
+		return del
 	case phase == pReserved && (!f.OwnerPresent || !f.Wanted):
 		return del
 	case phase == pReserved:
@@ -79,7 +84,7 @@ func expectDecision(f Facts) Decision {
 // TestDecide_Exhaustive walks every combination of the facts and checks
 // Decide against the table and its safety invariants.
 func TestDecide_Exhaustive(t *testing.T) {
-	phases := []string{"", pReserved, pInUse, pReleasing, pOrphaned, "Unknown"}
+	phases := []string{"", pReserved, pInUse, pReleasing, pOrphaned, pReleased, "Unknown"}
 	proofs := []Proof{ProofNone, ProofVMDeleted, ProofNotAuthorised, ProofNeverPlaced, ProofRecoveryApproved}
 	holds := []string{"", infrav1beta1.NetworkClaimHoldHostUnreachable, infrav1beta1.NetworkClaimHoldOperationInDoubt,
 		infrav1beta1.NetworkClaimHoldStillAuthorised, "bogus"}
@@ -96,8 +101,16 @@ func TestDecide_Exhaustive(t *testing.T) {
 							name := fmt.Sprintf("%+v", f)
 							assert.Equal(t, expectDecision(f), d, name)
 							// Invariants, independently of the table.
+							if d.Action == ActionFinalize {
+								assert.Equal(t, pReleased, phase, "only a released claim is finalized: %s", name)
+							}
+							if deleting {
+								assert.Contains(t, []Action{ActionFinalize, ActionUnreleasedDelete}, d.Action, name)
+							}
 							if d.Action == ActionDelete {
 								switch phase {
+								case pReleased:
+									// The manager's recorded release, resumed.
 								case "", pReserved:
 									assert.True(t, !owner || !wanted, "a wanted Reserved claim is never deleted: %s", name)
 								case pReleasing:
@@ -121,7 +134,7 @@ func TestDecide_Exhaustive(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, 6*2*2*2*5*5, n)
+	assert.Equal(t, 7*2*2*2*5*5, n)
 }
 
 // Rows of the table, spelled out.
@@ -146,7 +159,11 @@ func TestDecide_Rows(t *testing.T) {
 		{"releasing, held, recovery", Facts{Phase: pReleasing, Proof: ProofRecoveryApproved}, ActionDelete},
 		{"orphaned, P1 is not enough", Facts{Phase: pOrphaned, Proof: ProofVMDeleted}, ActionKeep},
 		{"orphaned, recovery", Facts{Phase: pOrphaned, Proof: ProofRecoveryApproved}, ActionDelete},
-		{"being deleted by the manager", Facts{Phase: pOrphaned, Deleting: true}, ActionFinalize},
+		{"released by the manager and deleted", Facts{Phase: pReleased, Deleting: true}, ActionFinalize},
+		{"released, delete not done yet (restart)", Facts{Phase: pReleased}, ActionDelete},
+		{"orphaned, deleted by someone else", Facts{Phase: pOrphaned, Deleting: true, Proof: ProofRecoveryApproved}, ActionUnreleasedDelete},
+		{"in use, deleted by someone else", Facts{Phase: pInUse, Deleting: true, OwnerPresent: true, Wanted: true}, ActionUnreleasedDelete},
+		{"reserved, deleted by someone else", Facts{Phase: pReserved, Deleting: true}, ActionUnreleasedDelete},
 	}
 	for _, c := range cases {
 		assert.Equal(t, c.want, Decide(c.f).Action, c.name)

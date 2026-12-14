@@ -247,7 +247,8 @@ func classify(got *infrav1beta1.NetworkAddressClaim, h Holder, w Want) Outcome {
 		return Conflict
 	case o.UID != string(h.UID):
 		return Conflict
-	case got.Status.Phase == infrav1beta1.NetworkClaimPhaseOrphaned:
+	case got.Status.Phase == infrav1beta1.NetworkClaimPhaseOrphaned,
+		got.Status.Phase == infrav1beta1.NetworkClaimPhaseReleased:
 		return Conflict
 	case o.Binding != h.Binding:
 		return PreviousBinding
@@ -294,7 +295,8 @@ func (s *Store) MarkInUse(ctx context.Context, h Holder, names []string) error {
 		}
 		o := got.Spec.Owner
 		if !got.DeletionTimestamp.IsZero() || o.UID != string(h.UID) || o.Binding != h.Binding ||
-			got.Status.Phase == infrav1beta1.NetworkClaimPhaseOrphaned {
+			got.Status.Phase == infrav1beta1.NetworkClaimPhaseOrphaned ||
+			got.Status.Phase == infrav1beta1.NetworkClaimPhaseReleased {
 			return fmt.Errorf("claim %s: %w", n, ErrNotHeld)
 		}
 		if got.Status.Phase == infrav1beta1.NetworkClaimPhaseInUse && got.Status.HoldReason == "" {
@@ -331,18 +333,35 @@ func (s *Store) ListOwned(ctx context.Context, uid types.UID) ([]infrav1beta1.Ne
 // decided on: every write carries c's resourceVersion, so a decision taken
 // on an object that changed since fails with a conflict. A claim already
 // gone is not an error.
+//
+// A release (ActionDelete) records phase Released first, then deletes with
+// the resourceVersion of that write, then removes the finalizer. A claim is
+// finalized only in phase Released: a delete nobody recorded as a release
+// (ActionUnreleasedDelete) leaves the finalizer, and the address taken.
 func (s *Store) Apply(ctx context.Context, c *infrav1beta1.NetworkAddressClaim, d Decision) error {
 	switch d.Action {
-	case ActionKeep:
+	case ActionKeep, ActionUnreleasedDelete:
 		return nil
 	case ActionDelete:
-		rv, uid := c.ResourceVersion, c.UID
-		err := s.Client.Delete(ctx, c, client.Preconditions{UID: &uid, ResourceVersion: &rv})
-		if apierrors.IsNotFound(err) {
-			return nil
+		if c.Status.Phase != infrav1beta1.NetworkClaimPhaseReleased {
+			if !c.DeletionTimestamp.IsZero() {
+				// Deleted by someone else: never marked afterwards.
+				return nil
+			}
+			c.Status.Phase, c.Status.HoldReason = infrav1beta1.NetworkClaimPhaseReleased, ""
+			if err := s.Client.Status().Update(ctx, c); err != nil {
+				return client.IgnoreNotFound(fmt.Errorf("record claim %s as Released: %w", c.Name, err))
+			}
 		}
-		if err != nil {
-			return fmt.Errorf("delete claim %s: %w", c.Name, err)
+		rv, uid := c.ResourceVersion, c.UID
+		if c.DeletionTimestamp.IsZero() {
+			err := s.Client.Delete(ctx, c, client.Preconditions{UID: &uid, ResourceVersion: &rv})
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("delete claim %s: %w", c.Name, err)
+			}
 		}
 		got := &infrav1beta1.NetworkAddressClaim{}
 		if err := s.Reader.Get(ctx, client.ObjectKey{Name: c.Name}, got); err != nil {
@@ -371,9 +390,11 @@ func (s *Store) Apply(ctx context.Context, c *infrav1beta1.NetworkAddressClaim, 
 	return fmt.Errorf("unknown claim action %d", d.Action)
 }
 
-// finalize removes the claim finalizer from c, which is being deleted.
+// finalize removes the claim finalizer from c, which the manager released
+// (phase Released) and is being deleted.
 func (s *Store) finalize(ctx context.Context, c *infrav1beta1.NetworkAddressClaim) error {
-	if c.DeletionTimestamp.IsZero() || !controllerutil.RemoveFinalizer(c, infrav1beta1.NetworkClaimFinalizer) {
+	if c.DeletionTimestamp.IsZero() || c.Status.Phase != infrav1beta1.NetworkClaimPhaseReleased ||
+		!controllerutil.RemoveFinalizer(c, infrav1beta1.NetworkClaimFinalizer) {
 		return nil
 	}
 	if err := s.Client.Update(ctx, c); err != nil {
