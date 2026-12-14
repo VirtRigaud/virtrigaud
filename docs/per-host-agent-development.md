@@ -5777,9 +5777,20 @@ VMs.
 With the `cloudhypervisor` executor, `shutdown-vms` asks no host helper (the
 helpers serve the agent's unit only). It reads the VM leaves of the VM scope
 itself, presses the power button of every running VM on that VM's API
-socket, waits for the guests to stop, and then asks each VMM still running to
-exit (`vmm.shutdown`) on the same socket. A VMM still running after that is
-ended by the stop of the VM scope, which is ordered after the shutdown unit.
+socket, waits for the guests to stop, and then asks every VMM still running
+to exit (`vmm.shutdown`) on the same socket before it waits for any of them
+(each VM's wait is bounded by the executor's power-off wait). A VMM still
+running after that is ended by the stop of the VM scope, which is ordered
+after the shutdown unit. A VM stopped that way is not reported failed for its
+NICs' forwarding: `shutdown-vms` has no network backend, and the TAPs go with
+the host.
+
+Open question: the shutdown unit is not ordered against `vrtg-agent.service`,
+so at shutdown the two stop concurrently, and an agent that is still running
+can start a VM (a power-on in flight) after `shutdown-vms` read the VMs. In
+the worst case that VM is not stopped gracefully and the stop of the VM scope
+SIGKILLs it. Ordering the agent's stop before the shutdown unit's is not
+decided yet.
 
 `vrtg-agent-setup.service`: a `oneshot` unit (`RemainAfterExit=yes`, no
 default dependencies) that runs `systemd-sysusers virtrigaud-agent.conf`, an
