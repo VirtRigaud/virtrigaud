@@ -330,6 +330,26 @@ VM. Nothing else supersedes a held attempt:
   the operator reports it off. The held attempt keeps blocking power changes; deleting the
   VM, or the acknowledgement below for a `FailedDirty` outcome, are the ways forward.
 
+**A withdrawn power operation is not delivered again.** When the host signs, under its
+current enrolment, that it has no record of a power attempt in flight (`NO_RECORD`, so the
+attempt is not running there and would be delivered again under the same op_id), and the
+VM's `spec.powerState` (defaulted to `On`) no longer asks for it, the attempt is written
+`Terminal`/`Superseded` instead, with the `OperationSuperseded` Warning event, its intent
+Secret kept as evidence while the VM exists. That is a `PowerOn` or `Reboot` of a VM now
+asked to be `Off` or `OffGraceful`, or a `PowerOff` or `ShutdownGraceful` of a VM now asked
+to be `On`. A change between `Off` and `OffGraceful` does not withdraw a power-off, and a
+power-off the VM's refused network attachments ask for is never withdrawn. Should a delivery
+already in transit still run, the next Describe reports the VM's power state and the one
+the spec asks for follows as a new attempt.
+
+**Holds that clear within seconds are rechecked within seconds.** A VM held as
+`OperationHostAnswerUnavailable` because the manager holds no epoch for its fencing Provider,
+or because its host's agent is not attested in its host ledger, is woken when the Provider's
+`FencingAuthorityHeld` condition turns `False` (or its epoch changes) and when the host
+becomes ready to be sent operations again. Without a wake it is rechecked after 5 seconds,
+then after about the age of the hold, at most every 5 minutes. Every other hold is rechecked
+every 5 minutes.
+
 ### Signed host answers
 
 For a Provider that requires operation identity the manager acts on what a host did only
@@ -772,6 +792,7 @@ attempt:
 | `OperationStateLost` | The VM records a binding, an id, a confirmed host or a `Bound` placement without a successful Create marker, or a Delete recorded `Succeeded` that its intent and the Provider do not confirm (its status was edited or restored). | Operator. |
 | `OperationIntentLost` | A marker in flight names an intent Secret that does not exist (for example after an etcd restore that did not restore it). | Operator, or restore the Secret. |
 | `OperationIntentTampered` | An intent Secret does not authenticate, or names another VM, Provider, host, binding, attempt or target than its marker (also after the anchor key was rotated). The Secret is kept. | Operator: investigate who wrote Secrets in the Provider's namespace (the Secret is the evidence), check the host by hand, release the VM as below, then delete the Secret by hand: `kubectl -n <provider namespace> delete secret vrtg-op-<opID>`. The sweeper also keeps, and announces once with an `OperationIntentKept` Warning event on the Provider, an intent Secret whose VM annotations disagree with its VM-UID label; delete it by hand the same way once investigated. |
+| `OperationHostRevoked` | The host of an attempt in flight is revoked (its Host's `spec.revoked` is `true`, or its `AgentEnrolled` condition is `False/Revoked`), so the enrolment the attempt's intent names is retired. Nothing is sent; the intent Secret is kept as evidence. Reported instead of `OperationIntentTampered` for this cause only. | Operator: check the VM on the host by hand, then release it as below (or re-enrol the host). |
 | `OperationRequestTooLarge` | The request (with its user data) is over 768 KiB. | Make the user data smaller. |
 | `OperationFailedDirty` | The Provider reported the operation failed after an irreversible step began. | For a power or Reconfigure attempt: check the VM on its host, then acknowledge that exact attempt with `kubectl annotate vm <name> virtrigaud.io/acknowledge-operation=<its opID>` (from `status.operationAttempts`). The manager removes the annotation, records an `OperationAcknowledged` event, and, after the next Describe, a new attempt of that kind may follow. The annotation does nothing for another op_id or for a Create or Delete. For a Create or Delete: operator. A Create on a per-host agent whose failing step the agent recorded definitely not performed (its `not_performed` reason, such as a VMM helper killed during the launch) does not hold the VM on its host: deleting the VirtualMachine sends a Delete that removes what the Create left. |
 | `OperationOutcomeUnknown` | The Provider cannot tell what the attempt did (an `Unknown` outcome, or a refusal of a re-delivery that proves nothing about an earlier one). The same attempt is asked about, or re-sent, every 5 minutes. | Resolves itself if the Provider later reports a terminal outcome; otherwise operator. |

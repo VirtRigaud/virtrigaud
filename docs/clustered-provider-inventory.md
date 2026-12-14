@@ -1821,10 +1821,13 @@ for a clustered provider.
   stopped or removed. Nor are they held behind a held re-delivery: a Delete
   supersedes a held PowerOn (it is never delivered again) and is sent at once;
   force-delete releases a VM whose PowerOn or Create re-delivery is held; and
-  when `spec.powerState` no longer asks the VM to run, a held PowerOn is
-  superseded (a Warning event `OperationSuperseded`; its intent Secret is kept
-  as evidence while the VM exists), the power state the spec asks for follows
-  at once, and a later power-on is a new attempt. A plain Delete of a VM whose
+  when `spec.powerState` no longer asks the VM to run, a PowerOn the host has
+  no record of is superseded (a Warning event `OperationSuperseded`; its intent
+  Secret is kept as evidence while the VM exists), the power state the spec
+  asks for follows at once, and a later power-on is a new attempt. The same
+  holds for every power operation: a PowerOff or ShutdownGraceful the host has
+  no record of is not delivered again once `spec.powerState` asks the VM to run,
+  and a Reboot not once it asks the VM to be off. A plain Delete of a VM whose
   Create is in flight still waits for that Create, as for any Create in
   flight; use force-delete to release it. If the Host itself is gone, the
   message says so: delete the VM or, for a create, clear
