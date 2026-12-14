@@ -77,15 +77,190 @@ type StoragePoolRef struct {
 	Name string `json:"name"`
 }
 
-// PoolNetworkRef names a network (bridge / VLAN / overlay) available in a
-// HostPool. Per-host presence is asserted via Host.spec.labels. The list is
-// descriptive in this release: no controller reads it.
+// Catalogue anti-spoofing modes (PoolNetworkRef.AntiSpoof).
+const (
+	// NetworkAntiSpoofNone enforces no anti-spoofing and provides NO
+	// isolation, not even between VMs of one namespace: a VM on the entry can
+	// send frames with any source MAC or IP address and impersonate any other
+	// VM or host on the segment. Allowed only on an entry that grants no other
+	// namespace (no consumerNamespaceSelector); never use it where isolation
+	// matters.
+	NetworkAntiSpoofNone = "None"
+	// NetworkAntiSpoofMACOnly enforces, on the VM's TAP before the bridge: the
+	// source MAC, the ARP sender MAC and the neighbour-discovery link-layer
+	// options; the drop of DHCP server, router advertisement, redirect and
+	// router messages sent by the VM; the drop of VLAN-tagged frames; and an
+	// ethertype allow-list. IP source addresses are NOT checked.
+	NetworkAntiSpoofMACOnly = "MACOnly"
+	// NetworkAntiSpoofStrict enforces MACOnly plus IP source addresses: only the
+	// VM's claimed static addresses (and its EUI-64 IPv6 link-local address)
+	// may be used as source. A VM with no static address cannot send IP
+	// traffic.
+	NetworkAntiSpoofStrict = "Strict"
+)
+
+// Catalogue segmentation modes (NetworkSegmentation.Mode).
+const (
+	// NetworkSegmentationAccess makes the VM's TAP an untagged access port of
+	// exactly one VLAN (NetworkSegmentation.VLANID).
+	NetworkSegmentationAccess = "Access"
+	// NetworkSegmentationUntagged puts the VM on the untagged segment of a
+	// physical network whose bridge does not filter VLANs.
+	NetworkSegmentationUntagged = "Untagged"
+)
+
+// Catalogue tenant MAC policies (CatalogMACPolicy.TenantSupplied).
+const (
+	// MACPolicyDeny refuses a tenant-supplied spec.networks[].macAddress; the
+	// manager generates a stable MAC for the NIC. This is the default.
+	MACPolicyDeny = "Deny"
+	// MACPolicyAllow uses a tenant-supplied, locally administered unicast
+	// spec.networks[].macAddress once it is claimed on the physical network.
+	MACPolicyAllow = "Allow"
+)
+
+// PoolNetworkRef names a network available in a HostPool. An item with
+// physicalNetwork set is a network catalogue entry: the administrator's
+// definition of a network that VMs of a cloudhypervisor Provider (development
+// builds) attach to through VMNetworkAttachment
+// spec.network.cloudHypervisor.catalogEntry. An item without physicalNetwork
+// is descriptive (as before): per-host presence is asserted via
+// Host.spec.labels and no controller reads it.
+//
+// In this release the API server and the HostPool admission webhook validate
+// catalogue entries; no controller resolves, grants or enforces them yet.
+// Cloud Hypervisor networking is limited to development builds: release
+// builds validate these fields but never act on them.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.physicalNetwork) == has(self.segmentation) && has(self.physicalNetwork) == has(self.mtu) && has(self.physicalNetwork) == has(self.antiSpoof)",message="physicalNetwork, segmentation, mtu and antiSpoof are set together (a catalogue entry) or not at all"
+// +kubebuilder:validation:XValidation:rule="has(self.physicalNetwork) || (!has(self.ipv4) && !has(self.ipv6) && !has(self.macPolicy) && !has(self.consumerNamespaceSelector))",message="ipv4, ipv6, macPolicy and consumerNamespaceSelector are only valid on a catalogue entry (physicalNetwork set)"
+// +kubebuilder:validation:XValidation:rule="!has(self.physicalNetwork) || self.name.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')",message="a catalogue entry's name must be a DNS label (at most 63 characters)"
+// +kubebuilder:validation:XValidation:rule="!has(self.antiSpoof) || self.antiSpoof != 'None' || !has(self.consumerNamespaceSelector)",message="antiSpoof None may not be granted to other namespaces: remove consumerNamespaceSelector or use MACOnly or Strict"
+// +kubebuilder:validation:XValidation:rule="!has(self.antiSpoof) || self.antiSpoof != 'Strict' || (has(self.ipv4) && has(self.ipv4.prefixes) && size(self.ipv4.prefixes) > 0) || (has(self.ipv6) && has(self.ipv6.prefixes) && size(self.ipv6.prefixes) > 0)",message="antiSpoof Strict needs at least one ipv4 or ipv6 prefix"
 type PoolNetworkRef struct {
-	// Name is the network name (e.g. the bridge name shared across the pool). A
-	// matching Host.spec.labels entry asserts per-host presence.
+	// Name is the network name. For a descriptive item it is, for example, the
+	// bridge name shared across the pool, and a matching Host.spec.labels entry
+	// asserts per-host presence. For a catalogue entry it is the entry's
+	// identifier that tenants name in catalogEntry (a DNS label).
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	Name string `json:"name"`
+
+	// PhysicalNetwork is the opaque identifier of the physical network the
+	// entry's NICs attach to. Each host's agent maps it to a bridge in its own
+	// configuration and reports whether it can realise it. Setting it makes
+	// the item a catalogue entry. Immutable per entry name.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`
+	PhysicalNetwork string `json:"physicalNetwork,omitempty"`
+
+	// Segmentation is the entry's place on the physical network. Required on a
+	// catalogue entry. Immutable per entry name.
+	// +optional
+	Segmentation *NetworkSegmentation `json:"segmentation,omitempty"`
+
+	// MTU is the physical network's MTU for this entry (1280 to 9216): the MTU
+	// of the bridge and of every VM TAP. A host whose physical network has
+	// another MTU cannot realise the entry. It bounds the tenant's guest MTU.
+	// Required on a catalogue entry. Immutable per entry name.
+	// +optional
+	// +kubebuilder:validation:Minimum=1280
+	// +kubebuilder:validation:Maximum=9216
+	MTU *int32 `json:"mtu,omitempty"`
+
+	// AntiSpoof is what the host enforces on every NIC of the entry: None
+	// (nothing; provides no isolation), MACOnly or Strict. A host that cannot
+	// enforce it cannot realise the entry, so a VM is never placed where its
+	// entry would be weakened.
+	// Required on a catalogue entry. Immutable per entry name.
+	// +optional
+	// +kubebuilder:validation:MaxLength=8
+	// +kubebuilder:validation:Enum=None;MACOnly;Strict
+	AntiSpoof string `json:"antiSpoof,omitempty"`
+
+	// IPv4 bounds the static IPv4 addresses VMs may configure on the entry.
+	// Absent: no static IPv4 address is permitted.
+	// +optional
+	IPv4 *CatalogAddressPolicy `json:"ipv4,omitempty"`
+
+	// IPv6 bounds the static IPv6 addresses VMs may configure on the entry.
+	// Absent: no static IPv6 address is permitted.
+	// +optional
+	IPv6 *CatalogAddressPolicy `json:"ipv6,omitempty"`
+
+	// MACPolicy says whether tenants may supply a NIC's MAC. Absent: Deny.
+	// +optional
+	MACPolicy *CatalogMACPolicy `json:"macPolicy,omitempty"`
+
+	// ConsumerNamespaceSelector selects the namespaces, other than the
+	// HostPool's own, whose VMNetworkAttachments may name this entry. It has
+	// the semantics of Provider spec.consumerNamespaceSelector:
+	//   - unset (the default): only the HostPool's own namespace;
+	//   - {} (an empty selector): EVERY namespace;
+	//   - matchLabels / matchExpressions: the namespaces whose labels match.
+	// A namespace must also be allowed to use the Provider itself. Whoever can
+	// label namespaces controls this grant. Not allowed with antiSpoof None,
+	// which provides no isolation.
+	// +optional
+	ConsumerNamespaceSelector *metav1.LabelSelector `json:"consumerNamespaceSelector,omitempty"`
+}
+
+// NetworkSegmentation is a catalogue entry's segmentation on its physical
+// network.
+// +kubebuilder:validation:XValidation:rule="self.mode == 'Access' ? has(self.vlanID) : !has(self.vlanID)",message="vlanID is required for mode Access and forbidden for mode Untagged"
+type NetworkSegmentation struct {
+	// Mode is Access (one access VLAN) or Untagged (a bridge that does not
+	// filter VLANs). Trunk ports are not supported.
+	// +kubebuilder:validation:MaxLength=8
+	// +kubebuilder:validation:Enum=Access;Untagged
+	Mode string `json:"mode"`
+
+	// VLANID is the access VLAN (1 to 4094) for mode Access.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4094
+	VLANID *int32 `json:"vlanID,omitempty"`
+}
+
+// CatalogAddressPolicy bounds the static addresses of one IP family on a
+// catalogue entry. Addresses are configured by tenants on the VirtualMachine
+// (spec.networks[].addresses); this policy only bounds them. The HostPool
+// admission webhook checks that every prefix and reserved item parses, is in
+// canonical form and is of the policy's family, that the prefixes do not
+// overlap and that every reserved item lies inside a prefix.
+type CatalogAddressPolicy struct {
+	// Prefixes are the CIDRs (canonical, host bits zero, for example
+	// 192.0.2.0/24 or 2001:db8:1::/64) a configured address must be inside.
+	// Empty: no address of this family is permitted.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=set
+	// +kubebuilder:validation:items:MaxLength=43
+	Prefixes []string `json:"prefixes,omitempty"`
+
+	// Reserved are addresses or CIDRs inside the prefixes that no VM may
+	// configure: gateways, routers, DHCP servers, other infrastructure. The
+	// IPv4 network and broadcast addresses of each prefix are always
+	// reserved.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=set
+	// +kubebuilder:validation:items:MaxLength=43
+	Reserved []string `json:"reserved,omitempty"`
+}
+
+// CatalogMACPolicy is a catalogue entry's tenant MAC policy.
+type CatalogMACPolicy struct {
+	// TenantSupplied is Deny (spec.networks[].macAddress is refused; the
+	// manager generates a stable MAC) or Allow (a locally administered unicast
+	// macAddress is used, after it is claimed on the physical network).
+	// Defaults to Deny.
+	// +optional
+	// +kubebuilder:default=Deny
+	// +kubebuilder:validation:MaxLength=5
+	// +kubebuilder:validation:Enum=Deny;Allow
+	TenantSupplied string `json:"tenantSupplied,omitempty"`
 }
 
 // PoolMigrationPolicy is the default migration policy for VMs in a HostPool.
@@ -162,10 +337,16 @@ type HostPoolSpec struct {
 	// +optional
 	StoragePools []StoragePoolRef `json:"storagePools,omitempty"`
 
-	// Networks are the named networks (bridge/VLAN/overlay) available in this
-	// pool; per-host presence is asserted via Host.spec.labels. Descriptive: no
-	// controller reads this list.
+	// Networks are the pool's networks. Items with physicalNetwork are the
+	// network catalogue for cloudhypervisor Providers (development builds);
+	// other items are descriptive (no controller reads them). At most 128
+	// items; catalogue entry names are unique, and an entry's
+	// physicalNetwork, segmentation, mtu and antiSpoof cannot be changed
+	// (add a new entry instead).
 	// +optional
+	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:XValidation:rule="self.filter(x, has(x.physicalNetwork)).all(x, self.filter(y, y.name == x.name).size() == 1)",message="catalogue entry names must be unique in spec.networks"
+	// +kubebuilder:validation:XValidation:rule="oldSelf.all(o, !has(o.physicalNetwork) || self.all(n, n.name != o.name || (has(n.physicalNetwork) && n.physicalNetwork == o.physicalNetwork && n.segmentation == o.segmentation && n.mtu == o.mtu && n.antiSpoof == o.antiSpoof)))",message="a catalogue entry's physicalNetwork, segmentation, mtu and antiSpoof are immutable; add a new entry and move VMs to it"
 	Networks []PoolNetworkRef `json:"networks,omitempty"`
 
 	// Migration is the default migration policy for VMs in this pool. Accepted but

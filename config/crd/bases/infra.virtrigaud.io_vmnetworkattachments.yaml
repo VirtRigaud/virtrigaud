@@ -270,6 +270,38 @@ spec:
                   matches the type of the VM's Provider (vsphere, libvirt or proxmox) is
                   read; the other blocks are ignored.
                 properties:
+                  cloudHypervisor:
+                    description: |-
+                      CloudHypervisor contains the settings used when the VM's Provider is a
+                      cloudhypervisor Provider (development builds). It names an
+                      administrator-defined network catalogue entry; it holds no bridge, VLAN
+                      or physical network. For such a Provider no other block, and not the
+                      top-level mtu, is read. Ignored for other Provider types. In this
+                      release the API server validates it; no controller resolves it yet.
+                      Release builds never act on it (development builds only).
+                    properties:
+                      catalogEntry:
+                        description: |-
+                          CatalogEntry names an entry (an item of spec.networks with
+                          physicalNetwork set) of the HostPool of the VM's Provider. The VM's
+                          namespace must be granted the entry (its consumerNamespaceSelector).
+                          Immutable.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                        type: string
+                      mtu:
+                        description: |-
+                          MTU is the MTU configured in the guest (by cloud-init, at create), 1280
+                          to 9216 and at most the entry's mtu. Absent: the entry's mtu. It is
+                          configuration, not enforcement: the host bounds frames by the entry's
+                          mtu whatever the guest sets. Changes apply to VMs created afterwards.
+                        format: int32
+                        maximum: 9216
+                        minimum: 1280
+                        type: integer
+                    required:
+                    - catalogEntry
+                    type: object
                   libvirt:
                     description: |-
                       Libvirt contains the settings used when the VM's Provider is a libvirt
@@ -389,7 +421,9 @@ spec:
                     default: 1500
                     description: |-
                       MTU specifies the Maximum Transmission Unit. Accepted but not acted on in
-                      this release (nor is proxmox.mtu).
+                      this release (nor is proxmox.mtu). A cloudhypervisor Provider does not
+                      read it (see cloudHypervisor.mtu); with a cloudHypervisor block it must
+                      stay 1500.
                     format: int32
                     maximum: 9000
                     minimum: 68
@@ -637,6 +671,15 @@ spec:
                         type: object
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - message: with a cloudHypervisor block, set the guest MTU in cloudHypervisor.mtu;
+                    the top-level mtu must stay 1500 (its default)
+                  rule: '!has(self.cloudHypervisor) || !has(self.mtu) || self.mtu
+                    == 1500'
+                - message: cloudHypervisor.catalogEntry is immutable; create another
+                    VMNetworkAttachment
+                  rule: '!has(oldSelf.cloudHypervisor) || (has(self.cloudHypervisor)
+                    && self.cloudHypervisor.catalogEntry == oldSelf.cloudHypervisor.catalogEntry)'
               qos:
                 description: |-
                   QoS defines Quality of Service settings. Accepted but not acted on in this

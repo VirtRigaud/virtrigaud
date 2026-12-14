@@ -1,0 +1,111 @@
+# HostPool network catalogue for a Cloud Hypervisor Provider (development builds)
+#
+# A network catalogue entry is an item of HostPool spec.networks with
+# physicalNetwork set. It is the administrator's definition of a network that
+# the VMs of a cloudhypervisor Provider attach to: its physical network, its
+# VLAN, its MTU, what the host enforces against spoofing, the static addresses
+# VMs may configure and the namespaces that may use it. Tenants pick an entry
+# by name in a VMNetworkAttachment (spec.network.cloudHypervisor.catalogEntry);
+# they never set a bridge, VLAN or physical network.
+#
+# STATUS IN THIS RELEASE: the API server validates these fields (CRD schema and
+# CEL rules) and the HostPool admission webhook vhostpool.kb.io checks the
+# address policies (CIDR syntax, canonical form, IP family, overlapping
+# prefixes, reserved addresses inside a prefix) and that an entry's
+# physicalNetwork, segmentation, mtu and antiSpoof never change. No controller
+# resolves, grants or enforces an entry yet, and the cloudhypervisor Provider
+# does not read the cloudHypervisor block or spec.networks[].addresses yet.
+# Cloud Hypervisor networking is for development builds only: release builds
+# validate these fields but never act on them.
+# See docs/network-catalogue.md.
+#
+# Items without physicalNetwork keep their old meaning (descriptive names; no
+# controller reads them), so existing HostPools are unaffected.
+---
+apiVersion: infra.virtrigaud.io/v1beta1
+kind: HostPool
+metadata:
+  name: ch-pool
+  namespace: virtrigaud-system
+spec:
+  providerRef:
+    name: ch-cluster
+  networks:
+    # A descriptive item, as before.
+    - name: br-mgmt
+    # A catalogue entry shared with the namespaces labelled team=payments.
+    # Each host's agent maps the physical network "datacenter" to a bridge in
+    # its own configuration.
+    - name: payments-v120
+      physicalNetwork: datacenter
+      segmentation:
+        mode: Access
+        vlanID: 120
+      mtu: 9000
+      antiSpoof: Strict
+      ipv4:
+        prefixes:
+          - 10.120.0.0/24
+        # Gateways, routers, DHCP servers and other infrastructure. The IPv4
+        # network and broadcast addresses of each prefix are always reserved.
+        reserved:
+          - 10.120.0.1
+          - 10.120.0.240/28
+      ipv6:
+        prefixes:
+          - 2001:db8:120::/64
+        reserved:
+          - 2001:db8:120::1
+      macPolicy:
+        tenantSupplied: Deny
+      consumerNamespaceSelector:
+        matchLabels:
+          team: payments
+    # antiSpoof None provides NO isolation: any VM on it can spoof any MAC or
+    # IP address. It may not be granted to other namespaces; use it only for
+    # lab or infrastructure networks where isolation does not matter.
+    - name: lab-untagged
+      physicalNetwork: lab
+      segmentation:
+        mode: Untagged
+      mtu: 1500
+      antiSpoof: None
+---
+# The tenant's attachment names the entry. The top-level mtu must stay 1500
+# (its default) when a cloudHypervisor block is present; the guest MTU is
+# cloudHypervisor.mtu (absent: the entry's mtu). catalogEntry is immutable.
+apiVersion: infra.virtrigaud.io/v1beta1
+kind: VMNetworkAttachment
+metadata:
+  name: payments
+  namespace: payments
+spec:
+  network:
+    cloudHypervisor:
+      catalogEntry: payments-v120
+      mtu: 1500
+---
+# A VM NIC with static IPv4 and IPv6 addresses. addresses and ipAddress are
+# mutually exclusive; other Provider types read ipAddress/prefix only.
+apiVersion: infra.virtrigaud.io/v1beta1
+kind: VirtualMachine
+metadata:
+  name: payments-api
+  namespace: payments
+spec:
+  providerRef:
+    name: ch-cluster
+    namespace: virtrigaud-system
+  classRef:
+    name: small
+  imageRef:
+    name: ubuntu-24-04
+  networks:
+    - name: net0
+      networkRef:
+        name: payments
+      addresses:
+        - address: 10.120.0.10
+          prefix: 24
+        - address: 2001:db8:120::10
+          prefix: 64

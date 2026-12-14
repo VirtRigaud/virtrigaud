@@ -5,6 +5,35 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 02:30] - Network catalogue API for Cloud Hypervisor: HostPool catalogue entries, cloudHypervisor attachment block, NIC addresses and the HostPool webhook (API only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1beta1/hostpool_types.go`: network catalogue entries on `HostPool.spec.networks[]` (`PoolNetworkRef`): optional `physicalNetwork`, `segmentation` (`Access` with `vlanID`, or `Untagged`), `mtu` (1280 to 9216), `antiSpoof` (`None`, `MACOnly`, `Strict`), `ipv4`/`ipv6` address policies (`prefixes`, `reserved`), `macPolicy.tenantSupplied` (`Deny` default, `Allow`) and `consumerNamespaceSelector`; new types `NetworkSegmentation`, `CatalogAddressPolicy`, `CatalogMACPolicy` and their constants. CEL rules: entry fields set together, catalogue-only fields, DNS-label entry names, no `None` entry granted to other namespaces, `Strict` needs a prefix, `vlanID` tied to the mode, unique entry names, and an entry's `physicalNetwork`/`segmentation`/`mtu`/`antiSpoof` immutable. `spec.networks` capped at 128 items; the new string fields carry a `MaxLength` so the API server's CEL cost estimate stays within budget. Items with only a `name` keep their descriptive meaning.
+- `api/infra.virtrigaud.io/v1beta1/vmnetworkattachment_types.go`: `spec.network.cloudHypervisor` (`CloudHypervisorNetworkConfig`: `catalogEntry`, optional guest `mtu`). CEL: with the block the top-level `mtu` must stay 1500; `catalogEntry` is immutable and the block cannot be removed once set. The top-level `mtu` keeps its default and meaning.
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_types.go`: `spec.networks[].addresses` (`VMNetworkAddress`: `address`, `prefix`; at most 8). CEL: mutually exclusive with `ipAddress`; `prefix` at most 32 for IPv4 and 128 for IPv6. Also in `VMClone`/`VMMigration` `spec.target.networks` and `VMSet` templates.
+- `api/infra.virtrigaud.io/v1beta1/hostpool_network_catalog.go`, `api/infra.virtrigaud.io/v1beta1/hostpool_webhook.go`: the HostPool validating webhook `vhostpool.kb.io` (create/update, failurePolicy Fail): every prefix parses, is canonical and of the policy's family (no IPv4-mapped IPv6, no zone), prefixes do not overlap, every reserved item parses and lies inside a prefix; the shape and immutability rules are repeated with the entry named. It ratchets: only new or changed entries are checked.
+- `internal/netcatalog/validate.go`: `ValidateEntry`, the same validator for controllers.
+- `cmd/manager/main.go`: registers the HostPool webhook whenever webhooks are on.
+- `config/webhook/manifests.yaml`, `charts/virtrigaud/templates/webhooks.yaml`, `charts/virtrigaud/values.yaml`, `hack/verify-max-disk-size-render.sh`: the `vhostpool.kb.io` entry (chart: `webhooks.validating.failurePolicy`).
+- `config/crd/bases/`: regenerated (`hostpools`, `vmnetworkattachments`, `virtualmachines`, `vmclones`, `vmmigrations`, `vmsets`).
+- `api/infra.virtrigaud.io/v1beta1/hostpool_network_catalog_test.go`, `internal/netcatalog/validate_test.go`: validator and webhook tests (CIDR parse, canonical form, family, overlap, reserved, immutability, ratcheting, the examples). `internal/controller/network_catalog_cel_envtest_test.go`: envtest for every CEL rule, the immutability transitions, the 128-item cap, the top-level `mtu` 1500 versus 9000 with a `cloudHypervisor` block, and old-shape objects stored with no new field materialised.
+- `examples/hostpool-network-catalog.yaml`, `examples/README.md`: a catalogue, an attachment naming an entry and a NIC with static addresses.
+- `docs/network-catalogue.md`, `docs/README.md`, `docs/clustered-provider-inventory.md`: the catalogue API, its validation and compatibility.
+
+### Why
+First step of Cloud Hypervisor networking: an administrator-defined catalogue of networks that tenants select by name, with no tenant-writable VLAN, bridge or physical network. This change adds the API and its validation only; no controller resolves, grants, schedules on or enforces an entry yet, and the Cloud Hypervisor Provider does not read the new fields yet. Cloud Hypervisor networking stays limited to development builds: release builds validate the fields but never act on them. `antiSpoof: None` is documented as providing no isolation and cannot be granted to other namespaces.
+
+All fields are optional and additive, with no new default on an existing field; existing HostPools, attachments and VMs validate and read back unchanged. The new 128-item cap on `HostPool.spec.networks` relies on CRD validation ratcheting (Kubernetes 1.30 or later) for stored objects with more items.
+
+During `helm upgrade`, HostPool spec and metadata writes may be refused until the new manager pods are ready: the new validating webhook is registered before the old pods, which lack its handler, are replaced (status writes and deletes are not affected).
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 01:00] - Operator recovery for a VM operation held with its outcome unknown (development builds only)
 **Author:** @wrkode (William Rizzo)
 

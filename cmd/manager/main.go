@@ -1191,6 +1191,14 @@ func main() {
 			setupLog.Error(err, "unable to create webhook", "webhook", "VMClone customization")
 			os.Exit(1)
 		}
+		// The HostPool webhook checks network catalogue entries (CIDR
+		// syntax, canonical form, family, overlap, reserved addresses inside
+		// a prefix, entry immutability); its configuration's failurePolicy
+		// is Fail.
+		if err := infrav1beta1.SetupHostPoolWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "HostPool")
+			os.Exit(1)
+		}
 	} else {
 		setupLog.Info("Webhooks disabled (no --webhook-cert-path set); skipping Provider validating webhook registration")
 	}

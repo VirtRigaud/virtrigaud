@@ -57,6 +57,8 @@ type VMNetworkAttachmentSpec struct {
 
 // NetworkConfig holds the per-hypervisor network settings. The manager reads
 // only the block that matches the type of the VM's Provider.
+// +kubebuilder:validation:XValidation:rule="!has(self.cloudHypervisor) || !has(self.mtu) || self.mtu == 1500",message="with a cloudHypervisor block, set the guest MTU in cloudHypervisor.mtu; the top-level mtu must stay 1500 (its default)"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.cloudHypervisor) || (has(self.cloudHypervisor) && self.cloudHypervisor.catalogEntry == oldSelf.cloudHypervisor.catalogEntry)",message="cloudHypervisor.catalogEntry is immutable; create another VMNetworkAttachment"
 type NetworkConfig struct {
 	// VSphere contains the settings used when the VM's Provider is a vSphere
 	// Provider. Only portgroup is acted on.
@@ -73,6 +75,16 @@ type NetworkConfig struct {
 	// +optional
 	Proxmox *ProxmoxNetworkConfig `json:"proxmox,omitempty"`
 
+	// CloudHypervisor contains the settings used when the VM's Provider is a
+	// cloudhypervisor Provider (development builds). It names an
+	// administrator-defined network catalogue entry; it holds no bridge, VLAN
+	// or physical network. For such a Provider no other block, and not the
+	// top-level mtu, is read. Ignored for other Provider types. In this
+	// release the API server validates it; no controller resolves it yet.
+	// Release builds never act on it (development builds only).
+	// +optional
+	CloudHypervisor *CloudHypervisorNetworkConfig `json:"cloudHypervisor,omitempty"`
+
 	// Type specifies the network type. Accepted but not acted on in this
 	// release. The network a VM joins is set by the provider block (portgroup,
 	// networkName or bridge).
@@ -82,11 +94,34 @@ type NetworkConfig struct {
 	Type NetworkType `json:"type,omitempty"`
 
 	// MTU specifies the Maximum Transmission Unit. Accepted but not acted on in
-	// this release (nor is proxmox.mtu).
+	// this release (nor is proxmox.mtu). A cloudhypervisor Provider does not
+	// read it (see cloudHypervisor.mtu); with a cloudHypervisor block it must
+	// stay 1500.
 	// +optional
 	// +kubebuilder:validation:Minimum=68
 	// +kubebuilder:validation:Maximum=9000
 	// +kubebuilder:default=1500
+	MTU *int32 `json:"mtu,omitempty"`
+}
+
+// CloudHypervisorNetworkConfig selects a network catalogue entry for a NIC on
+// a cloudhypervisor Provider (development builds).
+type CloudHypervisorNetworkConfig struct {
+	// CatalogEntry names an entry (an item of spec.networks with
+	// physicalNetwork set) of the HostPool of the VM's Provider. The VM's
+	// namespace must be granted the entry (its consumerNamespaceSelector).
+	// Immutable.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	CatalogEntry string `json:"catalogEntry"`
+
+	// MTU is the MTU configured in the guest (by cloud-init, at create), 1280
+	// to 9216 and at most the entry's mtu. Absent: the entry's mtu. It is
+	// configuration, not enforcement: the host bounds frames by the entry's
+	// mtu whatever the guest sets. Changes apply to VMs created afterwards.
+	// +optional
+	// +kubebuilder:validation:Minimum=1280
+	// +kubebuilder:validation:Maximum=9216
 	MTU *int32 `json:"mtu,omitempty"`
 }
 

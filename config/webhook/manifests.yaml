@@ -10,6 +10,26 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-infra-virtrigaud-io-v1beta1-hostpool
+  failurePolicy: Fail
+  name: vhostpool.kb.io
+  rules:
+  - apiGroups:
+    - infra.virtrigaud.io
+    apiVersions:
+    - v1beta1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - hostpools
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-infra-virtrigaud-io-v1beta1-provider
   failurePolicy: Fail
   name: vprovider.kb.io

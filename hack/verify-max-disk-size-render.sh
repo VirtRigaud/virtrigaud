@@ -6,8 +6,9 @@
 #
 #   1. Default values: the manager gets no --max-disk-size flag, and with
 #      webhooks.enabled=true the ValidatingWebhookConfiguration holds
-#      vprovider.kb.io, the warning-only vvmclone-customization.kb.io and the
-#      VirtualMachine webhook vvirtualmachine.kb.io (its reboot-request check
+#      vprovider.kb.io, the HostPool webhook vhostpool.kb.io, the
+#      warning-only vvmclone-customization.kb.io and the VirtualMachine webhook
+#      vvirtualmachine.kb.io (its reboot-request check
 #      applies without a disk-size limit) with failurePolicy Ignore, whatever
 #      webhooks.validating.failurePolicy says, so VM writes gain no hard
 #      admission dependency; there is no VMClass webhook. With
@@ -109,12 +110,12 @@ echo "==> 1. defaults: no flag; the VirtualMachine webhook is rendered with Igno
 helm template virtrigaud "${CHART_DIR}" --namespace "${NAMESPACE}" > "${WORKDIR}/default.yaml"
 check "${WORKDIR}/default.yaml" - -
 helm template virtrigaud "${CHART_DIR}" --namespace "${NAMESPACE}" --set webhooks.enabled=true > "${WORKDIR}/default-hooks.yaml"
-check "${WORKDIR}/default-hooks.yaml" - vprovider.kb.io,vvmclone-customization.kb.io,vvirtualmachine.kb.io Ignore
+check "${WORKDIR}/default-hooks.yaml" - vprovider.kb.io,vhostpool.kb.io,vvmclone-customization.kb.io,vvirtualmachine.kb.io Ignore
 # Without a limit, webhooks.validating.failurePolicy does not reach the
 # VirtualMachine webhook: it stays Ignore (only vprovider.kb.io follows it).
 helm template virtrigaud "${CHART_DIR}" --namespace "${NAMESPACE}" --set webhooks.enabled=true \
   --set webhooks.validating.failurePolicy=Fail > "${WORKDIR}/default-hooks-fail.yaml"
-check "${WORKDIR}/default-hooks-fail.yaml" - vprovider.kb.io,vvmclone-customization.kb.io,vvirtualmachine.kb.io Ignore
+check "${WORKDIR}/default-hooks-fail.yaml" - vprovider.kb.io,vhostpool.kb.io,vvmclone-customization.kb.io,vvirtualmachine.kb.io Ignore
 helm template virtrigaud "${CHART_DIR}" --namespace "${NAMESPACE}" --set webhooks.enabled=true \
   --set webhooks.validating.enabled=false > "${WORKDIR}/default-novalidating.yaml"
 check "${WORKDIR}/default-novalidating.yaml" - -
@@ -126,7 +127,7 @@ check "${WORKDIR}/max.yaml" 500Gi -
 echo "==> 3. with webhooks on, the VMClass webhook is rendered too; the VirtualMachine one follows webhooks.validating.failurePolicy"
 helm template virtrigaud "${CHART_DIR}" --namespace "${NAMESPACE}" --set manager.maxDiskSize=2Ti \
   --set webhooks.enabled=true > "${WORKDIR}/max-hooks.yaml"
-check "${WORKDIR}/max-hooks.yaml" 2Ti vprovider.kb.io,vvmclone-customization.kb.io,vvirtualmachine.kb.io,vvmclass-disksize.kb.io Fail
+check "${WORKDIR}/max-hooks.yaml" 2Ti vprovider.kb.io,vhostpool.kb.io,vvmclone-customization.kb.io,vvirtualmachine.kb.io,vvmclass-disksize.kb.io Fail
 
 echo "==> 4. invalid values (and anything below 1Gi, which the manager refuses) fail the render"
 for ok in "1Gi" "1.5Gi" "1.1G" "2T" "64Pi"; do
