@@ -103,6 +103,10 @@ func (h *renewingHost) answer(q contracts.HostAnswerQuery, nonce []byte) *contra
 		// (no pools: it runs no local storage).
 		ha.Storage = &providerv1.HostStorage{RequestedVersion: q.StorageVersion, Version: min(q.StorageVersion, hostidentity.StorageVersion)}
 	}
+	if q.NetworkVersion > 0 && h.apiVersion >= hostidentity.NetworkAgentAPIVersion {
+		// Likewise for the network state (no VM networking).
+		ha.Network = &providerv1.HostNetwork{RequestedVersion: q.NetworkVersion, Version: min(q.NetworkVersion, hostidentity.NetworkVersion)}
+	}
 	if len(h.staged) > 0 {
 		sum := sha256.Sum256(h.staged)
 		ha.StagedCertificateSha256 = sum[:]
