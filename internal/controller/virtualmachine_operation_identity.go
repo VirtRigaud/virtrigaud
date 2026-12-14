@@ -859,8 +859,12 @@ var errIntentHostRevoked = errors.New("the intent's host is revoked")
 
 // hostRevoked reports whether the Host hostID of providerCR is revoked: its
 // spec.revoked is true, or its AgentEnrolled condition is False with reason
-// Revoked. A Host that cannot be read is not reported revoked.
+// Revoked. A Host that cannot be read (or a reconciler with no client) is
+// not reported revoked.
 func (r *VirtualMachineReconciler) hostRevoked(ctx context.Context, providerCR *infravirtrigaudiov1beta1.Provider, hostID string) bool {
+	if r.Client == nil {
+		return false
+	}
 	h, err := r.providerHost(ctx, providerCR, hostID)
 	if err != nil || h == nil {
 		return false
