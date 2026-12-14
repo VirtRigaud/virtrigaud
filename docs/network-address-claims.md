@@ -151,6 +151,23 @@ entry's physical network) and each configured address (`ipAddress`,
    `virtrigaud.io/orphan-on-delete`) leaves its sent claims `Orphaned` (hold
    reason `OwnerGone`): the address stays taken, because the old VM may still
    run on an unreachable host. A claim never sent (`Reserved`) is released.
+   These two annotations are never blocked by the claims: when the claims
+   admission policy cannot be verified, the VM is released and the claim
+   controller orphans its sent claims once the policy is back.
+   The "never performed" proof is never used for a VM whose host was
+   recorded because its own domain was found there (a re-attach): its claims
+   are orphaned instead. A VirtualMachine status that is edited or restored
+   from a backup can hide that, as it can hide an attempt record; restoring
+   VM status is not supported while claims are in use.
+6. **A pending host that moved.** When the VM's pending host changes before
+   any Create attempt is recorded, the claims made for the previous host
+   are released (nothing was sent under them) and claimed again for the new
+   one. When an attempt was recorded, or the host was a re-attach, they are
+   kept and the VM is held `ClaimHeldByPreviousBinding`.
+7. **MAC ranges.** Derived MACs start with `02:` and the host side of a
+   NIC's TAP with `fe:`; a tenant `macAddress` may start with neither
+   (`MACNotPermitted`), so it can never be another VM's derived MAC. The
+   host agent admits a `02:` MAC only as one of the VM's own derivations.
 
 Without `--dev-network-claims`, nothing is claimed: a VM whose NICs use only
 the derived MAC is created as before, and one with a tenant MAC or a

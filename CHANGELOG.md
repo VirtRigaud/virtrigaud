@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `CHANGELOG.md`: the "Access VLAN and MTU" entry has its fourth Impact box.
+- `internal/netcatalog/resolve.go`, `internal/netmac/netmac.go`, `internal/agent/server/network_auth.go`: a tenant `macAddress` may not start with `02:` (the derived range) or `fe:` (host-side TAP MACs), and the agent admits a `02:` MAC only as one of the VM's own derivations, so a tenant can never take another VM's derived MAC. Claimed addresses must be global unicast (`internal/netclaim/canon.go`, agent): the limited broadcast address is refused.
+- `internal/controller/virtualmachine_network_claims.go`: the never-performed proof is not used for a VM whose host was recorded as a re-attach to its own domain (its claims are orphaned); claims made for a pending host the VM left before any attempt are released and claimed again for the new host.
+- `internal/controller/virtualmachine_controller.go`, `virtualmachine_operation_identity.go`: force-delete and orphan-on-delete are never blocked by the claims (when the claims admission policy cannot be verified, the claim controller orphans them later).
+- `internal/controller/virtualmachine_network_claims_release_envtest_test.go`: envtests for the never-performed release after a restart, a power-on carrying the held MAC and address, a lost power-on not delivered again once its claim is gone, orphan-on-delete, force-delete without a verified policy, and the claims of a pending binding the VM left.
 
 ### Why
 Address and MAC ownership must be decided before a host is told to use an address, so that two VMs never get the same address on one segment and an address is never reused while the VM that held it may still run on an unreachable host.
