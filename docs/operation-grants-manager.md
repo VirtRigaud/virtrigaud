@@ -338,9 +338,10 @@ current enrolment, that it has no record of a power attempt in flight (`NO_RECOR
 attempt is not running there and would be delivered again under the same op_id), and the
 VM's `spec.powerState` (defaulted to `On`) no longer asks for it, the attempt is written
 `Terminal`/`Superseded` instead, with the `OperationSuperseded` Warning event, its intent
-Secret kept as evidence while the VM exists. That is a `PowerOn` or `Reboot` of a VM now
-asked to be `Off` or `OffGraceful`, or a `PowerOff` or `ShutdownGraceful` of a VM now asked
-to be `On`. A change between `Off` and `OffGraceful` does not withdraw a power-off, and a
+Secret kept as evidence while the VM exists. That is a `PowerOn` of a VM now asked to be
+`Off` or `OffGraceful`, or a `PowerOff` or `ShutdownGraceful` of a VM now asked to be `On`.
+A `Reboot` recorded as requested is carried out, and the power state the spec asks for
+follows it. A change between `Off` and `OffGraceful` does not withdraw a power-off, and a
 power-off the VM's refused network attachments ask for is never withdrawn. Should a delivery
 already in transit still run, the next Describe reports the VM's power state and the one
 the spec asks for follows as a new attempt.

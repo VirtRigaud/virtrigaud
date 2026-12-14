@@ -1826,8 +1826,8 @@ for a clustered provider.
   Secret is kept as evidence while the VM exists), the power state the spec
   asks for follows at once, and a later power-on is a new attempt. The same
   holds for every power operation: a PowerOff or ShutdownGraceful the host has
-  no record of is not delivered again once `spec.powerState` asks the VM to run,
-  and a Reboot not once it asks the VM to be off. A plain Delete of a VM whose
+  no record of is not delivered again once `spec.powerState` asks the VM to run.
+  A Reboot recorded as requested is always carried out. A plain Delete of a VM whose
   Create is in flight still waits for that Create, as for any Create in
   flight; use force-delete to release it. If the Host itself is gone, the
   message says so: delete the VM or, for a create, clear

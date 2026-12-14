@@ -97,7 +97,7 @@ var releaseSites = map[releaseSite]int{
 	// transit still run it, the next Describe sees the VM running and it is
 	// powered off (holdExistingUnsupportedNetworks).
 	{"virtualmachine_operation_answers.go", "driveSigned", "closeAttempt"}: 1, // signed NO_RECORD of a PowerOn/Reboot, network refusal
-	// A power attempt (PowerOn, PowerOff, ShutdownGraceful, Reboot) its
+	// A power attempt (PowerOn, PowerOff, ShutdownGraceful; never a Reboot) its
 	// host signed (verified, READY, current enrolment, not a predecessor's,
 	// not delivered by this reconcile) it has no record of, which the VM's
 	// spec.powerState no longer asks for (powerIntentWithdrawn): superseded

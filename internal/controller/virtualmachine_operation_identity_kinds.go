@@ -553,18 +553,20 @@ func (r *VirtualMachineReconciler) supersedeForDelete(ctx context.Context, vm *i
 
 // powerIntentWithdrawn reports whether a, a power attempt of vm (not being
 // deleted), asks for a power state the VM's spec.powerState (defaulted to On)
-// no longer asks for: a PowerOn or a Reboot of a VM asked to be off, or a
-// PowerOff or ShutdownGraceful of a VM asked to run. A power-off the VM's
-// refused network attachments ask for (networkRefusal) is never withdrawn,
-// and a change between Off and OffGraceful does not withdraw a power-off:
-// both leave the VM off.
+// no longer asks for: a PowerOn of a VM asked to be off, or a PowerOff or
+// ShutdownGraceful of a VM asked to run. A power-off the VM's refused
+// network attachments ask for (networkRefusal) is never withdrawn, and a
+// change between Off and OffGraceful does not withdraw a power-off: both
+// leave the VM off. A Reboot is never withdrawn: a reboot recorded as
+// requested is carried out (virtualmachine_reboot.go), and the power state
+// the spec asks for follows it.
 func powerIntentWithdrawn(vm *infravirtrigaudiov1beta1.VirtualMachine, networkRefusal string,
 	a *infravirtrigaudiov1beta1.OperationAttempt) bool {
 	if !vm.DeletionTimestamp.IsZero() {
 		return false
 	}
 	switch a.Kind {
-	case infravirtrigaudiov1beta1.OperationAttemptKindPowerOn, infravirtrigaudiov1beta1.OperationAttemptKindReboot:
+	case infravirtrigaudiov1beta1.OperationAttemptKindPowerOn:
 		return !wantsPowerOn(vm)
 	case infravirtrigaudiov1beta1.OperationAttemptKindPowerOff, infravirtrigaudiov1beta1.OperationAttemptKindShutdownGraceful:
 		return wantsPowerOn(vm) && networkRefusal == ""
