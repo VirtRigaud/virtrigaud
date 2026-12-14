@@ -53,7 +53,8 @@ type HostActionRecord struct {
 	RequestUID string
 	SpecDigest string
 	// StoreID (hex, 16 bytes) is the host's operation store the action
-	// requires: set for a quarantine and a jump approval only.
+	// requires: set for a quarantine, a jump approval and an operation
+	// action only.
 	StoreID string
 	// TargetCounter is the one epoch counter a jump approval lets the host
 	// activate at beyond its jump bound (jump approvals only).
@@ -77,7 +78,7 @@ const maxHostActionNameLen = 253
 
 // hostActionNeedsStore reports whether action requires the host's store.
 func hostActionNeedsStore(action string) bool {
-	return action == HostActionQuarantine || action == HostActionJumpApproval
+	return action == HostActionQuarantine || action == HostActionJumpApproval || operationHostAction(action)
 }
 
 // checkHostAction refuses a host action record that does not name its
@@ -90,7 +91,8 @@ func checkHostAction(rec LogRecord) error {
 		return fmt.Errorf("%w: a host action record has no content", errRecordInvalid)
 	}
 	switch h.Action {
-	case HostActionQuarantine, HostActionFence, HostActionJumpApproval, HostActionReenrol:
+	case HostActionQuarantine, HostActionFence, HostActionJumpApproval, HostActionReenrol, HostActionOperationReinspect,
+		HostActionOperationRelease:
 	default:
 		return fmt.Errorf("%w: a host action record names the unknown action %q", errRecordInvalid, h.Action)
 	}

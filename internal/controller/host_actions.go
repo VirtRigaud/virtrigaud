@@ -116,7 +116,7 @@ func (h *HostAnswers) deliverAdmin(ctx context.Context, provider *infravirtrigau
 	ar, err := adm.Admin(ctx, contracts.AdminOrder{HostID: hostID, ProviderUID: string(provider.UID), TargetNamespace: a.TargetNamespace,
 		EnrolmentID: bytes.Clone(a.EnrolmentID), Epoch: contracts.OperationEpoch{Counter: a.Epoch.Counter, Holder: bytes.Clone(a.Epoch.Holder)},
 		EALSeq: a.EALSeq, Action: a.Action, RequestUID: a.RequestUID, SpecDigest: bytes.Clone(a.SpecDigest), StoreID: bytes.Clone(a.StoreID),
-		AuthorityRecord: bytes.Clone(a.Record)})
+		AuthorityRecord: bytes.Clone(a.Record), Operation: adminOperation(a.Operation)})
 	if ar.Answer == nil {
 		if contracts.IsNotSupported(err) && !mutationOff(guardHostActionAgentUnsupported) {
 			// An agent built before administrative grants answers
@@ -131,7 +131,72 @@ func (h *HostAnswers) deliverAdmin(ctx context.Context, provider *infravirtrigau
 	if err != nil {
 		return false, false, fmt.Sprintf("the answer to the administrative grant did not verify: %v", err)
 	}
+	if a.Operation != nil {
+		return judgeOperationAnswer(a.Action, a.Operation.OpID, va.Authority)
+	}
 	return judgeAdminAnswer(a.Action, va.Authority, h.hostActivated(provider, hostID, a.EnrolmentID), a.Epoch.Counter)
+}
+
+// adminOperation is the order form of an operation action's operation (nil
+// for every other action).
+func adminOperation(o *fencing.HostActionOperation) *contracts.AdminOperation {
+	if o == nil {
+		return nil
+	}
+	return &contracts.AdminOperation{OpID: bytes.Clone(o.OpID), BindingID: bytes.Clone(o.BindingID), VMUID: o.VMUID, Kind: o.Kind,
+		Attempt: o.Attempt}
+}
+
+// operationEvidence explains the missing evidence an operation action's
+// answer names.
+var operationEvidence = map[string]string{
+	hostidentity.AuthorityReasonEvidenceAbsent: "a step's effect (or goal) is positively absent on the host; an absent effect " +
+		"may still appear, so the outcome stays unknown",
+	hostidentity.AuthorityReasonEvidenceUndecided: "a step's inspection on the host failed or could not decide",
+	hostidentity.AuthorityReasonStepNotStarted:    "a step of the operation never began on the host, so it cannot be shown completed",
+}
+
+// judgeOperationAnswer judges a verified answer to an operation action
+// (operation_reinspect, operation_release) naming op: applied when the host
+// signs the operation, by its op_id, in the action's state (COMPLETED for a
+// reinspection, whether it completed now or before; FAILED_DIRTY for a
+// release, applied or already applied); final when the host keeps the hold
+// on evidence that asking again does not change, the operation is in
+// another state, or it refuses the identity (op_known, op_not_found) or the
+// grant for good. A reinspection whose probe could not decide, and any other
+// refusal, is retried.
+func judgeOperationAnswer(action string, op []byte, a *providerv1.AuthorityAnswer) (applied, final bool, reason string) {
+	out, st, why := a.GetOutcome(), a.GetOpState(), a.GetOutcomeReason()
+	want := providerv1.OperationRecordState_OPERATION_RECORD_STATE_COMPLETED
+	if action == fencing.HostActionOperationRelease {
+		want = providerv1.OperationRecordState_OPERATION_RECORD_STATE_FAILED_DIRTY
+	}
+	named := len(a.GetOpId()) != 0
+	if named && !bytes.Equal(a.GetOpId(), op) {
+		return false, false, "the host's answer names another operation"
+	}
+	switch {
+	case (out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED || out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED) &&
+		named && st == want:
+		return true, false, fmt.Sprintf("the host recorded the operation %s", st)
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE && named && st == want &&
+		action == fencing.HostActionOperationReinspect:
+		return true, false, "the host records the operation completed already"
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE && named &&
+		st == providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN:
+		msg := fmt.Sprintf("the host kept the hold (%s): %s", why, operationEvidence[why])
+		return false, why != hostidentity.AuthorityReasonEvidenceUndecided, msg
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE && named:
+		return false, true, fmt.Sprintf("the operation is %s at the host, not held with its outcome unknown", st)
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:
+		return false, true, "the host's store is quarantined"
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED &&
+		(why == hostidentity.AuthorityReasonOpKnown || why == hostidentity.AuthorityReasonOpNotFound):
+		return false, true, fmt.Sprintf("the host refused the operation's identity (%s)", why)
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED:
+		return false, finalAdminRefusals[why], fmt.Sprintf("the host refused (%s)", why)
+	}
+	return false, false, fmt.Sprintf("the host answered %s (%s)", out, why)
 }
 
 // hostActivated is the epoch the host activated under enrolment, as this

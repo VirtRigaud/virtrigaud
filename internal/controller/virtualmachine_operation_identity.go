@@ -100,6 +100,20 @@ const (
 	operationHoldRecheckInterval = blockedRetryMax
 )
 
+// outcomeOperationRelease is the outcome reason of an attempt an approved
+// recovery request released at its host (a FailedDirty whose VM admits a
+// Delete only).
+const outcomeOperationRelease = "operation_release"
+
+// releasedDelete reports whether prev, the latest attempt of kind, is a
+// Delete released by an approved recovery request: a new Delete attempt
+// may follow. The host is the authority: it admits the Delete only when its
+// own record of prev says the same.
+func releasedDelete(prev *infravirtrigaudiov1beta1.OperationAttempt, kind contracts.OperationKind) bool {
+	return kind == contracts.OperationKindDelete && prev.Kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete &&
+		prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty && prev.OutcomeReason == outcomeOperationRelease
+}
+
 // operationHoldRecovery ends every operation-identity hold message.
 var operationHoldRecovery = fmt.Sprintf("no new attempt is sent; to release the VirtualMachine after checking its host by hand, "+
 	"set %s=true (or %s=true) and delete it (docs/operation-grants-manager.md)",
@@ -590,6 +604,10 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 	attemptNo := int64(1)
 	if prev := findAttempt(vm, opReq.Kind); prev != nil {
 		switch {
+		case releasedDelete(prev, opReq.Kind):
+			// A Delete an approved recovery request released at its host
+			// (operation_release): the host admits a Delete of the VM and
+			// nothing else, so a new Delete attempt follows.
 		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty:
 			acked, err := r.consumeAcknowledgement(ctx, vm, prev)
 			if err != nil {

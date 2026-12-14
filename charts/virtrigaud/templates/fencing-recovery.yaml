@@ -169,7 +169,7 @@ rules:
   verbs: ["get", "list", "watch"]
 - apiGroups: ["infra.virtrigaud.io"]
   resources: ["providers/fencing"]
-  verbs: ["authority_restore", "clock_floor_reset", "wkey_rotate", "site_restore", "fence", "quarantine", "reenrol", "jump_approval"]
+  verbs: ["authority_restore", "clock_floor_reset", "wkey_rotate", "site_restore", "fence", "quarantine", "reenrol", "jump_approval", "operation_reinspect", "operation_release"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

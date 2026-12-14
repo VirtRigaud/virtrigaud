@@ -91,7 +91,8 @@ import (
 // HostAction reports whether a is a host action this executor carries out.
 func HostAction(a infrav1alpha1.FencingRecoveryAction) bool {
 	switch a {
-	case infrav1alpha1.ActionQuarantine, infrav1alpha1.ActionFence, infrav1alpha1.ActionJumpApproval, infrav1alpha1.ActionReenrol:
+	case infrav1alpha1.ActionQuarantine, infrav1alpha1.ActionFence, infrav1alpha1.ActionJumpApproval, infrav1alpha1.ActionReenrol,
+		infrav1alpha1.ActionOperationReinspect, infrav1alpha1.ActionOperationRelease:
 		return true
 	}
 	return false
@@ -136,6 +137,9 @@ type HostActionAttempt struct {
 	// Record is the stored SignedBlob of the host's record, for a jump
 	// approval (nil for a quarantine).
 	Record []byte
+	// Operation is, for an operation action, the operation the grant
+	// names; nil otherwise.
+	Operation *HostActionOperation
 }
 
 // Host action execution reasons (the Execution condition).
@@ -198,6 +202,11 @@ type hostActionRun struct {
 	fence     uint64
 	hosts     map[string]*hostActionHost
 	recordsAt time.Time
+	// op is, for an operation action, the operation it names (nil when the
+	// VM's attempt could not be read when the run began).
+	op *HostActionOperation
+	// opWhy is why op is nil.
+	opWhy string
 }
 
 // hostActionHost is one host's progress.
@@ -263,6 +272,9 @@ func hostsOf(fr *infrav1alpha1.FencingRecoveryRequest) ([]string, string) {
 	}
 	if len(hosts) == 0 {
 		return nil, "a host action names its hosts"
+	}
+	if fr.Spec.Action.OperationAction() && len(hosts) != 1 {
+		return nil, "an operation action names exactly one host, the held attempt's"
 	}
 	slices.Sort(hosts)
 	return slices.Compact(hosts), ""
@@ -384,6 +396,10 @@ func (x *HostActionExecutor) preconditions(ctx context.Context, fr *infrav1alpha
 		}
 	}
 	switch fr.Spec.Action {
+	case infrav1alpha1.ActionOperationReinspect, infrav1alpha1.ActionOperationRelease:
+		if _, why, final := operationTarget(ctx, x.Client, fr, hosts[0], true); why != "" {
+			return why, final
+		}
 	case infrav1alpha1.ActionFence:
 		if st := x.Authority.Evaluate(ctx, fr.Spec.ProviderUID); st.Held {
 			return fmt.Sprintf("the Provider is held (%s); a fence acquires a new epoch, which a held Provider cannot", st.Reason), false
@@ -527,6 +543,16 @@ func (x *HostActionExecutor) runOf(ctx context.Context, fr *infrav1alpha1.Fencin
 		notAfter: fr.Spec.NotAfter.Time, hosts: map[string]*hostActionHost{}, recordsAt: x.clock()}
 	if fr.Spec.Action == infrav1alpha1.ActionJumpApproval {
 		run.target = uint64(fr.Spec.Parameters.JumpApproval.TargetCounter) // #nosec G115 -- checked positive by hostsOf
+	}
+	if fr.Spec.Action.OperationAction() {
+		// The attempt is read once per run: after consumption it need not be
+		// in flight any more (it may have closed since), but it must still
+		// be the one the request names.
+		op, why, final := operationTarget(ctx, x.Client, fr, hosts[0], false)
+		if why != "" && !final {
+			return nil, errors.New(why)
+		}
+		run.op, run.opWhy = op, why
 	}
 	for _, h := range hosts {
 		hh := &hostActionHost{step: infrav1alpha1.HostStepPending}
@@ -868,6 +894,14 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 	}
 	a.EnrolmentID, _ = hex.DecodeString(rec.EnrolmentID)
 	a.StoreID, _ = hex.DecodeString(rec.HostAction.StoreID)
+	if operationHostAction(run.action) {
+		if run.op == nil {
+			x.fail(h, "the held attempt cannot be named: "+run.opWhy, true)
+			return HostActionAttempt{}, false
+		}
+		op := *run.op
+		a.Operation = &op
+	}
 	if run.action == HostActionJumpApproval {
 		if st.Epoch.Counter != rec.HostAction.TargetCounter && !mutationOff(guardHostActionJumpTarget) {
 			x.fail(h, fmt.Sprintf("the term's epoch counter %d is not the approved target counter %d", st.Epoch.Counter,
