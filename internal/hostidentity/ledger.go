@@ -130,10 +130,10 @@ var OperationAuthorityReasons = []string{AuthorityReasonEvidenceAbsent, Authorit
 // synchronisation whose corroboration was stale or disagreed.
 const AuthorityReasonClockUncorroborated = "CLOCK_UNCORROBORATED"
 
-// AuthorityReasonSiteRestored: a retirement (grant version 3) named an
-// operation minted below the site-restore epoch of a host in restored mode:
-// the restored store may have forgotten it, so it is never retired as
-// unknown.
+// AuthorityReasonSiteRestored is the reason a host in restored mode refuses
+// a retirement (grant version 3) of an operation minted below its
+// site-restore epoch: the restored store may have forgotten it, so it is
+// never retired as unknown.
 const AuthorityReasonSiteRestored = "SITE_RESTORED"
 
 // ClockAlarmWords is the closed set of a fencing state's clock alarms, in

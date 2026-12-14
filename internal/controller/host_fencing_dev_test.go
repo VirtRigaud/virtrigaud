@@ -383,7 +383,9 @@ func TestFencingManager_RetireSiteRestoredHeld(t *testing.T) {
 	f.h.Trust = &staticTrust{trusts: map[string]HostTrust{trusttest.HostName: f.tr}}
 	vm := &infravirtrigaudiov1beta1.VirtualMachine{}
 	require.NoError(t, f.h.VMs.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "vm"}, vm))
-	r := &VirtualMachineReconciler{Client: f.h.VMs.(client.Client), HostAnswers: f.h}
+	c, ok := f.h.VMs.(client.Client)
+	require.True(t, ok)
+	r := &VirtualMachineReconciler{Client: c, HostAnswers: f.h}
 	a := &vm.Status.OperationAttempts[0]
 	a.HostID = trusttest.HostName
 	p := contracts.PreparedOperation{Kind: contracts.OperationKindCreate,
