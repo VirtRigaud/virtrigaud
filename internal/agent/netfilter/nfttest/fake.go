@@ -1,0 +1,342 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package nfttest is an in-memory stand-in for the nft command, for tests:
+// it runs the transactions netfilter renders (one script, applied whole or
+// not at all), and lists its table as nft -j does. It never touches the
+// host.
+package nfttest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// Chain is a chain of the fake table.
+type Chain struct {
+	// Base chains have a hook.
+	Type, Hook, Policy, Dev string
+	Prio                    int
+	Base                    bool
+	// Rules are the rules' texts and comments.
+	Rules []Rule
+}
+
+// Rule is one rule.
+type Rule struct {
+	Text, Comment string
+}
+
+// Set is a set of the fake table.
+type Set struct {
+	Type  string
+	Elems []string
+}
+
+// Table is one table.
+type Table struct {
+	Chains map[string]*Chain
+	Sets   map[string]*Set
+}
+
+// Fake is the stand-in. Its zero value is not usable: use New.
+type Fake struct {
+	mu sync.Mutex
+	// Tables by "family name".
+	Tables map[string]*Table
+	// Devices are the devices that exist (a base chain needs one).
+	Devices map[string]bool
+	// FailNext makes the next Run fail (whole, nothing applied).
+	FailNext error
+	// FailList makes List fail.
+	FailList error
+	// Runs counts the transactions run, Checks the check-mode ones.
+	Runs, Checks int
+	// Scripts are the transactions run, in order.
+	Scripts []string
+}
+
+// New returns an empty fake.
+func New() *Fake { return &Fake{Tables: map[string]*Table{}, Devices: map[string]bool{}} }
+
+func (f *Fake) clone() map[string]*Table {
+	out := map[string]*Table{}
+	for k, t := range f.Tables {
+		nt := &Table{Chains: map[string]*Chain{}, Sets: map[string]*Set{}}
+		for n, c := range t.Chains {
+			cc := *c
+			cc.Rules = slices.Clone(c.Rules)
+			nt.Chains[n] = &cc
+		}
+		for n, s := range t.Sets {
+			nt.Sets[n] = &Set{Type: s.Type, Elems: slices.Clone(s.Elems)}
+		}
+		out[k] = nt
+	}
+	return out
+}
+
+var (
+	addTable   = regexp.MustCompile(`^add table (\S+) (\S+)$`)
+	delTable   = regexp.MustCompile(`^delete table (\S+) (\S+)$`)
+	addSet     = regexp.MustCompile(`^add set (\S+) (\S+) (\S+) \{ type (\S+); \}$`)
+	flushSet   = regexp.MustCompile(`^flush set (\S+) (\S+) (\S+)$`)
+	delSet     = regexp.MustCompile(`^delete set (\S+) (\S+) (\S+)$`)
+	addElem    = regexp.MustCompile(`^add element (\S+) (\S+) (\S+) \{ (.+) \}$`)
+	addBase    = regexp.MustCompile(`^add chain (\S+) (\S+) (\S+) \{ type (\S+) hook (\S+) device "([^"]+)" priority (-?\d+); policy (\S+); \}$`)
+	addChain   = regexp.MustCompile(`^add chain (\S+) (\S+) (\S+)$`)
+	flushChain = regexp.MustCompile(`^flush chain (\S+) (\S+) (\S+)$`)
+	delChain   = regexp.MustCompile(`^delete chain (\S+) (\S+) (\S+)$`)
+	addRule    = regexp.MustCompile(`^add rule (\S+) (\S+) (\S+) (.+) comment "([^"]*)"$`)
+)
+
+// Run applies script as one transaction: every line or none.
+func (f *Fake) Run(script string, check bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if check {
+		f.Checks++
+	} else {
+		f.Runs++
+		f.Scripts = append(f.Scripts, script)
+	}
+	if err := f.FailNext; err != nil {
+		f.FailNext = nil
+		return err
+	}
+	work := f.clone()
+	for _, line := range strings.Split(strings.TrimSpace(script), "\n") {
+		if err := apply(work, f.Devices, strings.TrimSpace(line)); err != nil {
+			return fmt.Errorf("nft: %q: %w", line, err)
+		}
+	}
+	if !check {
+		f.Tables = work
+	}
+	return nil
+}
+
+func table(ts map[string]*Table, fam, name string) (*Table, error) {
+	t := ts[fam+" "+name]
+	if t == nil {
+		return nil, errors.New("no such table")
+	}
+	return t, nil
+}
+
+func apply(ts map[string]*Table, devs map[string]bool, line string) error {
+	if m := addTable.FindStringSubmatch(line); m != nil {
+		if ts[m[1]+" "+m[2]] == nil {
+			ts[m[1]+" "+m[2]] = &Table{Chains: map[string]*Chain{}, Sets: map[string]*Set{}}
+		}
+		return nil
+	}
+	if m := delTable.FindStringSubmatch(line); m != nil {
+		if _, err := table(ts, m[1], m[2]); err != nil {
+			return err
+		}
+		delete(ts, m[1]+" "+m[2])
+		return nil
+	}
+	m := regexp.MustCompile(`^\S+ \S+ (\S+) (\S+) (\S+)`).FindStringSubmatch(line)
+	if m == nil {
+		return errors.New("syntax error")
+	}
+	t, err := table(ts, m[1], m[2])
+	if err != nil {
+		return err
+	}
+	switch {
+	case addSet.MatchString(line):
+		s := addSet.FindStringSubmatch(line)
+		if cur := t.Sets[s[3]]; cur != nil {
+			if cur.Type != s[4] {
+				return errors.New("set exists with another type")
+			}
+			return nil
+		}
+		t.Sets[s[3]] = &Set{Type: s[4]}
+	case flushSet.MatchString(line):
+		s := t.Sets[m[3]]
+		if s == nil {
+			return errors.New("no such set")
+		}
+		s.Elems = nil
+	case delSet.MatchString(line):
+		if t.Sets[m[3]] == nil {
+			return errors.New("no such set")
+		}
+		for _, c := range t.Chains {
+			for _, r := range c.Rules {
+				if strings.Contains(r.Text, "@"+m[3]+" ") || strings.HasSuffix(r.Text, "@"+m[3]) {
+					return errors.New("set in use")
+				}
+			}
+		}
+		delete(t.Sets, m[3])
+	case addElem.MatchString(line):
+		e := addElem.FindStringSubmatch(line)
+		s := t.Sets[e[3]]
+		if s == nil {
+			return errors.New("no such set")
+		}
+		for _, x := range strings.Split(e[4], ",") {
+			s.Elems = append(s.Elems, strings.TrimSpace(x))
+		}
+	case addBase.MatchString(line):
+		b := addBase.FindStringSubmatch(line)
+		if !devs[b[6]] {
+			return errors.New("no such device (ENOENT)")
+		}
+		if t.Chains[b[3]] == nil {
+			var prio int
+			_, _ = fmt.Sscanf(b[7], "%d", &prio)
+			t.Chains[b[3]] = &Chain{Type: b[4], Hook: b[5], Dev: b[6], Prio: prio, Policy: b[8], Base: true}
+		}
+	case addChain.MatchString(line):
+		if t.Chains[m[3]] == nil {
+			t.Chains[m[3]] = &Chain{}
+		}
+	case flushChain.MatchString(line):
+		c := t.Chains[m[3]]
+		if c == nil {
+			return errors.New("no such chain")
+		}
+		c.Rules = nil
+	case delChain.MatchString(line):
+		if t.Chains[m[3]] == nil {
+			return errors.New("no such chain")
+		}
+		for n, c := range t.Chains {
+			for _, r := range c.Rules {
+				if n != m[3] && strings.HasSuffix(r.Text, "jump "+m[3]) {
+					return errors.New("chain in use")
+				}
+			}
+		}
+		delete(t.Chains, m[3])
+	case addRule.MatchString(line):
+		r := addRule.FindStringSubmatch(line)
+		c := t.Chains[r[3]]
+		if c == nil {
+			return errors.New("no such chain")
+		}
+		for _, ref := range regexp.MustCompile(`@(\S+)`).FindAllStringSubmatch(r[4], -1) {
+			if t.Sets[ref[1]] == nil {
+				return errors.New("no such set " + ref[1])
+			}
+		}
+		if j := regexp.MustCompile(`jump (\S+)$`).FindStringSubmatch(r[4]); j != nil && t.Chains[j[1]] == nil {
+			return errors.New("no such chain " + j[1])
+		}
+		c.Rules = append(c.Rules, Rule{Text: r[4], Comment: r[5]})
+	default:
+		return errors.New("syntax error")
+	}
+	return nil
+}
+
+// List lists table family name as nft -j list table does; an absent table
+// is an error.
+func (f *Fake) List(family, name string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.FailList != nil {
+		return nil, f.FailList
+	}
+	t := f.Tables[family+" "+name]
+	if t == nil {
+		return nil, errors.New("Error: No such file or directory")
+	}
+	var objs []map[string]any
+	objs = append(objs, map[string]any{"metainfo": map[string]any{"version": "1.0.9", "json_schema_version": 1}})
+	objs = append(objs, map[string]any{"table": map[string]any{"family": family, "name": name, "handle": 1}})
+	names := func(m map[string]*Chain) []string {
+		var out []string
+		for k := range m {
+			out = append(out, k)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, n := range names(t.Chains) {
+		c := t.Chains[n]
+		o := map[string]any{"family": family, "table": name, "name": n, "handle": 2}
+		if c.Base {
+			o["type"], o["hook"], o["prio"], o["policy"], o["dev"] = c.Type, c.Hook, c.Prio, c.Policy, c.Dev
+		}
+		objs = append(objs, map[string]any{"chain": o})
+	}
+	var sn []string
+	for k := range t.Sets {
+		sn = append(sn, k)
+	}
+	slices.Sort(sn)
+	for _, n := range sn {
+		s := t.Sets[n]
+		o := map[string]any{"family": family, "table": name, "name": n, "type": s.Type, "handle": 3}
+		if len(s.Elems) > 0 {
+			o["elem"] = s.Elems
+		}
+		objs = append(objs, map[string]any{"set": o})
+	}
+	for _, n := range names(t.Chains) {
+		for i, r := range t.Chains[n].Rules {
+			objs = append(objs, map[string]any{"rule": map[string]any{"family": family, "table": name, "chain": n,
+				"handle": 10 + i, "comment": r.Comment, "expr": []any{}}})
+		}
+	}
+	return json.Marshal(map[string]any{"nftables": objs})
+}
+
+// DeleteDevice removes a device the way the kernel does: its base chains
+// go with it (sets and regular chains stay).
+func (f *Fake) DeleteDevice(dev string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.Devices, dev)
+	for _, t := range f.Tables {
+		for n, c := range t.Chains {
+			if c.Base && c.Dev == dev {
+				delete(t.Chains, n)
+			}
+		}
+	}
+}
+
+// Chain returns a chain of table family name (nil: none).
+func (f *Fake) Chain(family, name, chain string) *Chain {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := f.Tables[family+" "+name]
+	if t == nil {
+		return nil
+	}
+	return t.Chains[chain]
+}
+
+// Mutate runs fn on the fake's tables under its lock (an external actor's
+// change).
+func (f *Fake) Mutate(fn func(ts map[string]*Table)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f.Tables)
+}
