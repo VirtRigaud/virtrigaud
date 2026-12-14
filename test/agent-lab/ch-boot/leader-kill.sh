@@ -26,6 +26,22 @@
 #       found through the pod's container id and the container runtime).
 #   leader-kill.sh wait-leader [TIMEOUT_S]
 #       wait until a replica holds the Lease; print the time it took.
+#   leader-kill.sh crash-arm POINT[:N]
+#       make one replica the leader with the manager's development crash hook
+#       armed (--dev-crash-at=POINT[:N]: the manager exits with code 86 the
+#       N-th time a reconcile reaches POINT): a runtime drop-in for a
+#       follower appends the flag and sets Restart=no (so the exited replica
+#       is not restarted armed), the follower is restarted, then the leader
+#       is stopped (it releases the Lease), the armed replica takes the
+#       Lease, and the old leader is started again as a follower, unarmed.
+#       Arm with no operation in flight: the armed replica's own takeover
+#       may already reach POINT.
+#   leader-kill.sh crash-wait [TIMEOUT_S]
+#       wait until the armed replica has exited with code 86, then until
+#       another replica holds the Lease; print both times.
+#   leader-kill.sh crash-disarm
+#       remove the drop-in and start the replica again, unarmed (it rejoins
+#       as a follower).
 #
 # Each step prints one line per event with the UTC time (millisecond) and the
 # unit, pid and matched line, so a run's log carries the trigger timing. A
@@ -36,7 +52,7 @@
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
-what=${1:?now|on-log|term-start|graceful|provider|wait-leader}
+what=${1:?now|on-log|term-start|graceful|provider|wait-leader|crash-arm|crash-wait|crash-disarm}
 shift
 LAB=${LAB:-/root/lab}
 PROVIDER_NS=${PROVIDER_NS:-infra}
@@ -60,6 +76,11 @@ kill_exact() { local u=$1 p=$2
   case "$p" in ''|0|*[!0-9]*) echo "bad pid '$p' for $u" >&2; return 1 ;; esac
   [ "$(mainpid "$u")" = "$p" ] || { echo "$p is no longer $u's main pid; not killed" >&2; return 1; }
   kill -KILL "$p"; log "SIGKILL $u pid $p"; }
+CRASH_DROPIN=50-lab-dev-crash.conf
+CRASH_STATE=/run/vrtg-lab-crash-unit
+# exec_start UNIT: the unit file's ExecStart line, continuation lines joined.
+exec_start() { awk '/^ExecStart=/ { f = 1 } f { l = l $0; if ($0 ~ /\\$/) { sub(/\\$/, "", l) } else { print l; exit } }' \
+  "/etc/systemd/system/$1.service" | sed 's/^ExecStart=//; s/  */ /g'; }
 ms_sleep() { if [ "${1:-0}" -gt 0 ]; then sleep "$(awk -v m="$1" 'BEGIN { printf "%.3f", m / 1000 }')"; fi; }
 
 case "$what" in
@@ -128,6 +149,52 @@ wait-leader)
     sleep 0.2
   done
   log "no leader after ${1:-120} s"; exit 1 ;;
+
+crash-arm)
+  pt=${1:?POINT[:N]}
+  case "$pt" in *[!a-z0-9:-]*) echo "bad crash point '$pt'" >&2; exit 2 ;; esac
+  [ ! -s "$CRASH_STATE" ] || { echo "already armed: $(cat "$CRASH_STATE") (crash-disarm first)" >&2; exit 1; }
+  read -r lu lp < <(leader) || { echo "no replica holds the Lease" >&2; exit 1; }
+  f=$(units | tr -s " " "\n" | grep -v -x -e "$lu" -e "" | head -n 1 || true)
+  [ -n "$f" ] || { echo "only one replica" >&2; exit 1; }
+  es=$(exec_start "$f"); [ -n "$es" ] || { echo "no ExecStart in $f's unit file" >&2; exit 1; }
+  install -d -m 0755 "/run/systemd/system/$f.service.d"
+  printf '[Service]\nExecStart=\nExecStart=%s --dev-crash-at=%s\nRestart=no\n' "$es" "$pt" > "/run/systemd/system/$f.service.d/$CRASH_DROPIN"
+  echo "$f" > "$CRASH_STATE"
+  systemctl daemon-reload
+  systemctl restart "$f"
+  for _ in $(seq 1 300); do [ -n "$(identity "$f")" ] && break; sleep 0.2; done
+  fid=$(identity "$f"); [ -n "$fid" ] || { echo "$f did not log its identity" >&2; exit 1; }
+  armed=$(journalctl _SYSTEMD_UNIT="$f.service" _PID="$(mainpid "$f")" -o cat --no-pager | grep -c 'exits at an operation crash point' || true)
+  [ "${armed:-0}" -ge 1 ] || { echo "$f did not log that the crash hook is armed" >&2; exit 1; }
+  log "$f pid $(mainpid "$f") armed at $pt (identity $fid); handing it the Lease"
+  systemctl stop "$lu"
+  for _ in $(seq 1 600); do [ "$(holder)" = "$fid" ] && break; sleep 0.1; done
+  [ "$(holder)" = "$fid" ] || { systemctl start "$lu"; echo "$f did not take the Lease" >&2; exit 1; }
+  log "$f holds the Lease"
+  systemctl start "$lu"
+  log "started $lu again (pid $(mainpid "$lu")), unarmed" ;;
+
+crash-wait)
+  f=$(cat "$CRASH_STATE" 2>/dev/null || true); [ -n "$f" ] || { echo "nothing armed" >&2; exit 1; }
+  t0=$(date +%s.%N); st=
+  for _ in $(seq 1 $(( ${1:-600} * 5 ))); do
+    [ "$(systemctl show -p MainPID --value "$f")" = 0 ] && { st=$(systemctl show -p ExecMainStatus --value "$f"); break; }
+    sleep 0.2
+  done
+  [ -n "$st" ] || { log "$f still running after ${1:-600} s"; exit 3; }
+  log "$f exited with status $st after $(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }') s"
+  journalctl -u "$f" -n 200 -o short-iso-precise --no-pager | grep -m1 'exiting at an armed crash point' | cut -c1-400 || true
+  [ "$st" = 86 ] || { log "unexpected exit status $st"; exit 4; }
+  "$0" wait-leader "${2:-120}" ;;
+
+crash-disarm)
+  f=$(cat "$CRASH_STATE" 2>/dev/null || true); [ -n "$f" ] || { echo "nothing armed" >&2; exit 0; }
+  rm -f "/run/systemd/system/$f.service.d/$CRASH_DROPIN" "$CRASH_STATE"
+  systemctl daemon-reload
+  systemctl reset-failed "$f" 2>/dev/null || true
+  systemctl start "$f"
+  log "$f started again, unarmed (pid $(mainpid "$f"))" ;;
 
 *) echo "unknown step $what" >&2; exit 2 ;;
 esac
