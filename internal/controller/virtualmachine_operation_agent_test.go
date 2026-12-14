@@ -19,6 +19,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -55,9 +56,11 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	grpcClient "github.com/projectbeskar/virtrigaud/internal/transport/grpc"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -264,6 +267,10 @@ type lyingAuthority struct {
 	marks atomic.Int32
 	// dropRetires loses every retirement before it reaches the agent.
 	dropRetires atomic.Bool
+	// retires counts the retirements forwarded to the agent, and
+	// retireVersion is the grant version of the last one.
+	retires       atomic.Int32
+	retireVersion atomic.Uint32
 }
 
 func (l *lyingAuthority) Challenge(ctx context.Context, req *providerv1.ChallengeRequest) (*providerv1.ChallengeResponse, error) {
@@ -289,7 +296,19 @@ func (l *lyingAuthority) RetireIfUnknown(ctx context.Context, req *providerv1.Re
 	if l.dropRetires.Load() {
 		return nil, status.Error(codes.Unavailable, "the retirement was lost")
 	}
+	l.retires.Add(1)
+	if b := (&providerv1.GrantBody{}); proto.Unmarshal(req.GetGrant().GetBody(), b) == nil {
+		l.retireVersion.Store(b.GetGrantVersion())
+	}
 	return l.inner.RetireIfUnknown(ctx, req)
+}
+
+func (l *lyingAuthority) Activate(ctx context.Context, req *providerv1.ActivateRequest) (*providerv1.AuthorityResponse, error) {
+	return l.inner.Activate(ctx, req)
+}
+
+func (l *lyingAuthority) TimeSync(ctx context.Context, req *providerv1.TimeSyncRequest) (*providerv1.AuthorityResponse, error) {
+	return l.inner.TimeSync(ctx, req)
 }
 
 // newAgentEnv is one VM on a real agent whose attestation and ledger marks
@@ -311,7 +330,14 @@ func newAgentEnvAny(t *testing.T) *agentEnv {
 
 func newAgentEnvWith(t *testing.T, managerLedger bool) *agentEnv {
 	t.Helper()
-	tg, err := agenttarget.New(t, agenttarget.Config{Hosts: []string{agentHost}, ManagerLedger: managerLedger})
+	return newAgentEnvMode(t, managerLedger, false)
+}
+
+// newAgentEnvMode is newAgentEnvWith, with the host enrolled in fencing
+// mode when fencingMode is set (see newFencingAgentEnv).
+func newAgentEnvMode(t *testing.T, managerLedger, fencingMode bool) *agentEnv {
+	t.Helper()
+	tg, err := agenttarget.New(t, agenttarget.Config{Hosts: []string{agentHost}, ManagerLedger: managerLedger, Fencing: fencingMode})
 	require.NoError(t, err)
 	cfg := tg.OperationIdentity()
 	// The Provider's own gRPC server (its interceptor records the task
@@ -370,12 +396,29 @@ func newAgentEnvWith(t *testing.T, managerLedger bool) *agentEnv {
 	require.NoError(t, err)
 	uri, err := hostidentity.HostURI(trusttest.TrustDomain, ns, agentHost)
 	require.NoError(t, err)
-	trustSrc := &staticTrust{trusts: map[string]HostTrust{agentHost: {
+	hostTrust := HostTrust{
 		Enrolment: operation.Enrolment{EnrolmentID: cfg.Enrolments[agentHost], Epoch: cfg.Epoch},
 		InstallID: cfg.Signer.InstallID(), Pins: []string{pin}, Anchors: tg.HostAnswerRoots(), HostURI: uri, HostName: agentHost,
 		HostUID: string(host.UID),
-	}}}
+	}
+	var fencingAuthority *fakeFencingAuthority
+	if fencingMode {
+		// The manager's term epoch for the Provider (above the hosts'
+		// fencing floor); grants go at it, op_ids are minted at the
+		// enrolment's start epoch.
+		holder := bytes.Repeat([]byte{0xE5}, 16)
+		term := operation.Epoch{Counter: agenttarget.FenceFloor + 4, Holder: holder}
+		fencingAuthority = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerCR.UID): term},
+			head: fencing.LogPosition{Incarnation: 1, Seq: 1}}
+		hostTrust.FencingMode, hostTrust.FenceFloor = true, agenttarget.FenceFloor
+		hostTrust.Enrolment.Epoch = term
+		hostTrust.Enrolment.MintEpoch = operation.Epoch{Counter: hostidentity.FirstStartEpoch, Holder: bytes.Clone(cfg.Enrolments[agentHost])}
+	}
+	trustSrc := &staticTrust{trusts: map[string]HostTrust{agentHost: hostTrust}}
 	r.HostAnswers = &HostAnswers{Trust: trustSrc}
+	if fencingAuthority != nil {
+		r.HostAnswers.Fencing = fencingAuthority
+	}
 	_, _, verdict, err := r.HostAnswers.RefreshHostAnswer(ctx, providerCR, cli, agentHost)
 	require.NoError(t, err)
 	require.Equal(t, answerVerified, verdict, "the real agent's host answer verifies")
@@ -394,9 +437,10 @@ func newAgentEnvWith(t *testing.T, managerLedger bool) *agentEnv {
 		// The manager attests the agent, as its Host heartbeat would.
 		require.Eventually(t, func() bool {
 			r.HostAnswers.DriveHostLedger(ctx, providerCR, cli, agentHost)
-			_, err := r.HostAnswers.grantReady(providerCR, agentHost, cfg.Enrolments[agentHost])
-			return err == nil
-		}, 20*time.Second, 50*time.Millisecond, "the manager attests the agent and signs grant version 2 for it")
+			v, err := r.HostAnswers.grantReady(providerCR, agentHost, cfg.Enrolments[agentHost])
+			return err == nil && (!fencingMode || v == grantverify.FencingGrantVersion)
+		}, 20*time.Second, 50*time.Millisecond, "the manager attests the agent (and, in fencing mode, activates its term's epoch "+
+			"there) and signs grant version 2 (3 in fencing mode) for it")
 		rec, err := ledger.Load(ctx, providerCR, agentHost, r.HostAnswers.ledgerOf(providerCR, agentHost).store)
 		require.NoError(t, err)
 		require.Equal(t, infravirtrigaudiov1beta1.HostAgentLedgerAttestationAttested, rec.AttestationState)
