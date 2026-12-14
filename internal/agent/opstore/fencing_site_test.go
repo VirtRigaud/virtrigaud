@@ -40,7 +40,8 @@ func siteRestore(gen uint64, uid string, floor, oldInc, oldSeq uint64) *grantver
 // OutcomeUnknown{site_restore} (guard site-restore-marks-ops), a terminal
 // one is untouched, and a retire-if-unknown of an operation minted before
 // the site restore is refused SITE_RESTORED (guard
-// site-restore-retire-refused), while one minted at the new epoch is not. An
+// site-restore-retire-refused) before any trace scan, while one minted at the
+// new epoch is not. An
 // authority restore's record does none of this.
 func TestFencingSite_ActivationEntersRestoredMode(t *testing.T) {
 	for _, site := range []bool{false, true} {
@@ -76,11 +77,17 @@ func TestFencingSite_ActivationEntersRestoredMode(t *testing.T) {
 			t.Fatalf("restored mode: %+v", st.SiteRestored)
 		}
 		old := h.req("vm-r", rid(), kCreate, 1)
-		_, err := h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: old, Epoch: &e.Epoch, Generation: g})
-		wantFencingRefusal(t, err, opstore.ReasonSiteRestored)
+		before := scans(h)
+		for range 3 {
+			_, err := h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: old, Epoch: &e.Epoch, Generation: g})
+			wantFencingRefusal(t, err, opstore.ReasonSiteRestored)
+		}
+		if n := scans(h) - before; n != 0 {
+			t.Fatalf("a retirement refused SITE_RESTORED ran %d trace scans, want none", n)
+		}
 		fresh := h.req("vm-f", rid(), kCreate, 1)
 		fresh.MintEpoch = e.Epoch
-		_, err = h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: fresh, Epoch: &e.Epoch, Generation: g})
+		_, err := h.s.RetireIfUnknown(t.Context(), opstore.RetireRequest{Session: c, Op: fresh, Epoch: &e.Epoch, Generation: g})
 		if opstore.FencingReason(err) == opstore.ReasonSiteRestored {
 			t.Fatalf("an operation minted after the site restore was refused: %v", err)
 		}

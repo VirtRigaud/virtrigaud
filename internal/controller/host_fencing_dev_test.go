@@ -41,6 +41,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -369,4 +370,50 @@ func TestFencingManager_AdoptionCheckAtActivated(t *testing.T) {
 	assert.Zero(t, auth.evaluations, "nothing evaluated (no acquisition)")
 	assert.True(t, f.h.adoptionsToVerify(f.provider, trusttest.HostName), "the request waits for a check at the activated epoch")
 	assert.Equal(t, f.term, f.h.fencingOf(f.provider, trusttest.HostName).activated, "the activated epoch is unchanged")
+}
+
+// TestFencingManager_RetireSiteRestoredHeld: a host in restored mode refuses
+// the retirement of an operation minted before its site restore
+// (SITE_RESTORED, signed by the agent's answer code). The refusal is
+// permanent (the attempt's mint epoch is fixed), so the attempt is held at
+// the hold re-check interval, never re-signed every few seconds.
+func TestFencingManager_RetireSiteRestoredHeld(t *testing.T) {
+	ctx := context.Background()
+	f := newActivationFixture(t)
+	f.h.Trust = &staticTrust{trusts: map[string]HostTrust{trusttest.HostName: f.tr}}
+	vm := &infravirtrigaudiov1beta1.VirtualMachine{}
+	require.NoError(t, f.h.VMs.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "vm"}, vm))
+	r := &VirtualMachineReconciler{Client: f.h.VMs.(client.Client), HostAnswers: f.h}
+	a := &vm.Status.OperationAttempts[0]
+	a.HostID = trusttest.HostName
+	p := contracts.PreparedOperation{Kind: contracts.OperationKindCreate,
+		Identity: contracts.OperationAttemptIdentity{OpID: f.opOpen, EnrolmentID: f.p.Record.EnrolmentID}}
+
+	nonce := make([]byte, 16)
+	_, _ = rand.Read(nonce)
+	v := opstore.HostView{Enrolment: &opstore.ActiveEnrolment{ProviderUID: trusttest.ProviderUID, HostID: trusttest.HostName,
+		StartEpoch: 1, ID: f.p.Record.EnrolmentID, InstallID: f.p.Record.InstallID}, Position: journal.Position{Seq: 7}}
+	v.Position.StoreID[0], v.Position.Head[0] = 1, 2
+	h := answer.Host{Nonce: nonce, View: v, HostID: trusttest.HostName, Record: f.p.Record, State: providerv1.AgentState_AGENT_STATE_READY,
+		AgentVersion: "test", JournalSchemaVersion: 4, ClockFloor: time.Unix(1700000000, 0), Now: time.Now()}
+	digest := bytes.Repeat([]byte{7}, 32)
+	ans, err := answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN,
+		GrantDigest: digest, Outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED,
+		Reason: hostidentity.AuthorityReasonSiteRestored, OpID: f.opOpen})
+	require.NoError(t, err)
+	blob, err := answer.SignAs(f.p.HostKey, f.cert, f.p.Record, ans)
+	require.NoError(t, err)
+	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce, Answer: &contracts.SignedAnswer{BodyType: blob.GetBodyType(),
+		Body: blob.GetBody(), Signature: blob.GetSignature(), SignerCertificate: blob.GetSignerCertificate()}}, GrantDigest: digest}
+
+	d := r.retireAnswer(ctx, vm, identityAttempt{providerCR: f.provider}, a, p, read, f.rec.AttestationID)
+	require.NoError(t, d.err)
+	assert.Equal(t, stepHeld, d.step)
+	assert.Equal(t, operationHoldRecheckInterval, d.res.RequeueAfter, "held at the hold re-check, not re-signed soon")
+	got := &infravirtrigaudiov1beta1.VirtualMachine{}
+	require.NoError(t, f.h.VMs.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "vm"}, got))
+	assert.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(got))
+	assert.Contains(t, readyMessage(got), "predates the host's site restore")
+	assert.Contains(t, readyMessage(got), hostidentity.AuthorityReasonSiteRestored)
+	assert.Equal(t, opstore.ReasonSiteRestored, hostidentity.AuthorityReasonSiteRestored, "the agent's reason is the manager's")
 }
