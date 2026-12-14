@@ -315,6 +315,51 @@ powering a VM on again) is the product's.
 Not covered yet: the crash matrix, `measure.sh` and `evidence.sh` read the
 VM's host locally and still expect one machine.
 
+### Observing, partitions and manager failures
+
+Three more scripts run on the control-plane VM. They change nothing on the
+hosts.
+
+- `mh-observe.sh` only reads the cluster:
+  - `timeline OUT [INTERVAL]` records, until `timeline-stop OUT`, one
+    timestamped line per Host and VM each time its observed state changes
+    (every Host condition as `type=status/reason`; a VM's host, phase, power
+    state and Ready condition with its message). The heartbeat is printed
+    but is not a change on its own.
+  - `host HOST` and `vm VM` print the conditions with their last
+    transition times and messages (a VM also its operation attempts and
+    events).
+  - `placement [PREFIX]` prints, per Host, the VMs bound to it, the VMs
+    bound to none with their `Placed` condition, and `spread max= min=
+    diff=` over the Hosts. `order VM...` prints each VM's creation time and
+    when its `Placed` condition last changed.
+- `partition.sh` cuts the control link to one host on the control-plane
+  VM only: `cut IFACE` / `heal IFACE` (link down and up) or `drop IFACE
+  in|out|both` / `undrop IFACE` (nftables drop rules in a table of their
+  own, `inet vrtg_lab_partition`; `out` also drops what this VM forwards,
+  since the Provider runs in a pod). The data link between the hosts is
+  never touched, so the guests' network stays up. `ping-log ADDR OUT` and
+  `ping-stop OUT` keep a timestamped ping running (on whichever VM it is
+  started) and count the replies and the losses.
+- `leader-kill.sh` (fencing profile) SIGKILLs exactly one manager
+  replica's main pid: `now` (the leader), `on-log REGEX [DELAY_MS]` (the
+  leader, at the first matching line of its journal), `term-start
+  [DELAY_MS]` (the leader, then the replica that acquires the Lease after
+  it, that long after its acquisition line), `graceful` (systemctl stop of
+  the leader, wait for the new holder, start it again), `provider` (the
+  Provider container's main process) and `wait-leader`. systemd starts a
+  killed replica again. A log-triggered kill lands shortly after the logged
+  point (journald latency, typically tens of milliseconds), not at an exact
+  in-process position.
+
+`mh-ctl.sh vm NAME - GUEST_ADDR` creates a VM that is not pinned: the
+scheduler chooses its host.
+
+`power-loop.sh run VM OUT` (control-plane VM) keeps one VM cycling Off and
+On, logging each step's duration or timeout to OUT, until `power-loop.sh
+stop OUT`; it is the load that runs on every host while a failure is
+injected.
+
 ## Crash recovery and leaks
 
 `crash-matrix.sh` kills one component at a chosen executor step and checks
