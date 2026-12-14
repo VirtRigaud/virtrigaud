@@ -5,8 +5,8 @@ Hypervisor VM NICs with nftables (see
 [docs/network-catalogue.md](../../../docs/network-catalogue.md#what-the-host-enforces)),
 with two VMs on one host: an attacker whose guest sends spoofed frames, and a
 victim. Nothing here runs in CI; run it **as root inside a disposable test
-VM only** (it edits `helper.json`, restarts units, and deletes a chain in the
-helper's own table `netdev vrtg`).
+VM only** (it edits `helper.json`, restarts units, deletes a chain and the
+helper's own table `netdev vrtg`, and deletes a TAP).
 
 ## Prerequisites
 
@@ -28,7 +28,9 @@ HOST_PIN=<Host> ./antispoof.sh workload      # as-victim 10.77.0.22, as-attacker
 ./antispoof.sh check                         # attacks dropped, nothing leaked, legit ok
 ./antispoof.sh drift                         # chain deleted by hand: repaired (or TAP down) within 45 s
 ./antispoof.sh restart-agent                 # allow-set and TAP state survive restarts
+HOST_PIN=<Host> ./antispoof.sh flush-restart # helper restarted without its table: TAP down, then filtered again
 ./antispoof.sh narrow                        # removed address: held while running, released once stopped
+./antispoof.sh orphan                        # TAP deleted by hand: no chain left on a missing device
 ./antispoof.sh teardown
 ```
 
@@ -62,11 +64,34 @@ Then:
   unfiltered longer than `REPAIR_WAIT`.
 - **restart-agent**: restarting the net helper and the agent keeps the
   running VM's TAP up with the same allow-set.
+- **flush-restart** (a helper restart that loses the table: a crash, an
+  upgrade, or `nft flush ruleset` from `/etc/nftables.conf` at a combined
+  restart): with the attacker running, stop the net helper, delete its table
+  while it is stopped (`nft delete table netdev vrtg`: what a flush of the
+  ruleset does to it, without wiping the host's other tables), and start
+  it. The attacker's TAP carries the filter mark (`ip -d link show` shows
+  its alias ending in `|f=strict`), so the restarted helper sets it down at
+  its start, before it answers anything: from then on the TAP is never up
+  without its chain. Within `FLUSH_WAIT` (45 s: the agent's next network
+  report, every 30 s) the agent attaches and activates it again and the TAP
+  is up with its filter. The Host's `antispoof-*` capability labels are
+  recorded (`flush-host-labels.txt`); they are withdrawn only while the
+  helper does not filter (its start check fails, or its table cannot be
+  read), never while a filtered TAP is up without its filter.
 - **narrow**: removing the attacker's address from its spec while it runs
   leaves its claim `Releasing` with hold reason `StillAuthorised` (the host
   still enforces it in the running NIC's allow-set, which is never narrowed
   in place); powering the VM off releases it (the host signs the NIC is not
   active: proof P2).
+
+- **orphan** (after `narrow`; the attacker loses its NIC until it is
+  recreated): delete the attacker's TAP by hand (`ip link delete`). Some
+  kernels keep a netdev base chain after its device is deleted (and attach
+  it again to a later device of the same name). Within `REPAIR_WAIT` no
+  base chain of `netdev vrtg` may be on a device that does not exist, and
+  the deleted TAP's active filter must be gone (the TAP the agent makes
+  again starts deny-all). The kernel version is recorded
+  (`orphan-kernel.txt`) with the table (`orphan-table.json`).
 
 What the check does **not** show (by design, see the doc): isolation between
 two VMs of one segment beyond the source checks (the attacker can still send

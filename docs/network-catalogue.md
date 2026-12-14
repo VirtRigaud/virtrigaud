@@ -110,21 +110,60 @@ What it does **not** do:
 - The allow-set is only what the manager signed (the claimed static
   addresses). Nothing is learned from observed traffic, DHCP leases are not
   authorised, and SLAAC or temporary IPv6 addresses do not pass `Strict`.
+- DHCP client messages pass in both modes (a `Strict` VM's DHCPv4 discovery
+  from `0.0.0.0`, any DHCPv6 client message from its link-local address),
+  and neither the DHCPv4 client hardware address (`chaddr`) nor the DHCPv6
+  client identifier (DUID) is checked: a VM can ask a DHCP server on its
+  segment for lease after lease under made-up identities and exhaust its
+  pool (DHCP starvation). Rate-limit or bind leases on the DHCP server.
 - `None` provides **no isolation**, whatever namespace uses it.
 
-Fail closed: a filtered TAP gets its filter, deny-all, right after it is
-made and before it is enslaved to the bridge; it is set up only after its
-active filter has been installed and read back as asked; it goes back to
-deny-all when the VM stops; its filter's objects are deleted after the TAP.
-A filter that cannot be installed leaves the TAP down. On every network
-report (every 30 seconds) the helper reads its table back, and a running
-TAP whose filter was deleted or changed by somebody else gets it installed
-again, or is set down: a filter deleted by another privileged actor can
-leave a TAP unfiltered until then. After a host reboot the TAPs are made
-again, deny-all, and activated when their VMs start. A helper without a
-working `nft` (the binary missing, or its start check of every expression
-failing) filters nothing and refuses a filtered TAP, and the agent reports
-no anti-spoofing capability.
+Fail closed: a filtered TAP is marked filtered (in its interface alias,
+next to its ownership stamp) and gets its filter, deny-all, right after it
+is made and before it is enslaved to the bridge; it is set up only after
+its active filter has been installed and read back as asked; it goes back
+to deny-all when the VM stops; its filter's objects are deleted after the
+TAP. A filter that cannot be installed leaves the TAP down. The agent sends
+a filter only to a net helper that says it understands filters, and checks
+that every answer carries the filter it asked for (otherwise it sets the
+TAP down).
+
+The helper reads its table back at every network report (every 30
+seconds). A filter counts only when every object is what its mode, MAC and
+addresses render: the chain's hook, device, priority and drop policy, each
+rule's comment, verdict and counter in order, a table that is not dormant,
+and rules whose expressions are the ones read when the helper installed
+them. A running TAP whose filter was deleted or changed by somebody else
+gets it installed again, or is set down; a table that was deleted is made
+again; a table that cannot be read (after a second try) sets every filtered
+TAP down and the host reports no anti-spoofing capability until it can be
+read. The agent reconciles its NICs at the same report and brings a TAP
+that was set down back up with its filter. A filter deleted by another
+privileged actor while the helper runs can leave a TAP unfiltered until the
+next report (at most 30 seconds).
+
+When the helper starts (after a crash, an upgrade, or a restart during
+which the ruleset was flushed, for example by a firewall service loading
+`/etc/nftables.conf`), it reads its table, knows every marked TAP as a
+filtered one even when the table no longer holds its filter, and sets any
+such TAP that is up without an intact active filter down before it answers
+anything; the agent's reconcile at the next report (within 30 seconds)
+activates it again. A helper whose start check fails (the table cannot be
+made or read) filters nothing, refuses to set a marked TAP up, and retries
+the check with a growing delay. A filter whose TAP is gone (a kernel that
+keeps a device's chain after the device is deleted) is deleted at the next
+report, and a new TAP always starts deny-all. After a host reboot the TAPs
+are made again, deny-all, and activated when their VMs start. A helper
+without a working `nft` (the binary missing or not owned and writable by
+root only, a symbolic link or a writable directory on its path, or its
+start check of every expression failing) filters nothing and refuses a
+filtered TAP, and the agent reports no anti-spoofing capability.
+
+A VM's signed answer reports a NIC as not forwarding only when its TAP is
+down or behind an intact deny-all filter (a TAP that is up with a filter
+that is not intact may forward, and enforces nothing), and gives no answer
+while the host has a TAP of the VM's placement that the agent's record of
+the VM does not name.
 
 ## `VMNetworkAttachment` `spec.network.cloudHypervisor`
 

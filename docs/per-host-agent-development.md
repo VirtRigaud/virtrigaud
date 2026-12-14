@@ -3254,12 +3254,18 @@ bridges must be isolated development networks.
    of the configuration digest the agent compares at `IDENTIFY`.
    To enforce anti-spoofing (`MACOnly` and `Strict` catalogue entries), add
    `"nft": "/usr/sbin/nft"`: the absolute path of an `nft` binary owned by
-   root and writable by root only (checked at every run). The net helper then
-   filters the TAPs the agent asks for in its own table `netdev vrtg` (see
+   root and writable by root only, in directories owned by root and writable
+   by root only, with no symbolic link on the way (on a merged-`/usr` host
+   name `/usr/sbin/nft`, not `/sbin/nft`). The helper opens every directory
+   and the binary through descriptors at every run and executes the file it
+   checked. The net helper then filters the TAPs the agent asks for in its
+   own table `netdev vrtg` (see
    [network-catalogue.md](network-catalogue.md#what-the-host-enforces)); it
-   checks every filter expression with `nft -c` at start, and filters
-   nothing (the agent then reports no anti-spoofing capability) when that
-   fails or `nft` is not set.
+   checks every filter expression with `nft -c` and reads the table at
+   start, and filters nothing (the agent then reports no anti-spoofing
+   capability) while that fails (it retries with a growing delay) or when
+   `nft` is not set. It says at `IDENTIFY` that it understands TAP filters
+   (`tap_filters`); the agent sends a filter to no other helper.
 3. Name the physical network and its bridge in the storage configuration's
    `cloudHypervisor` section:
 
@@ -3429,7 +3435,13 @@ to an existing device, `TUNSETOWNER` root, `TUNSETPERSIST`). Its verbs refuse:
 `TAP_LIST` answers every tun device in TAP mode with the agent's name shape
 (at most 256; more is an overflow, and a TAP missing from an overflowed list
 is unknown), with its MTU and bridge VLANs; it fails when the VLANs cannot
-be read.
+be read. It also answers each TAP's filter as read back and whether the
+helper filters now. A filtered `TAP_ENSURE` or `TAP_SET_STATE` answers the
+TAP's filter read back after the change; the agent refuses an answer
+without the filter it asked for and sets the TAP down. A filtered TAP's
+alias is its stamp followed by `|f=strict` or `|f=maconly` (the filter
+mark, which tells a restarted helper the TAP is filtered); answers carry
+the stamp alone.
 
 **Mutation guards.** `net-mac-local-unicast`, `net-stamp-match`,
 `net-orphan-report-only`, `net-owner-checked`, `net-tap-fd-checked`,
@@ -3441,7 +3453,16 @@ be read.
 `ch-net-deactivate-on-stop`, `helper-net-vlan-allowed`, `helper-net-vlan-enforceable`,
 `helper-net-access-port-exact`, `helper-net-segment-fail-closed`, `helper-net-mtu-checked`,
 `helper-net-no-reenslave`, `helper-net-up-rechecks-vlan`, `net-segment-match`,
-`net-segment-read-back` and `ch-net-segment-recorded`; each makes a test
+`net-segment-read-back`, `ch-net-segment-recorded`, and for anti-spoofing
+`helper-net-filter-read-back`, `helper-net-filter-mac-of-tap`,
+`helper-net-filter-lost-sets-down`, `helper-net-filter-fail-closed`,
+`helper-net-filter-required`, `helper-net-filter-mark`,
+`helper-net-filter-digest`, `helper-net-filter-orphan-chain`,
+`helper-net-filter-fresh-deny`, `helper-net-filter-echo`,
+`net-filter-activated`, `net-filter-drift-reactivates`,
+`net-filter-periodic-reconcile`, `ch-net-antispoof-capability`,
+`ch-net-nic-state-enforced`, `ch-net-nic-active-unless-denied`,
+`ch-net-nic-state-unrecorded` and `ch-net-resumed-power-on-strict`; each makes a test
 fail when it is switched off
 (`hack/agent-mutation.sh`).
 

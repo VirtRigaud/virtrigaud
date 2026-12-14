@@ -26,10 +26,23 @@
 #   antispoof.sh restart-agent
 #                             restart the agent and the net helper: the
 #                             allow-sets must be unchanged (same elements)
+#   antispoof.sh flush-restart
+#                             stop the net helper, delete its table (what a
+#                             flush of the ruleset does to it), start it:
+#                             the attacker's TAP must be down or filtered at
+#                             once (never up unfiltered), and within
+#                             FLUSH_WAIT the agent must have activated it
+#                             again with its filter
 #   antispoof.sh narrow       remove the attacker's address from its spec:
 #                             its claim must go Releasing (StillAuthorised);
 #                             power it off: the claim must be released
 #                             (proof P2)
+#   antispoof.sh orphan       delete the attacker's TAP by hand (the VM loses
+#                             its NIC): within REPAIR_WAIT no base chain of
+#                             the table is on a device that does not exist,
+#                             and the attacker's chain is gone or deny-all on
+#                             a new TAP (a kernel may keep a netdev chain
+#                             after its device is deleted)
 #   antispoof.sh teardown     delete the two VMs, the attachment and the entry
 #
 # Every step writes its evidence to OUT (default /root/ev-antispoof). It runs
@@ -42,7 +55,7 @@
 # (netdev vrtg). It never touches another table.
 set -euo pipefail
 
-what=${1:?setup|catalogue|workload|check|drift|restart-agent|narrow|teardown}
+what=${1:?setup|catalogue|workload|check|drift|restart-agent|flush-restart|narrow|orphan|teardown}
 H=${H:-h1}
 LAB=${LAB:-/root/lab}
 OUT=${OUT:-/root/ev-antispoof}
@@ -67,6 +80,7 @@ GATEWAY_ADDR=${GATEWAY_ADDR:-10.77.0.1}
 IMAGE=${IMAGE:-noble-raw}
 HOST_PIN=${HOST_PIN:-}
 REPAIR_WAIT=${REPAIR_WAIT:-45}
+FLUSH_WAIT=${FLUSH_WAIT:-45}
 ATTACK_WAIT=${ATTACK_WAIT:-900}
 K="kubectl --kubeconfig ${LAB_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 LIB=$(cd "$(dirname "$0")/../ch-boot" && pwd)
@@ -229,6 +243,60 @@ restart-agent)
   diff <(grep elements "$OUT/restart-before.txt") <(grep elements "$OUT/restart-after.txt") || fail "the allow-set changed across a restart"
   ip link show "$ta" | grep -q ',UP' || fail "the running VM's TAP is down after a restart"
   log "restart kept the allow-set and the TAP up" ;;
+
+flush-restart)
+  ua=$(vm_uid "$ATTACKER"); ta=$(tap_name "$ua")
+  ip link show "$ta" | grep -q ',UP' || fail "the attacker's TAP is not up"
+  ip -d link show "$ta" | grep -q 'alias .*|f=strict' || fail "the attacker's TAP carries no filter mark"
+  systemctl stop vrtg-helper-net.service
+  # What nft flush ruleset (a firewall service loading /etc/nftables.conf at
+  # a combined restart) does to the helper's table; the host's other tables
+  # are left alone.
+  "$NFT" delete table netdev vrtg
+  systemctl start vrtg-helper-net.service
+  t0=$(date +%s)
+  ip -br link show "$ta" > "$OUT/flush-at-start.txt"
+  # The Host's anti-spoofing capability labels while the TAP waits (the
+  # helper filters again; the label is withdrawn only while it does not).
+  $K get host "${HOST_PIN:?HOST_PIN}" --show-labels > "$OUT/flush-host-labels.txt" || true
+  # From the helper's start on, the TAP is never up without its chain.
+  until "$NFT" list chain netdev vrtg "a_$ta" > /dev/null 2>&1 && ip link show "$ta" | grep -q ',UP'; do
+    if ip link show "$ta" | grep -q ',UP' && ! "$NFT" list chain netdev vrtg "a_$ta" > /dev/null 2>&1; then
+      fail "the TAP is up without its filter after the helper restarted without its table"
+    fi
+    [ $(($(date +%s) - t0)) -lt "$FLUSH_WAIT" ] || fail "the TAP was not activated again within ${FLUSH_WAIT}s"
+    sleep 1
+  done
+  "$NFT" list chain netdev vrtg "a_$ta" > "$OUT/flush-after.txt"
+  log "after a restart without the table: the TAP was down until activated again with its filter after $(($(date +%s) - t0))s" ;;
+
+orphan)
+  ua=$(vm_uid "$ATTACKER"); ta=$(tap_name "$ua")
+  uname -r > "$OUT/orphan-kernel.txt"
+  ip link delete "$ta"
+  sleep "$REPAIR_WAIT"
+  "$NFT" -j list table netdev vrtg > "$OUT/orphan-table.json"
+  python3 -I -c '
+import json, subprocess, sys
+tap = sys.argv[2]
+bad = []
+for o in json.load(open(sys.argv[1]))["nftables"]:
+    c = o.get("chain")
+    if not c or "hook" not in c:
+        continue
+    dev = c.get("dev")
+    dev = dev[0] if isinstance(dev, list) else dev
+    if subprocess.run(["ip", "link", "show", "dev", dev], capture_output=True).returncode != 0:
+        bad.append(c["name"] + " on missing device " + dev)
+for o in json.load(open(sys.argv[1]))["nftables"]:
+    r = o.get("rule")
+    if r and r.get("chain") == "a_" + tap and r.get("comment", "").startswith("vrtg1 ") and " active " in r["comment"]:
+        bad.append("the deleted TAP'"'"'s active filter is still installed")
+if bad:
+    print("\n".join(bad))
+    sys.exit(1)
+' "$OUT/orphan-table.json" "$ta" > "$OUT/orphan-findings.txt" || fail "orphan chains (see orphan-findings.txt)"
+  log "no chain on a deleted device after $REPAIR_WAIT s (kernel $(cat "$OUT/orphan-kernel.txt"))" ;;
 
 narrow)
   ua=$(vm_uid "$ATTACKER")
