@@ -28,7 +28,10 @@ authority log, and the **authority restore executor**, which carries out an appr
 the attestation of every host at the new generation
 ([Attestation at the new generation](#attestation-at-the-new-generation)), and the
 **host action executor**, which carries out approved `quarantine`, `fence`,
-`jump_approval` and `reenrol` requests ([Host actions](#host-actions)). Every other
+`jump_approval` and `reenrol` requests ([Host actions](#host-actions)) and the
+`operation_reinspect` and `operation_release` requests that settle a VM operation held with
+its outcome unknown
+([Operations held with their outcome unknown](#operations-held-with-their-outcome-unknown)). Every other
 action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 [Not implemented yet](#not-implemented-yet).
 
@@ -46,6 +49,7 @@ action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 - [Host actions](#host-actions)
 - [Site restore](#site-restore)
 - [Clock-floor reset batches](#clock-floor-reset-batches)
+- [Operations held with their outcome unknown](#operations-held-with-their-outcome-unknown)
 - [Restore runbook](#restore-runbook)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
@@ -132,14 +136,14 @@ spec:
 | Field | Rule |
 |---|---|
 | `requester` | `username`, `uid`, `groups`, `extra`: the creating user, field by field (see [The seal policy](#the-seal-policy)). Fill it from `kubectl auth whoami -o yaml` (a `SelfSubjectReview`). |
-| `action` | One of `authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`. The first four advance the installation's authority generation. |
+| `action` | One of `authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`, `operation_reinspect`, `operation_release`. The first four advance the installation's authority generation. |
 | `providerRef`, `providerUID` | The target Provider, in the request's namespace; its uid must match, so a Provider deleted and re-created under the same name is not the target. |
 | `additionalProviders` | `{namespace, name, uid}` of other Providers an installation-wide action covers (generation-advancing actions only, at most 256). |
-| `hosts` | Hosts of a host action (Host names in the request's namespace, of the target Provider); required for `fence`, `quarantine` and `reenrol`; for `jump_approval` empty or exactly `parameters.jumpApproval.host`. |
+| `hosts` | Hosts of a host action (Host names in the request's namespace, of the target Provider); required for `fence`, `quarantine` and `reenrol`; for `jump_approval` empty or exactly `parameters.jumpApproval.host`; for `operation_reinspect` and `operation_release` exactly one host, the held attempt's. |
 | `excludedHosts` | Hosts an installation-wide action does not wait for (generation-advancing actions only). |
 | `reason`, `ticket` | Free text, at most 1024 and 256 characters. **Never put a secret here.** |
 | `notAfter` | After the creation and at most 24 hours after it (checked on create and again by the manager). |
-| `parameters` | At most one member, the one matching `action`: `authorityRestore` (optional, for `authority_restore` and `site_restore`), `clockFloorReset` (required for it), `wkeyRotate` (optional), `jumpApproval` (required for it). |
+| `parameters` | At most one member, the one matching `action`: `authorityRestore` (optional, for `authority_restore` and `site_restore`), `clockFloorReset` (required for it), `wkeyRotate` (optional), `jumpApproval` (required for it), `operation` (required for `operation_reinspect` and `operation_release`). |
 
 ```yaml
 apiVersion: infra.virtrigaud.io/v1alpha1
@@ -208,7 +212,7 @@ Provider namespace, to named people or groups.
 
 | Role | Grants |
 |---|---|
-| `virtrigaud-fencing-requester` | `create`, `get`, `list`, `watch` on requests; read approvals; the action verbs (`authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`) on `providers/fencing` |
+| `virtrigaud-fencing-requester` | `create`, `get`, `list`, `watch` on requests; read approvals; the action verbs (`authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`, `operation_reinspect`, `operation_release`) on `providers/fencing` |
 | `virtrigaud-fencing-approver` | `create`, `get`, `list`, `watch` on approvals; read requests; `approve` on `providers/fencing` |
 
 Neither grants `update` or `delete`, or any write of a request's status. **Whoever can
@@ -928,6 +932,96 @@ names is not two independent sources.
   custody's time: its first corroborated attestation sets the floor as before.
 - Pins change only with a new enrolment; there is no pin update ceremony.
 
+## Operations held with their outcome unknown
+
+A VM operation that a host in fencing mode cannot prove done or not done (a power loss or
+crash in the middle of a step whose effect inspection could not establish, a step past its
+deadline, a run given up, a site restore) is recorded `OutcomeUnknown` at the host. The
+record keeps the VM busy at the host: every later operation of the VM, a Delete included,
+is refused `VM_BUSY`. The manager holds the VM with `Ready=False/OperationOutcomeUnknown`
+and the reason the host signed (for example `witness_no_effect`), and asks the host about
+the operation again periodically. Nothing clears that hold by itself, and it is never
+cleared by retrying the operation.
+
+Two host actions settle it, each one host, one VM, one attempt:
+
+| Action | What the host does | When the request completes |
+|---|---|---|
+| `operation_reinspect` | Inspects again, **read-only**, every step of the operation: its journal record, its witness, and the executor's own inspection of the effect. For Cloud Hypervisor that is: for a launch, the VM's runtime record naming this operation as its launcher and its VMM process; for a boot, wait or reboot, the VM running (never while a boot's lock confirmation is unfinished); for a stop, shutdown or power-off, the VM stopped or its VMM gone; for a Delete, the VMM gone, the storage deleted and the records forgotten; for storage preparation, the prepared disks. It records the operation `COMPLETED` only when every step is proven; it never runs a step and never decides "not performed". | The host signs the operation `COMPLETED`. The VM controller then reads that signed state as for any attempt and closes the attempt `Succeeded`; nothing is sent again. |
+| `operation_release` | Ends the operation as a dirty failure with the reason `operation_release`. The VM stays fenced at the host for every kind but a Delete. | The host signs the operation `FAILED_DIRTY`. The attempt closes `FailedDirty` and the VM stays held; delete the VM to remove whatever the operation began (the host admits that Delete, and a Delete released this way is followed by a new Delete attempt). |
+
+```yaml
+apiVersion: infra.virtrigaud.io/v1alpha1
+kind: FencingRecoveryRequest
+metadata:
+  name: reinspect-web-1-poweron
+  namespace: tenant-a                      # the Provider's namespace
+spec:
+  requester: {username: alice@example.com, groups: [system:authenticated, sre]}
+  action: operation_reinspect              # or operation_release
+  providerRef: {name: ch}
+  providerUID: 3f0c6c0e-...
+  hosts: [host-a]                          # exactly the attempt's host (status.operationAttempts[].hostID)
+  parameters:
+    operation:
+      vm: {namespace: tenant-a, name: web-1, uid: 7d1e...}   # the VM's metadata.uid
+      opID: 5c0f...                        # status.operationAttempts[].opID, 32 hex characters
+  reason: power-on lost in a host power cut; checking the host before resuming
+  notAfter: "2026-12-14T18:00:00Z"
+```
+
+It is evaluated, approved and consumed like every other host action
+([Host actions](#host-actions)): the requester needs the action's own verb on
+`providers/fencing` (`operation_reinspect` or `operation_release`; a grant for another
+action does not do), one approver other than the requester who is allowed `approve`, the
+seal policy and the recovery policy in force. **Before anything is consumed** the manager
+checks, and rejects the request (`PreconditionFailed`) otherwise, that:
+
+- the VirtualMachine exists with the uid the request names and uses the request's Provider;
+- it has an attempt with the request's `opID`, in flight (`Prepared`, `Sent` or
+  `Accepted`), sent to the request's one host.
+
+The host's record is written to the authority log at its next verified answer (naming its
+enrolment and store), and the administrative grant then names the attempt's identity as the
+VM's attempt marker records it: `op_id`, binding, VM UID, kind and attempt number. **The
+host matches every one of them against its own record** under its active enrolment, and
+acts only on an operation held `OutcomeUnknown` that its VM record holds under that
+binding, with no runner, at the store the record names and an epoch it has activated.
+What it refuses (an `op_id` it holds with other fields, `op_known`; one it does not hold,
+`op_not_found`; another store, `PRECONDITION_FAILED`; a request it already used on
+something else, `REQUEST_CONSUMED`) fails the request, and nothing changes.
+
+**When the outcome cannot be established, the hold is kept.** The host answers
+`NOT_APPLICABLE` with the missing evidence, and the request becomes `Failed` (reason
+`HostActionFailed`) with the evidence in `status.hosts[].reason`:
+
+| Evidence code | Meaning |
+|---|---|
+| `evidence_absent` | A step's effect, or an irreversible step's goal state, is positively absent. An absent effect may still appear (a launch begun before the crash), so this is not "not performed". |
+| `evidence_undecided` | A step's inspection failed or could not decide (retried until `notAfter`), or the store holds a witness without its step intent. |
+| `step_not_started` | A later step of the operation never began, so the operation cannot be shown completed by inspection. |
+
+What to do then: look at the host, file `operation_release` if the VM should be removed, or
+`quarantine` ([Host actions](#host-actions)) if the host itself is suspect. A host that is
+not in fencing mode, or an operation of an earlier enrolment of the host (frozen by a
+re-enrolment), cannot be settled this way; such VMs stay held.
+
+**Why this cannot start a VM twice.** A reinspection never runs a step and records only
+effects it found, so a VM whose operation actually succeeded is recorded as such and the
+operation is never sent again; an operator who wants it "retried" has no action that does
+so. A release never frees the VM's busy slot for anything but a Delete, whose steps can
+only stop and remove what runs: a new Create of the same VM (on this or another host), a
+power-on or a reconfigure is refused at the host. The manager's own holds stay as they are
+(a released Create or power operation is `FailedDirty` and is not retried). The earlier
+exits, orphan-on-delete and force-delete, still exist and leave whatever the operation
+began on the host; `operation_release` followed by deleting the VM removes it instead.
+
+**Audit.** The request and its approvals (the API server and its audit log), the
+`request_consumed`, `host_action` and finished records in the Provider's authority log, the
+host's consumed request journal and its audit event naming the request
+(`recovery-request/<uid>`), the agent's log of each step's proof, and the VM's
+`OperationSignedOutcome` event when the attempt closes.
+
 ## Restore runbook
 
 1. Restore etcd with a revision bump: `etcdutl snapshot restore --bump-revision
@@ -1099,6 +1193,18 @@ Against envtest's API server (`internal/fencing`):
   `internal/agent/server`, `internal/operation`); the custody sidecar signs a batch's reset records and close at a prepared generation and
   nothing else, and the custody signer neither moves to nor signs at a generation the
   grant gate refuses (`internal/operation/custody`);
+- operation actions: per kind, a reinspection completes only on proof and keeps the hold on
+  an absent effect or an undecided probe, without running a step; a later step never begun
+  keeps the hold; every identity mismatch (`op_id`, kind, attempt, VM, binding, enrolment,
+  store, epoch) is refused and changes nothing; a release admits a Delete and refuses every
+  other kind (`VM_BUSY`); an operation that actually succeeded is never run again, whether
+  reinspected or released; a request is applied once (`internal/agent/opstore`); the
+  verifier's operation identity rules (`internal/operation`); the agent's signed answers
+  (`internal/agent/server`); on envtest, the preconditions, the requester's own verb and a
+  self-approval that does not count, and the grant naming the attempt
+  (`internal/fencing`); the judgement of the host's answers, a reinspected attempt closing
+  `Succeeded` with nothing sent again, a released power operation never retried, and a
+  released Delete followed by one new Delete (`internal/controller`);
 - mutation guards (`internal/fencing/mutation_guard.go`,
   `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`,
   `internal/fencing/mutation_guard_batch.go`, `internal/controller/mutation_guard.go`,
@@ -1108,8 +1214,12 @@ Against envtest's API server (`internal/fencing`):
 
 ## Not implemented yet
 
-- Settling the operations a site restore left `OutcomeUnknown{site_restore}`: they hold
-  their VMs until the host is enrolled again; no resolve command exists yet.
+- Settling an operation held `OutcomeUnknown` by resuming it: a reinspection that proves
+  some steps but finds a later one never begun keeps the hold (`step_not_started`); only a
+  release and a Delete of the VM move on. Operations of an earlier, frozen enrolment, and
+  operations on a host not in fencing mode, cannot be settled by a request.
+- The per-step evidence of a reinspection reaches the request only as the first unproven
+  step's code; the full list is in the agent's log.
 - Pruning of finished host action requests from checkpoints. A checkpoint drops a
   finished request's fence floor and per-host records, but keeps the request's uid and
   outcome for good, as it keeps consumed request uids: dropping them too would need an

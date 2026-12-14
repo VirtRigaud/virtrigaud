@@ -5,6 +5,35 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 01:00] - Operator recovery for a VM operation held with its outcome unknown (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`: recovery actions `operation_reinspect` and `operation_release` with `parameters.operation` (the VirtualMachine's namespace, name and uid, and the held attempt's `opID`); they name exactly one host. Additive, development-only API; dev CRD regenerated (`charts/virtrigaud/files/dev-crds/infra.virtrigaud.io_fencingrecoveryrequests.yaml`).
+- `charts/virtrigaud/templates/fencing-recovery.yaml`: the `operation_reinspect` and `operation_release` verbs on `providers/fencing` in the opt-in requester role.
+- `internal/fencing/hostaction_operation.go`, `internal/fencing/hostaction_executor.go`, `internal/fencing/logrecord_hostaction.go`: the host action executor carries out the two actions. Before consumption the VM must exist with the request's uid, use the target Provider and hold the attempt in flight on the request's host; the administrative grant names the attempt's op_id, binding, VM UID, kind and attempt.
+- `internal/operation/grantverify/admin.go`, `internal/operation/grant_admin.go`, `internal/providers/contracts/host_authority.go`, `internal/transport/grpc/client_authority.go`: administrative grants for the two actions carry exactly one operation's identity and no other operation field.
+- `internal/agent/opstore/opresolve.go`, `internal/agent/server/fencing.go`: the agent matches the identity against its own record under its active enrolment. `operation_reinspect` probes every step read-only and records the operation `COMPLETED{reinspected}` only when every step is proven; otherwise it keeps the hold and signs the missing evidence (`evidence_absent`, `evidence_undecided`, `step_not_started`). `operation_release` records `FAILED_DIRTY{operation_release}`.
+- `internal/agent/answer/ledger.go`, `internal/agent/answer/operation.go`, `internal/hostidentity/ledger.go`: an administrative answer may name its operation and state; the operation reasons form a closed set accepted only from a host in fencing mode.
+- `internal/controller/host_actions.go`: judgement of the host's answers to the two actions.
+- `examples/fencing-recovery-request.yaml`: an `operation_reinspect` request (checked by a server-side dry run in `internal/fencing`).
+- Tests: `internal/agent/opstore/opresolve_test.go`, `internal/agent/opstore/busy_internal_test.go`, `internal/agent/server/fencing_admin_dev_test.go`, `internal/operation/verify_admin_dev_test.go`, `internal/fencing/recovery_operation_test.go`, `internal/controller/host_actions_operation_test.go`, `internal/controller/virtualmachine_operation_recovery_test.go`.
+
+### Changed
+- `internal/agent/opstore/admit.go`: a VM whose busy operation was released by an approved request admits a Delete and refuses every other kind (`VM_BUSY`).
+- `internal/controller/virtualmachine_operation_identity.go`: a Delete attempt released at its host is followed by a new Delete attempt; every other dirty Delete stays held.
+- `internal/controller/virtualmachine_operation_answers.go`: the `OperationOutcomeUnknown` hold message names the two recovery actions.
+- `docs/fencing-recovery-requests.md`, `docs/per-host-agent-development.md`, `docs/operation-grants-wire-shape.md`, `docs/operation-grants-manager.md`: the operator workflow, the evidence rules, the identity checks and why no path runs a VM twice.
+
+### Why
+A VM operation whose outcome its host could not establish held the VM at the host and at the manager for good; the only exits (orphan-on-delete, force-delete) left whatever the operation began on the host. Settling it now takes an approved, recorded request, and the host decides only on its own evidence: it records the operation completed only on proof, never retries it, and after a release lets a Delete in and nothing else.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 03:30] - Secrets are redacted from step error texts and provider error texts
 **Author:** @wrkode (William Rizzo)
 

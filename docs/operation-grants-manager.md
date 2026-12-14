@@ -455,7 +455,7 @@ bytes) is read:
 | `RETIRED` under the host's current enrolment | `Retired` (not performed) |
 | `RETIRED` or `NO_RECORD` under an earlier enrolment | held as `OperationOutcomeUnknown`; never re-sent (a development-build manager with a host ledger closes a `NO_RECORD` under a frozen enrolment `Retired`, see below) |
 | `FAILED_DIRTY` | `FailedDirty`, held |
-| `OUTCOME_UNKNOWN` | held as `OperationOutcomeUnknown` |
+| `OUTCOME_UNKNOWN` | held as `OperationOutcomeUnknown` (on a host in fencing mode, an approved `operation_reinspect` or `operation_release` recovery request can settle it: [Operations held with their outcome unknown](fencing-recovery-requests.md#operations-held-with-their-outcome-unknown)) |
 | `NO_RECORD` under the current enrolment | the same `op_id` is re-sent under a fresh grant, then asked about again (a development-build manager with a host ledger retires it instead when the attempt is one its ledger retires, see below) |
 | `UNKNOWN_TO_AGENT` | held as `OperationUnknownToAgent` |
 | an agent state other than `READY` | nothing is concluded (`QUARANTINED` holds) |
@@ -565,6 +565,10 @@ released only by:
   the Delete that completed on that host, bound to the VM's UID and binding);
 - no Create of the VM ever performed, its not-performed outcome signed again (above);
 - orphan-on-delete or force-delete.
+
+A Delete attempt its host released on an approved `operation_release` recovery request
+(signed `FAILED_DIRTY` with the reason `operation_release`) is followed by a new Delete
+attempt; every other dirty Delete stays held.
 
 A `DELETED` answer that names another Delete of the same placement on that host releases
 the finalizer too (only a Delete the manager signed for that placement can have written
