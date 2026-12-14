@@ -631,3 +631,77 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 	}
 	return rep, errors.Join(append(errs, err)...)
 }
+
+// VMNetworkState reports vm's NICs as the host enforces them now (for the
+// signed VM answer): every NIC of vm's record (whatever placement it is
+// of: more NICs only ever hold more claims), in record order, each with
+// whether its TAP forwards and the anti-spoofing its filter enforces, read
+// back from the host (List), never the record's: a NIC whose filter is
+// missing or not intact enforces nothing (NONE), and a Strict one's
+// authorised addresses are the ones its filter lets through. None when the
+// host has no record of vm. An error (the record or the TAPs cannot be
+// read) gives no answer.
+func (e *Executor) VMNetworkState(ctx context.Context, vm string, _ []byte) ([]*providerv1.NICState, error) {
+	rec, ok, err := e.rec.read(vm)
+	if err != nil {
+		return nil, err
+	}
+	if !ok || len(rec.NICs) == 0 {
+		return nil, nil
+	}
+	b, _ := e.network()
+	if b == nil {
+		return nil, errNoNetwork
+	}
+	obs, err := b.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err)
+	}
+	byName := map[string]netlife.Observed{}
+	for _, o := range obs {
+		byName[o.TapName] = o
+	}
+	var out []*providerv1.NICState
+	for _, n := range rec.NICs {
+		mac, err := net.ParseMAC(n.MAC)
+		if err != nil {
+			return nil, fmt.Errorf("cloudhypervisor: the NIC record of VM %s: %w", vm, err)
+		}
+		st := &providerv1.NICState{Name: n.Name, Mac: mac, Enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_NONE}
+		name, err := netlife.TapName(netlife.AttachmentID{VMUID: vm, NIC: n.Name})
+		if err != nil {
+			return nil, err
+		}
+		o, found := byName[name]
+		if found && o.Up {
+			st.Active = true
+		}
+		f := o.Filter
+		if guard.Off(guard.CHNetNICStateEnforced) {
+			// The mutation: report the recorded authorisation as enforced.
+			if m := n.antiSpoof(); m != netlife.AntiSpoofNone {
+				allow := n.allowSet(mac)
+				addrs, _ := allow.Addrs()
+				f = &netlife.ObservedFilter{Mode: m, Intact: true, Active: true, MAC: mac, Addresses: addrs}
+			}
+		}
+		if found && f != nil {
+			// A filtered TAP forwards only while its filter is active and
+			// intact; it enforces its mode only while it is intact.
+			st.Active = st.Active && f.Active && f.Intact
+			if f.Intact {
+				switch f.Mode {
+				case netlife.AntiSpoofMACOnly:
+					st.Enforced = providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_MAC_ONLY
+				case netlife.AntiSpoofStrict:
+					st.Enforced = providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT
+					for _, a := range f.Addresses {
+						st.AuthorizedIps = append(st.AuthorizedIps, a.AsSlice())
+					}
+				}
+			}
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}

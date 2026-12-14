@@ -364,6 +364,14 @@ message DescribeRequest {
   // an agent answers a request that sets it exactly as one that does not
   // (no ledger field, no echo). Additive.
   uint32 ledger_version = 7;
+
+  // network_version asks the per-host agent to put the state of the VM's
+  // NICs into its signed VMAnswer (VMAnswer.network): the highest version
+  // of VMNetworkState the caller implements, or 0 for none. Set only
+  // together with answer_nonce, and only to an agent whose
+  // agent_api_version is at least 9 (an older agent does not know it).
+  // Additive.
+  uint32 network_version = 8;
 }
 
 message DescribeResponse {

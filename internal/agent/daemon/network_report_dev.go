@@ -204,6 +204,30 @@ func (s *agentStorage) netSource() server.NetworkSource {
 	return s
 }
 
+// vmNetSource is the executor's VM NIC state as the server's
+// VMNetworkSource; nil without a network section or an executor that
+// reports NICs (the answers then carry no NIC state, which proves nothing).
+func (s *agentStorage) vmNetSource() server.VMNetworkSource {
+	if s.netSource() == nil {
+		return nil
+	}
+	return vmNetAdapter{s}
+}
+
+// vmNetAdapter asks the executor at each call (it may be set after the
+// server is made).
+type vmNetAdapter struct{ s *agentStorage }
+
+// VMNetworkState implements server.VMNetworkSource: an executor that
+// reports no NICs refuses (no answer), never answers "no NIC".
+func (a vmNetAdapter) VMNetworkState(ctx context.Context, vm string, binding []byte) ([]*providerv1.NICState, error) {
+	v, ok := a.s.exec.(server.VMNetworkSource)
+	if !ok {
+		return nil, errors.New("the executor reports no VM NIC state")
+	}
+	return v.VMNetworkState(ctx, vm, binding)
+}
+
 // NetworkState implements server.NetworkSource from the snapshot, without
 // waiting for anything. Before the network is attached (or when attaching
 // it failed: the cause is in the agent log) and after the storage is

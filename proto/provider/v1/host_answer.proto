@@ -287,6 +287,64 @@ message VMAnswer {
   // delete_seq is the sequence number of the store's transaction that
   // completed the Delete. Set only for DELETED.
   uint64 delete_seq = 7;
+  // network is the state of the VM's NICs on the host: set only in the
+  // answer to a DescribeRequest whose network_version is at least 1, never
+  // in another answer. An agent whose agent_api_version is at least 9 sets
+  // it in every answer to such a request (with no NICs when the host has
+  // none of the placement), so a verifier that asked refuses an answer of
+  // such an agent without it. Like the rest of the answer it is covered by
+  // the answer's signature. It is the host's statement of what it enforces
+  // now, read back from the host, never what it was asked for. Additive.
+  VMNetworkState network = 8;
+}
+
+// VMNetworkState is a host's statement of the NICs of one VM placement.
+message VMNetworkState {
+  // requested_version is the request's network_version, echoed.
+  uint32 requested_version = 1;
+  // version is the version of this message's content the agent used: the
+  // lower of requested_version and the highest version the agent
+  // implements, at least 1.
+  uint32 version = 2;
+  // nics are the placement's NICs, in the VM's NIC order, each name at most
+  // once, at most 10. Empty when the host has no NIC of the placement.
+  repeated NICState nics = 3;
+}
+
+// EnforcedAntiSpoof is the anti-spoofing a host enforces on a NIC. Its
+// numbers are AntiSpoofMode's.
+enum EnforcedAntiSpoof {
+  // ENFORCED_ANTI_SPOOF_UNSPECIFIED is never valid in an answer.
+  ENFORCED_ANTI_SPOOF_UNSPECIFIED = 0;
+  // ENFORCED_ANTI_SPOOF_NONE: nothing is enforced (the NIC is not
+  // filtered, or its filter is not intact).
+  ENFORCED_ANTI_SPOOF_NONE = 1;
+  // ENFORCED_ANTI_SPOOF_MAC_ONLY: the source MAC is enforced.
+  ENFORCED_ANTI_SPOOF_MAC_ONLY = 2;
+  // ENFORCED_ANTI_SPOOF_STRICT: the source MAC and the IPv4 and IPv6
+  // source addresses are enforced against authorized_ips.
+  ENFORCED_ANTI_SPOOF_STRICT = 3;
+}
+
+// NICState is the state of one NIC of a VM placement on its host.
+message NICState {
+  // name is the host's name of the NIC: "net<i>", i being the NIC's index
+  // in the VM's networks (and in the request's NetworkAuthorization).
+  string name = 1;
+  // mac is the NIC's guest MAC (6 bytes).
+  bytes mac = 2;
+  // active says the NIC may forward: its endpoint is up and, when it is
+  // filtered, its filter is installed, intact and active. False: down,
+  // deny-all or absent.
+  bool active = 3;
+  // enforced is what the host read back from the NIC's filter, not what it
+  // was asked for.
+  EnforcedAntiSpoof enforced = 4;
+  // authorized_ips are the source addresses the NIC's filter lets through
+  // (4 or 16 bytes each, IPv4 first, each family sorted), set only for
+  // STRICT. An address in no active NIC's authorized_ips cannot be used as
+  // a source by the VM through this host.
+  repeated bytes authorized_ips = 5;
 }
 
 // AgentMode is the protection mode a host is enrolled in, from its signed

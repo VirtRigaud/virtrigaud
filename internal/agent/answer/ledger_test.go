@@ -398,7 +398,7 @@ func TestSign_LedgerFieldRules(t *testing.T) {
 }
 
 func TestVersions(t *testing.T) {
-	if answer.AgentAPIVersion != 8 || answer.GrantVersion != 2 || answer.LedgerVersion != 2 {
+	if answer.AgentAPIVersion != 9 || answer.GrantVersion != 2 || answer.LedgerVersion != 2 {
 		t.Fatalf("api %d, grant %d, ledger %d", answer.AgentAPIVersion, answer.GrantVersion, answer.LedgerVersion)
 	}
 }

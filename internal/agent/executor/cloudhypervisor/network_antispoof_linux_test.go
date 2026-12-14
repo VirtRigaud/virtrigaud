@@ -19,6 +19,7 @@ limitations under the License.
 package cloudhypervisor_test
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"testing"
@@ -157,4 +158,45 @@ func TestNetworkAntiSpoofPowerChanges(t *testing.T) {
 		got, _ := n.tap(vm).allow.Addrs()
 		assert.Equal(t, []netip.Addr{netip.MustParseAddr("192.0.2.11")}, got)
 	})
+}
+
+// The VM answer's NIC state is what the host reads back: a running Strict
+// NIC is active with its filter's addresses; a stopped one is not active;
+// a NIC whose filter is not intact enforces nothing; and the addresses
+// are the filter's, not the record's.
+func TestNetworkVMNetworkState(t *testing.T) {
+	ctx := context.Background()
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted,
+		x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, modeAuth(strictMode, addr4(192, 0, 2, 10, 24)))).State)
+	st, err := x.exec.VMNetworkState(ctx, vm, b)
+	require.NoError(t, err)
+	require.Len(t, st, 1)
+	assert.Equal(t, "net0", st[0].GetName())
+	assert.Equal(t, claimedMAC, st[0].GetMac())
+	assert.True(t, st[0].GetActive())
+	assert.Equal(t, providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT, st[0].GetEnforced())
+	assert.Equal(t, [][]byte{{192, 0, 2, 10}}, st[0].GetAuthorizedIps())
+
+	// The host's filter holds another set than the record (narrowed by the
+	// host): the answer says what the host enforces.
+	n.set(func(n *fakeNetwork) {
+		for _, tp := range n.taps {
+			tp.allow.Prefixes = nil
+		}
+	})
+	st, err = x.exec.VMNetworkState(ctx, vm, b)
+	require.NoError(t, err)
+	assert.Empty(t, st[0].GetAuthorizedIps(), "the answer reports the read-back allow-set, not the record's")
+
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	st, err = x.exec.VMNetworkState(ctx, vm, b)
+	require.NoError(t, err)
+	assert.False(t, st[0].GetActive(), "a stopped VM's NIC is not active")
+
+	none, err := x.exec.VMNetworkState(ctx, "vm-unknown", b)
+	require.NoError(t, err)
+	assert.Empty(t, none)
 }

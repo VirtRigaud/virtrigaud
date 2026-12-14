@@ -19,6 +19,7 @@ package answer_test
 import (
 	"bytes"
 	"errors"
+	"google.golang.org/protobuf/proto"
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
@@ -115,5 +116,39 @@ func TestVMAnswer_DeletedNamesItsDelete(t *testing.T) {
 	del.DeleteOpID = nil
 	if _, err := answer.VMAnswer(answer.VM{Host: h, VMUID: "vm-1", BindingID: b, View: del}); !errors.Is(err, answer.ErrSign) {
 		t.Fatalf("deleted without its Delete: %v", err)
+	}
+}
+
+// TestVMAnswer_Network: the NIC state is in the answer only when the
+// request asked for it, echoes the request, and a state that breaks the
+// contract gives no answer.
+func TestVMAnswer_Network(t *testing.T) {
+	p := trusttest.New(t)
+	h := testHost(p)
+	b := bytes.Repeat([]byte{0xB}, 16)
+	view := opstore.VMAnswerView{Presence: opstore.VMPresent, Host: h.View}
+	nic := &providerv1.NICState{Name: "net0", Mac: []byte{2, 0, 0, 0, 0, 1}, Active: true,
+		Enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT, AuthorizedIps: [][]byte{{192, 0, 2, 10}}}
+	a, err := answer.VMAnswer(answer.VM{Host: h, VMUID: "vm-1", BindingID: b, View: view, NICs: []*providerv1.NICState{nic}})
+	if err != nil || a.GetNetwork() != nil {
+		t.Fatalf("not asked: %v %v", a.GetNetwork(), err)
+	}
+	a, err = answer.VMAnswer(answer.VM{Host: h, VMUID: "vm-1", BindingID: b, View: view, NetworkRequested: 3,
+		NICs: []*providerv1.NICState{nic}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nw := a.GetNetwork(); nw.GetRequestedVersion() != 3 || nw.GetVersion() != 1 || len(nw.GetNics()) != 1 {
+		t.Fatalf("network %v", nw)
+	}
+	a, err = answer.VMAnswer(answer.VM{Host: h, VMUID: "vm-1", BindingID: b, View: view, NetworkRequested: 1})
+	if err != nil || a.GetNetwork() == nil || len(a.GetNetwork().GetNics()) != 0 {
+		t.Fatalf("no NIC: %v %v", a.GetNetwork(), err)
+	}
+	bad := proto.CloneOf(nic)
+	bad.AuthorizedIps = [][]byte{{127, 0, 0, 1}}
+	if _, err := answer.VMAnswer(answer.VM{Host: h, VMUID: "vm-1", BindingID: b, View: view, NetworkRequested: 1,
+		NICs: []*providerv1.NICState{bad}}); !errors.Is(err, answer.ErrInvalidNetwork) {
+		t.Fatalf("a broken NIC state: %v", err)
 	}
 }

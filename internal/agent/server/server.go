@@ -308,6 +308,10 @@ type Options struct {
 	// for a GetHostInfo that asks for it; nil (an agent that runs no VM
 	// networking, a release build) answers with no physical networks.
 	Network NetworkSource
+	// VMNetwork supplies the state of a VM placement's NICs for a Describe
+	// that asks for it; nil (an agent that runs no VM networking, a release
+	// build) answers with no NICs.
+	VMNetwork VMNetworkSource
 	// Throttle sets the pre-handshake limits (see Throttle); zero fields
 	// take their defaults.
 	Throttle Throttle
@@ -477,6 +481,17 @@ type StorageSource interface {
 	// must never wait: no lock a storage operation holds, no file system
 	// access and no read of the store.
 	StorageState(ctx context.Context) StorageState
+}
+
+// VMNetworkSource gives the state of one VM placement's NICs.
+type VMNetworkSource interface {
+	// VMNetworkState returns the NICs of the VM vmUID's placement binding
+	// on this host, in the VM's NIC order, as read back from the host now
+	// (whether each forwards, and the anti-spoofing it enforces), never
+	// what they were asked for. None when the host holds no NIC of that
+	// placement. An error means the state could not be read: no answer is
+	// made.
+	VMNetworkState(ctx context.Context, vmUID string, binding []byte) ([]*providerv1.NICState, error)
 }
 
 // NetworkSource gives the state of the host's physical networks for VM NICs.
