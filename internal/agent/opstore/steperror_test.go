@@ -111,15 +111,15 @@ func TestStepErrorText(t *testing.T) {
 	}
 }
 
-// secretErr is an executor error that quotes secrets a helper, a library or
+// secretErr returns the secrets and an executor error that quotes them: secrets a helper, a library or
 // the VMM could put in an error text: an image URL with userinfo and a
 // presigned query, an Authorization header, a key=value credential, a PEM
 // private key and a cloud-config body.
-func secretErr() (error, []string) {
+func secretErr() ([]string, error) {
 	secrets := []string{"hunter2", "sigvalue42", "tokvalue42", "pwvalue42", "MIIEkeybody42", "chpasswd-root-42"}
-	return errors.New("prepare: fetch https://alice:hunter2@img.example/a.img?X-Amz-Signature=sigvalue42: " +
+	return secrets, errors.New("prepare: fetch https://alice:hunter2@img.example/a.img?X-Amz-Signature=sigvalue42: " +
 		"Authorization: Bearer tokvalue42tokvalue42\nexec helper PGPASSWORD=pwvalue42 exit status 1 " +
-		"-----BEGIN PRIVATE KEY-----\nMIIEkeybody42\n-----END PRIVATE KEY----- user data #cloud-config\nchpasswd-root-42\n"), secrets
+		"-----BEGIN PRIVATE KEY-----\nMIIEkeybody42\n-----END PRIVATE KEY----- user data #cloud-config\nchpasswd-root-42\n")
 }
 
 // TestExecute_StepErrorRedacted: a step's run error and its inspection's
@@ -140,7 +140,7 @@ func TestExecute_StepErrorRedacted(t *testing.T) {
 	h.fresh()
 	r := h.req("vm", rid(), kCreate, 1)
 	h.mustAccept(r)
-	runErr, secrets := secretErr()
+	secrets, runErr := secretErr()
 	h.exec.fail["prepare"] = runErr
 	h.exec.probe = errors.New("find the VMM: GET http://bob:inspectpw42@localhost/api?token=inspecttok42")
 	secrets = append(secrets, "inspectpw42", "inspecttok42")
