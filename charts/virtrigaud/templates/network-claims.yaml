@@ -1,0 +1,122 @@
+{{- /*
+Network address claims. DEVELOPMENT ONLY: rendered only with
+experimental.networkClaims.enabled (which needs
+experimental.networkClaims.developmentBuild); a release install renders none
+of it. The NetworkAddressClaim CRD itself is in crds/ (every install has the
+kind; only a development manager started with --dev-network-claims acts on
+it). See docs/network-address-claims.md.
+
+It renders:
+
+  - a ClusterRole and binding for the manager: claims get, list, watch,
+    create, update (the finalizer) and delete; claims/status update and
+    patch; and get, by name, of the admission policy below and its binding
+    (the manager checks them before it acquires a claim).
+  - the ValidatingAdmissionPolicy virtrigaud-network-claims and its binding
+    (admissionregistration.k8s.io/v1, Kubernetes 1.30+; rendering fails on
+    an older cluster): only the manager's ServiceAccount creates, changes
+    (metadata, spec or status) or deletes a claim. Nobody else may delete
+    one, cluster administrators included: an orphaned or held claim is
+    released only by the manager, acting on an approved recovery request.
+  - the opt-in ClusterRole virtrigaud-network-claims-viewer (get, list,
+    watch), bound to nobody. No role grants any write on claims.
+
+Keep the CEL identical to netclaim.Policy in internal/netclaim/policy.go
+(internal/netclaim/chart_test.go compares them).
+*/ -}}
+{{- $nc := ((.Values.experimental | default dict).networkClaims | default dict) }}
+{{- if $nc.enabled }}
+{{- if not $nc.developmentBuild }}
+{{- fail "experimental.networkClaims.enabled needs experimental.networkClaims.developmentBuild=true: only a development build of the manager acts on network address claims" }}
+{{- end }}
+{{- if not .Values.rbac.create }}
+{{- fail "experimental.networkClaims.enabled needs rbac.create=true: the claims grants and admission policy are rendered with the manager's RBAC" }}
+{{- end }}
+{{- $vapAvailable := or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}
+{{- if not $vapAvailable }}
+{{- fail "experimental.networkClaims.enabled needs Kubernetes 1.30 or later (admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy protects the claims)" }}
+{{- end }}
+{{- $ns := .Release.Namespace }}
+{{- $sa := include "virtrigaud.serviceAccountName" . }}
+{{- $user := printf "system:serviceaccount:%s:%s" $ns $sa }}
+{{- $name := printf "%s-network-claims" (include "virtrigaud.fullname" .) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: network-claims
+rules:
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["networkaddressclaims"]
+  verbs: ["get", "list", "watch", "create", "update", "delete"]
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["networkaddressclaims/status"]
+  verbs: ["update", "patch"]
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["networkaddressclaims/finalizers"]
+  verbs: ["update"]
+- apiGroups: ["admissionregistration.k8s.io"]
+  resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+  verbs: ["get"]
+  resourceNames: ["virtrigaud-network-claims"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: network-claims
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: virtrigaud-network-claims
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: network-claims
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["infra.virtrigaud.io"]
+      apiVersions: ["v1beta1"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
+      resources: ["networkaddressclaims", "networkaddressclaims/status"]
+  validations:
+  - expression: "request.userInfo.username == '{{ $user }}'"
+    message: "only the VirtRigaud manager may create, change or delete a NetworkAddressClaim"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: virtrigaud-network-claims
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: network-claims
+spec:
+  policyName: virtrigaud-network-claims
+  validationActions: ["Deny"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: virtrigaud-network-claims-viewer
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: network-claims
+rules:
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["networkaddressclaims"]
+  verbs: ["get", "list", "watch"]
+{{- end }}

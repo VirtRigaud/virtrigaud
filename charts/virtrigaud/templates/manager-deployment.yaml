@@ -90,6 +90,12 @@ spec:
         # list/watch Role in (rbac.secrets.scope=namespaced).
         - --secret-cache-namespaces={{ include "virtrigaud.secretCacheNamespaces" . }}
         {{- end }}
+        {{- $nclaims := ((.Values.experimental | default dict).networkClaims | default dict) }}
+        {{- if and .Values.rbac.create $nclaims.enabled }}
+        # Development builds only: the network address claim controller
+        # (network-claims.yaml grants its RBAC and admission policy).
+        - --dev-network-claims
+        {{- end }}
         {{- $apiw := ((.Values.experimental | default dict).agentProviderInventoryWatch | default dict) }}
         {{- if and .Values.rbac.create $apiw.enabled }}
         # Development builds only: the listed per-host agent Providers are
