@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 16:00] - Network address claims: the ownership record, its manager-only admission policy and the claim controller (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1beta1/networkaddressclaim_types.go`: `NetworkAddressClaim`, a cluster-scoped record that one VirtualMachine owns one IPv4, IPv6 or MAC address on one segment (physical network and access VLAN; MACs per physical network). Immutable spec bound to the VM's uid, namespace and name, its host binding (host and binding id) and its NIC; status phase `Reserved`, `InUse`, `Releasing` or `Orphaned` with a hold reason. CRD generated (`config/crd/bases/infra.virtrigaud.io_networkaddressclaims.yaml`), added to `config/crd/kustomization.yaml`.
+- `internal/netclaim/name.go`: claim keys (parsed and canonicalised through `ParseIP`/`ParseMAC`) and `Name`, the deterministic, versioned claim name (`ip4-`/`ip6-`/`mac-` and 32 hexadecimal characters of a SHA-256 of the key); `Check` refuses an object whose name is not its own key's.
+- `internal/netclaim/decide.go`: `Decide`, the release decision table: a never-sent `Reserved` claim is deleted when its VM is gone or no longer wants it; a `Releasing` claim only with signed proof from its binding (or a VM never placed); an `InUse` or `Releasing` claim of a gone VM becomes `Orphaned`, released only by an approved recovery request.
+- `internal/netclaim/store.go`: `Store`: acquisition by creating each claim under its name in name order (`AlreadyExists` resolved by an uncached read; the first claim wins and a conflict deletes only the still-`Reserved` claims created in the same pass), `MarkInUse` before any send, and `Apply`, every write carrying the `resourceVersion` of the read it was decided on.
+- `internal/netclaim/policy.go`: `Policy` and `CheckPolicy`: the ValidatingAdmissionPolicy `virtrigaud-network-claims`, which refuses every create, update and delete of a claim (including its status) by anyone but the manager, cluster administrators included.
+- `internal/controller/networkaddressclaim_controller.go`, `cmd/manager/main.go`: the claim controller, run only by a development manager started with `--dev-network-claims` (a release manager refuses the flag): it deletes the never-sent claims of a gone VM, marks its `InUse` and `Releasing` claims `Orphaned` (Warning event, metric `virtrigaud_network_claims_orphaned_total` in `internal/obs/metrics/network_claims.go`), never releases an `Orphaned` claim and finishes deletes the manager started. `config/rbac/role.yaml` regenerated.
+- `charts/virtrigaud/templates/network-claims.yaml`, `charts/virtrigaud/values.yaml`, `charts/virtrigaud/templates/manager-deployment.yaml`: `experimental.networkClaims` (with `developmentBuild`, Kubernetes 1.30+) renders the manager's claim grants, the admission policy and its binding, the opt-in `virtrigaud-network-claims-viewer` role bound to nobody, and the manager flag.
+- Tests: `internal/netclaim/name_test.go` (golden names computed outside Go), `decide_test.go` (every combination of the decision facts), `policy_test.go` (each weakening of the policy fails `CheckPolicy`), `chart_test.go`, and envtest `store_env_test.go` and `policy_env_test.go`: 50 concurrent creators through separate manager instances leave exactly one owner; overlapping sets never split; a claim being deleted is a conflict; a restart between each step adopts what the API server holds; a stale cache read never applies; the policy refuses a cluster administrator, an RBAC-granted group and another ServiceAccount. `internal/controller/networkaddressclaim_controller_test.go` (envtest).
+- `docs/network-address-claims.md`.
+
+### Why
+Two VMs on one network segment must never be authorised for the same address, and an address must not be reused while the VM that had it may still run on an unreachable host. The ownership decision is made by the API server itself (one create wins under a deterministic name), every later decision is checked against the object it was based on, and only the manager can change or delete a claim. The VirtualMachine controller does not acquire claims yet, and the recovery action that releases orphaned claims is not implemented yet.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 13:20] - Operation holds woken promptly, withdrawn power operations not re-delivered, steadier VM status on agent restarts and revocations, and a development crash hook
 **Author:** @wrkode (William Rizzo)
 
