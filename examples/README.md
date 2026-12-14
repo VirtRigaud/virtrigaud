@@ -29,6 +29,7 @@ For full documentation see the [documentation index](../docs/README.md).
 | [vmclone-basic.yaml](vmclone-basic.yaml) | `VMClone` of an existing VirtualMachine on the same provider |
 | [fencing-recovery-request.yaml](fencing-recovery-request.yaml) | `FencingRecoveryRequest` and `FencingRecoveryApproval` (`infra.virtrigaud.io/v1alpha1`, development builds only: installed only with the chart's development fencing values; see [docs/fencing-recovery-requests.md](../docs/fencing-recovery-requests.md)) |
 | [vmnetwork-app.yaml](vmnetwork-app.yaml) | VMNetworkAttachment configuration |
+| [hostpool-network-catalog.yaml](hostpool-network-catalog.yaml) | HostPool network catalogue for the development-only Cloud Hypervisor Provider: catalogue entries in `spec.networks` (physical network, VLAN, MTU, anti-spoofing, address policies, namespace grant), a `VMNetworkAttachment` naming an entry (`spec.network.cloudHypervisor`) and a VM NIC with static `addresses`. Validated by the API server and the HostPool webhook; not acted on by any controller yet (see [docs/network-catalogue.md](../docs/network-catalogue.md)) |
 
 ## Provider Examples
 
@@ -130,6 +131,7 @@ examples/
 ├── vmclone-basic.yaml
 ├── vmimage-prepare-on-create.yaml
 ├── vmimage-cloudhypervisor-http.yaml
+├── hostpool-network-catalog.yaml   # Cloud Hypervisor network catalogue, development builds only
 ├── fencing-recovery-request.yaml   # v1alpha1, development builds only
 ├── provider-libvirt-clustered.yaml, hostpool-clustered.yaml, host-libvirt-clustered-first-vm.yaml
 ├── shared-provider-consumer-namespaces.yaml

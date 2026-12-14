@@ -69,7 +69,7 @@ rationale, and phasing.
 | `spec.strategy` | Default scheduling strategy: `Spread` (default) or `BinPack`. |
 | `spec.overcommit` | CPU/memory overcommit ratios (decimal strings, e.g. `"4.0"`). |
 | `spec.storagePools[]` | Named shared/local storage pools available in the pool. Descriptive: no controller reads it; placement uses the `Host.spec.labels`. |
-| `spec.networks[]` | Named networks (bridge/VLAN/overlay) available in the pool. Descriptive: no controller reads it; placement uses the `Host.spec.labels`. |
+| `spec.networks[]` | Named networks (bridge/VLAN/overlay) available in the pool, at most 128 items. An item with only a `name` is descriptive: no controller reads it; placement uses the `Host.spec.labels`. An item with `physicalNetwork` set is a **network catalogue entry** for a Cloud Hypervisor Provider (development builds): validated by the API server and the `vhostpool.kb.io` webhook, not yet acted on by any controller. See [Network catalogue](network-catalogue.md). |
 | `spec.migration` | Default migration policy: `defaultLive` (default `true`), `defaultStorageMode` (`shared`\|`block_all`\|`block_inc`\|`stage_copy`, default `shared`), `requireTLS` (default `false`), and optional `bandwidthMbps` / `maxDowntimeMs` caps. The API records the policy; no controller reads it in v0.4.0 (there is no live migration between the hosts of a pool). |
 
 Only `spec.strategy` and `spec.overcommit` reach the scheduler (`internal/scheduler/score.go`, `evalcontext.go`).
@@ -533,7 +533,7 @@ helm upgrade --install virtrigaud oci://.../virtrigaud \
 With `webhooks.enabled=true` the chart renders (for the default `self-signed`
 source): a `kubernetes.io/tls` **Secret** (`virtrigaud-webhook-certs`), the webhook
 **Service** (`<release>-webhook`), and the **`ValidatingWebhookConfiguration`**
-(`vprovider.kb.io`, the warning-only `vvmclone-customization.kb.io`, the VirtualMachine webhook `vvirtualmachine.kb.io`, and with `manager.maxDiskSize` set the VMClass disk-size webhook — there are no mutating or conversion webhooks). The
+(`vprovider.kb.io`, the HostPool network catalogue webhook `vhostpool.kb.io`, the warning-only `vvmclone-customization.kb.io`, the VirtualMachine webhook `vvirtualmachine.kb.io`, and with `manager.maxDiskSize` set the VMClass disk-size webhook — there are no mutating or conversion webhooks). The
 manager Deployment gains the `--webhook-cert-path` flag, the cert volume mount, and
 the `9443` container port.
 
