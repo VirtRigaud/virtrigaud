@@ -5,7 +5,7 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2026-12-14 16:00] - Network address claims: the ownership record, its manager-only admission policy and the claim controller (development builds only)
+## [2026-12-14 17:00] - Network address claims: the ownership record, its manager-only admission policy and the claim controller (development builds only)
 **Author:** @wrkode (William Rizzo)
 
 ### Added
