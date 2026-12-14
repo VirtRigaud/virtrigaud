@@ -86,6 +86,13 @@ var releaseSites = map[releaseSite]int{
 	// (deleteByVMAnswer). No send answer, refusal or task status closes one.
 	{"virtualmachine_operation_answers.go", "closeSigned", "closeAttempt"}:      1, // signed operation state
 	{"virtualmachine_operation_answers.go", "deleteByVMAnswer", "closeAttempt"}: 1, // signed DELETED of the placement
+	// A Create, PowerOn or Reboot the host signed (verified, READY, current
+	// enrolment, not a predecessor's, not delivered by this reconcile) it has
+	// no record of — the evidence that otherwise allows delivering it again —
+	// whose VM's network attachments ask for a security control the Provider
+	// does not enforce: closed Cancelled instead of being delivered
+	// (networkRefusedCreate). Nothing was executed.
+	{"virtualmachine_operation_answers.go", "driveSigned", "closeAttempt"}: 1, // signed NO_RECORD, network refusal
 	// Host ledger (development builds): a host-signed retirement answer of
 	// the attempt's op_id in the ledger's adopted session, covered by the
 	// ledger, or a signed NO_RECORD under a frozen enrolment continuous with
@@ -135,7 +142,7 @@ var releaseSites = map[releaseSite]int{
 }
 
 // releaseSiteTotal is the number of calls releaseSites enumerates.
-const releaseSiteTotal = 39
+const releaseSiteTotal = 40
 
 // lastArgName returns the identifier or selector name of the last argument
 // of call, or "" when it is neither.
