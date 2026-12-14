@@ -1006,6 +1006,7 @@ type ObjectRef struct {
 }
 
 // VMNetworkRef represents a reference to a network attachment
+// +kubebuilder:validation:XValidation:rule="!has(self.addresses) || !has(self.ipAddress) || size(self.ipAddress) == 0",message="set either ipAddress/prefix or addresses, not both"
 type VMNetworkRef struct {
 	// Name is the name of this network attachment
 	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
@@ -1042,6 +1043,37 @@ type VMNetworkRef struct {
 	// +optional
 	// +kubebuilder:validation:Pattern="^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$"
 	MACAddress string `json:"macAddress,omitempty"`
+
+	// Addresses are the NIC's static IPv4 and IPv6 addresses with their
+	// prefix lengths, for a cloudhypervisor Provider (development builds):
+	// each is to be claimed (unique on its network segment, cluster-wide)
+	// before the VM is realised, configured in the guest by cloud-init, and,
+	// on a Strict catalogue entry, be the only source addresses the NIC may
+	// use. Other Provider types read ipAddress/prefix and ignore it. Mutually
+	// exclusive with ipAddress. In this release the API server validates it;
+	// no controller acts on it yet.
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=atomic
+	Addresses []VMNetworkAddress `json:"addresses,omitempty"`
+}
+
+// VMNetworkAddress is one static address of a VM NIC.
+// +kubebuilder:validation:XValidation:rule="self.address.contains(':') ? self.prefix <= 128 : self.prefix <= 32",message="prefix must be at most 32 for IPv4 and at most 128 for IPv6"
+type VMNetworkAddress struct {
+	// Address is an IPv4 or IPv6 address, without a prefix length or zone.
+	// It is canonicalised (RFC 5952 for IPv6) before it is claimed.
+	// +kubebuilder:validation:MinLength=2
+	// +kubebuilder:validation:MaxLength=39
+	// +kubebuilder:validation:Pattern=`^[0-9a-fA-F.:]+$`
+	Address string `json:"address"`
+
+	// Prefix is the on-link prefix length configured in the guest (1 to 32
+	// for IPv4, 1 to 128 for IPv6). It never widens what the NIC is
+	// authorised to send: authorisation is per address.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=128
+	Prefix int32 `json:"prefix"`
 }
 
 // DiskSpec defines a disk configuration
