@@ -817,7 +817,13 @@ func (b *netBackend) listFilters(ls []link) (states map[string]*pb.TapFilterStat
 		if (!filtered && !marked(l)) || !l.Up || !isAgentTap(l) {
 			continue
 		}
-		if cur, ok := in[l.Name]; ok && cur.Intact && cur.Spec.Active && (!want.Active || cur.Spec.Equal(want)) {
+		// The filter must be of the TAP's mode (its mark's, or the one the
+		// helper installed): an intact active MACOnly filter on a TAP
+		// marked Strict enforces less than the TAP was made for.
+		_, markMode := splitAlias(l.Alias)
+		if cur, ok := in[l.Name]; ok && cur.Intact && cur.Spec.Active && (!want.Active || cur.Spec.Equal(want)) &&
+			(want.Mode == netfilter.ModeUnknown || cur.Spec.Mode == want.Mode || guard.Off(guard.HelperNetFilterModeMatch)) &&
+			(markMode == netfilter.ModeUnknown || cur.Spec.Mode == markMode || guard.Off(guard.HelperNetFilterModeMatch)) {
 			continue
 		}
 		if guard.Off(guard.HelperNetFilterLostSetsDown) {

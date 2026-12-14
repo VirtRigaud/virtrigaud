@@ -302,3 +302,23 @@ func TestFilterRestartCheckFailsSetsDown(t *testing.T) {
 		})
 	}
 }
+
+// TestFilterModeMustMatchMark: after a restart, a TAP marked Strict whose
+// table holds an intact active MACOnly filter (written by somebody else)
+// is set down: that filter enforces less than the TAP was made for (it was
+// accepted before).
+func TestFilterModeMustMatchMark(t *testing.T) {
+	b, f, nft := filterBackend(t)
+	a, tap := runningFiltered(t, b, 1)
+	script, err := netfilter.Apply(netfilter.Spec{Device: tap, Mode: netfilter.ModeMACOnly, Active: true, MAC: a.MAC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nft.nf.Run(script, false); err != nil {
+		t.Fatal(err)
+	}
+	restarted(b, f, nft)
+	if tapUp(f, tap) {
+		t.Fatal("a TAP marked Strict is up behind a MACOnly filter")
+	}
+}
