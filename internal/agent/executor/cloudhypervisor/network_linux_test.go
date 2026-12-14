@@ -241,6 +241,9 @@ func newNetHx(t *testing.T) (*hx, *fakeNetwork) {
 	x := newHx(t)
 	n := newFakeNetwork()
 	require.NoError(t, x.exec.AttachNetwork(n, "dev", netlife.Segment{}))
+	// The agent's network report of dev: ready, untagged (a start resumed
+	// without its request is checked against it).
+	x.exec.SetPhysnetState(devPhysnet)
 	return x, n
 }
 

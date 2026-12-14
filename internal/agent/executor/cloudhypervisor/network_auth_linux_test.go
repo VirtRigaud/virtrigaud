@@ -110,9 +110,11 @@ func TestNetworkAuthorizedCreateRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			x, n := newNetHx(t)
-			if tc.state != nil {
-				x.exec.SetPhysnetState(tc.state)
+			state := tc.state
+			if state == nil {
+				state = func() *providerv1.PhysnetState { return nil }
 			}
+			x.exec.SetPhysnetState(state)
 			v := x.run("vm-a", rid(), kCreate, authPayload(t, tc.nets, tc.auth))
 			assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
 			assert.Nil(t, x.vmm.proc("vm-a"))
@@ -197,4 +199,54 @@ func TestNetworkAuthorizationRecordedAtFirstPowerOn(t *testing.T) {
 	v = x.run(vm, b, kPowerOn, nil)
 	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
 	assert.False(t, n.tap(vm).up)
+}
+
+// A start without its request of a VM whose NIC was realised without an
+// authorisation (created before authorisations, the agent restarted before
+// a first authorised start was recorded) is checked against the host's
+// current physical network: the NIC's, reported ready and untagged.
+func TestUnauthorizedNICStartWithoutRequest(t *testing.T) {
+	x, n := newNetHx(t)
+	state := devPhysnet()
+	x.exec.SetPhysnetState(func() *providerv1.PhysnetState { return proto.CloneOf(state) })
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"dev"}]`, nil)).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	for name, edit := range map[string]func(*providerv1.PhysnetState){
+		"not ready":       func(s *providerv1.PhysnetState) { s.Ready = false },
+		"filters VLANs":   func(s *providerv1.PhysnetState) { s.Untagged = false },
+		"another physnet": func(s *providerv1.PhysnetState) { s.Name = "prod" },
+		"no report":       nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			state = devPhysnet()
+			if edit != nil {
+				edit(state)
+			} else {
+				state = nil
+			}
+			v := x.run(vm, b, kPowerOn, nil)
+			assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+			assert.False(t, n.tap(vm).up, "the VM was not started")
+		})
+	}
+	state = devPhysnet()
+	v := x.run(vm, b, kPowerOn, nil)
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.True(t, n.tap(vm).up)
+}
+
+// A VM whose NIC was realised under an authorisation is never started by a
+// power-on or reboot that carries none.
+func TestAuthorizedNICStartWithoutAuthorization(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, devAuth("eth0"))).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	v := x.run(vm, b, kPowerOn, powerPayload(t, providerv1.PowerOp_POWER_OP_ON, nil))
+	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+	assert.False(t, n.tap(vm).up, "the VM was not started")
+	v = x.run(vm, b, kPowerOn, powerPayload(t, providerv1.PowerOp_POWER_OP_ON, devAuth("eth0")))
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.True(t, n.tap(vm).up)
 }

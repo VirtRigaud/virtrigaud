@@ -149,12 +149,20 @@ func (e *Executor) checkPowerAuthorization(op executor.Operation) error {
 		return fmt.Errorf("%w: %w: does not decode", executor.ErrNotPerformed, errRequest)
 	}
 	auth := req.GetNetworkAuthorization()
-	if auth == nil {
-		return nil
-	}
 	rec, err := e.record(op)
 	if err != nil {
 		return err
+	}
+	if auth == nil {
+		// A VM whose NICs were realised under an authorisation is never
+		// started without one.
+		for i, n := range rec.NICs {
+			if n.Authorized != nil {
+				return fmt.Errorf("%w: %w: NIC %d was realised under a network authorisation and the request carries none",
+					executor.ErrNotPerformed, errRequest, i)
+			}
+		}
+		return nil
 	}
 	_, physnet := e.network()
 	if len(rec.NICs) != len(auth.GetNics()) {
@@ -191,19 +199,38 @@ func (e *Executor) checkPowerAuthorization(op executor.Operation) error {
 }
 
 // checkRecordedAuthorization checks a power-on or reboot step run without
-// its request against the authorisation recorded on the VM's NICs: each
-// recorded one must still be realisable exactly on this host (its physical
-// network ready, untagged and at the recorded MTU). A NIC realised without
-// an authorisation (a VM that was never started under one) has nothing to
-// check.
+// its request against the VM's NICs: a NIC with a recorded authorisation
+// must still be realisable exactly on this host (its physical network ready,
+// untagged and at the recorded MTU); a NIC realised without one (a VM
+// created before authorisations, whose first authorised start was not
+// recorded before the agent restarted) is checked against the host's
+// current physical network: it must be the NIC's, reported ready, and
+// untagged (VLAN-filtering for a NIC recorded on an access VLAN of the
+// host's configuration). Anything else is not performed.
 func (e *Executor) checkRecordedAuthorization(op executor.Operation) error {
 	rec, err := e.record(op)
 	if err != nil {
 		return err
 	}
+	_, physnet := e.network()
 	auth := &providerv1.NetworkAuthorization{Version: 1}
 	for i, n := range rec.NICs {
 		if n.Authorized == nil {
+			st := e.currentPhysnet()
+			switch {
+			case n.Physnet != physnet || st == nil || st.GetName() != n.Physnet || !st.GetReady():
+				return fmt.Errorf("%w: %w: NIC %d's physical network is not this host's, or not reported ready (checked without "+
+					"the request: it was not kept)", executor.ErrNotPerformed, errRequest, i)
+			case n.Segment.AccessVLAN == 0 && !st.GetUntagged():
+				// A NIC on an access VLAN (realised without an
+				// authorisation, from the host's own configuration) is on
+				// a bridge that filters VLANs; every other is untagged.
+				return fmt.Errorf("%w: %w: NIC %d's physical network filters VLANs (checked without the request: it was not kept)",
+					executor.ErrNotPerformed, errRequest, i)
+			case n.Segment.AccessVLAN != 0 && st.GetUntagged():
+				return fmt.Errorf("%w: %w: NIC %d's access VLAN is not on a bridge that filters VLANs (checked without the request: "+
+					"it was not kept)", executor.ErrNotPerformed, errRequest, i)
+			}
 			continue
 		}
 		if n.Physnet != n.Authorized.PhysicalNetwork {
@@ -214,7 +241,6 @@ func (e *Executor) checkRecordedAuthorization(op executor.Operation) error {
 	if len(auth.GetNics()) == 0 {
 		return nil
 	}
-	_, physnet := e.network()
 	if err := e.checkSegment(auth, physnet); err != nil {
 		return fmt.Errorf("%w: %w (checked against the NICs' recorded authorisation: the request was not kept)", executor.ErrNotPerformed, err)
 	}
