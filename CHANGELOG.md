@@ -26,6 +26,8 @@ First step of Cloud Hypervisor networking: an administrator-defined catalogue of
 
 All fields are optional and additive, with no new default on an existing field; existing HostPools, attachments and VMs validate and read back unchanged. The new 128-item cap on `HostPool.spec.networks` relies on CRD validation ratcheting (Kubernetes 1.30 or later) for stored objects with more items.
 
+During `helm upgrade`, HostPool spec and metadata writes may be refused until the new manager pods are ready: the new validating webhook is registered before the old pods, which lack its handler, are replaced (status writes and deletes are not affected).
+
 ### Impact
 - [ ] Breaking change
 - [x] Requires cluster rollout
