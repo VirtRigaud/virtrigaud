@@ -1,16 +1,19 @@
 # Network catalogue (Cloud Hypervisor, development builds)
 
-> **Status: API and host report only.** This page describes the network
-> catalogue API: new optional fields on `HostPool`, `VMNetworkAttachment` and
-> `VirtualMachine`, their CRD validation, the `vhostpool.kb.io` admission
-> webhook, and the labels the manager derives from each host's signed network
-> report ([`Host.status.reportedLabels`](#hoststatusreportedlabels)). **No
-> controller acts on the tenant fields yet.** Nothing resolves a catalogue
-> entry for a VM, checks a namespace grant, schedules on an entry, claims an
-> address or enforces anti-spoofing, and the `cloudhypervisor` Provider does
-> not read `spec.network.cloudHypervisor` or `spec.networks[].addresses`.
-> Those come in later changes. The fields are additive: existing objects and the vSphere,
-> libvirt and Proxmox Providers are unaffected.
+> **Status: API, host report and resolution.** This page describes the
+> network catalogue API (new optional fields on `HostPool`,
+> `VMNetworkAttachment` and `VirtualMachine`, their CRD validation and the
+> `vhostpool.kb.io` admission webhook), the labels the manager derives from
+> each host's signed network report
+> ([`Host.status.reportedLabels`](#hoststatusreportedlabels)), and how the
+> manager [resolves and authorises](#resolution-namespace-grant-and-scheduling)
+> a VM's NICs against the catalogue, schedules it and sends the
+> authorisation to the host. **Not implemented yet:** address claims (a
+> configured address is checked against the entry's policy, never claimed),
+> tenant-supplied MACs (refused), anti-spoofing enforcement (the agent
+> refuses `MACOnly` and `Strict`), VLAN access ports, more than one NIC per
+> VM, and guest MTU configuration. The fields are additive: existing objects
+> and the vSphere, libvirt and Proxmox Providers are unaffected.
 >
 > **Development builds only.** The fields are part of the v1beta1 API in every
 > build and are validated in every build, but a release build never acts on
@@ -173,10 +176,102 @@ its network), and recomputed when the `HostPool` changes.
 In this release the agent reports one physical network, on the untagged
 segment only, and **no anti-spoofing capability** (it enforces none), so only
 `Untagged` entries with `antiSpoof: None` can be labelled. `None` provides no
-isolation (see [Anti-spoofing modes](#anti-spoofing-modes)). The scheduler does
-not read these labels yet. See
+isolation (see [Anti-spoofing modes](#anti-spoofing-modes)). The scheduler
+reads the entry labels (see below). See
 [Network state](operation-grants-wire-shape.md#network-state) for the wire
 format.
+
+## Resolution, namespace grant and scheduling
+
+A development-build manager resolves the NICs of every VM of a
+`cloudhypervisor` Provider against the catalogue of the Provider's
+`HostPool` on every reconcile, and records the outcome on the VM's
+`NetworkAuthorized` condition. A refusal holds only the VM's **creation and
+power-on** (and a restart): nothing is placed, no image is prepared and
+nothing is sent to the Provider. **A running VM is never stopped by a
+refusal**, and a power-off is never held.
+
+**Modes.** A `HostPool` with at least one catalogue entry is in *catalogue
+mode*; without one it is in *legacy mode*:
+
+- legacy mode: the host-configured network is used as before and no
+  authorisation is sent; a NIC whose attachment names a catalogue entry is
+  refused (`EntryNotFound`), and so is a VM whose NICs were placed on entries
+  that are now all gone (it never falls back to the host-configured network);
+- catalogue mode: every NIC must reference a `VMNetworkAttachment` with a
+  `cloudHypervisor` block (`CatalogEntryRequired`). A `libvirt`, `vsphere` or
+  `proxmox` block, and the top-level `mtu`, are never read for such a VM.
+
+**Checks** (catalogue mode, per NIC, in order):
+
+| Reason | When |
+|--------|------|
+| `CatalogEntryRequired` | the NIC has no `networkRef`, or its attachment has no `cloudHypervisor` block |
+| `NetworkChangeNeedsRecreate` | the VM was placed and its NICs changed since (count, order, names or catalogue entry): a NIC is never moved |
+| `EntryNotFound` | no catalogue entry has the name |
+| `EntryInvalid` | the entry fails the webhook's checks (a cluster without the webhook fails closed here) |
+| `EntryChanged` | the VM was placed and the entry now has another physical network, segmentation, MTU or anti-spoofing mode than when the NIC was placed on it (it was removed and re-added under the same name) |
+| `NotGranted` / `GrantRevoked` | the VM's namespace is not the `HostPool`'s and the entry's `consumerNamespaceSelector` does not select it (`GrantRevoked` once the VM was placed). Same semantics as a Provider's selector: unset grants no other namespace, `{}` grants every namespace |
+| `MACNotPermitted` | `macAddress` is set and the entry's `macPolicy.tenantSupplied` is not `Allow`, or the MAC is not a locally administered unicast address |
+| `ClaimStoreUnavailable` | `macAddress` is set on an `Allow` entry: a tenant MAC must be claimed before use, and this release cannot claim addresses |
+| `AddressOutsidePolicy` | a configured address (`ipAddress` or `addresses[]`) does not parse as a plain unicast address (it is parsed and canonicalised, not trusted from the schema's shape check), is outside the entry's prefixes of its family, is reserved, is an IPv4 prefix's network or broadcast address, lacks a valid prefix length, or is configured twice on one segment; or the guest `mtu` exceeds the entry's |
+
+When every NIC passes, the condition is `True` (`Authorized`). Messages name
+only the VM's own NICs and entry names, never another namespace, physical
+network or VLAN. A release build refuses every VM that names or needs a
+catalogue entry with `DevelopmentBuildRequired`.
+
+**Entry identity.** When a VM is first placed, the manager records, in the
+same status write as its pending host, each NIC's entry name and an opaque
+digest of the entry's physical network, segmentation, MTU and anti-spoofing
+mode in `status.networks[]` (`name`, `catalogEntry`, `entryIdentity`; keyed
+with the Provider's UID, so it reveals none of them). Before each later
+create attempt, power-on or restart the current entry must have the
+recorded identity (`EntryChanged` otherwise). Per-name immutability of an
+entry cannot stop a delete followed by a re-add; this check does. To move a
+VM to a changed network, recreate it. A VM placed before its `HostPool` had a
+catalogue is authorised against the current entries and recorded at its next
+start.
+
+**Re-checks.** A change of the `HostPool` spec, of a Namespace's labels (for
+a VM that uses a Provider in another namespace) or of the VM re-drives the
+check at once; a refusal is otherwise re-checked every 5 minutes.
+
+**Scheduling.** A VM in catalogue mode is placed only on a host whose
+`Host.status.reportedLabels` carries `entry.net.virtrigaud.io/<entry>: "true"`
+for every entry it uses. `Host.spec.labels` never satisfy this requirement.
+Entry labels are not qualified by pool, so they are matched only on a `Host`
+of the `HostPool` whose catalogue defines the entry (`spec.poolRef`), that is
+not being deleted, and whose `AgentAnswerVerified` condition is `True` (labels
+left in status by a manager that stopped are not trusted).
+
+**Authorisation on the wire.** The manager sends the authorised NICs as a
+`NetworkAuthorization` inside the signed request of the `Create`, power-on or
+reboot (`CreateRequest.network_authorization`,
+`PowerRequest.network_authorization`): per NIC its name, entry name, physical
+network, access VLAN, MTU, guest MTU and anti-spoofing mode (no MAC and no
+addresses in this release). It is sent only to a host whose last verified
+answer came from an agent of API version 8 or later
+(`HostCannotEnforce` otherwise), and never on an unsigned call. The agent
+checks it before admitting the operation and refuses it definitely
+(`GRANT_MISMATCH`) when it asks for anything the agent cannot realise
+exactly: an access VLAN, `MACOnly` or `Strict`, a MAC or addresses. When it
+runs, the agent checks that every NIC is on its configured physical network,
+which must be reported ready, not VLAN-filtering and at exactly the
+authorised MTU, and that a power-on's NICs are the ones the VM was created
+with. In this release, therefore, only `Untagged` entries with
+`antiSpoof: None` in the Provider's own namespace can be realised, and
+`None` provides **no isolation**.
+
+**Lab check** (two namespaces): define an `Untagged`/`None` entry and a
+`MACOnly` entry granted to namespaces labelled `team=a`; a VM in the
+Provider's namespace on the `None` entry is created and boots on the bridge;
+a VM in an unlabelled tenant namespace on the `MACOnly` entry reports
+`NotGranted` and the Provider receives no call; labelling the namespace
+`team=a` makes it `Authorized`, and the agent then refuses the Create
+(`GRANT_MISMATCH`, `MACOnly` is not enforced yet) with nothing made on the
+host; removing the label from a namespace with a running VM reports
+`GrantRevoked` and the VM keeps running.
 
 ## Compatibility
 

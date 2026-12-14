@@ -29,6 +29,32 @@ A multi-host lab run in fencing mode with two manager replicas found operations 
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-14 12:00] - Network catalogue resolution, namespace grants and scheduling for Cloud Hypervisor VMs (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/netcatalog/resolve.go`: `Resolve`, the manager's resolution of a VM's NICs against its HostPool's catalogue: legacy versus catalogue mode, entry lookup and validation, the entry's namespace grant (same semantics as a Provider's `consumerNamespaceSelector`), the recorded entry identity of a placed VM (`EntryChanged` for an entry removed and re-added with another physical network, segmentation, MTU or anti-spoofing mode), the MAC policy (a tenant MAC is refused: `MACNotPermitted`, or `ClaimStoreUnavailable` on an `Allow` entry since addresses cannot be claimed yet) and the address policy (`AddressOutsidePolicy`; addresses are parsed and canonicalised, never claimed). `internal/netcatalog/acts_dev.go`, `acts_release.go`: a release build refuses every VM that uses the catalogue (`DevelopmentBuildRequired`).
+- `internal/netclaim/canon.go`: `ParseIP` and `ParseMAC`, the canonicalisation every configured address and MAC passes before it is trusted (no zone, no IPv4-mapped IPv6, no unspecified, loopback, multicast or link-local address; unicast non-zero MACs).
+- `internal/k8s/conditions.go`: the VirtualMachine condition `NetworkAuthorized` and its reasons.
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_types.go`: `VirtualMachine.status.networks[]` (`name`, `catalogEntry`, `entryIdentity`: an opaque digest keyed with the Provider's UID). CRD regenerated.
+- `internal/controller/virtualmachine_network_auth.go`, `internal/controller/virtualmachine_controller.go`, `internal/controller/virtualmachine_operation_identity_kinds.go`: the VirtualMachine controller resolves a cloudhypervisor VM's NICs on every reconcile and holds its creation, power-on and reboot (nothing placed, prepared or sent) while they are not authorised; a running VM is never stopped by a refusal and a power-off is never held. The entries are recorded in the same status write as the pending host. A HostPool spec change re-drives the Provider's VMs; Namespace label changes re-drive through the existing grant watch.
+- `proto/provider/v1/provider.proto`: `NetworkAuthorization`, `NICAuthorization`, `AuthorizedAddress`, `AntiSpoofMode`; `CreateRequest.network_authorization` (13) and `PowerRequest.network_authorization` (7), additive; generated code regenerated; `proto/rpc/provider/v1/network_authorization_test.go` pins the shape.
+- `internal/providers/contracts/`, `internal/transport/grpc/client_operation.go`: the authorisation travels only inside the signed Create, power-on and reboot request; the unsigned Create never carries it and the manager never creates such a VM unsigned. Sent only to a host whose agent is of API version 8 or later (`HostCannotEnforce` otherwise).
+- `internal/scheduler/`: `Request.RequiredReportedLabels`/`ReportedLabelsPool`: a VM on catalogue entries is placed only on a Host of the entries' HostPool, not being deleted, with `AgentAnswerVerified` True and `entry.net.virtrigaud.io/<entry>` in `Host.status.reportedLabels` (never `spec.labels`).
+- `internal/agent/server/network_auth.go`, `internal/agent/server/operation.go`: the agent refuses before admission (definite, `GRANT_MISMATCH`) an authorisation it cannot realise exactly: an access VLAN, `MACOnly` or `Strict`, a MAC, addresses, a bad version, count or MTU, or one on a kind other than Create, power-on and reboot.
+- `internal/agent/executor/cloudhypervisor/network_auth_linux.go`, `network_linux.go`, `executor_linux.go`, `internal/agent/daemon/network_report_dev.go`: the executor realises an authorised NIC only on its configured physical network, reported ready, untagged and at exactly the authorised MTU, under the NIC name the authorisation gives, and starts a VM only when the power-on's NICs are the ones it was created with.
+- Tests: `internal/netcatalog/resolve_test.go`, `internal/netclaim/canon_test.go`, `internal/scheduler/scheduler_test.go`, `internal/transport/grpc/client_operation_test.go`, `internal/controller/virtualmachine_network_auth_test.go`, `internal/agent/server/network_auth_test.go`, `internal/agent/server/network_auth_internal_test.go`, `internal/agent/executor/cloudhypervisor/network_auth_linux_test.go`, and envtest `internal/controller/virtualmachine_network_auth_envtest_test.go` (an ungranted VM is never sent and is created once a Namespace label grants it; a revoked grant keeps the running VM and holds its power-on; an entry deleted and re-added with another VLAN is `EntryChanged` and nothing is sent). `test/conformance/clustered/fake`: `WithHostNetwork`.
+- `docs/network-catalogue.md`: resolution, grants, reasons, entry identity, scheduling, the wire authorisation and a lab check.
+
+### Why
+A tenant must reach only the networks an administrator granted its namespace, and a NIC must never silently move to a network whose definition changed under the same name. This change decides that in the manager, places VMs only where the host has shown it can realise their entries, and carries the decision to the host in the signed request, where the agent refuses anything it cannot enforce. Anti-spoofing, address claims, VLAN access ports and multiple NICs are not implemented yet, so only untagged entries with `antiSpoof: None` (no isolation) in the Provider's own namespace can be realised, in development builds only.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 09:30] - Host network report and Host.status.reportedLabels for Cloud Hypervisor hosts (development builds only)
 **Author:** @wrkode (William Rizzo)
 
