@@ -99,6 +99,8 @@ func newNetEnv(ctx context.Context, granted bool) *netEnv {
 		h := &infravirtrigaudiov1beta1.Host{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "host-a"}, h)).To(Succeed())
 		h.Status.ReportedLabels = map[string]string{netcatalog.EntryLabel(netEnvEntry): netcatalog.LabelValueTrue}
+		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: HostConditionAgentAnswer,
+			Status: metav1.ConditionTrue, Reason: "Verified", Message: "verified"})
 		return k8sClient.Status().Update(ctx, h)
 	})).To(Succeed())
 	DeferCleanup(func() {

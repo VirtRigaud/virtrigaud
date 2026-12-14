@@ -93,6 +93,11 @@ const (
 	// LabelStoragePoolPrefix + pool name is the Host.spec.labels key that asserts
 	// the host can see that storage pool, e.g. "storage.virtrigaud.io/pool-nfs01".
 	LabelStoragePoolPrefix = "storage.virtrigaud.io/pool-"
+	// ConditionAgentAnswerVerified is the Host condition the Host controller
+	// sets True only while the host's last signed answer verified
+	// (internal/controller HostConditionAgentAnswer).
+	ConditionAgentAnswerVerified = "AgentAnswerVerified"
+
 	// LabelNetworkPrefix + network name is the Host.spec.labels key that asserts
 	// the host has that network, e.g. "net.virtrigaud.io/br-vlan100".
 	LabelNetworkPrefix = "net.virtrigaud.io/"
@@ -272,6 +277,15 @@ type Request struct {
 	// never against spec.labels: an administrator's label cannot place a VM
 	// on a host that has not shown it can realise the entry.
 	RequiredReportedLabels []string
+
+	// ReportedLabelsPool is the HostPool whose catalogue defines the
+	// entries RequiredReportedLabels name. Entry labels are not qualified
+	// by pool (two HostPools may define an entry of the same name
+	// differently), so they are matched only on a Host of this pool
+	// (spec.poolRef), that is not being deleted and whose labels come from
+	// a currently verified signed answer (condition AgentAnswerVerified
+	// True: labels a stopped manager wrote are never trusted).
+	ReportedLabelsPool string
 
 	// RequiredMachineType, when non-empty, requires the host to advertise it in
 	// status.machineTypes. Caller-resolved (VMClass/firmware); VMPlacementPolicy

@@ -39,8 +39,15 @@ type hostOpt func(*v1beta1.Host)
 func hHealth(x v1beta1.HostHealth) hostOpt { return func(h *v1beta1.Host) { h.Status.Health = x } }
 func hSchedulable(b bool) hostOpt          { return func(h *v1beta1.Host) { h.Spec.Schedulable = b } }
 func hLabels(m map[string]string) hostOpt  { return func(h *v1beta1.Host) { h.Spec.Labels = m } }
+
+// hReportedLabels gives the host reported labels from a verified answer, in
+// HostPool "pool".
 func hReportedLabels(m map[string]string) hostOpt {
-	return func(h *v1beta1.Host) { h.Status.ReportedLabels = m }
+	return func(h *v1beta1.Host) {
+		h.Status.ReportedLabels = m
+		h.Spec.PoolRef.Name = "pool"
+		h.Status.Conditions = []metav1.Condition{{Type: ConditionAgentAnswerVerified, Status: metav1.ConditionTrue}}
+	}
 }
 func hFeatures(f ...string) hostOpt     { return func(h *v1beta1.Host) { h.Status.CPUFeatures = f } }
 func hMachineTypes(m ...string) hostOpt { return func(h *v1beta1.Host) { h.Status.MachineTypes = m } }
@@ -353,7 +360,7 @@ func TestSchedule(t *testing.T) {
 					newHost("host-a", 8, 16384, hLabels(map[string]string{entry: "true"})),
 					newHost("host-b", 8, 16384, hReportedLabels(map[string]string{entry: "true"})),
 				)
-				r.RequiredReportedLabels = []string{entry}
+				r.RequiredReportedLabels, r.ReportedLabelsPool = []string{entry}, "pool"
 				return r
 			}(),
 			wantHost: "host-b",
@@ -364,6 +371,37 @@ func TestSchedule(t *testing.T) {
 				entry := "entry.net.virtrigaud.io/prod"
 				r := baseReq(newHost("host-a", 8, 16384, hLabels(map[string]string{entry: "true"}),
 					hReportedLabels(map[string]string{entry: "false"})))
+				r.RequiredReportedLabels, r.ReportedLabelsPool = []string{entry}, "pool"
+				return r
+			}(),
+			wantHost:      "",
+			wantRejReason: rejNetworkVisibility,
+		},
+		{
+			name: "catalogue entry: a host of another pool, a deleting host or an unverified report is not feasible",
+			req: func() Request {
+				entry := "entry.net.virtrigaud.io/prod"
+				reported := map[string]string{entry: "true"}
+				otherPool := newHost("host-a", 8, 16384, hReportedLabels(reported), func(h *v1beta1.Host) { h.Spec.PoolRef.Name = "other" })
+				deleting := newHost("host-b", 8, 16384, hReportedLabels(reported), func(h *v1beta1.Host) {
+					now := metav1.Now()
+					h.DeletionTimestamp = &now
+				})
+				unverified := newHost("host-c", 8, 16384, hReportedLabels(reported), func(h *v1beta1.Host) {
+					h.Status.Conditions[0].Status = metav1.ConditionFalse
+				})
+				good := newHost("host-d", 8, 16384, hReportedLabels(reported))
+				r := baseReq(otherPool, deleting, unverified, good)
+				r.RequiredReportedLabels, r.ReportedLabelsPool = []string{entry}, "pool"
+				return r
+			}(),
+			wantHost: "host-d",
+		},
+		{
+			name: "catalogue entry without its pool named is no-fit",
+			req: func() Request {
+				entry := "entry.net.virtrigaud.io/prod"
+				r := baseReq(newHost("host-a", 8, 16384, hReportedLabels(map[string]string{entry: "true"})))
 				r.RequiredReportedLabels = []string{entry}
 				return r
 			}(),

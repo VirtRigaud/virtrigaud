@@ -2493,6 +2493,7 @@ func (r *VirtualMachineReconciler) resolveClusterPlacement(
 		// A VM on network catalogue entries needs hosts whose verified
 		// report shows they can realise them (Host.status.reportedLabels).
 		RequiredReportedLabels: requiredEntryLabels(req.NetworkAuthorization),
+		ReportedLabelsPool:     pool.Name,
 		// A migration target needs room for its source disk on the host its
 		// import lands on (ADR-0007 Addendum B, B7.4).
 		RequiredStorageBytes: importedDiskPlacementBytes(vm),

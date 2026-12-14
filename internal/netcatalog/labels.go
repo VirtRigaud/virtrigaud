@@ -39,7 +39,11 @@ const (
 )
 
 // EntryLabel is the Host.status.reportedLabels key that says a host can
-// realise the catalogue entry named entry.
+// realise the catalogue entry named entry, as its own HostPool defines it.
+// The key is not qualified by pool (two HostPools may define an entry of
+// the same name differently): a consumer matches it only on a Host of the
+// HostPool whose entry it resolved (spec.poolRef), that is not being
+// deleted and whose answer is verified (the scheduler does).
 func EntryLabel(entry string) string { return LabelPrefixEntry + entry }
 
 // ReportedLabels derives a host's scheduling labels from the network state

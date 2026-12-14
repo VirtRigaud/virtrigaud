@@ -29,6 +29,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/netcatalog"
+	"github.com/projectbeskar/virtrigaud/internal/scheduler"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -134,5 +135,13 @@ func TestAntiSpoofModeOf(t *testing.T) {
 	}
 	if requiredEntryLabels(nil) != nil {
 		t.Error("no authorisation requires labels")
+	}
+}
+
+// TestAgentAnswerConditionMirrored: the scheduler matches entry labels only
+// on a Host whose answer condition (its own copy of the name) is True.
+func TestAgentAnswerConditionMirrored(t *testing.T) {
+	if scheduler.ConditionAgentAnswerVerified != HostConditionAgentAnswer {
+		t.Fatalf("scheduler condition %q, Host controller condition %q", scheduler.ConditionAgentAnswerVerified, HostConditionAgentAnswer)
 	}
 }

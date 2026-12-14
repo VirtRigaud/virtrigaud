@@ -156,9 +156,19 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 			return rejNetworkVisibility, net, nil
 		}
 	}
-	for _, l := range ec.req.RequiredReportedLabels {
-		if !hasLabelValue(h.Status.ReportedLabels, l, labelValueTrue) {
-			return rejNetworkVisibility, l, nil
+	if len(ec.req.RequiredReportedLabels) > 0 {
+		switch {
+		case !h.DeletionTimestamp.IsZero():
+			return rejNetworkVisibility, "host is being deleted", nil
+		case ec.req.ReportedLabelsPool == "" || h.Spec.PoolRef.Name != ec.req.ReportedLabelsPool:
+			return rejNetworkVisibility, "host is not in the HostPool that defines the network catalogue entries", nil
+		case !meta.IsStatusConditionTrue(h.Status.Conditions, ConditionAgentAnswerVerified):
+			return rejNetworkVisibility, "host's network report is not from a verified signed answer", nil
+		}
+		for _, l := range ec.req.RequiredReportedLabels {
+			if !hasLabelValue(h.Status.ReportedLabels, l, labelValueTrue) {
+				return rejNetworkVisibility, l, nil
+			}
 		}
 	}
 
