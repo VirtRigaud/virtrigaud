@@ -156,6 +156,11 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 			return rejNetworkVisibility, net, nil
 		}
 	}
+	for _, l := range ec.req.RequiredReportedLabels {
+		if !hasLabelValue(h.Status.ReportedLabels, l, labelValueTrue) {
+			return rejNetworkVisibility, l, nil
+		}
+	}
 
 	// 7. Required CPU features (ResourceConstraints.RequiredFeatures) vs
 	//    Host.status.cpuFeatures.

@@ -39,8 +39,11 @@ type hostOpt func(*v1beta1.Host)
 func hHealth(x v1beta1.HostHealth) hostOpt { return func(h *v1beta1.Host) { h.Status.Health = x } }
 func hSchedulable(b bool) hostOpt          { return func(h *v1beta1.Host) { h.Spec.Schedulable = b } }
 func hLabels(m map[string]string) hostOpt  { return func(h *v1beta1.Host) { h.Spec.Labels = m } }
-func hFeatures(f ...string) hostOpt        { return func(h *v1beta1.Host) { h.Status.CPUFeatures = f } }
-func hMachineTypes(m ...string) hostOpt    { return func(h *v1beta1.Host) { h.Status.MachineTypes = m } }
+func hReportedLabels(m map[string]string) hostOpt {
+	return func(h *v1beta1.Host) { h.Status.ReportedLabels = m }
+}
+func hFeatures(f ...string) hostOpt     { return func(h *v1beta1.Host) { h.Status.CPUFeatures = f } }
+func hMachineTypes(m ...string) hostOpt { return func(h *v1beta1.Host) { h.Status.MachineTypes = m } }
 func hStorageBytes(b int64) hostOpt {
 	return func(h *v1beta1.Host) { h.Status.AllocatableStorageBytes = p64(b) }
 }
@@ -341,6 +344,31 @@ func TestSchedule(t *testing.T) {
 				return r
 			}(),
 			wantHost: "host-b",
+		},
+		{
+			name: "catalogue entry: only a host reporting it is feasible; spec.labels never satisfy it",
+			req: func() Request {
+				entry := "entry.net.virtrigaud.io/prod"
+				r := baseReq(
+					newHost("host-a", 8, 16384, hLabels(map[string]string{entry: "true"})),
+					newHost("host-b", 8, 16384, hReportedLabels(map[string]string{entry: "true"})),
+				)
+				r.RequiredReportedLabels = []string{entry}
+				return r
+			}(),
+			wantHost: "host-b",
+		},
+		{
+			name: "catalogue entry reported nowhere is no-fit, even with an admin spec label",
+			req: func() Request {
+				entry := "entry.net.virtrigaud.io/prod"
+				r := baseReq(newHost("host-a", 8, 16384, hLabels(map[string]string{entry: "true"}),
+					hReportedLabels(map[string]string{entry: "false"})))
+				r.RequiredReportedLabels = []string{entry}
+				return r
+			}(),
+			wantHost:      "",
+			wantRejReason: rejNetworkVisibility,
 		},
 		{
 			name: "missing storage visibility everywhere is no-fit",

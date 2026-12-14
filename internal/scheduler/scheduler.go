@@ -264,6 +264,15 @@ type Request struct {
 	// (LabelNetworkPrefix + name), ADR-0007 D6.
 	RequiredNetworks []string
 
+	// RequiredReportedLabels are Host.status.reportedLabels keys the host
+	// must carry with the value "true": the network catalogue entries a VM
+	// of a cloudhypervisor Provider attaches to (entry.net.virtrigaud.io/
+	// <entry>). They are matched only against status.reportedLabels, which
+	// the manager derives from the host agent's verified signed answer, and
+	// never against spec.labels: an administrator's label cannot place a VM
+	// on a host that has not shown it can realise the entry.
+	RequiredReportedLabels []string
+
 	// RequiredMachineType, when non-empty, requires the host to advertise it in
 	// status.machineTypes. Caller-resolved (VMClass/firmware); VMPlacementPolicy
 	// carries no machine-type vocabulary, so this is a Request input, not a policy
