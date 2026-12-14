@@ -49,6 +49,10 @@ type fakeTap struct {
 	opened int
 	// seg is the segment it was last prepared on.
 	seg netlife.Segment
+	// mode is the anti-spoofing mode it was prepared with, allow the
+	// allow-set it was last activated with.
+	mode  netlife.AntiSpoof
+	allow netlife.AllowSet
 }
 
 // fakeNetwork is a network backend over in-memory TAPs with the lifecycle's
@@ -114,6 +118,7 @@ func (n *fakeNetwork) ensure(a netlife.Attachment, down bool) (netlife.Endpoint,
 		n.taps[name] = t
 	}
 	t.seg = a.Segment
+	t.mode = a.AntiSpoof
 	if down {
 		t.up = false
 	}
@@ -162,7 +167,19 @@ func (n *fakeNetwork) setUp(id netlife.AttachmentID, binding []byte, up bool) er
 	return nil
 }
 
-func (n *fakeNetwork) Activate(_ context.Context, id netlife.AttachmentID, binding []byte, _ netlife.AllowSet) error {
+func (n *fakeNetwork) Activate(_ context.Context, id netlife.AttachmentID, binding []byte, allow netlife.AllowSet) error {
+	n.mu.Lock()
+	t, _, err := n.owned(id, binding)
+	if err == nil && t != nil {
+		// As the net helper: a filtered TAP is activated only with an
+		// allow-set of its mode, an unfiltered one only without.
+		if t.mode != allow.Mode {
+			n.mu.Unlock()
+			return errors.New("fake: the allow-set's mode is not the TAP's")
+		}
+		t.allow = allow
+	}
+	n.mu.Unlock()
 	return n.setUp(id, binding, true)
 }
 
@@ -193,7 +210,15 @@ func (n *fakeNetwork) List(context.Context) ([]netlife.Observed, error) {
 	defer n.mu.Unlock()
 	var out []netlife.Observed
 	for name, t := range n.taps {
-		out = append(out, netlife.Observed{TapName: name, Stamp: t.stamp.String(), OwnerUID: t.owner, Up: t.up})
+		o := netlife.Observed{TapName: name, Stamp: t.stamp.String(), OwnerUID: t.owner, Up: t.up}
+		if t.mode != netlife.AntiSpoofNone {
+			o.Filter = &netlife.ObservedFilter{Mode: t.mode, Intact: true, Active: t.up}
+			if t.up && len(t.allow.MACs) == 1 {
+				o.Filter.MAC = t.allow.MACs[0]
+				o.Filter.Addresses, _ = t.allow.Addrs()
+			}
+		}
+		out = append(out, o)
 	}
 	return out, nil
 }

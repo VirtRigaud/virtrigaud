@@ -1859,7 +1859,7 @@ const (
 	HelperNetFilterReadBack Name = "helper-net-filter-read-back"
 	// HelperNetFilterMACOfTap: the net helper activates a TAP filter only for the guest MAC the TAP's host-side MAC derives from.
 	HelperNetFilterMACOfTap Name = "helper-net-filter-mac-of-tap"
-	// HelperNetFilterLostSetsDown: a filtered TAP that is up while its filter is gone or not intact is set down at the next TAP list.
+	// HelperNetFilterLostSetsDown: a filtered TAP that is up while its filter is gone or not the one installed gets it installed again, or is set down, at the next TAP list.
 	HelperNetFilterLostSetsDown Name = "helper-net-filter-lost-sets-down"
 	// HelperNetFilterFailClosed: a TAP whose filter cannot be installed or activated is set down.
 	HelperNetFilterFailClosed Name = "helper-net-filter-fail-closed"

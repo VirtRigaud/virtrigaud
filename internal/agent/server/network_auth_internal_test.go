@@ -95,12 +95,12 @@ func TestCheckAuthorizationClaims(t *testing.T) {
 		"derived MAC":      authOf(derivedNIC("eth0", 0, 0)),
 		"derived alt 3":    authOf(derivedNIC("eth0", 0, netmac.MaxAlternate)),
 	} {
-		if err := checkAuthorization(a, testVMUID); err != nil {
+		if err := checkAuthorization(a, testVMUID, nil); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// A refusal never quotes the claimed address.
-	err := checkAuthorization(withAddrs(v4(127, 0, 0, 1, 8)), testVMUID)
+	err := checkAuthorization(withAddrs(v4(127, 0, 0, 1, 8)), testVMUID, nil)
 	if err == nil || strings.Contains(err.Error(), "127.0.0.1") {
 		t.Errorf("refusal quotes the request: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestCheckAuthorization(t *testing.T) {
 		f(n)
 		return authOf(n)
 	}
-	if err := checkAuthorization(authOf(noneNIC("eth0")), testVMUID); err != nil {
+	if err := checkAuthorization(authOf(noneNIC("eth0")), testVMUID, nil); err != nil {
 		t.Fatalf("untagged NONE: %v", err)
 	}
 	eleven := authOf()
@@ -169,8 +169,47 @@ func TestCheckAuthorization(t *testing.T) {
 		"guest MTU above MTU":  edit(func(n *providerv1.NICAuthorization) { n.GuestMtu = 9000 }),
 		"guest MTU too small":  edit(func(n *providerv1.NICAuthorization) { n.GuestMtu = 576 }),
 	} {
-		if err := checkAuthorization(a, testVMUID); !errors.Is(err, errNetworkNotRealisable) {
+		if err := checkAuthorization(a, testVMUID, nil); !errors.Is(err, errNetworkNotRealisable) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestCheckAuthorizationAntiSpoof: MAC_ONLY and STRICT are admitted only on
+// a ready physical network whose current report carries the mode's
+// capabilities (antispoof-mac; all three for STRICT).
+func TestCheckAuthorizationAntiSpoof(t *testing.T) {
+	all := []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}
+	ready := func(name string, caps ...string) []*providerv1.PhysnetState {
+		return []*providerv1.PhysnetState{{Name: name, Ready: true, Mtu: 1500, Untagged: true, Capabilities: caps}}
+	}
+	mode := func(m providerv1.AntiSpoofMode) *providerv1.NetworkAuthorization {
+		n := noneNIC("eth0")
+		n.AntiSpoof = m
+		return authOf(n)
+	}
+	macOnly, strict := mode(providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_MAC_ONLY), mode(providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_STRICT)
+	for name, tc := range map[string]struct {
+		a     *providerv1.NetworkAuthorization
+		nets  []*providerv1.PhysnetState
+		admit bool
+	}{
+		"MACOnly, mac":          {macOnly, ready("lab", "antispoof-mac"), true},
+		"MACOnly, all":          {macOnly, ready("lab", all...), true},
+		"MACOnly, none":         {macOnly, ready("lab"), false},
+		"MACOnly, no report":    {macOnly, nil, false},
+		"strict, all":           {strict, ready("lab", all...), true},
+		"strict, mac only":      {strict, ready("lab", "antispoof-mac"), false},
+		"strict, no ipv6":       {strict, ready("lab", "antispoof-mac", "antispoof-ipv4"), false},
+		"strict, other physnet": {strict, ready("other", all...), false},
+		"strict, not ready":     {strict, []*providerv1.PhysnetState{{Name: "lab", Capabilities: all}}, false},
+		"none, no report":       {authOf(noneNIC("eth0")), nil, true},
+		"unspecified, all":      {mode(providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_UNSPECIFIED), ready("lab", all...), false},
+		"unknown enum, all":     {mode(providerv1.AntiSpoofMode(9)), ready("lab", all...), false},
+	} {
+		err := checkAuthorization(tc.a, testVMUID, tc.nets)
+		if (err == nil) != tc.admit {
+			t.Errorf("%s: admitted %v (%v), want %v", name, err == nil, err, tc.admit)
 		}
 	}
 }

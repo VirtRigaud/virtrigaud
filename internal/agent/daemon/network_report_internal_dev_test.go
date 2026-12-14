@@ -22,6 +22,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -123,7 +124,7 @@ func TestNetReporter_Check(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			tc.setup(dir)
-			r := newNetReporter(n, dir, time.Now)
+			r := newNetReporter(n, dir, time.Now, nil)
 			if got := r.check(); !proto.Equal(got, tc.want) {
 				t.Fatalf("check = %v, want %v", got, tc.want)
 			}
@@ -142,7 +143,7 @@ func TestNetReporter_Stale(t *testing.T) {
 	dir := t.TempDir()
 	fakeBridge(t, dir, "br0", "1500", "0")
 	now := time.Unix(1_800_000_000, 0)
-	r := newNetReporter(&config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}, dir, func() time.Time { return now })
+	r := newNetReporter(&config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}, dir, func() time.Time { return now }, nil)
 	if got := r.state(); got.GetReady() || got.GetReason() != hostidentity.PhysnetCheckerFailed {
 		t.Fatalf("no snapshot: %v", got)
 	}
@@ -173,5 +174,43 @@ func TestNetworkState_NotAttached(t *testing.T) {
 	var none *agentStorage
 	if none.netSource() != nil {
 		t.Fatal("a source without storage")
+	}
+}
+
+// TestNetReporter_Capabilities: a ready physical network reports the
+// anti-spoofing capabilities exactly while the net helper says it enforces
+// TAP filters; a physical network that is not ready reports none; every
+// such report passes the contract.
+func TestNetReporter_Capabilities(t *testing.T) {
+	n := &config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}
+	all := []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}
+	for name, tc := range map[string]struct {
+		filtering bool
+		ready     bool
+		want      []string
+	}{
+		"filtering":           {true, true, all},
+		"not filtering":       {false, true, nil},
+		"filtering not ready": {true, false, nil},
+	} {
+		dir := t.TempDir()
+		if tc.ready {
+			fakeBridge(t, dir, "br0", "1500", "0")
+		}
+		caps := func(context.Context) []string {
+			if tc.filtering {
+				return all
+			}
+			return nil
+		}
+		r := newNetReporter(n, dir, time.Now, caps)
+		got := r.check()
+		if !slices.Equal(got.GetCapabilities(), tc.want) {
+			t.Errorf("%s: capabilities %v, want %v", name, got.GetCapabilities(), tc.want)
+		}
+		nw := &providerv1.HostNetwork{RequestedVersion: 1, Version: 1, Physnets: []*providerv1.PhysnetState{got}}
+		if err := hostidentity.VerifyNetwork(nw, 1, hostidentity.NetworkAgentAPIVersion); err != nil {
+			t.Errorf("%s: the report breaks the contract: %v", name, err)
+		}
 	}
 }

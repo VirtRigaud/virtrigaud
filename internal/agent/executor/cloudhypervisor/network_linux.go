@@ -67,6 +67,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -295,13 +296,48 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	return []nicRecord{n}, nil
 }
 
+// antiSpoof is the anti-spoofing mode n is realised with: its recorded
+// authorisation's (none without one).
+func (n nicRecord) antiSpoof() netlife.AntiSpoof {
+	if n.Authorized == nil {
+		return netlife.AntiSpoofNone
+	}
+	switch providerv1.AntiSpoofMode(n.Authorized.AntiSpoof) {
+	case providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_MAC_ONLY:
+		return netlife.AntiSpoofMACOnly
+	case providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_STRICT:
+		return netlife.AntiSpoofStrict
+	}
+	return netlife.AntiSpoofNone
+}
+
+// allowSet is what n is activated with: nothing without anti-spoofing; its
+// guest MAC with a mode; and, Strict, its recorded authorised addresses
+// (never an observed one).
+func (n nicRecord) allowSet(mac net.HardwareAddr) netlife.AllowSet {
+	m := n.antiSpoof()
+	if m == netlife.AntiSpoofNone {
+		return netlife.AllowSet{}
+	}
+	out := netlife.AllowSet{Mode: m, MACs: []net.HardwareAddr{mac}}
+	if m != netlife.AntiSpoofStrict {
+		return out
+	}
+	for _, ad := range n.Authorized.Addresses {
+		if ip, err := netip.ParseAddr(ad.IP); err == nil {
+			out.Prefixes = append(out.Prefixes, netip.PrefixFrom(ip, ip.BitLen()))
+		}
+	}
+	return out
+}
+
 // attachment is the lifecycle's attachment of n, a NIC of vm's record rec.
 func attachment(vm string, rec *vmRecord, n nicRecord) (netlife.Attachment, error) {
 	binding, err1 := hex.DecodeString(rec.Binding)
 	op, err2 := hex.DecodeString(n.Op)
 	mac, err3 := net.ParseMAC(n.MAC)
 	a := netlife.Attachment{ID: netlife.AttachmentID{VMUID: vm, NIC: n.Name}, BindingID: binding, OpID: op, MAC: mac,
-		Physnet: n.Physnet, OwnerUID: rec.UnixUID, Segment: n.Segment}
+		Physnet: n.Physnet, OwnerUID: rec.UnixUID, Segment: n.Segment, AntiSpoof: n.antiSpoof()}
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return netlife.Attachment{}, fmt.Errorf("cloudhypervisor: the NIC record of VM %s: %w", vm, err)
 	}
@@ -396,7 +432,16 @@ func (e *Executor) setForwarding(ctx context.Context, vm string, up bool) error 
 			continue
 		}
 		if up {
-			err = b.Activate(ctx, a.ID, a.BindingID, netlife.AllowSet{})
+			allow := n.allowSet(a.MAC)
+			// A filtered NIC's TAP is re-asserted with its filter first
+			// (a TAP made before the NIC's first authorised start has
+			// none yet): it is deny-all until activated.
+			if allow.Mode != netlife.AntiSpoofNone {
+				err = b.Attach(ctx, a)
+			}
+			if err == nil {
+				err = b.Activate(ctx, a.ID, a.BindingID, allow)
+			}
 		} else {
 			err = b.Deactivate(ctx, a.ID, a.BindingID)
 		}
@@ -561,7 +606,7 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 				skipped = append(skipped, netlife.Finding{Detail: redact.Bound(err.Error(), maxErrorText, "...")})
 				continue
 			}
-			desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing})
+			desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing, Allow: n.allowSet(a.MAC)})
 		}
 	}
 	rep, err := b.Reconcile(ctx, desired)

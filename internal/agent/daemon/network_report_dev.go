@@ -60,7 +60,13 @@ type netReporter struct {
 	sysfs string
 	now   func() time.Time
 	snap  atomic.Pointer[netSnapshot]
+	// caps reports the anti-spoofing capabilities the net helper enforces
+	// now (nil: none).
+	caps func(context.Context) []string
 }
+
+// netCapsTimeout bounds the net helper's answer about its filters.
+const netCapsTimeout = 5 * time.Second
 
 // netSnapshot is one refresh of the report.
 type netSnapshot struct {
@@ -68,9 +74,10 @@ type netSnapshot struct {
 	state *providerv1.PhysnetState
 }
 
-// newNetReporter returns the reporter of the network section n.
-func newNetReporter(n *config.CloudHypervisorNetwork, sysfs string, now func() time.Time) *netReporter {
-	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now}
+// newNetReporter returns the reporter of the network section n; caps (nil:
+// none) reports the anti-spoofing capabilities the net helper enforces.
+func newNetReporter(n *config.CloudHypervisorNetwork, sysfs string, now func() time.Time, caps func(context.Context) []string) *netReporter {
+	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now, caps: caps}
 }
 
 // refresh takes a new snapshot.
@@ -103,8 +110,9 @@ func (r *netReporter) notReady(reason string) *providerv1.PhysnetState {
 // segment only), and have no port other than a TAP with a smaller MTU than
 // its own (MTU_MISMATCH: an uplink at 1500 under a bridge set to 9000 would
 // carry 1500). A read that fails otherwise is CHECKER_FAILED. A ready
-// physical network reports no capability: this agent enforces no
-// anti-spoofing yet.
+// physical network reports the anti-spoofing capabilities only while the
+// net helper says it enforces TAP filters (its nft passed its start check
+// and its table was read now); otherwise none.
 func (r *netReporter) check() *providerv1.PhysnetState {
 	dir := filepath.Join(r.sysfs, r.bridge)
 	if _, err := os.Stat(filepath.Join(dir, "bridge")); err != nil {
@@ -130,7 +138,13 @@ func (r *netReporter) check() *providerv1.PhysnetState {
 	if reason := r.checkPorts(dir, mtu); reason != "" {
 		return r.notReady(reason)
 	}
-	return &providerv1.PhysnetState{Name: r.physnet, Ready: true, Mtu: uint32(mtu), Untagged: true}
+	st := &providerv1.PhysnetState{Name: r.physnet, Ready: true, Mtu: uint32(mtu), Untagged: true}
+	if r.caps != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), netCapsTimeout)
+		defer cancel()
+		st.Capabilities = r.caps(ctx)
+	}
+	return st
 }
 
 // checkPorts checks the ports of the bridge at dir (its brif directory)
@@ -208,7 +222,7 @@ func (s *agentStorage) startNetReport(ctx context.Context) {
 	if !s.netAttached || s.netSource() == nil {
 		return
 	}
-	r := newNetReporter(s.sc.CloudHypervisor.Network, sysClassNet, time.Now)
+	r := newNetReporter(s.sc.CloudHypervisor.Network, sysClassNet, time.Now, s.netCaps)
 	r.refresh()
 	s.netReport.Store(r)
 	// The executor realises a network authorisation only against the

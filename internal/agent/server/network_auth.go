@@ -22,8 +22,10 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/netmac"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -36,13 +38,17 @@ import (
 // with a weaker setting, not even when it is resumed without its request
 // bytes after a restart.
 //
-// This agent realises a NIC on the untagged segment of its physical network
-// with no anti-spoofing (mode NONE). It refuses:
+// This agent realises a NIC on the untagged segment of its physical network,
+// with anti-spoofing mode NONE, or MAC_ONLY or STRICT on a physical network
+// whose current network report carries the mode's capabilities (the net
+// helper filters TAPs: antispoof-mac for MAC_ONLY, all three for STRICT).
+// It refuses:
 //   - a version other than 1, more than maxAuthorizedNICs NICs, an unnamed
 //     NIC, a name used twice;
 //   - an access VLAN (VLAN access ports are not realised by this agent);
-//   - anti-spoofing MAC_ONLY or STRICT (not enforced by this agent) and an
-//     unspecified mode;
+//   - an unspecified mode, and MAC_ONLY or STRICT on a physical network
+//     that does not report it enforced now (the executor checks again,
+//     against the then current report, before the NIC forwards);
 //   - a MAC that is not exactly six bytes, unicast, locally administered and
 //     non-zero (and not starting with 0xfe, the host side of the TAP), or used
 //     by two NICs; claimed addresses that are not valid
@@ -74,9 +80,9 @@ const (
 var errNetworkNotRealisable = errors.New("the request's network authorisation cannot be realised exactly on this host")
 
 // checkNetworkAuthorization checks the network authorisation of a decoded
-// request of kind (none: nil). Only a Create, power-on or reboot may carry
-// one.
-func checkNetworkAuthorization(kind providerv1.OperationKind, req any, vmUID string) error {
+// request of kind (none: nil) against physnets, the host's physical
+// networks now. Only a Create, power-on or reboot may carry one.
+func checkNetworkAuthorization(kind providerv1.OperationKind, req any, vmUID string, physnets []*providerv1.PhysnetState) error {
 	r, ok := req.(interface {
 		GetNetworkAuthorization() *providerv1.NetworkAuthorization
 	})
@@ -89,10 +95,43 @@ func checkNetworkAuthorization(kind providerv1.OperationKind, req any, vmUID str
 	default:
 		return fmt.Errorf("%w: a %s carries no network authorisation", errNetworkNotRealisable, kind)
 	}
-	return checkAuthorization(r.GetNetworkAuthorization(), vmUID)
+	return checkAuthorization(r.GetNetworkAuthorization(), vmUID, physnets)
 }
 
-func checkAuthorization(a *providerv1.NetworkAuthorization, vmUID string) error {
+// antiSpoofCapabilities are the capabilities a physical network must report
+// for each anti-spoofing mode.
+var antiSpoofCapabilities = map[providerv1.AntiSpoofMode][]string{
+	providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE:     nil,
+	providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_MAC_ONLY: {hostidentity.PhysnetCapAntiSpoofMAC},
+	providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_STRICT: {hostidentity.PhysnetCapAntiSpoofMAC, hostidentity.PhysnetCapAntiSpoofIPv4,
+		hostidentity.PhysnetCapAntiSpoofIPv6},
+}
+
+// enforcedOn reports whether the physical network named physnet, among
+// physnets, reports every capability mode needs (an unknown mode: never).
+func enforcedOn(physnets []*providerv1.PhysnetState, physnet string, mode providerv1.AntiSpoofMode) bool {
+	need, known := antiSpoofCapabilities[mode]
+	if !known {
+		return false
+	}
+	if len(need) == 0 {
+		return true
+	}
+	for _, p := range physnets {
+		if p.GetName() != physnet {
+			continue
+		}
+		for _, c := range need {
+			if !slices.Contains(p.GetCapabilities(), c) {
+				return false
+			}
+		}
+		return p.GetReady()
+	}
+	return false
+}
+
+func checkAuthorization(a *providerv1.NetworkAuthorization, vmUID string, physnets []*providerv1.PhysnetState) error {
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", errNetworkNotRealisable, fmt.Sprintf(format, args...))
 	}
@@ -113,8 +152,8 @@ func checkAuthorization(a *providerv1.NetworkAuthorization, vmUID string) error 
 			return bad("NIC %d names no physical network", i)
 		case n.GetAccessVlan() != 0:
 			return bad("NIC %d asks for an access VLAN, which this agent does not realise", i)
-		case n.GetAntiSpoof() != providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE:
-			return bad("NIC %d asks for anti-spoofing mode %s, which this agent does not enforce", i, n.GetAntiSpoof())
+		case !enforcedOn(physnets, n.GetPhysicalNetwork(), n.GetAntiSpoof()):
+			return bad("NIC %d asks for anti-spoofing mode %s, which this host does not enforce on its physical network now", i, n.GetAntiSpoof())
 		case !validClaimedMAC(n.GetMac()):
 			return bad("NIC %d names a MAC that is not a unicast, locally administered, non-zero MAC", i)
 		case !derivedOrTenantMAC(n.GetMac(), vmUID, i):

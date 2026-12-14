@@ -344,8 +344,30 @@ func TestFilterDriftAndRestart(t *testing.T) {
 		ti.GetFilter().GetMode() != pb.FilterMode_FILTER_MODE_STRICT || len(ti.GetFilter().GetAddresses()) != 2 {
 		t.Fatalf("listed TAP: %+v", ti)
 	}
-	// Somebody deletes the base chain (nft delete chain, flush ruleset).
+	// Somebody deletes the base chain (nft delete chain, flush ruleset):
+	// the next list installs the filter again.
 	nft.nf.Mutate(func(ts map[string]*nfttest.Table) { delete(ts["netdev vrtg"].Chains, netfilter.ChainName(name)) })
+	o = b.list()
+	for _, x := range o.list.GetTaps() {
+		if x.GetName() == name && (!x.GetUp() || !x.GetFilter().GetIntact() || len(x.GetFilter().GetAddresses()) != 2) {
+			t.Errorf("a TAP whose filter was repaired is listed %+v", x)
+		}
+	}
+	if in := installed(t, nft, name); !in.Intact || !in.Spec.Active || !tapUp(f, name) {
+		t.Fatalf("repaired filter: %+v", in)
+	}
+	// Somebody widens the allow-set: installed again as it was.
+	nft.nf.Mutate(func(ts map[string]*nfttest.Table) {
+		s := ts["netdev vrtg"].Sets[netfilter.ChainName(name)+"_v4"]
+		s.Elems = append(s.Elems, "10.20.0.99")
+	})
+	b.list()
+	if in := installed(t, nft, name); len(in.Spec.IPv4) != 1 {
+		t.Fatalf("a widened allow-set was not repaired: %+v", in)
+	}
+	// When the filter cannot be installed again, the TAP is set down.
+	nft.nf.Mutate(func(ts map[string]*nfttest.Table) { delete(ts["netdev vrtg"].Chains, netfilter.ChainName(name)) })
+	nft.nf.FailNext = errors.New("nft: netlink error")
 	o = b.list()
 	for _, x := range o.list.GetTaps() {
 		if x.GetName() == name && (x.GetUp() || x.GetFilter() != nil) {

@@ -97,6 +97,7 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 		return err
 	}
 	s.netAttached = true
+	s.netCaps = b.FilterCapabilities
 	log.Info("VM network attached", "backend", b.String())
 	return nil
 }

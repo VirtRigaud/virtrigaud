@@ -629,7 +629,7 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	case StepLaunch:
 		return e.runLaunch(ctx, op)
 	case StepBoot:
-		if err := e.checkPowerAuthorization(op); err != nil {
+		if err := e.checkPowerAuthorization(ctx, op); err != nil {
 			return err
 		}
 		return e.ensureBooted(ctx, op)
@@ -644,7 +644,7 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	case StepPowerOff:
 		return e.powerOff(ctx, op.VMUID)
 	case StepReboot:
-		if err := e.checkPowerAuthorization(op); err != nil {
+		if err := e.checkPowerAuthorization(ctx, op); err != nil {
 			return err
 		}
 		return e.reboot(ctx, op)

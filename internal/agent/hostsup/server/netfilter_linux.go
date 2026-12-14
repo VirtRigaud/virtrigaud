@@ -45,11 +45,15 @@ package server
 //     deletes the base chain with the TAP; the sets and the fragment chain
 //     stay until then).
 //   - TAP_LIST reads the table once and reports each TAP's filter as read
-//     back; a TAP the helper filtered whose filter is gone or no longer
-//     intact while it is up is set down at once (an external nft delete, a
-//     flush of the ruleset): the agent's reconcile then activates it again.
-//     The helper keeps the TAPs it filtered in memory and rebuilds that set
-//     from the table when it starts.
+//     back; a TAP the helper filtered that is up while its filter is gone or
+//     not the one it installed (an external nft delete, a flush of the
+//     ruleset) has that filter installed again at once, or, when that
+//     fails, is set down. The agent lists the TAPs at every network report
+//     (every 30 seconds), which bounds how long a TAP stays unfiltered after
+//     somebody else deletes its filter. The helper keeps the filter it last
+//     installed on each TAP in memory and rebuilds that from the table when
+//     it starts (a table flushed while the helper is down is not known: the
+//     agent's reconcile at its start activates every running NIC again).
 //
 // A helper without a configured nft binary, or whose nft failed the start
 // check (every expression a Strict filter uses, in check mode), filters
@@ -433,7 +437,8 @@ func stateOf(in netfilter.Installed) *pb.TapFilterState {
 
 // listFilters reads the table for TAP_LIST: each TAP's filter state,
 // whether filters are enforced now, and the TAPs it set down. A filtered TAP
-// that is up while its filter is gone or not intact is set down at once.
+// that is up while its filter is not the one last installed has it
+// installed again, or is set down.
 func (b *netBackend) listFilters(ls []link) (states map[string]*pb.TapFilterState, filtering bool, downed map[string]bool) {
 	if !b.filtering() {
 		return nil, false, nil
@@ -451,11 +456,21 @@ func (b *netBackend) listFilters(ls []link) (states map[string]*pb.TapFilterStat
 		if _, filtered := b.f.filtered[l.Name]; !filtered || !l.Up || !isAgentTap(l) {
 			continue
 		}
-		if cur, ok := in[l.Name]; ok && cur.Intact && cur.Spec.Active {
+		want := b.f.filtered[l.Name]
+		if cur, ok := in[l.Name]; ok && cur.Intact && cur.Spec.Active && (!want.Active || cur.Spec.Equal(want)) {
 			continue
 		}
 		if guard.Off(guard.HelperNetFilterLostSetsDown) {
 			continue
+		}
+		if want.Active && err == nil {
+			if ierr := b.install(want); ierr == nil {
+				b.log.Info("a filtered TAP's filter was changed by somebody else: installed again", "role", role.Net.String(), "target", l.Name)
+				if again, _, rerr := b.readFilters(); rerr == nil {
+					out[l.Name] = stateOf(again[l.Name])
+				}
+				continue
+			}
 		}
 		b.log.Info("a filtered TAP lost its filter: set down", "role", role.Net.String(), "target", l.Name)
 		if err := b.ops.setUp(l.Index, false); err != nil {

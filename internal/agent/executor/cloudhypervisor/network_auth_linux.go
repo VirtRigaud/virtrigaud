@@ -19,6 +19,7 @@ limitations under the License.
 package cloudhypervisor
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
@@ -29,6 +30,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -79,7 +82,7 @@ func (e *Executor) checkSegment(auth *providerv1.NetworkAuthorization, physnet s
 		switch {
 		case n.GetPhysicalNetwork() != physnet:
 			return fmt.Errorf("%w: authorised NIC %d is on another physical network than the host's", errRequest, i)
-		case n.GetAccessVlan() != 0 || n.GetAntiSpoof() != providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE:
+		case n.GetAccessVlan() != 0:
 			return fmt.Errorf("%w: authorised NIC %d asks for what this host does not realise", errRequest, i)
 		case st == nil || !st.GetReady() || st.GetName() != physnet:
 			return fmt.Errorf("%w: the physical network is not ready", errRequest)
@@ -87,9 +90,39 @@ func (e *Executor) checkSegment(auth *providerv1.NetworkAuthorization, physnet s
 			return fmt.Errorf("%w: the physical network's bridge filters VLANs; the untagged segment is not realised", errRequest)
 		case st.GetMtu() != n.GetMtu():
 			return fmt.Errorf("%w: authorised NIC %d's MTU is not the physical network's", errRequest, i)
+		case !enforces(st, n.GetAntiSpoof()):
+			return fmt.Errorf("%w: authorised NIC %d's anti-spoofing mode %s is not enforced on the physical network now",
+				errRequest, i, n.GetAntiSpoof())
 		}
 	}
 	return nil
+}
+
+// enforces reports whether the physical network st enforces mode m now:
+// NONE always; MAC_ONLY with the antispoof-mac capability; STRICT with all
+// three (MAC, IPv4, IPv6). The capabilities come from the network report,
+// which sets them only while the net helper filters TAPs.
+func enforces(st *providerv1.PhysnetState, m providerv1.AntiSpoofMode) bool {
+	var need []string
+	switch m {
+	case providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE:
+		return true
+	case providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_MAC_ONLY:
+		need = []string{netfilter.CapabilityMAC}
+	case providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_STRICT:
+		need = netfilter.Capabilities
+	default:
+		return false
+	}
+	if guard.Off(guard.CHNetAntiSpoofCapability) {
+		return true
+	}
+	for _, c := range need {
+		if !slices.Contains(st.GetCapabilities(), c) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkAuthorizedNICs checks a Create's networks against its authorisation:
@@ -194,22 +227,33 @@ func (a *nicAuthorization) wire(name string) *providerv1.NICAuthorization {
 // checkClaims checks the claims of a power-on's or reboot's authorisation a
 // of NIC i against the NIC n of the VM record. The MAC must be the one the
 // NIC has (a claimed MAC cannot change under a running VM's NIC, and a NIC
-// created without one keeps its derived MAC); the addresses may only equal
-// the recorded ones, when the NIC was created under an authorisation (a NIC
-// created without one records what it is first started under).
-func checkClaims(i int, n nicRecord, a *providerv1.NICAuthorization) error {
+// created without one keeps its derived MAC); the anti-spoofing mode must be
+// the recorded one (its TAP is filtered in it). The addresses may differ
+// from the recorded ones only for a power-on (replace true: the VM does not
+// run, so its NIC forwards nothing and the new set replaces the recorded one
+// before it is activated); a reboot's must equal them (a running NIC's
+// allow-set is never narrowed or widened in place). A NIC created without
+// an authorisation records what it is first started under.
+func checkClaims(i int, n nicRecord, a *providerv1.NICAuthorization, replace bool) (changed bool, err error) {
 	if len(a.GetMac()) != 0 && !strings.EqualFold(canonicalMAC(a.GetMac()), n.MAC) {
-		return fmt.Errorf("%w: %w: NIC %d is authorised with another MAC than the one it was created with",
+		return false, fmt.Errorf("%w: %w: NIC %d is authorised with another MAC than the one it was created with",
 			executor.ErrNotPerformed, errRequest, i)
 	}
 	if n.Authorized == nil {
-		return nil
+		return false, nil
 	}
-	if !slices.Equal(recordedAddresses(a.GetAddresses()), n.Authorized.Addresses) {
-		return fmt.Errorf("%w: %w: NIC %d is authorised with other addresses than the ones it was created with",
+	if int32(a.GetAntiSpoof()) != n.Authorized.AntiSpoof {
+		return false, fmt.Errorf("%w: %w: NIC %d is authorised with another anti-spoofing mode than the one it was realised with",
 			executor.ErrNotPerformed, errRequest, i)
 	}
-	return nil
+	if !slices.Equal(recordedAddresses(a.GetAddresses()), n.Authorized.Addresses) {
+		if !replace {
+			return false, fmt.Errorf("%w: %w: NIC %d is authorised with other addresses than the ones it runs with",
+				executor.ErrNotPerformed, errRequest, i)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 // checkPowerAuthorization checks the authorisation a power-on or reboot
@@ -218,7 +262,7 @@ func checkClaims(i int, n nicRecord, a *providerv1.NICAuthorization) error {
 // without its request (resumed after an agent restart, the request being
 // held in memory only) is checked against the authorisation recorded on the
 // VM's NICs (checkRecordedAuthorization): it never skips the check.
-func (e *Executor) checkPowerAuthorization(op executor.Operation) error {
+func (e *Executor) checkPowerAuthorization(ctx context.Context, op executor.Operation) error {
 	if op.Kind != providerv1.OperationKind_OPERATION_KIND_POWER_ON && op.Kind != providerv1.OperationKind_OPERATION_KIND_REBOOT {
 		return nil
 	}
@@ -251,14 +295,16 @@ func (e *Executor) checkPowerAuthorization(op executor.Operation) error {
 			len(auth.GetNics()), len(rec.NICs))
 	}
 	recordNew := false
+	replace := op.Kind == providerv1.OperationKind_OPERATION_KIND_POWER_ON && !e.mayRun(ctx, op.VMUID)
 	for i, n := range rec.NICs {
 		if n.Physnet != auth.GetNics()[i].GetPhysicalNetwork() {
 			return fmt.Errorf("%w: %w: NIC %d is on another physical network than authorised", executor.ErrNotPerformed, errRequest, i)
 		}
-		if err := checkClaims(i, n, auth.GetNics()[i]); err != nil {
+		changed, err := checkClaims(i, n, auth.GetNics()[i], replace)
+		if err != nil {
 			return err
 		}
-		if n.Authorized == nil {
+		if n.Authorized == nil || changed {
 			recordNew = true
 		}
 	}
@@ -270,16 +316,26 @@ func (e *Executor) checkPowerAuthorization(op executor.Operation) error {
 	}
 	// A VM created without an authorisation (before its catalogue) keeps
 	// the first one it is started under, so a later resumed start is
-	// checked too.
+	// checked too; a power-on's new addresses replace the recorded ones
+	// (the VM does not run: nothing forwards under the old set).
 	for i := range rec.NICs {
-		if rec.NICs[i].Authorized == nil {
-			rec.NICs[i].Authorized = recordedAuthorization(auth.GetNics()[i])
-		}
+		rec.NICs[i].Authorized = recordedAuthorization(auth.GetNics()[i])
 	}
 	if err := e.rec.write(op.VMUID, rec); err != nil {
 		return fmt.Errorf("%w: record the NICs' network authorisation: %w", executor.ErrNotPerformed, err)
 	}
 	return nil
+}
+
+// mayRun reports whether vm may be running: true unless its VMM answers
+// that it does not run.
+func (e *Executor) mayRun(ctx context.Context, vm string) bool {
+	v, err := e.vmmOnly()
+	if err != nil {
+		return true
+	}
+	st, err := e.read(ctx, v, vm)
+	return err != nil || st.running()
 }
 
 // checkRecordedAuthorization checks a power-on or reboot step run without
