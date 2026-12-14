@@ -313,3 +313,24 @@ func TestAllowSetEmpty(t *testing.T) {
 		t.Fatal("Empty")
 	}
 }
+
+// TestSegmentValidate: a segment's access VLAN is 0 or 1 to 4094 and its
+// MTU 0 or 1280 to 9216; an attachment with another is invalid.
+func TestSegmentValidate(t *testing.T) {
+	for _, s := range []Segment{{}, {AccessVLAN: 1}, {AccessVLAN: MaxVLAN, MTU: MinMTU}, {MTU: MaxMTU}} {
+		if err := s.Validate(); err != nil {
+			t.Errorf("%+v: %v", s, err)
+		}
+	}
+	for _, s := range []Segment{{AccessVLAN: 4095}, {MTU: MinMTU - 1}, {MTU: MaxMTU + 1}} {
+		if err := s.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%+v accepted: %v", s, err)
+		}
+		id := AttachmentID{VMUID: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", NIC: FirstNIC}
+		a := Attachment{ID: id, BindingID: make([]byte, IDLen), OpID: make([]byte, IDLen), MAC: DeriveMAC(id), Physnet: "dev",
+			OwnerUID: 1000001, Segment: s}
+		if err := a.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("an attachment with segment %+v: %v", s, err)
+		}
+	}
+}

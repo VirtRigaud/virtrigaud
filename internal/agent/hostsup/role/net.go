@@ -35,12 +35,21 @@ const (
 	// ReasonTapBusy: the TAP's one queue is held already, by a VMM or a
 	// descriptor not yet passed to one (LEAF_BUSY).
 	ReasonTapBusy = "tap_busy"
+	// ReasonVLAN: the access VLAN is not one the configuration allows on the
+	// bridge (OUT_OF_RANGE), or the bridge cannot enforce the request's VLAN
+	// rule: a VLAN on a bridge that does not filter VLANs with 802.1Q, or
+	// no VLAN on a bridge that filters them (UNSUPPORTED_HOST).
+	ReasonVLAN = "vlan"
+	// ReasonMTU: the bridge's MTU is not the request's, or a port of the
+	// bridge has a smaller one (UNSUPPORTED_HOST).
+	ReasonMTU = "mtu"
 )
 
 // netReasons extends the closed reason sets with the net role's.
 var netReasons = map[pb.Status][]string{
 	pb.Status_NOT_YET:          {ReasonNetwork},
-	pb.Status_UNSUPPORTED_HOST: {ReasonBridge},
+	pb.Status_UNSUPPORTED_HOST: {ReasonBridge, ReasonVLAN, ReasonMTU},
+	pb.Status_OUT_OF_RANGE:     {ReasonVLAN},
 	pb.Status_TARGET_MISMATCH:  {ReasonStamp},
 	pb.Status_LEAF_UNKNOWN:     {ReasonTapMissing},
 	pb.Status_LEAF_BUSY:        {ReasonTapBusy},

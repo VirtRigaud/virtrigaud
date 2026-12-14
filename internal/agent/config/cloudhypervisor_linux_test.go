@@ -121,10 +121,30 @@ func TestCloudHypervisorNetworkSection(t *testing.T) {
 		"bad physnet":    `{"firmware":"/fw.bin","network":{"physnet":"Dev Net","bridge":"br0"}}`,
 		"bad bridge":     `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br/0"}}`,
 		"long bridge":    `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"abcdefghijklmnop"}}`,
-		"unknown member": `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","vlan":5}}`,
+		"unknown member": `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","trunk":[5]}}`,
+		"VLAN 4095":      `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","accessVLAN":4095}}`,
+		"VLAN negative":  `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","accessVLAN":-1}}`,
+		"MTU too small":  `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","mtu":1279}}`,
+		"MTU too large":  `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","mtu":9217}}`,
 	} {
 		if _, err := config.ParseStorageConfig([]byte(withCH(sec))); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The network section may name the physical network's access VLAN and MTU.
+func TestCloudHypervisorNetworkSegment(t *testing.T) {
+	sc, err := config.ParseStorageConfig([]byte(withCH(`{"firmware":"/fw.bin","network":{"physnet":"lab","bridge":"vrtgbr0","accessVLAN":120,"mtu":9000}}`)))
+	if err != nil || sc.CloudHypervisor.Network.AccessVLAN != 120 || sc.CloudHypervisor.Network.MTU != 9000 {
+		t.Fatalf("%+v %v", sc, err)
+	}
+	for _, sec := range []string{
+		`{"firmware":"/fw.bin","network":{"physnet":"lab","bridge":"vrtgbr0","accessVLAN":4094,"mtu":1280}}`,
+		`{"firmware":"/fw.bin","network":{"physnet":"lab","bridge":"vrtgbr0","accessVLAN":1,"mtu":9216}}`,
+	} {
+		if _, err := config.ParseStorageConfig([]byte(withCH(sec))); err != nil {
+			t.Errorf("%s: %v", sec, err)
 		}
 	}
 }

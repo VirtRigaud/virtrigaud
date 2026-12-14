@@ -21,6 +21,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -49,10 +50,13 @@ type fakeNet struct {
 	next   int32
 	writes []string
 	fail   map[string]error
+	// vlans are the bridge ports' VLANs; a port that joins a bridge gets
+	// the bridge's default PVID (1), as the kernel gives it.
+	vlans map[int32][]bridgeVLAN
 }
 
 func newFakeNet() *fakeNet {
-	f := &fakeNet{ls: map[string]*link{}, next: 10, fail: map[string]error{}}
+	f := &fakeNet{ls: map[string]*link{}, next: 10, fail: map[string]error{}, vlans: map[int32][]bridgeVLAN{}}
 	f.ls[netTestBridge] = &link{Index: 2, Name: netTestBridge, Kind: iflaInfoKindBridge, MTU: 1450, Up: true}
 	f.ls["eth0"] = &link{Index: 3, Name: "eth0", Kind: "", MTU: 1500, Master: 2, Up: true}
 	return f
@@ -117,7 +121,61 @@ func (f *fakeNet) set(index int32, alias string, mac []byte, mtu uint32, master 
 	if alias != "" {
 		l.Alias = alias
 	}
+	if l.Master != master {
+		f.vlans[index] = []bridgeVLAN{{VID: 1, PVID: true, Untagged: true}}
+	}
 	l.MAC, l.MTU, l.Master = append([]byte(nil), mac...), mtu, master
+	return nil
+}
+
+func (f *fakeNet) portVLANs() (map[int32][]bridgeVLAN, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail["portvlans"]; err != nil {
+		return nil, err
+	}
+	out := map[int32][]bridgeVLAN{}
+	for i, vs := range f.vlans {
+		out[i] = append([]bridgeVLAN(nil), vs...)
+	}
+	return out, nil
+}
+
+func (f *fakeNet) addPortVLAN(index int32, v bridgeVLAN) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writes = append(f.writes, fmt.Sprintf("addvlan %d", v.VID))
+	if err := f.fail["addvlan"]; err != nil {
+		return err
+	}
+	var out []bridgeVLAN
+	for _, have := range f.vlans[index] {
+		if have.VID == v.VID {
+			continue
+		}
+		if v.PVID {
+			have.PVID = false
+		}
+		out = append(out, have)
+	}
+	f.vlans[index] = append(out, v)
+	return nil
+}
+
+func (f *fakeNet) delPortVLAN(index int32, vid uint16) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writes = append(f.writes, fmt.Sprintf("delvlan %d", vid))
+	if err := f.fail["delvlan"]; err != nil {
+		return err
+	}
+	var out []bridgeVLAN
+	for _, have := range f.vlans[index] {
+		if have.VID != vid {
+			out = append(out, have)
+		}
+	}
+	f.vlans[index] = out
 	return nil
 }
 

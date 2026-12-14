@@ -259,8 +259,9 @@ message Relabel {
 // information, a virtio-net header, one queue), with tun owner root and no
 // tun group (so only CAP_NET_ADMIN attaches a queue), stamped,
 // with the host-side MAC derived from guest_mac and the bridge's MTU,
-// enslaved to bridge, administratively down; or re-asserts all of it (except
-// its up or down state) on the attachment's existing TAP.
+// enslaved to bridge, administratively down, and (with access_vlan) an
+// access port of that one VLAN; or re-asserts all of it (except its up or
+// down state) on the attachment's existing TAP.
 message TapEnsure {
   string name = 1;
   string stamp = 2;
@@ -271,6 +272,16 @@ message TapEnsure {
   string bridge = 4;
   // guest_mac is the guest's MAC: 6 bytes, locally administered unicast.
   bytes guest_mac = 5;
+  // access_vlan is the one VLAN (1 to 4094) the TAP is an access port of:
+  // its PVID, egress untagged, and its only bridge VLAN. The bridge must
+  // filter VLANs with the 802.1Q protocol and the helper configuration
+  // must allow the VLAN on the bridge. 0: no VLAN, and then the bridge must
+  // not filter VLANs (a TAP on a filtering bridge without a VLAN would land
+  // on whatever default PVID the bridge has).
+  uint32 access_vlan = 6;
+  // mtu is the physical network's MTU: it must be the bridge's MTU, and no
+  // other port of the bridge may have a smaller one. 0: the bridge's MTU.
+  uint32 mtu = 7;
 }
 
 // TapOpen opens one queue of the attachment's TAP and answers it as a file
@@ -449,6 +460,19 @@ message TapInfo {
   // addr_gen_mode is the TAP's IPv6 address generation mode plus one (2:
   // none, as the helper sets it); 0 when the link reports no IPv6.
   uint32 addr_gen_mode = 9;
+  // vlans are the TAP's bridge VLANs (empty for a TAP on no bridge, or on a
+  // bridge that does not filter VLANs). An access port has exactly one,
+  // its PVID, egress untagged.
+  repeated TapVlan vlans = 10;
+}
+
+// TapVlan is one bridge VLAN of a TAP.
+message TapVlan {
+  uint32 vid = 1;
+  // pvid: untagged ingress frames are classified into this VLAN.
+  bool pvid = 2;
+  // untagged: egress frames of this VLAN leave the TAP untagged.
+  bool untagged = 3;
 }
 
 // TapListResult is the answer to TAP_LIST.

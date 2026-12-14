@@ -40,6 +40,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
@@ -227,10 +228,12 @@ type Executor struct {
 	// log reports the output drains' waits and ends (discards before
 	// AttachOutputs).
 	log logr.Logger
-	// net is the network backend and physnet the physical network every
-	// NIC attaches to (nil: no network; AttachNetwork).
+	// net is the network backend, physnet the physical network every NIC
+	// attaches to and segment its access VLAN and MTU (nil: no network;
+	// AttachNetwork).
 	net     Network
 	physnet string
+	segment netlife.Segment
 }
 
 var (

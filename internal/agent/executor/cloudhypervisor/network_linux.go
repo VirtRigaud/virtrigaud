@@ -23,11 +23,16 @@ package cloudhypervisor
 // through the agent's backend-neutral attachment lifecycle (netlife).
 //
 //   - Intent: the launch step records the NIC (its name, its MAC derived
-//     from the VM UID, the physical network, the launch operation) in the VM
-//     record before it makes anything.
+//     from the VM UID, the physical network with its access VLAN and MTU,
+//     the launch operation) in the VM record before it makes anything.
+//     The VLAN and the MTU are the host's configuration of the physical
+//     network, never a request field.
 //   - Prepare: after vm.create, the NIC's TAP is made (or found) stamped
 //     with the VM, the NIC and the placement, owned by the VM's uid, on the
-//     bridge, down; one queue is opened through the net helper and passed to
+//     bridge (an access port of the recorded VLAN, the recorded MTU), down;
+//     a recorded VLAN or MTU that is no longer the physical network's is
+//     refused, never re-applied elsewhere; one queue is opened through the
+//     net helper and passed to
 //     the VMM with vm.add-net (SCM_RIGHTS); vm.info must then show exactly
 //     the recorded NIC with its MAC. A launch that did not happen releases
 //     the TAP again.
@@ -38,14 +43,21 @@ package cloudhypervisor
 //     only then removes the VM's record and its uid claim, so a uid is never
 //     claimed again while a TAP it owns exists.
 //   - Recovery: at agent start ReconcileNetwork re-asserts every recorded
-//     NIC (a missing TAP is made again, down), sets each TAP's forwarding
+//     NIC (a missing TAP is made again, down, with its recorded VLAN and
+//     MTU; an existing one has them re-asserted), sets each TAP's forwarding
 //     state to its VM's, finishes begun releases, and reports TAPs of other
 //     placements and orphans without touching them.
+//
+// The guest-visible MTU: the VMM is given no MTU (it would need a network
+// privilege to set it on the TAP), so the virtio-net device advertises
+// none and the guest learns its MTU from DHCP or its cloud-init network
+// configuration; the TAP and the bridge carry the physical network's.
 //
 // The Create request's networks carry nothing the executor honours: a
 // network's name is empty or the host's physical network, and a MAC, a
 // bridge, a network name, a VLAN or a NIC model (other than virtio) is
-// refused rather than ignored, and so is a second network, a member the
+// refused rather than ignored (no request field selects a bridge or a
+// VLAN: the physical network's VLAN is the host's configuration), and so is a second network, a member the
 // manager's NetworkAttachment does not have, or a member named twice.
 
 import (
@@ -90,18 +102,21 @@ type nicRecord struct {
 	Op string `json:"op"`
 	// Releasing marks a NIC whose release was begun.
 	Releasing bool `json:"releasing,omitempty"`
+	// Segment is the access VLAN and the MTU the NIC was recorded with (a
+	// record written before they existed has neither).
+	Segment netlife.Segment `json:"segment,omitzero"`
 }
 
-// AttachNetwork gives the executor its network backend and the physical
-// network every NIC attaches to. Without one, a Create that asks for a
-// network is refused.
-func (e *Executor) AttachNetwork(b Network, physnet string) error {
-	if b == nil || !netlife.ValidPhysnet(physnet) {
-		return errors.New("cloudhypervisor: a network backend and a valid physical network are required")
+// AttachNetwork gives the executor its network backend, the physical network
+// every NIC attaches to and that network's segment (access VLAN and MTU).
+// Without one, a Create that asks for a network is refused.
+func (e *Executor) AttachNetwork(b Network, physnet string, seg netlife.Segment) error {
+	if b == nil || !netlife.ValidPhysnet(physnet) || seg.Validate() != nil {
+		return errors.New("cloudhypervisor: a network backend, a valid physical network and a valid segment are required")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.net, e.physnet = b, physnet
+	e.net, e.physnet, e.segment = b, physnet, seg
 	return nil
 }
 
@@ -110,6 +125,13 @@ func (e *Executor) network() (Network, string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.net, e.physnet
+}
+
+// networkSegment returns the physical network's segment.
+func (e *Executor) networkSegment() netlife.Segment {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.segment
 }
 
 // networkJSON is an entry of the Create request's networks_json: every
@@ -243,7 +265,11 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	if !id.Valid() {
 		return nil, fmt.Errorf("%w: the VM UID", errRequest)
 	}
-	return []nicRecord{{Name: id.NIC, MAC: netlife.DeriveMAC(id).String(), Physnet: physnet, Op: hex.EncodeToString(op.OpID)}}, nil
+	n := nicRecord{Name: id.NIC, MAC: netlife.DeriveMAC(id).String(), Physnet: physnet, Op: hex.EncodeToString(op.OpID)}
+	if !guard.Off(guard.CHNetSegmentRecorded) {
+		n.Segment = e.networkSegment()
+	}
+	return []nicRecord{n}, nil
 }
 
 // attachment is the lifecycle's attachment of n, a NIC of vm's record rec.
@@ -252,7 +278,7 @@ func attachment(vm string, rec *vmRecord, n nicRecord) (netlife.Attachment, erro
 	op, err2 := hex.DecodeString(n.Op)
 	mac, err3 := net.ParseMAC(n.MAC)
 	a := netlife.Attachment{ID: netlife.AttachmentID{VMUID: vm, NIC: n.Name}, BindingID: binding, OpID: op, MAC: mac,
-		Physnet: n.Physnet, OwnerUID: rec.UnixUID}
+		Physnet: n.Physnet, OwnerUID: rec.UnixUID, Segment: n.Segment}
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return netlife.Attachment{}, fmt.Errorf("cloudhypervisor: the NIC record of VM %s: %w", vm, err)
 	}
@@ -410,7 +436,9 @@ func (e *Executor) releaseNICs(ctx context.Context, vm string, rec *vmRecord) er
 
 // releaseEarlierNICs releases the NICs vm's existing record holds that the
 // launch's intent nics does not: those of another placement, and those of
-// the same placement with another name, MAC or physical network. They are
+// the same placement with another name, MAC, physical network or segment
+// (so a Create after the physical network's VLAN or MTU changed makes the
+// TAP again on the new one). They are
 // marked releasing in the existing record, durably, then released; a NIC
 // that is not released fails the launch (in doubt, never "not performed"),
 // and the record keeps it, so the forget step or the next reconcile
@@ -423,13 +451,20 @@ func (e *Executor) releaseEarlierNICs(ctx context.Context, vm, binding string, n
 	if err != nil || !ok || len(old.NICs) == 0 {
 		return err
 	}
+	key := func(n nicRecord) nicRecord {
+		k := nicRecord{Name: n.Name, MAC: n.MAC, Physnet: n.Physnet}
+		if !guard.Off(guard.CHNetSegmentRecorded) {
+			k.Segment = n.Segment
+		}
+		return k
+	}
 	keep := map[nicRecord]bool{}
 	for _, n := range nics {
-		keep[nicRecord{Name: n.Name, MAC: n.MAC, Physnet: n.Physnet}] = true
+		keep[key(n)] = true
 	}
 	var stale []nicRecord
 	for _, n := range old.NICs {
-		if old.Binding != binding || n.Releasing || !keep[nicRecord{Name: n.Name, MAC: n.MAC, Physnet: n.Physnet}] {
+		if old.Binding != binding || n.Releasing || !keep[key(n)] {
 			stale = append(stale, n)
 		}
 	}

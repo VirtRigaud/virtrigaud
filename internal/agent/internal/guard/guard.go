@@ -1879,6 +1879,22 @@ const (
 	CHNetRequestStrict Name = "ch-net-request-strict"
 	// CHNetDeactivateOnStop: a stop, power-off, shutdown or kill of a VM stops its TAPs forwarding.
 	CHNetDeactivateOnStop Name = "ch-net-deactivate-on-stop"
+	// HelperNetVLANAllowed: the net helper makes a TAP an access port only of a VLAN its configuration allows on the bridge.
+	HelperNetVLANAllowed Name = "helper-net-vlan-allowed"
+	// HelperNetVLANEnforceable: the net helper refuses a VLAN on a bridge that does not filter VLANs with 802.1Q, and no VLAN on a bridge that does.
+	HelperNetVLANEnforceable Name = "helper-net-vlan-enforceable"
+	// HelperNetAccessPortExact: an access TAP's bridge VLANs are made exactly its one VLAN (PVID, egress untagged); every other, the bridge's default PVID included, is removed.
+	HelperNetAccessPortExact Name = "helper-net-access-port-exact"
+	// HelperNetSegmentFailClosed: a TAP whose VLANs cannot be made or read back exactly is left (or set) down.
+	HelperNetSegmentFailClosed Name = "helper-net-segment-fail-closed"
+	// HelperNetMTUChecked: the net helper refuses an MTU that is not the bridge's, or that a port of the bridge cannot carry.
+	HelperNetMTUChecked Name = "helper-net-mtu-checked"
+	// NetSegmentMatch: the Linux bridge backend realises an attachment only with its physical network's configured VLAN and MTU, never another.
+	NetSegmentMatch Name = "net-segment-match"
+	// NetSegmentReadBack: the net helper client refuses a TAP whose VLANs or MTU read back are not the requested ones.
+	NetSegmentReadBack Name = "net-segment-read-back"
+	// CHNetSegmentRecorded: a cloudhypervisor launch records each NIC's VLAN and MTU, and a relaunch whose segment changed releases the earlier TAP.
+	CHNetSegmentRecorded Name = "ch-net-segment-recorded"
 )
 
 // All lists every guard, in a fixed order.
@@ -2111,5 +2127,7 @@ func All() []Name {
 		NetMACLocalUnicast, NetStampMatch, NetOrphanReportOnly, NetOwnerChecked, NetTapFDChecked, NetActivateEmptyAllow,
 		HelperNetTapNameDerived, HelperNetBridgeConfigured, HelperNetOwnerRange, HelperNetStampRequired, HelperNetTunOnly, HelperNetTapShape, HelperNetOpenRechecked, HelperNetNoIPv6First,
 		CHNetTenantFieldsRefused, CHNetAddNetVerified, CHNetLaunchReleases, CHNetReleaseBeforeUID, CHNetDeactivateOnStop, CHNetRelaunchReleasesEarlier, CHNetRequestStrict,
+		HelperNetVLANAllowed, HelperNetVLANEnforceable, HelperNetAccessPortExact, HelperNetSegmentFailClosed, HelperNetMTUChecked,
+		NetSegmentMatch, NetSegmentReadBack, CHNetSegmentRecorded,
 	}
 }

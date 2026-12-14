@@ -36,9 +36,13 @@ import (
 type fakeHelper struct {
 	taps  map[string]*client.TapInfo
 	calls []string
+	// segs are the segments TAP_ENSURE was asked for, by TAP.
+	segs map[string]client.TapSegment
 }
 
-func newFakeHelper() *fakeHelper { return &fakeHelper{taps: map[string]*client.TapInfo{}} }
+func newFakeHelper() *fakeHelper {
+	return &fakeHelper{taps: map[string]*client.TapInfo{}, segs: map[string]client.TapSegment{}}
+}
 
 func (f *fakeHelper) owned(name, stamp string) (*client.TapInfo, error) {
 	t := f.taps[name]
@@ -53,7 +57,8 @@ func (f *fakeHelper) owned(name, stamp string) (*client.TapInfo, error) {
 	return t, nil
 }
 
-func (f *fakeHelper) EnsureTap(_ context.Context, name, stamp string, owner uint32, bridge string, mac net.HardwareAddr) (client.TapInfo, error) {
+func (f *fakeHelper) EnsureTap(_ context.Context, name, stamp string, owner uint32, bridge string, mac net.HardwareAddr,
+	seg client.TapSegment) (client.TapInfo, error) {
 	f.calls = append(f.calls, "ensure "+name)
 	t, err := f.owned(name, stamp)
 	if err != nil {
@@ -63,7 +68,11 @@ func (f *fakeHelper) EnsureTap(_ context.Context, name, stamp string, owner uint
 		t = &client.TapInfo{Name: name, Stamp: stamp, OwnerUID: owner}
 		f.taps[name] = t
 	}
-	t.Master, t.MAC = bridge, netlife.HostMAC(mac)
+	t.Master, t.MAC, t.MTU, t.VLANs = bridge, netlife.HostMAC(mac), seg.MTU, nil
+	if seg.AccessVLAN != 0 {
+		t.VLANs = []client.TapVLAN{{VID: uint32(seg.AccessVLAN), PVID: true, Untagged: true}}
+	}
+	f.segs[name] = seg
 	return *t, nil
 }
 
@@ -120,7 +129,7 @@ const vm1 = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 
 func newBackend(t *testing.T, f *fakeHelper) *Backend {
 	t.Helper()
-	b, err := New(f, map[string]string{"dev": "vrtgbr0"})
+	b, err := New(f, map[string]Physnet{"dev": {Bridge: "vrtgbr0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,12 +137,14 @@ func newBackend(t *testing.T, f *fakeHelper) *Backend {
 }
 
 func TestNewRefuses(t *testing.T) {
-	for _, m := range []map[string]string{nil, {"Dev": "br0"}, {"dev": ""}, {"dev": "vrabcdefghijklm"}} {
+	for _, m := range []map[string]Physnet{nil, {"Dev": {Bridge: "br0"}}, {"dev": {}}, {"dev": {Bridge: "vrabcdefghijklm"}},
+		{"dev": {Bridge: "br0", Segment: netlife.Segment{AccessVLAN: 4095}}}, {"dev": {Bridge: "br0", Segment: netlife.Segment{MTU: 1000}}},
+		{"dev": {Bridge: "br0", Segment: netlife.Segment{MTU: 9217}}}} {
 		if _, err := New(newFakeHelper(), m); err == nil {
 			t.Errorf("New(%v) accepted", m)
 		}
 	}
-	if _, err := New(nil, map[string]string{"dev": "br0"}); err == nil {
+	if _, err := New(nil, map[string]Physnet{"dev": {Bridge: "br0"}}); err == nil {
 		t.Error("New without a helper")
 	}
 }
@@ -253,5 +264,64 @@ func TestReconcile(t *testing.T) {
 	}
 	if r := b.CheckReadiness(ctx); len(r) != 1 || !r[0].Ready || r[0].Physnet != "dev" {
 		t.Errorf("readiness %+v", r)
+	}
+}
+
+// TestSegment: an attachment on a physical network with an access VLAN and
+// an MTU asks the helper for exactly them (at Prepare and at a reconcile's
+// re-assertion and re-creation); one recorded with another segment is
+// refused (netlife.ErrSegment) and the helper is never asked; the
+// capabilities report access segmentation and the MTU.
+func TestSegment(t *testing.T) {
+	f := newFakeHelper()
+	seg := netlife.Segment{AccessVLAN: 120, MTU: 9000}
+	b, err := New(f, map[string]Physnet{"dev": {Bridge: "vrtgbr0", Segment: seg}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := b.Capabilities(); len(c.Segmentation) != 1 || c.Segmentation[0] != netlife.SegmentationAccess || c.MTUMax != 9000 {
+		t.Errorf("capabilities %+v", c)
+	}
+	if got, ok := b.Segment("dev"); !ok || got != seg {
+		t.Errorf("Segment = %+v %v", got, ok)
+	}
+	ctx := context.Background()
+	a := att(vm1, 1)
+	a.Segment = seg
+	name, _ := a.TapName()
+	if _, err := b.Prepare(ctx, a); err != nil || f.segs[name] != (client.TapSegment{AccessVLAN: 120, MTU: 9000}) {
+		t.Fatalf("prepare: %v %+v", err, f.segs[name])
+	}
+	if obs, err := b.List(ctx); err != nil || len(obs) != 1 || obs[0].AccessVLAN != 120 || obs[0].MTU != 9000 {
+		t.Fatalf("list: %+v %v", obs, err)
+	}
+	// Recovery: a missing TAP is made again on the same segment; an
+	// existing one has it re-asserted.
+	delete(f.taps, name)
+	f.segs = map[string]client.TapSegment{}
+	rep, err := b.Reconcile(ctx, []netlife.Desired{{Attachment: a}})
+	if err != nil || len(rep.Recreated) != 1 || f.segs[name] != (client.TapSegment{AccessVLAN: 120, MTU: 9000}) {
+		t.Fatalf("recreate: %v %+v %+v", err, rep, f.segs)
+	}
+	f.segs = map[string]client.TapSegment{}
+	if rep, err := b.Reconcile(ctx, []netlife.Desired{{Attachment: a}}); err != nil || len(rep.Adopted) != 1 || f.segs[name].AccessVLAN != 120 {
+		t.Fatalf("adopt: %v %+v %+v", err, rep, f.segs)
+	}
+	// Another recorded segment: refused before the helper is asked.
+	for _, other := range []netlife.Segment{{}, {AccessVLAN: 130, MTU: 9000}, {AccessVLAN: 120, MTU: 1500}} {
+		x := a
+		x.Segment = other
+		f.calls = nil
+		if _, err := b.Prepare(ctx, x); !errors.Is(err, netlife.ErrSegment) || len(f.calls) != 0 {
+			t.Errorf("segment %+v: %v, calls %v", other, err, f.calls)
+		}
+		rep, err := b.Reconcile(ctx, []netlife.Desired{{Attachment: x, Active: true}})
+		if err == nil || len(rep.Drift) != 1 || len(rep.Activated) != 0 {
+			t.Errorf("reconcile of segment %+v: %v %+v", other, err, rep)
+		}
+	}
+	// The untagged default reports no segmentation.
+	if c := newBackend(t, newFakeHelper()).Capabilities(); len(c.Segmentation) != 0 || c.MTUMax != 0 {
+		t.Errorf("untagged capabilities %+v", c)
 	}
 }

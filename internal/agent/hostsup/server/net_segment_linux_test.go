@@ -1,0 +1,259 @@
+//go:build virtrigaud_dev && linux
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package server
+
+import (
+	"encoding/binary"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/go-logr/logr"
+	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+)
+
+// netTestVLAN is the access VLAN of the segment tests.
+const netTestVLAN = 120
+
+// vlanCfg is netCfg allowing netTestVLAN on the test bridge.
+func vlanCfg(t *testing.T) *config.Config {
+	c := netCfg(t)
+	c.Network.AccessVLANs = map[string][]uint16{netTestBridge: {netTestVLAN}}
+	return c
+}
+
+// filteringNet is a fake host whose test bridge filters VLANs with 802.1Q.
+func filteringNet() *fakeNet {
+	f := newFakeNet()
+	f.ls[netTestBridge].Bridge = bridgeInfo{VLANFiltering: true, VLANProtocol: unix.ETH_P_8021Q}
+	return f
+}
+
+// vlanReq is an ensure request of the test attachment as an access port of
+// netTestVLAN on the test bridge's MTU.
+func vlanReq(c *config.Config) *pb.TapEnsure {
+	r := ensureReq(c, testAttachment(1))
+	r.AccessVlan, r.Mtu = netTestVLAN, 1450
+	return r
+}
+
+func tapVlan(vid uint32) []*pb.TapVlan { return []*pb.TapVlan{{Vid: vid, Pvid: true, Untagged: true}} }
+
+func sameTapVlans(a, b []*pb.TapVlan) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].GetVid() != b[i].GetVid() || a[i].GetPvid() != b[i].GetPvid() || a[i].GetUntagged() != b[i].GetUntagged() {
+			return false
+		}
+	}
+	return true
+}
+
+// TestNetEnsureAccessVLAN: TAP_ENSURE with an access VLAN makes the TAP an
+// access port of exactly that VLAN (PVID, egress untagged), removing the
+// default PVID the bridge gave it, after it is enslaved and while it is
+// down; a second ensure writes no VLAN again; the read-back answers the
+// VLAN and the bridge's MTU.
+func TestNetEnsureAccessVLAN(t *testing.T) {
+	c, f := vlanCfg(t), filteringNet()
+	b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	r := vlanReq(c)
+	o := b.ensure(r)
+	if o.status != pb.Status_OK {
+		t.Fatalf("ensure: %v %s %v", o.status, o.reason, o.err)
+	}
+	if !sameTapVlans(o.info.GetVlans(), tapVlan(netTestVLAN)) || o.info.GetMtu() != 1450 || o.info.GetUp() {
+		t.Fatalf("info %+v", o.info)
+	}
+	want := []string{"create " + r.Name, "noipv6 " + r.Name, "set " + r.Name, "addvlan 120", "delvlan 1"}
+	if strings.Join(f.writes, ",") != strings.Join(want, ",") {
+		t.Fatalf("writes %v, want %v", f.writes, want)
+	}
+	f.writes = nil
+	if o := b.ensure(r); o.status != pb.Status_OK || !sameTapVlans(o.info.GetVlans(), tapVlan(netTestVLAN)) {
+		t.Fatalf("again: %v %+v", o.status, o.info)
+	}
+	for _, w := range f.writes {
+		if strings.Contains(w, "vlan") || strings.HasPrefix(w, "create") {
+			t.Fatalf("a second ensure wrote %v", f.writes)
+		}
+	}
+	// TAP_LIST answers the VLANs too.
+	if o := b.list(); len(o.list.GetTaps()) != 1 || !sameTapVlans(o.list.GetTaps()[0].GetVlans(), tapVlan(netTestVLAN)) {
+		t.Fatalf("list %+v", o.list)
+	}
+}
+
+// TestNetEnsureRepairsVLANDrift: an existing (up) TAP of the attachment
+// that carries other VLANs, or its VLAN as no PVID, is made exactly the
+// access port again and stays up.
+func TestNetEnsureRepairsVLANDrift(t *testing.T) {
+	c, f := vlanCfg(t), filteringNet()
+	b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	r := vlanReq(c)
+	if o := b.ensure(r); o.status != pb.Status_OK {
+		t.Fatal(o.err)
+	}
+	l := f.ls[r.Name]
+	l.Up = true
+	f.vlans[l.Index] = []bridgeVLAN{{VID: netTestVLAN, Untagged: true}, {VID: 1, PVID: true, Untagged: true}, {VID: 130}}
+	o := b.ensure(r)
+	if o.status != pb.Status_OK || !sameTapVlans(o.info.GetVlans(), tapVlan(netTestVLAN)) || !o.info.GetUp() {
+		t.Fatalf("repair: %v %v %+v", o.status, o.err, o.info)
+	}
+}
+
+// TestNetSegmentRefusals: a VLAN the configuration does not allow on the
+// bridge, a VLAN on a bridge that does not filter VLANs with 802.1Q, no
+// VLAN on a bridge that does, out-of-bounds values, an MTU that is not the
+// bridge's or that an uplink cannot carry: each is refused before any
+// write.
+func TestNetSegmentRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cfg    func(c *config.Config)
+		host   func(f *fakeNet)
+		mod    func(r *pb.TapEnsure)
+		status pb.Status
+		reason string
+	}{
+		{name: "VLAN not allowed", mod: func(r *pb.TapEnsure) { r.AccessVlan = 130 }, status: pb.Status_OUT_OF_RANGE, reason: role.ReasonVLAN},
+		{name: "no allow-list", cfg: func(c *config.Config) { c.Network.AccessVLANs = nil }, status: pb.Status_OUT_OF_RANGE, reason: role.ReasonVLAN},
+		{name: "VLAN 4095", mod: func(r *pb.TapEnsure) { r.AccessVlan = 4095 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
+		{name: "VLAN on a bridge without filtering", host: func(f *fakeNet) { f.ls[netTestBridge].Bridge = bridgeInfo{} },
+			status: pb.Status_UNSUPPORTED_HOST, reason: role.ReasonVLAN},
+		{name: "VLAN on an 802.1ad bridge", host: func(f *fakeNet) { f.ls[netTestBridge].Bridge.VLANProtocol = unix.ETH_P_8021AD },
+			status: pb.Status_UNSUPPORTED_HOST, reason: role.ReasonVLAN},
+		{name: "no VLAN on a filtering bridge", mod: func(r *pb.TapEnsure) { r.AccessVlan = 0 }, status: pb.Status_UNSUPPORTED_HOST, reason: role.ReasonVLAN},
+		{name: "MTU not the bridge's", mod: func(r *pb.TapEnsure) { r.Mtu = 9000 }, status: pb.Status_UNSUPPORTED_HOST, reason: role.ReasonMTU},
+		{name: "uplink MTU smaller", host: func(f *fakeNet) { f.ls["eth0"].MTU = 1400 }, status: pb.Status_UNSUPPORTED_HOST, reason: role.ReasonMTU},
+		{name: "MTU too small", mod: func(r *pb.TapEnsure) { r.Mtu = 60 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
+		{name: "MTU too large", mod: func(r *pb.TapEnsure) { r.Mtu = 70000 }, status: pb.Status_BAD_REQUEST, reason: role.ReasonInvalid},
+	} {
+		c, f := vlanCfg(t), filteringNet()
+		if tc.cfg != nil {
+			tc.cfg(c)
+		}
+		if tc.host != nil {
+			tc.host(f)
+		}
+		r := vlanReq(c)
+		if tc.mod != nil {
+			tc.mod(r)
+		}
+		o := (&netBackend{cfg: c, ops: f, log: logr.Discard()}).ensure(r)
+		if o.status != tc.status || o.reason != tc.reason {
+			t.Errorf("%s: %v/%s (%v), want %v/%s", tc.name, o.status, o.reason, o.err, tc.status, tc.reason)
+		}
+		if len(f.writes) != 0 {
+			t.Errorf("%s: wrote %v", tc.name, f.writes)
+		}
+	}
+}
+
+// TestNetUntaggedUnchanged: without a VLAN or an MTU, a bridge that does not
+// filter VLANs gets the TAP as before (no VLAN write, the bridge's MTU, no
+// port MTU check).
+func TestNetUntaggedUnchanged(t *testing.T) {
+	c, f := netCfg(t), newFakeNet()
+	f.ls["eth0"].MTU = 1400
+	r := ensureReq(c, testAttachment(1))
+	o := (&netBackend{cfg: c, ops: f, log: logr.Discard()}).ensure(r)
+	if o.status != pb.Status_OK || o.info.GetMtu() != 1450 {
+		t.Fatalf("ensure: %v %v %+v", o.status, o.err, o.info)
+	}
+	for _, w := range f.writes {
+		if strings.Contains(w, "vlan") {
+			t.Fatalf("an untagged ensure wrote %v", f.writes)
+		}
+	}
+}
+
+// TestNetSegmentFailClosed: when the TAP's VLANs cannot be made exactly its
+// access VLAN, the ensure fails and a TAP that was up is set down; one that
+// was down stays down.
+func TestNetSegmentFailClosed(t *testing.T) {
+	c, f := vlanCfg(t), filteringNet()
+	b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	r := vlanReq(c)
+	if o := b.ensure(r); o.status != pb.Status_OK {
+		t.Fatal(o.err)
+	}
+	l := f.ls[r.Name]
+	l.Up = true
+	f.vlans[l.Index] = append(f.vlans[l.Index], bridgeVLAN{VID: 130})
+	f.fail["delvlan"] = unix.EPERM
+	o := b.ensure(r)
+	if o.status != pb.Status_INTERNAL || f.ls[r.Name].Up {
+		t.Fatalf("a failed VLAN repair: %v, up=%v", o.status, f.ls[r.Name].Up)
+	}
+	// A new TAP whose VLAN cannot be added is left down.
+	f2 := filteringNet()
+	f2.fail["addvlan"] = unix.EOPNOTSUPP
+	if o := (&netBackend{cfg: c, ops: f2, log: logr.Discard()}).ensure(r); o.status != pb.Status_INTERNAL || f2.ls[r.Name].Up {
+		t.Fatalf("a failed VLAN add: %v", o.status)
+	}
+	// VLANs that cannot be read are a failure too.
+	f3 := filteringNet()
+	f3.fail["portvlans"] = errors.New("dump failed")
+	if o := (&netBackend{cfg: c, ops: f3, log: logr.Discard()}).ensure(r); o.status != pb.Status_INTERNAL {
+		t.Fatalf("unreadable VLANs: %v", o.status)
+	}
+}
+
+// TestRtnlBridgeCodec: a bridge's IFLA_INFO_DATA gives its VLAN filtering
+// and protocol; a bridge family message gives the port's VLANs; a compressed
+// VLAN range (never asked for) is refused.
+func TestRtnlBridgeCodec(t *testing.T) {
+	proto := make([]byte, 2)
+	binary.BigEndian.PutUint16(proto, unix.ETH_P_8021Q)
+	data := append(attr(unix.IFLA_BR_VLAN_FILTERING, []byte{1}), attr(unix.IFLA_BR_VLAN_PROTOCOL, proto)...)
+	body := append(ifinfo(2, 0, 0), attr(unix.IFLA_IFNAME, []byte("vrtgbr0\x00"))...)
+	body = append(body, attr(unix.IFLA_LINKINFO, append(attr(unix.IFLA_INFO_KIND, []byte("bridge\x00")), attr(unix.IFLA_INFO_DATA, data)...))...)
+	l, err := parseLink(body)
+	if err != nil || l.Kind != iflaInfoKindBridge || !l.Bridge.VLANFiltering || l.Bridge.VLANProtocol != unix.ETH_P_8021Q {
+		t.Fatalf("bridge: %+v %v", l, err)
+	}
+	entry := func(flags, vid uint16) []byte {
+		b := make([]byte, 4)
+		binary.NativeEndian.PutUint16(b[0:2], flags)
+		binary.NativeEndian.PutUint16(b[2:4], vid)
+		return attr(iflaBridgeVLANInfo, b)
+	}
+	spec := append(entry(bridgeVLANInfoPVID|bridgeVLANInfoUntagged, 120), entry(0, 130)...)
+	port := append(ifinfoFamily(unix.AF_BRIDGE, 11, 0, 0), attr(unix.IFLA_AF_SPEC, spec)...)
+	l, err = parseLink(port)
+	want := []bridgeVLAN{{VID: 120, PVID: true, Untagged: true}, {VID: 130}}
+	if err != nil || l.Index != 11 || !sameVLANs(l.VLANs, want) {
+		t.Fatalf("port: %+v %v", l, err)
+	}
+	ranged := append(ifinfoFamily(unix.AF_BRIDGE, 11, 0, 0), attr(unix.IFLA_AF_SPEC, entry(1<<3, 100))...)
+	if _, err := parseLink(ranged); err == nil {
+		t.Error("a compressed VLAN range parsed")
+	}
+	if sameVLANs(want, want[:1]) || !sameVLANs([]bridgeVLAN{want[1], want[0]}, want) {
+		t.Error("sameVLANs")
+	}
+}
