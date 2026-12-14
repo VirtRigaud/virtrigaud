@@ -232,16 +232,17 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	if err := proto.Unmarshal(op.Payload, &req); err != nil {
 		return nil, fmt.Errorf("%w: does not decode", errRequest)
 	}
+	auth := req.GetNetworkAuthorization()
 	raw := strings.TrimSpace(req.GetNetworksJson())
 	if raw == "" || raw == "null" {
-		return nil, nil
+		return nil, checkNoAuthorizedNICs(auth)
 	}
 	nets, err := decodeNetworks(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w: networks do not decode: %w", errRequest, err)
 	}
 	if len(nets) == 0 {
-		return nil, nil
+		return nil, checkNoAuthorizedNICs(auth)
 	}
 	if !guard.Off(guard.CHNetTenantFieldsRefused) {
 		if len(nets) > MaxNICs {
@@ -257,8 +258,14 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	if b == nil {
 		return nil, fmt.Errorf("%w: a network is requested and this host has none configured", errRequest)
 	}
-	// A network names the host's physical network, or none.
-	if n := nets[0].Name; n != "" && n != physnet && !guard.Off(guard.CHNetRequestStrict) {
+	// With a network authorisation, the NICs are the authorised ones on
+	// the host's physical network (authorisedNICs); without one, a network
+	// names the host's physical network, or none.
+	if auth != nil {
+		if err := e.checkAuthorizedNICs(auth, nets, physnet); err != nil {
+			return nil, err
+		}
+	} else if n := nets[0].Name; n != "" && n != physnet && !guard.Off(guard.CHNetRequestStrict) {
 		return nil, fmt.Errorf("%w: a network names another physical network than the host's", errRequest)
 	}
 	id := netlife.AttachmentID{VMUID: op.VMUID, NIC: netlife.NICName(0)}

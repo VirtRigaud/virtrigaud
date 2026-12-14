@@ -211,9 +211,31 @@ func (s *agentStorage) startNetReport(ctx context.Context) {
 	r := newNetReporter(s.sc.CloudHypervisor.Network, sysClassNet, time.Now)
 	r.refresh()
 	s.netReport.Store(r)
+	// The executor realises a network authorisation only against the
+	// physical network's current reported state (none once the storage is
+	// closed).
+	if px, ok := s.exec.(physnetStateSetter); ok {
+		px.SetPhysnetState(s.physnetState)
+	}
 	s.netReportDone = make(chan struct{})
 	go func() {
 		defer close(s.netReportDone)
 		r.run(ctx)
 	}()
+}
+
+// physnetStateSetter is an executor that realises network authorisations
+// against the physical network's state (the cloudhypervisor executor).
+type physnetStateSetter interface {
+	SetPhysnetState(f func() *providerv1.PhysnetState)
+}
+
+// physnetState is the physical network's state from the report's snapshot
+// (nil: no report).
+func (s *agentStorage) physnetState() *providerv1.PhysnetState {
+	r := s.netReport.Load()
+	if r == nil {
+		return nil
+	}
+	return r.state()
 }

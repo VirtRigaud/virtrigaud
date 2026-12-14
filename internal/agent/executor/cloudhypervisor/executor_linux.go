@@ -234,6 +234,9 @@ type Executor struct {
 	net     Network
 	physnet string
 	segment netlife.Segment
+	// physnetState reports the physical network's current state (nil:
+	// unknown, so no network authorisation is realised; SetPhysnetState).
+	physnetState func() *providerv1.PhysnetState
 }
 
 var (
@@ -626,6 +629,9 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	case StepLaunch:
 		return e.runLaunch(ctx, op)
 	case StepBoot:
+		if err := e.checkPowerAuthorization(op); err != nil {
+			return err
+		}
 		return e.ensureBooted(ctx, op)
 	case StepWaitRunning:
 		return e.waitRunning(ctx, op.VMUID)
@@ -638,6 +644,9 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	case StepPowerOff:
 		return e.powerOff(ctx, op.VMUID)
 	case StepReboot:
+		if err := e.checkPowerAuthorization(op); err != nil {
+			return err
+		}
 		return e.reboot(ctx, op)
 	case StepStorageDelete:
 		s, j, _, err := e.attached()

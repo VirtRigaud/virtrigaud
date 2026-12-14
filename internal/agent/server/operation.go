@@ -359,6 +359,10 @@ func (s *Server) checkNew(verified *grantverify.Verified, view opstore.HostView,
 		audit("refused", grantverify.ReasonGrantMismatch)
 		return refusal(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error())
 	}
+	if err := checkNetworkAuthorization(verified.Kind, verified.Request); err != nil {
+		audit("refused", grantverify.ReasonGrantMismatch)
+		return refusal(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error())
+	}
 	if !s.opts.Operations.Supports(verified.Kind) {
 		audit("refused", "unimplemented")
 		return status.Errorf(codes.Unimplemented, "this agent does not perform %s", verified.Kind)
