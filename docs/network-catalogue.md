@@ -257,8 +257,10 @@ left in status by a manager that stopped are not trusted).
 `NetworkAuthorization` inside the signed request of the `Create`, power-on or
 reboot (`CreateRequest.network_authorization`,
 `PowerRequest.network_authorization`): per NIC its name, entry name, physical
-network, access VLAN, MTU, guest MTU and anti-spoofing mode (no MAC and no
-addresses in this release). It is sent only to a host that can carry it:
+network, access VLAN, MTU, guest MTU, anti-spoofing mode, and the NIC's
+claimed MAC and claimed addresses (see
+[Claimed MACs and addresses on the agent](#claimed-macs-and-addresses-on-the-agent)).
+It is sent only to a host that can carry it:
 its last verified answer came from an agent of API version 8 or later, and
 its `Host` passes the scheduling rules above for every entry the VM uses
 (same `HostPool`, not being deleted, `AgentAnswerVerified` `True`, the entry
@@ -269,8 +271,11 @@ is never sent on an unsigned call. The agent
 checks it before admitting the operation and refuses it definitely
 (`GRANT_MISMATCH`, with ErrorInfo metadata
 `cause: network_authorization_not_realisable`) when it asks for anything the
-agent cannot realise exactly: an access VLAN, `MACOnly` or `Strict`, a MAC or
-addresses. The manager then reports `HostCannotEnforce` naming the agent's
+agent cannot realise exactly: an access VLAN, `MACOnly` or `Strict`, a MAC
+that is not exactly six bytes, unicast, locally administered and non-zero (or
+that starts with `0xfe`, which the host side of the NIC's TAP uses), a MAC two
+NICs share, addresses that are not valid unicast addresses or exceed the
+bounds below, or addresses without a MAC. The manager then reports `HostCannotEnforce` naming the agent's
 refusal and does not deliver the same authorisation to that host again for
 10 minutes (or until it changes); the refusal is unsigned, so it is only ever
 a reason not to send. A Create the agent refused this way is held (never
@@ -292,6 +297,43 @@ VLAN-filtering for a NIC on an access VLAN of the host's own
 configuration). In this release,
 therefore, only `Untagged` entries with `antiSpoof: None` in the Provider's
 own namespace can be realised, and `None` provides **no isolation**.
+
+### Claimed MACs and addresses on the agent
+
+The agent accepts the MAC and the addresses the manager claimed for a NIC:
+
+- **MAC.** A claimed MAC (either the derived MAC the agent computes, or a
+  tenant-supplied locally administered unicast MAC) becomes the NIC's MAC: it
+  is the MAC of the TAP's guest side, the one passed to the VMM and the one
+  kept in the VM's record. A Create without a claimed MAC keeps the derived
+  MAC, as every VM did before. A power-on or restart must carry the MAC the
+  NIC was created with; another MAC is refused definitely and the VM stays
+  off.
+- **Addresses.** Each claimed address is a 4- or 16-byte unicast address
+  (not unspecified, loopback, multicast, link-local or IPv4-mapped) with a
+  prefix length of 1 to 32 (IPv4) or 1 to 128 (IPv6); a NIC carries at most
+  16, none twice, and only together with a claimed MAC. The record keeps them
+  in canonical text. A power-on or restart of a NIC created under an
+  authorisation must carry exactly the recorded addresses; widening or
+  narrowing a NIC's addresses is not supported yet and is refused. A
+  `networks_json` entry's `StaticIP` (and `Prefix`, when given) must be one of
+  its NIC's authorised addresses, and is refused when the NIC has none.
+- **Guest configuration.** A Create under an authorisation puts a
+  cloud-init `network-config` (version 2) in the NoCloud seed: one ethernet
+  per authorised NIC, matched by the NIC's MAC, with the authorised guest MTU.
+  A NIC with addresses uses exactly those (DHCP off), an IPv4 default route
+  through the entry's `Gateway` (which must be an IPv4 address inside one of
+  the NIC's IPv4 prefixes) and the entry's `DNS` servers that are valid IP
+  addresses; a NIC without addresses uses DHCP (IPv4). Addresses are never
+  taken from `networks_json` or from observation. A Create without an
+  authorisation has no `network-config`, as before.
+
+**Anti-spoofing is still not enforced.** The agent still refuses `MACOnly`
+and `Strict` (it enforces neither the MAC nor the addresses on the TAP or the
+bridge) and never claims enforcement it does not do. A claimed MAC or address
+is an ownership claim between VirtualMachines, not a filter: `antiSpoof:
+None` provides **no isolation**, and a guest can still use any MAC or address
+until enforcement exists.
 
 **Redelivery.** A Create, power-on or restart whose delivery was lost (its
 host signs that it holds no record of the operation) is delivered again only

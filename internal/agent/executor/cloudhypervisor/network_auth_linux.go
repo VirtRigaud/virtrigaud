@@ -20,6 +20,11 @@ package cloudhypervisor
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"sort"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 
@@ -30,7 +35,7 @@ import (
 // The network authorisation of a Create, power-on or reboot
 // (NetworkAuthorization, in the signed request) is realised exactly or not
 // at all. The agent's admission already refused one it cannot realise in
-// kind (a VLAN, an anti-spoofing mode, a MAC, addresses); the executor
+// kind (a VLAN, an anti-spoofing mode, a malformed MAC or address); the executor
 // checks it against this host: every NIC is on the host's physical network,
 // which must be ready, not filtering VLANs, and at exactly the authorised
 // MTU, and a power-on's or reboot's NICs are the ones the VM was created
@@ -74,8 +79,7 @@ func (e *Executor) checkSegment(auth *providerv1.NetworkAuthorization, physnet s
 		switch {
 		case n.GetPhysicalNetwork() != physnet:
 			return fmt.Errorf("%w: authorised NIC %d is on another physical network than the host's", errRequest, i)
-		case n.GetAccessVlan() != 0 || n.GetAntiSpoof() != providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE ||
-			len(n.GetMac()) != 0 || len(n.GetAddresses()) != 0:
+		case n.GetAccessVlan() != 0 || n.GetAntiSpoof() != providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE:
 			return fmt.Errorf("%w: authorised NIC %d asks for what this host does not realise", errRequest, i)
 		case st == nil || !st.GetReady() || st.GetName() != physnet:
 			return fmt.Errorf("%w: the physical network is not ready", errRequest)
@@ -100,6 +104,9 @@ func (e *Executor) checkAuthorizedNICs(auth *providerv1.NetworkAuthorization, ne
 			return fmt.Errorf("%w: network %d is not the authorised NIC %d", errRequest, i, i)
 		}
 	}
+	if err := checkStaticIPs(auth, nets); err != nil {
+		return err
+	}
 	return e.checkSegment(auth, physnet)
 }
 
@@ -116,19 +123,93 @@ type nicAuthorization struct {
 	GuestMTU uint32 `json:"guestMTU"`
 	// AntiSpoof is the authorised anti-spoofing mode (wire enum number).
 	AntiSpoof int32 `json:"antiSpoof"`
+	// MAC is the claimed MAC the NIC was created with, in canonical text
+	// (empty: the NIC uses the agent's derived MAC; a record written before
+	// claims has none).
+	MAC string `json:"mac,omitempty"`
+	// Addresses are the claimed addresses, in canonical text and sorted
+	// (empty: none; a record written before claims has none).
+	Addresses []authorizedAddress `json:"addresses,omitempty"`
+}
+
+// authorizedAddress is one claimed address of a NIC in the VM record.
+type authorizedAddress struct {
+	// IP is the address in canonical text.
+	IP string `json:"ip"`
+	// Prefix is the prefix length.
+	Prefix uint32 `json:"prefix"`
+}
+
+// recordedAddresses is addrs in canonical text, sorted. An address that does
+// not parse (admission has refused it) is dropped.
+func recordedAddresses(addrs []*providerv1.AuthorizedAddress) []authorizedAddress {
+	var out []authorizedAddress
+	for _, a := range addrs {
+		ip, ok := netip.AddrFromSlice(a.GetIp())
+		if !ok {
+			continue
+		}
+		out = append(out, authorizedAddress{IP: ip.Unmap().String(), Prefix: a.GetPrefixLen()})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IP != out[j].IP {
+			return out[i].IP < out[j].IP
+		}
+		return out[i].Prefix < out[j].Prefix
+	})
+	return out
+}
+
+// canonicalMAC is mac in canonical text, or "" when it is not six bytes.
+func canonicalMAC(mac []byte) string {
+	if len(mac) != 6 {
+		return ""
+	}
+	return net.HardwareAddr(mac).String()
 }
 
 // recordedAuthorization is the record of the authorisation of one NIC.
 func recordedAuthorization(n *providerv1.NICAuthorization) *nicAuthorization {
 	return &nicAuthorization{PhysicalNetwork: n.GetPhysicalNetwork(), AccessVLAN: n.GetAccessVlan(), MTU: n.GetMtu(),
-		GuestMTU: n.GetGuestMtu(), AntiSpoof: int32(n.GetAntiSpoof())}
+		GuestMTU: n.GetGuestMtu(), AntiSpoof: int32(n.GetAntiSpoof()), MAC: canonicalMAC(n.GetMac()),
+		Addresses: recordedAddresses(n.GetAddresses())}
 }
 
 // wire is the recorded authorisation as the wire NIC authorisation of NIC
 // name.
 func (a *nicAuthorization) wire(name string) *providerv1.NICAuthorization {
-	return &providerv1.NICAuthorization{Name: name, PhysicalNetwork: a.PhysicalNetwork, AccessVlan: a.AccessVLAN, Mtu: a.MTU,
+	w := &providerv1.NICAuthorization{Name: name, PhysicalNetwork: a.PhysicalNetwork, AccessVlan: a.AccessVLAN, Mtu: a.MTU,
 		GuestMtu: a.GuestMTU, AntiSpoof: providerv1.AntiSpoofMode(a.AntiSpoof)}
+	if mac, err := net.ParseMAC(a.MAC); err == nil {
+		w.Mac = mac
+	}
+	for _, ad := range a.Addresses {
+		if ip, err := netip.ParseAddr(ad.IP); err == nil {
+			w.Addresses = append(w.Addresses, &providerv1.AuthorizedAddress{Ip: ip.AsSlice(), PrefixLen: ad.Prefix})
+		}
+	}
+	return w
+}
+
+// checkClaims checks the claims of a power-on's or reboot's authorisation a
+// of NIC i against the NIC n of the VM record. The MAC must be the one the
+// NIC has (a claimed MAC cannot change under a running VM's NIC, and a NIC
+// created without one keeps its derived MAC); the addresses may only equal
+// the recorded ones, when the NIC was created under an authorisation (a NIC
+// created without one records what it is first started under).
+func checkClaims(i int, n nicRecord, a *providerv1.NICAuthorization) error {
+	if len(a.GetMac()) != 0 && !strings.EqualFold(canonicalMAC(a.GetMac()), n.MAC) {
+		return fmt.Errorf("%w: %w: NIC %d is authorised with another MAC than the one it was created with",
+			executor.ErrNotPerformed, errRequest, i)
+	}
+	if n.Authorized == nil {
+		return nil
+	}
+	if !slices.Equal(recordedAddresses(a.GetAddresses()), n.Authorized.Addresses) {
+		return fmt.Errorf("%w: %w: NIC %d is authorised with other addresses than the ones it was created with",
+			executor.ErrNotPerformed, errRequest, i)
+	}
+	return nil
 }
 
 // checkPowerAuthorization checks the authorisation a power-on or reboot
@@ -173,6 +254,9 @@ func (e *Executor) checkPowerAuthorization(op executor.Operation) error {
 	for i, n := range rec.NICs {
 		if n.Physnet != auth.GetNics()[i].GetPhysicalNetwork() {
 			return fmt.Errorf("%w: %w: NIC %d is on another physical network than authorised", executor.ErrNotPerformed, errRequest, i)
+		}
+		if err := checkClaims(i, n, auth.GetNics()[i]); err != nil {
+			return err
 		}
 		if n.Authorized == nil {
 			recordNew = true
