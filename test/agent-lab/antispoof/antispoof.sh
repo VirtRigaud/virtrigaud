@@ -312,9 +312,13 @@ orphan)
   ip link delete "$ta"
   sleep "$REPAIR_WAIT"
   "$NFT" -j list table netdev vrtg > "$OUT/orphan-table.json"
+  # Some nft versions (1.0.9) leave a netdev base chain's device out of the
+  # JSON listing; the text listing always names it.
+  "$NFT" list table netdev vrtg > "$OUT/orphan-table.txt"
   python3 -I -c '
-import json, subprocess, sys
+import json, re, subprocess, sys
 tap = sys.argv[2]
+text = open(sys.argv[3]).read()
 bad = []
 for o in json.load(open(sys.argv[1]))["nftables"]:
     c = o.get("chain")
@@ -322,6 +326,12 @@ for o in json.load(open(sys.argv[1]))["nftables"]:
         continue
     dev = c.get("dev")
     dev = dev[0] if isinstance(dev, list) else dev
+    if not dev:
+        m = re.search(r"\tchain " + re.escape(c["name"]) + r" \{\n\t\ttype \S+ hook \S+ device \"([^\"]+)\"", text)
+        if not m:
+            bad.append(c["name"] + ": no device in either listing")
+            continue
+        dev = m.group(1)
     if subprocess.run(["ip", "link", "show", "dev", dev], capture_output=True).returncode != 0:
         bad.append(c["name"] + " on missing device " + dev)
 for o in json.load(open(sys.argv[1]))["nftables"]:
@@ -331,7 +341,7 @@ for o in json.load(open(sys.argv[1]))["nftables"]:
 if bad:
     print("\n".join(bad))
     sys.exit(1)
-' "$OUT/orphan-table.json" "$ta" > "$OUT/orphan-findings.txt" || fail "orphan chains (see orphan-findings.txt)"
+' "$OUT/orphan-table.json" "$ta" "$OUT/orphan-table.txt" > "$OUT/orphan-findings.txt" || fail "orphan chains (see orphan-findings.txt)"
   log "no chain on a deleted device after $REPAIR_WAIT s (kernel $(cat "$OUT/orphan-kernel.txt"))" ;;
 
 narrow)
