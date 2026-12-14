@@ -3095,12 +3095,17 @@ the host administrator's choice, per host, for every VM NIC on that host;
 no field of a VirtualMachine or a VMNetworkAttachment selects it. The
 manager never runs a VM on a `cloudhypervisor` Provider without a network
 **security control** its VMNetworkAttachment asks for and the Provider does
-not enforce: a network type other than `bridged` (`network.type`:
+not enforce: a segment selector, which names another hypervisor's network
+(`libvirt.networkName`, `libvirt.bridge`, `proxmox.bridge`,
+`vsphere.portgroup`, `vsphere.distributedSwitch`: the NIC would land on the
+host's own physical network instead; none is accepted, not even one naming
+the host's bridge), a network type other than `bridged` (`network.type`:
 `isolated`, `nat`, `host-only`, `external`), a VLAN, trunk or private VLAN
 (`vsphere.vlan`, `proxmox.vlanTag`), port security (`vsphere.security`), a
-filter (`libvirt.filterRef`), a firewall (`proxmox.firewall: true`,
-`security.firewall`), isolation or encryption (`security.isolation`,
-`security.encryption`):
+filter (`libvirt.filterRef`), a firewall (`proxmox.firewall: true`, or any
+`security.firewall` block), isolation (`security.isolation`) or any
+`security.encryption` block (a block counts even when it is not marked
+enabled, for example a default policy or a key alone):
 
 - **Not created yet:** no Create is sent, not even an image prepare or a
   placement. Ready and Provisioning are False with reason
@@ -3108,12 +3113,21 @@ filter (`libvirt.filterRef`), a firewall (`proxmox.firewall: true`,
 - **A Create already in flight** (its attempt marker exists, it may have
   been sent) is never sent again. The host is asked about its op_id through
   the operation-identity answers, and nothing new is executed:
-  - the host signs it has no record of it: the attempt is closed as
-    `Cancelled` (not performed, never delivered again) and the VM is held as
-    not created, as above;
-  - the host completed it: the VM is recorded as created (its id and host),
-    then powered off (a hard power-off) and kept off, with Ready=False and
-    `NetworkNotSupported` ("The VM exists and is kept powered off");
+  - the host signs it has no record of it: that alone does not prove the
+    Create will not run (a delivery may still be in transit under its grant,
+    and the grant's expiry is defence in depth, never proof of what a host
+    executed), so the attempt is held (`NetworkNotSupported`, "held and
+    never delivered again") and closed only on durable evidence: on a host
+    the host ledger drives, the manager has the host sign its retirement of
+    the op_id (`Retired`). The VM is then held as not created, as above, and
+    a plain Delete releases it (the host signs `RETIRED` again). Without a
+    signed retirement it stays held: remove the refused fields to let the
+    Create complete, or force-delete the VM (any VM the Create made is then
+    left on the host);
+  - the host ran it (also a copy that arrived after a `NO_RECORD` answer):
+    the VM is recorded as created (its id and host), then powered off (a hard
+    power-off) and kept off, with Ready=False and `NetworkNotSupported` ("The
+    VM exists and is kept powered off"), never reported as not created;
   - the outcome is unknown, or the attempt is held for another reason: the
     existing operation-identity hold (`OperationOutcomeUnknown`, ...) and its
     operator recovery path stay as they are, and the hold's message names the
@@ -3121,8 +3135,11 @@ filter (`libvirt.filterRef`), a firewall (`proxmox.firewall: true`,
 - **A VM that exists** (or whose attachment is edited later to ask for such a
   control) is powered off and kept off: no power-on, reboot or reconfigure is
   sent while the field is set, and an in-flight power-on or reboot the host
-  has no record of is closed as `Cancelled`, never delivered again. Remove
-  the field, or delete the VM.
+  has no record of is closed as `Cancelled`, never delivered again (should a
+  delivery in transit still run it, the next Describe sees the VM running
+  and it is powered off). A Delete of the VM never delivers an in-flight
+  Create again either (an attachment it cannot read counts as refused).
+  Remove the field, or delete the VM.
 
 **Configuration hints** the Provider ignores are said, not refused: an MTU
 other than the default 1500 (`network.mtu`, `proxmox.mtu`; the MTU is the
