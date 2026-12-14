@@ -149,8 +149,10 @@ filtered one even when the table no longer holds its filter, and sets any
 such TAP that is up without an intact active filter down before it answers
 anything; the agent's reconcile at the next report (within 30 seconds)
 activates it again. A helper whose start check fails (the table cannot be
-made or read) filters nothing, refuses to set a marked TAP up, and retries
-the check with a growing delay. A filter whose TAP is gone (a kernel that
+made or read) filters nothing, sets every marked TAP that is up down,
+refuses to set one up, and retries the check with a growing delay. A
+filter counts only when it is of the TAP's marked mode (a `MACOnly` filter
+on a TAP marked `Strict` does not). A filter whose TAP is gone (a kernel that
 keeps a device's chain after the device is deleted) is deleted at the next
 report, and a new TAP always starts deny-all. After a host reboot the TAPs
 are made again, deny-all, and activated when their VMs start. A helper
