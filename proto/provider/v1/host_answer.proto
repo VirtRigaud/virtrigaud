@@ -382,6 +382,70 @@ message HostAnswer {
   // rest of the answer it is covered by the answer's signature. It is a
   // statement by the host, not a proof. Additive.
   HostStorage storage = 14;
+
+  // network is the state of the host's physical networks for VM NICs: set
+  // only in the answer to a GetHostInfoRequest whose network_version is at
+  // least 1, never in another answer. An agent whose agent_api_version is at
+  // least 8 sets it in every answer to such a request (with no physical
+  // networks when it runs no VM networking), so a verifier that asked
+  // refuses an answer of such an agent without it: the request lost its
+  // network_version in transit. Like the rest of the answer it is covered by
+  // the answer's signature. It is a statement by the host, not a proof.
+  // Additive.
+  HostNetwork network = 15;
+}
+
+// HostNetwork is a host's statement of the physical networks its VM NICs can
+// attach to. It names physical networks by their configured names only: it
+// carries no bridge or interface name.
+message HostNetwork {
+  // requested_version is the request's network_version, echoed. A verifier
+  // refuses a network state whose echo is not the version it sent.
+  uint32 requested_version = 1;
+  // version is the version of this message's content the agent used: the
+  // lower of requested_version and the highest version the agent implements,
+  // at least 1. A verifier refuses a version above requested_version or above
+  // the highest version it implements.
+  uint32 version = 2;
+  // physnets are the host's configured physical networks, each name at most
+  // once, in the agent's configuration order. Empty when the agent runs no
+  // VM networking.
+  repeated PhysnetState physnets = 3;
+}
+
+// PhysnetState is the state of one physical network of a host.
+message PhysnetState {
+  // name is the physical network's configured name (lower-case letters,
+  // digits and hyphens, at most 32 characters, starting and ending with a
+  // letter or digit).
+  string name = 1;
+  // ready says whether a VM NIC can be attached to the physical network now.
+  bool ready = 2;
+  // reason is empty when ready is true. Otherwise it is one value of a
+  // closed set: BRIDGE_MISSING, NOT_FILTERING, FILTERING, MTU_MISMATCH,
+  // HELPER_UNAVAILABLE or CHECKER_FAILED. A verifier refuses any other value.
+  string reason = 3;
+  // mtu is the MTU of the physical network's bridge (1280 to 9216); 0 when
+  // it is not known (the physical network is not ready).
+  uint32 mtu = 4;
+  // untagged says the bridge does not filter VLANs: a VM NIC on it is on the
+  // untagged segment, and access_vlans is empty.
+  bool untagged = 5;
+  // access_vlans are the VLANs (1 to 4094) a VM NIC may be made an access
+  // port of on a bridge that filters VLANs: the host's own allow-list, in
+  // ascending order, ranges neither overlapping nor adjacent.
+  repeated VLANRange access_vlans = 6;
+  // capabilities are the network protections the host can enforce on the
+  // physical network, from a closed set (antispoof-mac, antispoof-ipv4,
+  // antispoof-ipv6), each at most once, in that order. A verifier refuses
+  // any other value.
+  repeated string capabilities = 7;
+}
+
+// VLANRange is an inclusive range of VLAN IDs, first <= last, both 1 to 4094.
+message VLANRange {
+  uint32 first = 1;
+  uint32 last = 2;
 }
 
 // HostStorage is a host's statement of the state of its local storage pools.
