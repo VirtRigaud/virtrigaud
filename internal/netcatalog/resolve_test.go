@@ -212,6 +212,10 @@ func TestResolve(t *testing.T) {
 			NICs: []NIC{withMAC("macs", "03:00:00:00:00:01")}}, k8s.ReasonNetworkMACNotPermitted},
 		{"local MAC on an Allow entry needs a claim", Request{Networks: withExtra, Grant: teamA,
 			NICs: []NIC{withMAC("macs", "02:00:00:00:00:01")}}, k8s.ReasonNetworkClaimStoreUnavailable},
+		{"local MAC on an Allow entry, claims available", Request{Networks: withExtra, Grant: teamA, ClaimsAvailable: true,
+			NICs: []NIC{withMAC("macs", "02:00:00:00:00:01")}}, k8s.ReasonNetworkAuthorized},
+		{"MAC on a Deny entry, claims available", Request{Networks: entries, Grant: teamA, ClaimsAvailable: true,
+			NICs: []NIC{withMAC("prod", "02:00:00:00:00:01")}}, k8s.ReasonNetworkMACNotPermitted},
 		{"address inside the prefix", Request{Networks: entries, Grant: teamA, NICs: []NIC{withIP("192.0.2.10", 24)}},
 			k8s.ReasonNetworkAuthorized},
 		{"IPv6 address via addresses[]", Request{Networks: entries, Grant: teamA, NICs: []NIC{{
@@ -281,6 +285,28 @@ func TestResolve_RecordAndGuestMTU(t *testing.T) {
 	if d.NICs[0].Identity != (Identity{PhysicalNetwork: "datacenter", Mode: infrav1beta1.NetworkSegmentationAccess, VLANID: 120,
 		MTU: 9000, AntiSpoof: infrav1beta1.NetworkAntiSpoofMACOnly}) {
 		t.Fatalf("identity = %+v", d.NICs[0].Identity)
+	}
+}
+
+// The resolution carries what the caller claims: the tenant MAC and the
+// configured addresses, canonical, in spec order.
+func TestResolve_ClaimedValues(t *testing.T) {
+	e := grantedEntry("macs", 140)
+	e.MACPolicy = &infrav1beta1.CatalogMACPolicy{TenantSupplied: infrav1beta1.MACPolicyAllow}
+	n := nic("eth0", "macs")
+	n.Ref.MACAddress = "02-AB-00-00-00-01"
+	n.Ref.IPAddress, n.Ref.Prefix = "192.0.2.10", 24
+	d := Resolve(Request{Networks: []infrav1beta1.PoolNetworkRef{e}, Grant: tenantGrant(map[string]string{"team": "a"}),
+		NICs: []NIC{n, nic("eth1", "macs")}, ClaimsAvailable: true})
+	if !d.Authorized() || len(d.NICs) != 2 {
+		t.Fatalf("decision = %+v", d)
+	}
+	if d.NICs[0].MAC != "02:ab:00:00:00:01" || d.NICs[1].MAC != "" {
+		t.Fatalf("MACs = %q, %q", d.NICs[0].MAC, d.NICs[1].MAC)
+	}
+	if len(d.NICs[0].Addresses) != 1 || d.NICs[0].Addresses[0].Addr.String() != "192.0.2.10" || d.NICs[0].Addresses[0].Prefix != 24 ||
+		len(d.NICs[1].Addresses) != 0 {
+		t.Fatalf("addresses = %+v / %+v", d.NICs[0].Addresses, d.NICs[1].Addresses)
 	}
 }
 
