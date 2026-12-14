@@ -73,6 +73,14 @@ const (
 func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudiov1beta1.Host,
 	provider *infravirtrigaudiov1beta1.Provider, instance contracts.Provider) (contracts.HostInfo, inventoryObservation, error) {
 	if !identityRequired(provider) {
+		if meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentAnswer) != nil {
+			// A condition left from when the Host's Provider required
+			// operation identity (spec.providerRef repointed, or the
+			// Provider recreated under the same name as another type): the
+			// heartbeat below stays fresh, so a True would never expire.
+			setHostCondition(host, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing,
+				"the Host's Provider does not require operation identity, so no signed host answer is asked for")
+		}
 		info, err := instance.GetHostInfo(ctx, host.Name)
 		return info, inventoryObservation{}, err
 	}
@@ -185,11 +193,11 @@ func setHostCondition(host *infravirtrigaudiov1beta1.Host, typ string, status me
 // after the last verified signed host answer. Every heartbeat that reaches a
 // polled agent host either verifies its answer (the condition is set True)
 // or sets the condition False, and status.lastHeartbeatTime is stamped in the
-// same write, so while the condition is True the last heartbeat is the last
-// verified answer (within the second the status keeps). It survives a
-// manager restart, unlike the in-memory answer time grantReady reads, which
-// it trails by less than that second. ok is false unless the condition is
-// True.
+// same write, so while the condition is True the last heartbeat is within a
+// second of the last verified answer (it is taken just after the in-memory
+// answer time grantReady reads, and the status keeps whole seconds, so the
+// difference can go either way). Unlike that in-memory time, it survives a
+// manager restart. ok is false unless the condition is True.
 func agentAnswerExpiry(host *infravirtrigaudiov1beta1.Host) (expiry time.Time, ok bool) {
 	c := meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentAnswer)
 	if c == nil || c.Status != metav1.ConditionTrue {

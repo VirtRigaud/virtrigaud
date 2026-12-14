@@ -189,3 +189,31 @@ func TestHostAnswerFreshness_NoEnrolmentLeavesNoTrue(t *testing.T) {
 	h = f.reconcile(t)
 	requireCond(t, h, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing)
 }
+
+// A Host whose Provider no longer requires operation identity (its
+// providerRef repointed, or the Provider recreated as another type) does not
+// keep a True: its plain heartbeat stays fresh, so it would never expire.
+// The condition is set False rather than removed, as for a manager without
+// enrolment and a Host that is not polled.
+func TestHostAnswerFreshness_ProviderWithoutIdentityLeavesNoTrue(t *testing.T) {
+	f := newInvFixture(t, testPolicy(t))
+	ctx := context.Background()
+	h := f.reconcile(t)
+	requireCond(t, h, HostConditionAgentAnswer, metav1.ConditionTrue, reasonHostAnswerVerified)
+
+	p := &infravirtrigaudiov1beta1.Provider{}
+	require.NoError(t, f.r.Get(ctx, types.NamespacedName{Namespace: f.provider.Namespace, Name: f.provider.Name}, p))
+	p.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeLibvirt
+	require.NoError(t, f.r.Update(ctx, p))
+	require.False(t, identityRequired(p))
+
+	f.clock.advance(time.Second)
+	h = f.reconcile(t)
+	c := requireCond(t, h, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing)
+	assert.Contains(t, c.Message, "does not require operation identity")
+	rv := h.ResourceVersion
+	f.clock.advance(hostAnswerTTL)
+	h = f.reconcile(t)
+	requireCond(t, h, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing)
+	assert.NotEqual(t, rv, h.ResourceVersion, "the heartbeat itself still writes (lastHeartbeatTime)")
+}
