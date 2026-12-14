@@ -289,7 +289,8 @@ flush-restart)
   ip -br link show "$ta" > "$OUT/flush-at-start.txt"
   # The Host's anti-spoofing capability labels while the TAP waits (the
   # helper filters again; the label is withdrawn only while it does not).
-  $K -n "$PROVIDER_NS" get host "${HOST_PIN:?HOST_PIN}" --show-labels > "$OUT/flush-host-labels.txt" || true
+  # (Host.status.reportedLabels, from the agent's signed report.)
+  $K -n "$PROVIDER_NS" get host "${HOST_PIN:?HOST_PIN}" -o jsonpath='{.status.reportedLabels}' > "$OUT/flush-host-labels.txt" || true
   # From the helper's start on, the TAP is never up without its chain.
   until "$NFT" list chain netdev vrtg "a_$ta" > /dev/null 2>&1 && ip link show "$ta" | grep -q ',UP'; do
     if ip link show "$ta" | grep -q ',UP' && ! "$NFT" list chain netdev vrtg "a_$ta" > /dev/null 2>&1; then
