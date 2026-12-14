@@ -169,7 +169,9 @@ func isKeyByte(c byte) bool {
 }
 
 // isCredentialByte reports whether c may be part of a bare credential.
-func isCredentialByte(c byte) bool { return isKeyByte(c) || c == '~' || c == '+' || c == '/' || c == '=' }
+func isCredentialByte(c byte) bool {
+	return isKeyByte(c) || c == '~' || c == '+' || c == '/' || c == '='
+}
 
 // isLetter reports whether c is an ASCII letter.
 func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
