@@ -69,6 +69,8 @@ var otherKindFinalizers = map[string]bool{
 var releaseSiteCallees = map[string]bool{
 	"closeAttempt":               true,
 	"removeFinalizer":            true,
+	"removeFinalizerForced":      true,
+	"removeFinalizerWith":        true,
 	"releaseLeavingHypervisorVM": true,
 	"supersedeForPowerChange":    true,
 }
@@ -120,8 +122,10 @@ var releaseSites = map[releaseSite]int{
 	{"host_ledger_retire.go", "closeRetired", "closeAttempt"}: 1, // signed retirement or frozen-enrolment NO_RECORD
 
 	// Operation identity: finalizer releases.
-	{"virtualmachine_operation_identity.go", "identityDelete", "removeFinalizer"}:     1, // nothing created: no Create, or its not-performed outcome signed again
-	{"virtualmachine_operation_identity.go", "releaseAfterDelete", "removeFinalizer"}: 1, // a signed COMPLETED Delete or DELETED placement
+	{"virtualmachine_operation_identity.go", "identityDelete", "removeFinalizer"}: 1, // nothing created: no Create, or its not-performed outcome signed again
+	// A signed COMPLETED Delete or DELETED placement; forced (claims left for
+	// the claim controller) only under an honoured force-delete.
+	{"virtualmachine_operation_identity.go", "releaseAfterDelete", "removeFinalizerWith"}: 1,
 
 	// Operator overrides (force-delete or orphan-on-delete), audited.
 	{"virtualmachine_operation_identity.go", "identityDelete", "releaseLeavingHypervisorVM"}:       3,
@@ -131,12 +135,16 @@ var releaseSites = map[releaseSite]int{
 	// or retainForUnavailableProvider declined to retain (only under force),
 	// or on the bound path of a Provider without operation identity.
 	{"virtualmachine_controller.go", "handleDeletion", "releaseLeavingHypervisorVM"}: 9,
-	{"virtualmachine_controller.go", "orphanOnDelete", "removeFinalizer"}:            1,
+	{"virtualmachine_controller.go", "orphanOnDelete", "removeFinalizerForced"}:      1,
 	// The body of every releaseLeavingHypervisorVM call.
-	{"virtualmachine_controller.go", "releaseLeavingHypervisorVM", "removeFinalizer"}: 1,
+	{"virtualmachine_controller.go", "releaseLeavingHypervisorVM", "removeFinalizerForced"}: 1,
+	// removeFinalizer and removeFinalizerForced differ only in whether the
+	// VM's network address claims must be settled first.
+	{"virtualmachine_controller.go", "removeFinalizer", "removeFinalizerWith"}:       1,
+	{"virtualmachine_controller.go", "removeFinalizerForced", "removeFinalizerWith"}: 1,
 	// The only direct removal of the VirtualMachine finalizer: the body of
 	// every removeFinalizer call.
-	{"virtualmachine_controller.go", "removeFinalizer", directRemoveFinalizer}: 1,
+	{"virtualmachine_controller.go", "removeFinalizerWith", directRemoveFinalizer}: 1,
 
 	// The final release of handleDeletion: an unbound VM with no attempt
 	// that needs its host, or whose Provider is gone with no unconfirmed
@@ -162,7 +170,7 @@ var releaseSites = map[releaseSite]int{
 }
 
 // releaseSiteTotal is the number of calls releaseSites enumerates.
-const releaseSiteTotal = 42
+const releaseSiteTotal = 44
 
 // lastArgName returns the identifier or selector name of the last argument
 // of call, or "" when it is neither.

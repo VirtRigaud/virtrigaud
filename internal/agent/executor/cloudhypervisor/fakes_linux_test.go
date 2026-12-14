@@ -652,6 +652,8 @@ type fakeStorage struct {
 	mu       sync.Mutex
 	bindings map[string]fakeBinding
 	prepared map[string]bool
+	// seeds is the seed content each VM's binding was prepared with.
+	seeds    map[string]*binding.SeedContent
 	boots    int
 	open     int // handles neither released nor aborted
 	released int
@@ -715,6 +717,10 @@ func (s *fakeStorage) PrepareBinding(_ context.Context, ref binding.StepRef, spe
 		}
 	}
 	s.bindings[spec.VMUID] = fakeBinding{binding: hex.EncodeToString(spec.BindingID), uid: spec.VMUnixUID}
+	if s.seeds == nil {
+		s.seeds = map[string]*binding.SeedContent{}
+	}
+	s.seeds[spec.VMUID] = spec.Seed
 	s.prepared[refKey(ref)] = true
 	return nil
 }
@@ -872,4 +878,11 @@ func shortDir(t *testing.T) string {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(d) })
 	return d
+}
+
+// seedOf is the seed content vm's binding was prepared with (nil: none).
+func (s *fakeStorage) seedOf(vm string) *binding.SeedContent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seeds[vm]
 }

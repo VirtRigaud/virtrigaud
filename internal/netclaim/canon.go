@@ -37,8 +37,9 @@ var (
 	ErrZone = errors.New("has a zone")
 	// ErrMapped: an IPv4-mapped IPv6 address.
 	ErrMapped = errors.New("is an IPv4-mapped IPv6 address")
-	// ErrSpecial: unspecified, loopback, multicast or link-local.
-	ErrSpecial = errors.New("is an unspecified, loopback, multicast or link-local address")
+	// ErrSpecial: unspecified, loopback, multicast, link-local or the
+	// limited broadcast address (not a global unicast address).
+	ErrSpecial = errors.New("is an unspecified, loopback, multicast, link-local or broadcast address")
 	// ErrMACNotUnicast: a multicast (or broadcast) MAC.
 	ErrMACNotUnicast = errors.New("is not a unicast MAC")
 	// ErrMACZero: the all-zero MAC.
@@ -61,7 +62,7 @@ func ParseIP(s string) (netip.Addr, error) {
 	case a.Is4In6():
 		return netip.Addr{}, ErrMapped
 	case a.IsUnspecified(), a.IsLoopback(), a.IsMulticast(), a.IsLinkLocalUnicast(), a.IsLinkLocalMulticast(),
-		a.IsInterfaceLocalMulticast():
+		a.IsInterfaceLocalMulticast(), !a.IsGlobalUnicast():
 		return netip.Addr{}, ErrSpecial
 	}
 	return a, nil

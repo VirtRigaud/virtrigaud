@@ -405,7 +405,7 @@ func (r *VirtualMachineReconciler) moveToOwnDomain(
 		return ctrl.Result{}, false, err
 	}
 	p := reattachPlacement(found, h, req,
-		"re-attach: this VirtualMachine's own domain was found on this host (ADR-0007 A6, R4); the pending host moved here")
+		reattachReasonPrefix+" this VirtualMachine's own domain was found on this host (ADR-0007 A6, R4); the pending host moved here")
 	if !r.assumeReattach(ctx, providerCR, vm, p) {
 		logger.V(1).Info("Provider's placement lock is busy, or an earlier pick is unresolved; keeping the hold until the next retry")
 		return ctrl.Result{}, false, nil
@@ -675,7 +675,7 @@ func (r *VirtualMachineReconciler) discoveredPlacement(
 		return nil, r.holdBeforePlacement(ctx, vm, k8s.ReasonOwnDomainOnAnotherHost, ownDomainUnknownHostMessage, errReasonRestorePending), nil
 	}
 	p := reattachPlacement(found, h, req,
-		"re-attach: the pre-schedule check found this VirtualMachine's own domain on this host (ADR-0007 A6, R4); not scheduled")
+		reattachReasonPrefix+" the pre-schedule check found this VirtualMachine's own domain on this host (ADR-0007 A6, R4); not scheduled")
 	if !r.assumeReattach(ctx, providerCR, vm, p) {
 		log.FromContext(ctx).V(1).Info("Provider's placement lock is busy, or an earlier pick is unresolved; requeueing")
 		return nil, ctrl.Result{RequeueAfter: placementLockBusyRetry()}, nil

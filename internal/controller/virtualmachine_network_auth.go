@@ -144,6 +144,9 @@ func (r *VirtualMachineReconciler) resolveNetworkGate(ctx context.Context, vm *i
 		Grant:    netcatalog.Grant{PoolNamespace: providerCR.Namespace, Namespace: vm.Namespace},
 		Placed:   vmPlaced(vm),
 		Recorded: vm.Status.Networks,
+		// A tenant MAC or a configured address is claimed before anything
+		// carrying it is sent; without the claim store it is refused.
+		ClaimsAvailable: r.claimsAvailable(),
 	}
 	if pool != nil {
 		req.Networks = pool.Spec.Networks
@@ -328,7 +331,11 @@ func (r *VirtualMachineReconciler) holdNetworkUnauthorized(ctx context.Context, 
 		setCreateFailure(vm, g.decision.Reason, msg)
 	}
 	r.updateStatus(ctx, vm)
-	if g.decision.Reason == k8s.ReasonNetworkHostCannotEnforce {
+	// A host that cannot enforce, or a claim another VM may release (or a
+	// claim store that may recover), is re-checked sooner than a refusal
+	// only an administrator's change lifts (those changes re-drive the VM
+	// through the watches anyway).
+	if g.decision.Reason == k8s.ReasonNetworkHostCannotEnforce || claimHoldReason(g.decision.Reason) {
 		return ctrl.Result{RequeueAfter: networkHostRetryInterval}
 	}
 	return ctrl.Result{RequeueAfter: networkRefusalRetryInterval}
@@ -460,11 +467,21 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 		res := r.holdNetworkUnauthorized(ctx, vm, g, true)
 		return nil, &res, nil
 	}
-	r.noteNetworkCondition(vm, g)
+	if !r.needsClaims(g) {
+		r.noteNetworkCondition(vm, g)
+	}
 	if err := r.persistNetworkRecord(ctx, vm, g); err != nil {
 		return nil, nil, err
 	}
-	return networkAuthorizationFor(g), nil, nil
+	// The NICs keep the MAC they were created with: no alternate is tried.
+	auth, res, held, err := r.claimForSend(ctx, vm, providerCR, g, hostID, false, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if held {
+		return nil, &res, nil
+	}
+	return auth, nil, nil
 }
 
 // redeliveryNetworkGate applies the network gate to the redelivery of the
@@ -552,8 +569,15 @@ func (r *VirtualMachineReconciler) storedNetworkRefusal(ctx context.Context, vm 
 	if !g.authorized() {
 		return g, g.decision.Reason, g.decision.Message, true, nil
 	}
+	// With address claims, the stored request is delivered again or
+	// adopted only while the VM still holds them InUse for the attempt's
+	// binding, and it must carry exactly those.
+	want, refusal := r.heldNetworkAuthorization(ctx, vm, g, a.HostID, a.BindingID)
+	if refusal != nil {
+		return *refusal, refusal.decision.Reason, refusal.decision.Message, true, nil
+	}
 	stored, derr := storedNetworkAuthorization(prepared)
-	if derr == nil && proto.Equal(stored, networkAuthorizationFor(g)) {
+	if derr == nil && proto.Equal(stored, want) {
 		return g, "", "", false, nil
 	}
 	return g, k8s.ReasonNetworkEntryChanged, msgNetworkStoredAuthorizationDiffers, true, nil
@@ -672,7 +696,7 @@ func (n *hostNetworkRefusals) remember(provider *infravirtrigaudiov1beta1.Provid
 			delete(n.m, k)
 		}
 	}
-	n.m[hostNetworkRefusalKey(provider, hostID, vm)] = hostNetworkRefusal{auth: proto.CloneOf(auth),
+	n.m[hostNetworkRefusalKey(provider, hostID, vm)] = hostNetworkRefusal{auth: withoutClaims(auth),
 		why: truncateForLog(why, 200), until: now.Add(networkAgentRefusalHold)}
 }
 
@@ -683,7 +707,7 @@ func (n *hostNetworkRefusals) refused(provider *infravirtrigaudiov1beta1.Provide
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	v, ok := n.m[hostNetworkRefusalKey(provider, hostID, vm)]
-	if !ok || !now.Before(v.until) || !proto.Equal(v.auth, auth) {
+	if !ok || !now.Before(v.until) || !proto.Equal(v.auth, withoutClaims(auth)) {
 		return "", false
 	}
 	return v.why, true
@@ -783,4 +807,14 @@ func (r *VirtualMachineReconciler) withNetworkCatalogWatches(b *builder.Builder)
 		builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&infravirtrigaudiov1beta1.Host{}, handler.EnqueueRequestsFromMapFunc(r.vmsForHostNetworkChange),
 			builder.WithPredicates(hostNetworkReportChanged()))
+}
+
+// withoutClaims is a copy of auth without its claimed MACs and addresses:
+// a refusal is remembered for what was resolved, whatever the claims.
+func withoutClaims(auth *providerv1.NetworkAuthorization) *providerv1.NetworkAuthorization {
+	c := proto.CloneOf(auth)
+	for _, n := range c.GetNics() {
+		n.Mac, n.Addresses = nil, nil
+	}
+	return c
 }

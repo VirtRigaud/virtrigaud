@@ -36,6 +36,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/netclaim"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
@@ -79,6 +80,11 @@ type operationCrashPoint string
 const (
 	// crashAfterPrepared: the marker is Prepared, nothing sent.
 	crashAfterPrepared operationCrashPoint = "after-prepared"
+	// crashAfterClaimsAcquired: the VM's address claims are acquired
+	// (Reserved), not marked InUse; no marker, nothing sent.
+	crashAfterClaimsAcquired operationCrashPoint = "after-claims-acquired"
+	// crashAfterClaimsInUse: the claims are InUse; no marker, nothing sent.
+	crashAfterClaimsInUse operationCrashPoint = "after-claims-in-use"
 	// crashAfterSend: the operation was sent, its answer not recorded.
 	crashAfterSend operationCrashPoint = "after-send"
 	// crashAfterReply: a signed outcome was read, the marker not Terminal.
@@ -688,11 +694,18 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 		if opReq.Kind != contracts.OperationKindCreate || vm.Status.Placement == nil {
 			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgOperationStateLost, operationHoldRecheckInterval), nil
 		}
-		b, err := operation.NewRandomID()
-		if err != nil {
-			return stepWaiting, ctrl.Result{}, fmt.Errorf("draw a binding id: %w", err)
+		// A binding id drawn with the pending host (the VM's network address
+		// claims are bound to it) becomes the binding id; otherwise one is
+		// drawn now.
+		if pending := vm.Status.Placement.PendingBindingID; pending != "" {
+			binding, newBinding = pending, true
+		} else {
+			b, err := operation.NewRandomID()
+			if err != nil {
+				return stepWaiting, ctrl.Result{}, fmt.Errorf("draw a binding id: %w", err)
+			}
+			binding, newBinding = hex.EncodeToString(b), true
 		}
-		binding, newBinding = hex.EncodeToString(b), true
 	}
 	bindingBytes, err := hex.DecodeString(binding)
 	if err != nil || len(bindingBytes) != operation.IDLen {
@@ -1468,6 +1481,15 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 			return r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgCreateNotPerformedUnconfirmed, operationHoldRecheckInterval), nil
 		}
 		log.FromContext(ctx).Info("No Create of this VM was ever performed; releasing it without a Delete")
+		// No Create was performed (signed) under the binding its claims
+		// were made for: they are released (never-placed proof).
+		if done, cerr := r.settleNetworkClaims(ctx, vm, netclaim.ProofNeverPlaced,
+			claimBindingOfCreate(vm, findAttempt(vm, contracts.OperationKindCreate))); !done {
+			if cerr != nil {
+				log.FromContext(ctx).Info("The VM's network address claims are not released yet", "error", cerr.Error())
+			}
+			return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
+		}
 		return r.removeFinalizer(ctx, vm)
 	}
 	step, res, err := r.startAttempt(ctx, vm, ia, contracts.OperationRequest{Kind: contracts.OperationKindDelete, VM: ref}, ref.HostID)
@@ -1526,7 +1548,19 @@ func (r *VirtualMachineReconciler) confirmDeleteRelease(ctx context.Context, vm 
 // it if this fails).
 func (r *VirtualMachineReconciler) releaseAfterDelete(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, opID string) (ctrl.Result, error) {
-	res, err := r.removeFinalizer(ctx, vm)
+	// The claims of the deleted binding are released with the host's signed
+	// answer that the placement is DELETED; until then the VM is held.
+	// Force-delete does not wait: removeFinalizerForced leaves them Orphaned.
+	forced := false
+	if done, cerr := r.releaseClaimsAfterDelete(ctx, vm, ia, opID); !done {
+		if force, ferr := r.forceDeleteHonoured(ctx, vm); ferr != nil || !force {
+			log.FromContext(ctx).Info("The VM's network address claims wait for its host's signed answer that the placement is deleted",
+				"error", fmt.Sprint(cerr))
+			return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
+		}
+		forced = true
+	}
+	res, err := r.removeFinalizerWith(ctx, vm, forced)
 	if err != nil {
 		return res, err
 	}

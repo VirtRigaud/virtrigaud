@@ -1262,6 +1262,15 @@ spec:
                     maximum: 104857600
                     minimum: 0
                     type: integer
+                  pendingBindingID:
+                    description: |-
+                      PendingBindingID is the binding id drawn, for a VM whose NICs need
+                      network address claims (development builds only), in the same
+                      checked write as its pending host, before any claim is made: the
+                      claims are bound to it, and the VM's first Create attempt records it
+                      as bindingID. Never written for any other VM.
+                    pattern: ^[0-9a-f]{32}$
+                    type: string
                   pendingHost:
                     description: |-
                       PendingHost is the Host (CR name) an in-flight, not yet confirmed Create is

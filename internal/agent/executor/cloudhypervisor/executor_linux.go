@@ -684,6 +684,7 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 	}
 	var spec *binding.BindingSpec
 	var serr, lerr error
+	var netConfig []byte
 	claimed := false
 	b := hex.EncodeToString(op.BindingID)
 	if op.Payload != nil {
@@ -691,6 +692,14 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		if err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
+		// A Create under a network authorisation configures the guest's NICs
+		// through the seed's network-config; a request it cannot render is
+		// refused before anything is claimed.
+		nc, err := e.seedNetworkConfig(op)
+		if err != nil {
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+		}
+		netConfig = nc
 		_, _, had, err := e.rec.claimOf(op.VMUID)
 		if err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
@@ -701,6 +710,9 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		}
 		claimed = !had
 		spec, serr = fakestorage.BindingSpec(op, e.o.Pool, uid)
+		if spec != nil && spec.Seed != nil {
+			spec.Seed.NetworkConfig = netConfig
+		}
 		lerr = e.reserveLeaf(ctx, v, op.VMUID, uid, mem)
 	}
 	err = lerr

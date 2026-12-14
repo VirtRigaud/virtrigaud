@@ -277,7 +277,15 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	if !id.Valid() {
 		return nil, fmt.Errorf("%w: the VM UID", errRequest)
 	}
-	n := nicRecord{Name: id.NIC, MAC: netlife.DeriveMAC(id).String(), Physnet: physnet, Op: hex.EncodeToString(op.OpID)}
+	mac := netlife.DeriveMAC(id).String()
+	if auth != nil {
+		// A claimed MAC is the NIC's MAC; without one the derived MAC is
+		// (a VM created before claims keeps its MAC).
+		if c := canonicalMAC(auth.GetNics()[0].GetMac()); c != "" {
+			mac = c
+		}
+	}
+	n := nicRecord{Name: id.NIC, MAC: mac, Physnet: physnet, Op: hex.EncodeToString(op.OpID)}
 	if !guard.Off(guard.CHNetSegmentRecorded) {
 		n.Segment = e.networkSegment()
 	}

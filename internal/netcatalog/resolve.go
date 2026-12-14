@@ -30,6 +30,7 @@ import (
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/netclaim"
+	"github.com/projectbeskar/virtrigaud/internal/netmac"
 )
 
 // Identity is what a catalogue entry is on the wire: the part of its
@@ -171,6 +172,19 @@ type Request struct {
 	Placed bool
 	// Recorded is the VM's status.networks.
 	Recorded []infrav1beta1.VMNetworkInterfaceStatus
+	// ClaimsAvailable is true when the caller claims every resolved MAC
+	// and address before anything carrying them is sent. Without it a
+	// tenant-supplied MAC is refused (ClaimStoreUnavailable): it is never
+	// used unclaimed.
+	ClaimsAvailable bool
+}
+
+// Address is one configured static address of a NIC, canonical.
+type Address struct {
+	// Addr is the canonical address (netclaim.ParseIP).
+	Addr netip.Addr
+	// Prefix is its prefix length.
+	Prefix int32
 }
 
 // ResolvedNIC is one authorised NIC.
@@ -183,6 +197,12 @@ type ResolvedNIC struct {
 	Identity Identity
 	// GuestMTU is the MTU to configure in the guest.
 	GuestMTU int32
+	// MAC is the tenant-supplied MAC, canonical (an Allow entry, with
+	// Request.ClaimsAvailable); empty: the MAC is derived from the VM.
+	MAC string
+	// Addresses are the NIC's configured static addresses, canonical, in
+	// spec order.
+	Addresses []Address
 }
 
 // Decision is the outcome of Resolve.
@@ -226,11 +246,12 @@ func refuse(catalogue bool, reason, format string, args ...any) Decision {
 //     names, order and entries: NetworkChangeNeedsRecreate) on entries with
 //     the recorded identity (EntryChanged); the VM's namespace must be
 //     granted each entry (NotGranted, or GrantRevoked once placed); a
-//     tenant MAC is refused unless the entry allows it (MACNotPermitted),
-//     and an allowed one needs an address claim, which this release does
-//     not have (ClaimStoreUnavailable); every configured address must
-//     parse canonically and be permitted by the entry's address policy,
-//     and the guest MTU must not exceed the entry's (AddressOutsidePolicy).
+//     tenant MAC is refused unless the entry allows it (MACNotPermitted);
+//     every configured address must parse canonically and be permitted by
+//     the entry's address policy, and the guest MTU must not exceed the
+//     entry's (AddressOutsidePolicy); a tenant MAC or a configured address
+//     needs an address claim, so without Request.ClaimsAvailable it is
+//     refused (ClaimStoreUnavailable).
 //
 // A placed VM with no record (placed before the catalogue existed) is
 // authorised against the current entries and recorded then; a placed VM
@@ -303,7 +324,8 @@ func Resolve(req Request) Decision {
 				"the namespace is not granted catalogue entry %q (spec.networks[%d], %s): the entry's "+
 					"consumerNamespaceSelector must select it", e.Name, i, n.Ref.Name)
 		}
-		if r := checkMAC(e, n, i); r.Reason != "" {
+		mac, r := checkMAC(e, n, i, req.ClaimsAvailable)
+		if r.Reason != "" {
 			return r
 		}
 		guestMTU := id.MTU
@@ -315,10 +337,17 @@ func Resolve(req Request) Decision {
 			}
 			guestMTU = *ch.MTU
 		}
-		if r := checkAddresses(e, id, n, i, seen); r.Reason != "" {
+		addrs, r := checkAddresses(e, id, n, i, seen)
+		if r.Reason != "" {
 			return r
 		}
-		d.NICs = append(d.NICs, ResolvedNIC{Name: n.Ref.Name, Entry: e.Name, Identity: id, GuestMTU: guestMTU})
+		if len(addrs) > 0 && !req.ClaimsAvailable {
+			return refuse(true, k8s.ReasonNetworkClaimStoreUnavailable,
+				"spec.networks[%d] (%s): a configured address must be claimed before use, and address claims are not "+
+					"available; remove the address or enable address claims", i, n.Ref.Name)
+		}
+		d.NICs = append(d.NICs, ResolvedNIC{Name: n.Ref.Name, Entry: e.Name, Identity: id, GuestMTU: guestMTU, MAC: mac,
+			Addresses: addrs})
 		d.Record = append(d.Record, infrav1beta1.VMNetworkInterfaceStatus{Name: n.Ref.Name, CatalogEntry: e.Name, EntryIdentity: digest})
 	}
 	d.Reason = k8s.ReasonNetworkAuthorized
@@ -334,28 +363,38 @@ func chBlock(n NIC) *infrav1beta1.CloudHypervisorNetworkConfig {
 	return n.Attachment.Spec.Network.CloudHypervisor
 }
 
-// checkMAC applies entry e's MAC policy to NIC n (index i). A NIC with no
-// macAddress is always allowed: the host derives a stable MAC from the VM.
-func checkMAC(e *infrav1beta1.PoolNetworkRef, n NIC, i int) Decision {
+// checkMAC applies entry e's MAC policy to NIC n (index i) and returns the
+// canonical tenant MAC ("" when none is set: the MAC is derived from the
+// VM). An allowed tenant MAC must be claimed on the physical network before
+// it is used: without claims it is refused before anything is sent.
+func checkMAC(e *infrav1beta1.PoolNetworkRef, n NIC, i int, claims bool) (string, Decision) {
 	if n.Ref.MACAddress == "" {
-		return Decision{}
+		return "", Decision{}
 	}
 	if e.MACPolicy == nil || e.MACPolicy.TenantSupplied != infrav1beta1.MACPolicyAllow {
-		return refuse(true, k8s.ReasonNetworkMACNotPermitted,
+		return "", refuse(true, k8s.ReasonNetworkMACNotPermitted,
 			"spec.networks[%d] (%s) sets macAddress, and catalogue entry %q does not allow tenant MACs; remove it",
 			i, n.Ref.Name, e.Name)
 	}
-	_, hw, err := netclaim.ParseMAC(n.Ref.MACAddress)
+	mac, hw, err := netclaim.ParseMAC(n.Ref.MACAddress)
 	if err != nil || !netclaim.LocallyAdministered(hw) {
-		return refuse(true, k8s.ReasonNetworkMACNotPermitted,
+		return "", refuse(true, k8s.ReasonNetworkMACNotPermitted,
 			"spec.networks[%d] (%s): macAddress must be a locally administered unicast MAC", i, n.Ref.Name)
 	}
-	// An allowed tenant MAC must be claimed on the physical network before
-	// it is used, and this release has no address claims: refused before
-	// anything is sent, never used unclaimed.
-	return refuse(true, k8s.ReasonNetworkClaimStoreUnavailable,
-		"spec.networks[%d] (%s): a tenant-supplied MAC must be claimed before use, and this release cannot claim "+
-			"addresses; remove macAddress", i, n.Ref.Name)
+	// Tenant MACs never overlap the derived range (the first octet of every
+	// derived MAC, netmac), so a tenant cannot name another VM's derived MAC,
+	// nor the host side of a NIC's TAP (first octet 0xfe).
+	if hw[0] == netmac.DerivedFirstOctet || hw[0] == netmac.HostSideFirstOctet {
+		return "", refuse(true, k8s.ReasonNetworkMACNotPermitted,
+			"spec.networks[%d] (%s): macAddress must not start with %02x: or %02x: (reserved for derived guest MACs and "+
+				"host-side TAP MACs)", i, n.Ref.Name, netmac.DerivedFirstOctet, netmac.HostSideFirstOctet)
+	}
+	if !claims {
+		return "", refuse(true, k8s.ReasonNetworkClaimStoreUnavailable,
+			"spec.networks[%d] (%s): a tenant-supplied MAC must be claimed before use, and address claims are not "+
+				"available; remove macAddress", i, n.Ref.Name)
+	}
+	return mac, Decision{}
 }
 
 // configuredAddress is one static address of a NIC as the tenant wrote it.
@@ -382,11 +421,12 @@ func configuredAddresses(n NIC) []configuredAddress {
 // one of the family's prefixes, not reserved, not an IPv4 prefix's network
 // or broadcast address, and not configured twice on one segment within the
 // VM (seen, keyed by segment and canonical address).
-func checkAddresses(e *infrav1beta1.PoolNetworkRef, id Identity, n NIC, i int, seen map[string]bool) Decision {
+func checkAddresses(e *infrav1beta1.PoolNetworkRef, id Identity, n NIC, i int, seen map[string]bool) ([]Address, Decision) {
+	var out []Address
 	for _, ca := range configuredAddresses(n) {
 		a, err := netclaim.ParseIP(ca.text)
 		if err != nil {
-			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+			return nil, refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
 				"spec.networks[%d] (%s): a configured address %s", i, n.Ref.Name, err.Error())
 		}
 		policy := e.IPv4
@@ -394,7 +434,7 @@ func checkAddresses(e *infrav1beta1.PoolNetworkRef, id Identity, n NIC, i int, s
 			policy = e.IPv6
 		}
 		if !permitted(policy, a) {
-			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+			return nil, refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
 				"spec.networks[%d] (%s): address %s is not permitted by catalogue entry %q", i, n.Ref.Name, a, e.Name)
 		}
 		max := int32(32)
@@ -402,17 +442,18 @@ func checkAddresses(e *infrav1beta1.PoolNetworkRef, id Identity, n NIC, i int, s
 			max = 128
 		}
 		if ca.prefix < 1 || ca.prefix > max {
-			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+			return nil, refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
 				"spec.networks[%d] (%s): address %s needs a prefix length between 1 and %d", i, n.Ref.Name, a, max)
 		}
 		key := fmt.Sprintf("%s/%d/%s", id.PhysicalNetwork, id.VLANID, a)
 		if seen[key] {
-			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+			return nil, refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
 				"spec.networks[%d] (%s): address %s is configured twice on one network segment", i, n.Ref.Name, a)
 		}
 		seen[key] = true
+		out = append(out, Address{Addr: a, Prefix: ca.prefix})
 	}
-	return Decision{}
+	return out, Decision{}
 }
 
 // permitted reports whether address a is inside one of policy's prefixes,
