@@ -240,7 +240,20 @@ What the split changes, script by script:
   Host's endpoint is `grpc://NODE_IP:PORT`; `NODE_IP` is required when the
   Host is created on another machine (on a single VM it defaults to the
   address of the default route, as before; `enrol-offline.sh` takes
-  `NODE_IP` too).
+  `NODE_IP` too). `enrol-offline.sh` also takes `STEP` (`ctl-host`,
+  `host-csr`, `ws-manifest`, `ctl-request`, `host-install`, `ctl-wait`)
+  for a host on another machine: `mh-ctl.sh enrol-offline STEP HOST` runs
+  the cluster-side parts and `mh-host.sh enrol-offline STEP HOST` the host
+  parts, with the same hand-off files as online.
+- **Boot units.** `mh-host.sh boot-units HOST` installs the packaged
+  `vrtg-vm-shutdown.service` and `vrtg-agent-boot-start.service` (and the
+  `multi-user.target` drop-in that upholds them) for the host's agent
+  instance, with drop-ins only: an alias `vrtg-agent.service` names
+  `vrtg-agent-HOST.service` (the unit boot-start starts), the shutdown
+  action gets the instance's flags, and boot-start runs after the lab's
+  restore unit, which then leaves the agent's start to it.
+  `boot-units-check HOST` prints the units' state and their lines from this
+  boot and the previous one.
 - **Cluster access from a host.** `bundle` creates a read-only identity
   (get, list and watch on Hosts and VirtualMachines in the Provider's
   namespace) and a kubeconfig for it whose server is the control-link
@@ -350,7 +363,11 @@ hosts.
   Provider container's main process) and `wait-leader`. systemd starts a
   killed replica again. A log-triggered kill lands shortly after the logged
   point (journald latency, typically tens of milliseconds), not at an exact
-  in-process position.
+  in-process position. For an exact position, `crash-arm POINT[:N]` gives
+  the Lease to a replica started with the manager's development crash hook
+  (`--dev-crash-at`, through a runtime drop-in that also sets `Restart=no`),
+  `crash-wait` waits for its exit (code 86) and the next leader, and
+  `crash-disarm` starts it again without the flag.
 
 `mh-ctl.sh vm NAME - GUEST_ADDR` creates a VM that is not pinned: the
 scheduler chooses its host. `mh-ctl.sh vm NAME policy:POLICY GUEST_ADDR`
