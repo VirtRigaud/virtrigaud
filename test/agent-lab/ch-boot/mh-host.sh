@@ -14,6 +14,10 @@
 #                                      plane, same path
 #   mh-host.sh enrol-install HOST      needs host-cert.pem; installs it, starts
 #                                      the signer and the agent
+#   mh-host.sh enrol-offline STEP HOST one host-side part of an offline
+#                                      enrolment (host-csr, host-install;
+#                                      ../enrolment/enrol-offline.sh), the
+#                                      same hand-off files
 #   mh-host.sh components HOST         the extensions and manifests; writes
 #                                      $LAB/run/component-allow-list.json ->
 #                                      copy to the control plane's
@@ -34,7 +38,28 @@
 #                                      and the agent; idempotent
 #   mh-host.sh persist                 run restore at every boot (a oneshot
 #                                      unit, vrtg-lab-restore.service)
+#   mh-host.sh boot-units HOST         install the packaged boot units for
+#                                      this host's agent: vrtg-vm-shutdown
+#                                      (stops the VMs while the host shuts
+#                                      down) and vrtg-agent-boot-start
+#                                      (starts the agent once per boot), both
+#                                      upheld by multi-user.target as
+#                                      packaged; see below
+#   mh-host.sh boot-units-check HOST   the units' state and this boot's and
+#                                      the previous boot's lines from them
 #
+# boot-units adapts the packaged units to the lab's per-host agent instance
+# with drop-ins only (the unit files are installed unchanged):
+#   - the agent's unit here is vrtg-agent-HOST.service, and boot-start starts
+#     vrtg-agent.service: an alias symlink vrtg-agent.service names the
+#     instance (an alias is "enabled" for systemctl is-enabled, and adds no
+#     .wants link, so nothing but boot-start starts the agent at boot);
+#   - the shutdown action runs with the instance's flags (its state
+#     directory, executor and storage configuration) and may write its state
+#     directory;
+#   - boot-start runs after vrtg-lab-restore.service, and restore no longer
+#     starts the agent itself (RESTORE_AGENT=no): the lab scaffolding (pool
+#     mount, extensions, bridge) is back before the agent starts.
 # runtime, network and images record what restore needs in
 # $LAB/run/mh-host.env. restore touches only what the lab scripts set up by
 # hand and the product does not own: it never edits the agent's state, its
@@ -44,7 +69,7 @@
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
-what=${1:?runtime|enrol-csr|enrol-install|components|pool|images|network|check-peer|mode|restore|persist}
+what=${1:?runtime|enrol-csr|enrol-install|enrol-offline|components|pool|images|network|check-peer|mode|restore|persist|boot-units|boot-units-check}
 shift
 LAB=${LAB:-/root/lab}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -75,6 +100,11 @@ runtime)
   kubectl --kubeconfig "$LAB_KUBECONFIG" auth can-i get hosts >/dev/null ;;
 enrol-csr) STEP=host-csr bash "$EN/enrol-online.sh" "${1:?host}" ;;
 enrol-install) STEP=host-install bash "$EN/enrol-online.sh" "${1:?host}" ;;
+enrol-offline)
+  # enrol-offline STEP HOST: one host-side part of ../enrolment/enrol-offline.sh
+  # (host-csr, host-install), run in an empty network namespace.
+  case "${1:?step}" in host-csr|host-install) STEP=$1 bash "$EN/enrol-offline.sh" "${2:?host}" ;;
+    *) echo "enrol-offline: $1 is not a host-side step" >&2; exit 2 ;; esac ;;
 components) PART=host bash "$HERE/components.sh" "${1:?host}" ;;
 pool) PART=host bash "$HERE/register-pool.sh" "${1:?host}" ;;
 images) PART=serve bash "$HERE/workload.sh" "${1:?image file}" -; remember "IMAGE=$1" ;;
@@ -123,10 +153,16 @@ restore)
   if [ -n "$IMAGE" ] && [ -f /etc/systemd/system/vrtg-lab-images.service ]; then
     systemctl start vrtg-lab-images.service
   fi
-  # 6. The signer, then the agent.
+  # 6. The signer, then the agent (unless boot-units leaves the agent's
+  #    start to vrtg-agent-boot-start.service: RESTORE_AGENT=no).
   systemctl start "vrtg-agent-signer-$H.service"
-  systemctl start "vrtg-agent-$H.service"
-  systemctl is-active "vrtg-agent-signer-$H.service" "vrtg-agent-$H.service"
+  if [ "${RESTORE_AGENT:-yes}" = no ]; then
+    log "the agent is left to vrtg-agent-boot-start.service"
+    systemctl is-active "vrtg-agent-signer-$H.service"
+  else
+    systemctl start "vrtg-agent-$H.service"
+    systemctl is-active "vrtg-agent-signer-$H.service" "vrtg-agent-$H.service"
+  fi
   log "restore $H: done in $(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }') s" ;;
 
 persist)
@@ -147,5 +183,50 @@ EOF
   systemctl daemon-reload
   systemctl enable vrtg-lab-restore.service
   log "restore runs at every boot (vrtg-lab-restore.service)" ;;
+boot-units)
+  H=${1:?host}
+  PKG=${PKG:-$LAB/repo/packaging/systemd}
+  [ -f /etc/systemd/system/vrtg-lab-restore.service ] || { echo "run persist first" >&2; exit 1; }
+  au=/etc/systemd/system/vrtg-agent-$H.service
+  [ -f "$au" ] || { echo "no $au" >&2; exit 1; }
+  if [ -e /etc/systemd/system/vrtg-agent.service ] && [ "$(readlink /etc/systemd/system/vrtg-agent.service)" != "vrtg-agent-$H.service" ]; then
+    echo "/etc/systemd/system/vrtg-agent.service exists and is not an alias of vrtg-agent-$H.service" >&2; exit 1
+  fi
+  [ -z "$(find /etc/systemd/system -path '*.wants/*' -name "vrtg-agent-$H.service" 2>/dev/null)" ] \
+    || { echo "vrtg-agent-$H.service is enabled (.wants link): boot-start would not be the one starting it" >&2; exit 1; }
+  # The instance's flags: its effective ExecStart (the executor drop-in's).
+  args=$(systemctl show -p ExecStart --value "vrtg-agent-$H.service" | sed -n 's/.*argv\[\]=\([^;]*\);.*/\1/p' | head -n 1)
+  args=${args% }
+  case "$args" in "/usr/lib/virtrigaud/vrtg-agent run "*) ;; *) echo "unexpected ExecStart '$args'" >&2; exit 1 ;; esac
+  flags=${args#/usr/lib/virtrigaud/vrtg-agent run }
+  for f in vrtg-vm-shutdown.service vrtg-agent-boot-start.service; do install -m 0644 "$PKG/$f" "/etc/systemd/system/$f"; done
+  install -d -m 0755 /etc/systemd/system/multi-user.target.d /etc/systemd/system/vrtg-vm-shutdown.service.d \
+    /etc/systemd/system/vrtg-agent-boot-start.service.d /etc/systemd/system/vrtg-lab-restore.service.d
+  install -m 0644 "$PKG/multi-user.target.d/virtrigaud-agent.conf" /etc/systemd/system/multi-user.target.d/virtrigaud-agent.conf
+  ln -sfn "vrtg-agent-$H.service" /etc/systemd/system/vrtg-agent.service
+  printf '[Service]\nExecStop=\nExecStop=/usr/lib/virtrigaud/vrtg-agent shutdown-vms %s\nReadWritePaths=\nReadWritePaths=/var/lib/vrtg-agent-%s\n' \
+    "$flags" "$H" > /etc/systemd/system/vrtg-vm-shutdown.service.d/lab-instance.conf
+  printf '[Unit]\nWants=vrtg-lab-restore.service\nAfter=vrtg-lab-restore.service\n' \
+    > /etc/systemd/system/vrtg-agent-boot-start.service.d/lab-restore.conf
+  printf '[Service]\nEnvironment=RESTORE_AGENT=no\n' > /etc/systemd/system/vrtg-lab-restore.service.d/lab-boot-start.conf
+  systemctl daemon-reload
+  systemctl start vrtg-vm-shutdown.service vrtg-agent-boot-start.service
+  echo "is-enabled vrtg-agent.service: $(systemctl is-enabled vrtg-agent.service 2>&1 || true)"
+  systemctl is-active vrtg-vm-shutdown.service vrtg-agent-boot-start.service
+  log "boot units installed for $H (shutdown action: vrtg-agent shutdown-vms $flags)" ;;
+
+boot-units-check)
+  H=${1:?host}
+  for u in vrtg-vm-shutdown.service vrtg-agent-boot-start.service vrtg-lab-restore.service "vrtg-agent-$H.service"; do
+    echo "$u: $(systemctl show -p ActiveState,SubState,ActiveEnterTimestamp,NRestarts --value "$u" | tr '\n' ' ')"
+  done
+  echo "is-enabled vrtg-agent.service: $(systemctl is-enabled vrtg-agent.service 2>&1 || true)"
+  for b in -1 0; do
+    echo "== boot $b"
+    journalctl -b "$b" -o short-iso-precise --no-pager -u vrtg-vm-shutdown.service -u vrtg-agent-boot-start.service \
+      -u vrtg-lab-restore.service -u "vrtg-agent-$H.service" -u vrtg-vms.scope 2>/dev/null |
+      grep -E 'shutdown|boot-start|every VM|Started|Stopping|Stopped|Killing|timed out|queued|already|restore|not enabled' | cut -c1-400 | tail -n 40 || true
+  done ;;
+
 *) echo "unknown step $what" >&2; exit 2 ;;
 esac
