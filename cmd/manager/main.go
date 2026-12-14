@@ -50,6 +50,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
+	"github.com/projectbeskar/virtrigaud/internal/netclaim"
 	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/custody"
@@ -243,6 +244,12 @@ func main() {
 			"and watch on its <provider>-hosts Secret (Helm experimental.agentProviderInventoryWatch, which sets this flag "+
 			"from the same list); without the grant the Provider stops at start with a 403. Honoured only by a manager "+
 			"built with the "+devgate.BuildTag+" build tag; a release build refuses to start when it is set.")
+	var networkClaimsFlag bool
+	flag.BoolVar(&networkClaimsFlag, controller.DevNetworkClaimsFlagName, false,
+		"DEVELOPMENT ONLY. Run the network address claim controller (NetworkAddressClaim: address and MAC ownership "+
+			"for the network catalogue of cloudhypervisor Providers). Needs the claims RBAC and admission policy "+
+			"(Helm experimental.networkClaims, which sets this flag). Honoured only by a manager built with the "+
+			devgate.BuildTag+" build tag; a release build refuses to start when it is set.")
 	var hostEnrolmentFlags controller.HostEnrolmentFlags
 	devOnly := "DEVELOPMENT ONLY. Honoured only by a manager built with the " + devgate.BuildTag +
 		" build tag; a release build refuses to start when it is set. "
@@ -419,6 +426,11 @@ func main() {
 	}
 	if devOperationEnrolments != nil {
 		setupLog.Info("WARNING: a development operation-identity enrolment file is loaded; this manager is not for production use")
+	}
+
+	if err := controller.CheckNetworkClaimsFlag(networkClaimsFlag); err != nil {
+		setupLog.Error(err, "invalid --"+controller.DevNetworkClaimsFlagName)
+		os.Exit(1)
 	}
 
 	agentProviderInventoryWatch, err := controller.ParseAgentProviderInventoryWatch(agentProviderInventoryWatchFlag)
@@ -1173,6 +1185,28 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HostPool")
 		os.Exit(1)
+	}
+
+	// Development builds started with --dev-network-claims: the network
+	// address claim controller (orphans the claims of a deleted owner,
+	// releases never-sent ones; nothing else releases a claim).
+	// It changes no claim unless the claims admission policy is installed
+	// for this manager's identity.
+	if networkClaimsFlag {
+		user, err := managerUsername(context.Background(), restConfig)
+		if err != nil {
+			setupLog.Error(err, "cannot learn the manager's user name for the network claims admission policy check")
+			os.Exit(1)
+		}
+		if err = (&controller.NetworkAddressClaimReconciler{
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Policy:    &netclaim.PolicyGate{Reader: mgr.GetAPIReader(), ManagerUsername: user},
+			Recorder:  mgr.GetEventRecorderFor("networkaddressclaim-controller"),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "NetworkAddressClaim")
+			os.Exit(1)
+		}
 	}
 	//+kubebuilder:scaffold:builder
 

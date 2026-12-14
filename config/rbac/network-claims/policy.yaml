@@ -1,0 +1,34 @@
+# The claims admission policy (Kubernetes 1.30+): only the manager's
+# ServiceAccount creates, changes or deletes a NetworkAddressClaim, cluster
+# administrators included. Keep identical to netclaim.Policy
+# (internal/netclaim/chart_test.go compares them); the manager changes no
+# claim while it differs.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: virtrigaud-network-claims
+  labels:
+    app.kubernetes.io/name: virtrigaud
+    app.kubernetes.io/component: network-claims
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["infra.virtrigaud.io"]
+      apiVersions: ["v1beta1"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
+      resources: ["networkaddressclaims", "networkaddressclaims/status"]
+  validations:
+  - expression: "request.userInfo.username == 'system:serviceaccount:virtrigaud-system:virtrigaud-controller-manager'"
+    message: "only the VirtRigaud manager may create, change or delete a NetworkAddressClaim"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: virtrigaud-network-claims
+  labels:
+    app.kubernetes.io/name: virtrigaud
+    app.kubernetes.io/component: network-claims
+spec:
+  policyName: virtrigaud-network-claims
+  validationActions: ["Deny"]

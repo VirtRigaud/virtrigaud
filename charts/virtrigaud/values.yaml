@@ -468,6 +468,22 @@ experimental:
       # only. Empty: the manager's workload identity (web identity token or
       # instance role). Static credentials are a development convenience.
       credentialsSecret: ""
+  # Network address claims (development builds only): renders the manager's
+  # grants on NetworkAddressClaim (the address and MAC ownership records of
+  # the network catalogue of cloudhypervisor Providers), the
+  # ValidatingAdmissionPolicy virtrigaud-network-claims that lets only the
+  # manager's ServiceAccount create, change or delete a claim (nobody else
+  # may delete one, cluster administrators included), and the opt-in
+  # ClusterRole virtrigaud-network-claims-viewer (bound to nobody); and
+  # starts the manager with --dev-network-claims. The CRD itself is
+  # installed by every release; only a development manager acts on claims.
+  # Needs Kubernetes 1.30+ and rbac.create (rendering fails otherwise). Off
+  # by default; see docs/network-address-claims.md.
+  networkClaims:
+    enabled: false
+    # Must be set to true together with enabled: an explicit statement that
+    # the manager image is a development build. Rendering fails otherwise.
+    developmentBuild: false
   # Inventory Secret watch of the clustered Provider for per-host agents
   # (provider-cloudhypervisor started with --hosts-secret, development
   # builds only). For each listed Provider, its own ServiceAccount gets get
