@@ -3252,6 +3252,14 @@ bridges must be isolated development networks.
    `accessVLANs` maps a bridge of `bridges` to one to 256 distinct VLANs
    (1 to 4094); a bridge it does not name takes no VLAN. The section is part
    of the configuration digest the agent compares at `IDENTIFY`.
+   To enforce anti-spoofing (`MACOnly` and `Strict` catalogue entries), add
+   `"nft": "/usr/sbin/nft"`: the absolute path of an `nft` binary owned by
+   root and writable by root only (checked at every run). The net helper then
+   filters the TAPs the agent asks for in its own table `netdev vrtg` (see
+   [network-catalogue.md](network-catalogue.md#what-the-host-enforces)); it
+   checks every filter expression with `nft -c` at start, and filters
+   nothing (the agent then reports no anti-spoofing capability) when that
+   fails or `nft` is not set.
 3. Name the physical network and its bridge in the storage configuration's
    `cloudHypervisor` section:
 
@@ -3414,6 +3422,9 @@ to an existing device, `TUNSETOWNER` root, `TUNSETPERSIST`). Its verbs refuse:
 | `TARGET_MISMATCH` / `stamp` | the TAP exists and is not a TAP of the shape the helper makes (tun owner root, no tun group, persistent, one queue, no packet information, a virtio-net header; every verb checks it), or its stamp names another VM, NIC, binding or VM uid (an unstamped TAP of the helper's shape is accepted only by `TAP_ENSURE`, which stamps it, and by `TAP_DELETE`, so a TAP the helper made but did not stamp can always be released) |
 | `LEAF_UNKNOWN` / `tap_missing` | `TAP_OPEN` or `TAP_SET_STATE` of a TAP that does not exist |
 | `LEAF_BUSY` / `tap_busy` | `TAP_OPEN` while the TAP's queue is held |
+| `UNSUPPORTED_HOST` / `filter` | a TAP filter while the helper filters nothing (no `network.nft`, or its start check failed), or a filter that could not be installed or read back as asked (the TAP is left or set down) |
+| `TARGET_MISMATCH` / `filter` | a filtered TAP set up without its filter, a filter for a TAP not made as a filtered one, or a filter whose guest MAC is not the one the TAP was made for |
+| `BAD_REQUEST` / `filter` | a filter with no mode, addresses that are not 4 or 16 bytes, not global unicast, repeated, more than 16 of a family, or given in `MACOnly` |
 
 `TAP_LIST` answers every tun device in TAP mode with the agent's name shape
 (at most 256; more is an overflow, and a TAP missing from an overflowed list

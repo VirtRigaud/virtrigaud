@@ -10,10 +10,10 @@
 > a VM's NICs against the catalogue, schedules it and sends the
 > authorisation to the host. With `--dev-network-claims`, each NIC's MAC and
 > configured addresses are [claimed](network-address-claims.md) before
-> anything is sent, and the authorisation carries them. **Not implemented
-> yet:** anti-spoofing enforcement (the agent refuses `MACOnly` and
-> `Strict`; `None` provides no isolation), VLAN access ports, and more than
-> one NIC per VM. The fields are additive: existing objects
+> anything is sent, and the authorisation carries them. A host whose net
+> helper has a working `nft` [enforces](#what-the-host-enforces) `MACOnly`
+> and `Strict` on each NIC; `None` provides no isolation. **Not implemented
+> yet:** VLAN access ports, and more than one NIC per VM. The fields are additive: existing objects
 > and the vSphere, libvirt and Proxmox Providers are unaffected.
 >
 > **Development builds only.** The fields are part of the v1beta1 API in every
@@ -70,8 +70,61 @@ and removed; a descriptive item can become a catalogue entry.
 | Mode | What the host will enforce on each NIC of the entry |
 |------|-----------------------------------------------------|
 | `None` | Nothing. **It provides no isolation**, not even between VMs of one namespace: a VM can send frames with any source MAC or IP address and impersonate any other VM or host on the segment. Do not use it where isolation matters. Allowed only on an entry with no `consumerNamespaceSelector` (the Provider's namespace only), so it is never granted to tenants. |
-| `MACOnly` | The source MAC, the ARP sender MAC and the IPv6 neighbour-discovery link-layer options; drops DHCP server, router advertisement, redirect and router messages from the VM, VLAN-tagged frames, and ethertypes outside an allow-list. IP source addresses are not checked. |
-| `Strict` | `MACOnly` plus IP source addresses: only the VM's claimed static addresses (and its EUI-64 IPv6 link-local address). Needs at least one `ipv4` or `ipv6` prefix. A VM with no static address cannot send IP traffic. |
+| `MACOnly` | The source MAC and the ARP sender MAC are the NIC's; drops DHCP and DHCPv6 server messages, router advertisements, redirects and router renumbering from the VM, VLAN-tagged frames, and every ethertype other than ARP, IPv4 and IPv6. IP source addresses are not checked. See [What the host enforces](#what-the-host-enforces). |
+| `Strict` | `MACOnly` plus IP source addresses: only the VM's claimed static addresses (and any IPv6 link-local address, which is not bound to the NIC). Needs at least one `ipv4` or `ipv6` prefix. A VM with no static address cannot send IP traffic other than DHCPv4 discovery and IPv6 link-local. |
+
+### What the host enforces
+
+A host enforces `MACOnly` and `Strict` (development builds) with nftables:
+its net helper, given the absolute path of a root-owned `nft` binary
+(`network.nft` in `helper.json`), owns one table, `netdev vrtg`, and gives
+each filtered NIC's TAP a chain on the TAP's ingress hook, which runs before
+the bridge sees a frame (a dropped frame is never learned or forwarded). It
+never lists, changes or flushes any other table or the ruleset. Every change
+of a NIC's filter is one `nft` transaction, applied whole or not at all.
+
+| Traffic from the VM | `MACOnly` | `Strict` |
+|---|---|---|
+| Source MAC other than the NIC's | dropped | dropped |
+| ARP with a sender MAC other than the NIC's, or a hardware type other than Ethernet | dropped | dropped |
+| ARP with a sender address outside the NIC's addresses (other than `0.0.0.0`, an ARP probe) | passes | dropped |
+| 802.1Q, 802.1ad, `0x9100` or `0x88e7` tagged frames | dropped | dropped |
+| DHCPv4/DHCPv6 server messages, router advertisements, redirects, router renumbering (also behind IPv6 extension headers) | dropped | dropped |
+| An IPv6 first fragment without its layer 4 header, and any fragment to or from a link-scoped IPv6 address | dropped | dropped |
+| IPv4 from an address outside the NIC's addresses (other than a DHCPv4 discovery from `0.0.0.0` to `255.255.255.255`) | passes | dropped |
+| IPv6 from a global address outside the NIC's addresses | passes | dropped |
+| IPv6 from a link-local address, or from `::` for duplicate address detection and multicast listener reports | passes | passes |
+| An IPv6 neighbour advertisement for a target outside the NIC's addresses and outside `fe80::/10` | passes | dropped |
+| Any other ethertype (STP, LLDP, ...) | dropped | dropped |
+
+What it does **not** do:
+
+- It is not a firewall and isolates nothing between VMs of the same segment
+  beyond these source checks: a VM can still send any traffic, from its own
+  MAC and addresses, to any other VM or host on the segment. Isolation
+  between segments is the VLAN's.
+- IPv6 link-local addresses are not bound to the NIC: a VM can claim the
+  link-local address of another VM or of the gateway (neighbour-discovery
+  spoofing of link-local next hops). The neighbour-discovery link-layer
+  address option is not checked.
+- The allow-set is only what the manager signed (the claimed static
+  addresses). Nothing is learned from observed traffic, DHCP leases are not
+  authorised, and SLAAC or temporary IPv6 addresses do not pass `Strict`.
+- `None` provides **no isolation**, whatever namespace uses it.
+
+Fail closed: a filtered TAP gets its filter, deny-all, right after it is
+made and before it is enslaved to the bridge; it is set up only after its
+active filter has been installed and read back as asked; it goes back to
+deny-all when the VM stops; its filter's objects are deleted after the TAP.
+A filter that cannot be installed leaves the TAP down. On every network
+report (every 30 seconds) the helper reads its table back, and a running
+TAP whose filter was deleted or changed by somebody else gets it installed
+again, or is set down: a filter deleted by another privileged actor can
+leave a TAP unfiltered until then. After a host reboot the TAPs are made
+again, deny-all, and activated when their VMs start. A helper without a
+working `nft` (the binary missing, or its start check of every expression
+failing) filters nothing and refuses a filtered TAP, and the agent reports
+no anti-spoofing capability.
 
 ## `VMNetworkAttachment` `spec.network.cloudHypervisor`
 
@@ -175,8 +228,11 @@ unreachable Provider, a revoked or expired host, an agent that does not report
 its network), and recomputed when the `HostPool` changes.
 
 In this release the agent reports one physical network, on the untagged
-segment only, and **no anti-spoofing capability** (it enforces none), so only
-`Untagged` entries with `antiSpoof: None` can be labelled. `None` provides no
+segment only. It reports `antispoof-mac`, `antispoof-ipv4` and
+`antispoof-ipv6` (all three, or none) only while its net helper enforces TAP
+filters ([What the host enforces](#what-the-host-enforces)), so only
+`Untagged` entries can be labelled, and `MACOnly` or `Strict` ones only on
+such a host. `None` provides no
 isolation (see [Anti-spoofing modes](#anti-spoofing-modes)). The scheduler
 reads the entry labels (see below). See
 [Network state](operation-grants-wire-shape.md#network-state) for the wire
@@ -271,7 +327,9 @@ is never sent on an unsigned call. The agent
 checks it before admitting the operation and refuses it definitely
 (`GRANT_MISMATCH`, with ErrorInfo metadata
 `cause: network_authorization_not_realisable`) when it asks for anything the
-agent cannot realise exactly: an access VLAN, `MACOnly` or `Strict`, a MAC
+agent cannot realise exactly: an access VLAN, `MACOnly` or `Strict` on a
+physical network that does not report the mode's capabilities now (all three
+for `Strict`), a MAC
 that is not exactly six bytes, unicast, locally administered and non-zero (or
 that starts with `0xfe`, which the host side of the NIC's TAP uses), a MAC two
 NICs share, addresses that are not valid unicast addresses or exceed the
@@ -294,9 +352,17 @@ memory only) is never started unchecked: a NIC with a recorded authorisation
 is checked against it, and a NIC without one against the host's current
 physical network (the NIC's, reported ready, and untagged, or
 VLAN-filtering for a NIC on an access VLAN of the host's own
-configuration). In this release,
-therefore, only `Untagged` entries with `antiSpoof: None` in the Provider's
-own namespace can be realised, and `None` provides **no isolation**.
+configuration). A NIC's anti-spoofing mode is checked again at every
+power-on and restart against the then current report, and never changes
+under a NIC. A power-on of a stopped VM may carry other addresses than the
+ones recorded (they replace them; its NIC forwards nothing meanwhile); a
+restart of a running VM may not (a running NIC's allow-set is never
+narrowed or widened in place). A power-on resumed without its request never
+starts a `Strict` NIC from its recorded addresses (they may have been
+released while it was stopped): it is not performed, and the manager sends
+a new attempt. In this release, therefore, only `Untagged` entries can be
+realised: `None` in the Provider's own namespace (**no isolation**), and
+`MACOnly` or `Strict` on hosts that enforce them.
 
 ### Claimed MACs and addresses on the agent
 
@@ -328,12 +394,15 @@ The agent accepts the MAC and the addresses the manager claimed for a NIC:
   taken from `networks_json` or from observation. A Create without an
   authorisation has no `network-config`, as before.
 
-**Anti-spoofing is still not enforced.** The agent still refuses `MACOnly`
-and `Strict` (it enforces neither the MAC nor the addresses on the TAP or the
-bridge) and never claims enforcement it does not do. A claimed MAC or address
-is an ownership claim between VirtualMachines, not a filter: `antiSpoof:
-None` provides **no isolation**, and a guest can still use any MAC or address
-until enforcement exists.
+**Claims and enforcement.** A claimed MAC or address is an ownership claim
+between VirtualMachines; on a `MACOnly` or `Strict` NIC the host also
+enforces it ([What the host enforces](#what-the-host-enforces)): the NIC's
+filter lets through only the claimed MAC and, `Strict`, the claimed
+addresses. On a `None` NIC nothing is enforced and a guest can use any MAC
+or address: `None` provides **no isolation**. The host reports, in its
+signed answer about a VM, the anti-spoofing it reads back from each NIC's
+filter, which the manager uses to release an address the VM no longer wants
+(see [network-address-claims.md](network-address-claims.md#releasing-an-address-a-running-vm-no-longer-wants)).
 
 **Redelivery.** A Create, power-on or restart whose delivery was lost (its
 host signs that it holds no record of the operation) is delivered again only
@@ -351,13 +420,14 @@ unknown); it is held with `OperationOutcomeUnknown` naming the network
 reason, never delivered again, and a Delete supersedes a held power-on or
 restart.
 
-**Lab check** (two namespaces). In this release only an `Untagged`/`None`
-entry can get an entry label (no agent reports the anti-spoofing
-capabilities a `MACOnly` or `Strict` entry needs, so no host ever carries
-such an entry's label), and a `None` entry cannot be granted to another
-namespace. A tenant VM can therefore be authorised but never placed. Define
-an `Untagged`/`None` entry and a `MACOnly` entry granted to namespaces
-labelled `team=a`:
+**Lab check** (two namespaces). A `MACOnly` or `Strict` entry gets an entry
+label only on a host whose net helper enforces TAP filters (`network.nft`
+set and working); a `None` entry cannot be granted to another namespace.
+On a host without a working `nft`, a tenant VM can be authorised but never
+placed. The anti-spoofing attacks themselves are checked by
+`test/agent-lab/antispoof` (see its README). Define an `Untagged`/`None`
+entry and a `MACOnly` entry granted to namespaces labelled `team=a`, on a
+host without `network.nft`:
 
 - a VM in the Provider's namespace on the `None` entry is created and boots
   on the bridge, with `NetworkAuthorized` `True` and `status.networks[]`

@@ -447,3 +447,32 @@ func TestFilterRequestValidation(t *testing.T) {
 		t.Errorf("ensure with another filter MAC: %v", o.status)
 	}
 }
+
+// TestFilterServerVerbs: through the server, a filtered TAP is ensured and
+// activated, the list says the helper filters and reads the filter back,
+// and a malformed filter is refused BAD_REQUEST filter on the wire.
+func TestFilterServerVerbs(t *testing.T) {
+	f := newFakeNet()
+	c := netCfg(t)
+	nft := &fakeNft{nf: nfttest.New(), net: f}
+	h := start(t, role.Net, func(o *Options) { o.Config, o.netOps, o.nftOps = c, f, nft })
+	a := testAttachment(1)
+	er := ensureReq(c, a)
+	er.Filter = &pb.TapFilter{Mode: pb.FilterMode_FILTER_MODE_STRICT, GuestMac: a.MAC}
+	if resp, _ := h.netCall(t, &pb.Request{Verb: &pb.Request_TapEnsure{TapEnsure: er}}); resp.GetStatus() != pb.Status_OK {
+		t.Fatalf("ensure: %v %s", resp.GetStatus(), resp.GetReason())
+	}
+	bad := strictFilter(a)
+	bad.Addresses = [][]byte{{1, 2, 3}}
+	resp, _ := h.netCall(t, &pb.Request{Verb: &pb.Request_TapSetState{TapSetState: filterUpReq(a, bad)}})
+	if resp.GetStatus() != pb.Status_BAD_REQUEST || resp.GetReason() != role.ReasonFilter {
+		t.Fatalf("malformed filter: %v %s", resp.GetStatus(), resp.GetReason())
+	}
+	if resp, _ := h.netCall(t, &pb.Request{Verb: &pb.Request_TapSetState{TapSetState: filterUpReq(a, strictFilter(a))}}); resp.GetStatus() != pb.Status_OK || !resp.GetTap().GetUp() {
+		t.Fatalf("activate: %v %s", resp.GetStatus(), resp.GetReason())
+	}
+	resp, _ = h.netCall(t, &pb.Request{Verb: &pb.Request_TapList{TapList: &pb.TapList{}}})
+	if !resp.GetTaps().GetFiltering() || len(resp.GetTaps().GetTaps()) != 1 || !resp.GetTaps().GetTaps()[0].GetFilter().GetIntact() {
+		t.Fatalf("list: %+v", resp.GetTaps())
+	}
+}

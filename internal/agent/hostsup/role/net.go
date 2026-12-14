@@ -51,13 +51,14 @@ const (
 	// read back as asked (UNSUPPORTED_HOST; the TAP is left or set down);
 	// or the request's filter does not fit the TAP (a filtered TAP set up
 	// without its filter, a filter for an unfiltered TAP, another guest
-	// MAC: TARGET_MISMATCH).
+	// MAC: TARGET_MISMATCH); or the filter is malformed (BAD_REQUEST).
 	ReasonFilter = "filter"
 )
 
 // netReasons extends the closed reason sets with the net role's.
 var netReasons = map[pb.Status][]string{
 	pb.Status_NOT_YET:          {ReasonNetwork},
+	pb.Status_BAD_REQUEST:      {ReasonFilter},
 	pb.Status_UNSUPPORTED_HOST: {ReasonBridge, ReasonVLAN, ReasonMTU, ReasonFilter},
 	pb.Status_OUT_OF_RANGE:     {ReasonVLAN},
 	pb.Status_TARGET_MISMATCH:  {ReasonStamp, ReasonBridge, ReasonFilter},
