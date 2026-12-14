@@ -236,7 +236,9 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 		e.startManager(ctx, nil)
 		key := e.createTenantVM(ctx, "revoked", infravirtrigaudiov1beta1.PowerStateOff)
 		e.waitCreated(ctx, key)
-		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn })
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
 		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOn)
 		offBefore := e.delivered(providerv1.Provider_Power_FullMethodName)
 
@@ -249,10 +251,14 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 		}, "3s", "200ms").Should(Succeed())
 
 		// Stopping is never held; starting again is.
-		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff })
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff
+		})
 		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOff)
 		powerCalls := e.delivered(providerv1.Provider_Power_FullMethodName)
-		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn })
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
 		Consistently(func(g Gomega) {
 			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName)).To(Equal(powerCalls), "the power-on is not sent")
 			c := networkCondition(ctx, g, key)
@@ -275,9 +281,13 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 		e.startManager(ctx, nil)
 		key := e.createTenantVM(ctx, "changed", infravirtrigaudiov1beta1.PowerStateOff)
 		e.waitCreated(ctx, key)
-		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn })
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
 		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOn)
-		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff })
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff
+		})
 		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOff)
 		recorded := getIdentityVM(ctx, Default, key).Status.Networks
 
@@ -289,7 +299,9 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 		expectNetworkReason(ctx, key, k8s.ReasonNetworkEntryChanged)
 
 		powerCalls := e.delivered(providerv1.Provider_Power_FullMethodName)
-		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn })
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
 		Consistently(func(g Gomega) {
 			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName)).To(Equal(powerCalls), "nothing is sent")
 			vm := getIdentityVM(ctx, g, key)
