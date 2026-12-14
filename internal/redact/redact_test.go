@@ -19,6 +19,7 @@ package redact_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/redact"
 )
@@ -112,6 +113,51 @@ func TestText(t *testing.T) {
 			in:      "s3: key AKIAABCDEFGHIJKLMNOP denied",
 			want:    "s3: key " + m + " denied",
 			secrets: []string{"AKIAABCDEFGHIJKLMNOP"}},
+		// Go formatting of headers, maps and quoted JSON.
+		{name: "http.Header %v",
+			in:      "request map[Authorization:[Basic dXNlcjpwYXNz] X-Api-Key:[k123456] Accept:[application/json]] failed",
+			want:    "request map[Authorization:[Basic " + m + "] X-Api-Key:" + m + " Accept:[application/json]] failed",
+			secrets: []string{"dXNlcjpwYXNz", "k123456"}},
+		{name: "url.Values %v",
+			in:      "query map[password:[hunter2] token:[tok1] user:[bob]]",
+			want:    "query map[password:[" + m + "] token:[" + m + "] user:[bob]]",
+			secrets: []string{"hunter2", "tok1"}},
+		{name: "map %v",
+			in:      "config map[password:hunter2 token:tok1 user:bob]",
+			want:    "config map[password:" + m + " token:" + m + " user:bob]",
+			secrets: []string{"hunter2", "tok1"}},
+		{name: "%q of JSON",
+			in:      `decode "{\"password\":\"hunter2\",\"user\":\"bob\"}": bad`,
+			want:    `decode "{\"password\":` + m + `,\"user\":\"bob\"}": bad`,
+			secrets: []string{"hunter2"}},
+		{name: "authorization pair keeps the scheme",
+			in:      "env Authorization=Basic dXNlcjpwYXNz HTTP_AUTHORIZATION=Bearer abc.def next",
+			want:    "env Authorization=Basic " + m + " HTTP_AUTHORIZATION=Bearer " + m + " next",
+			secrets: []string{"dXNlcjpwYXNz", "abc.def"}},
+		{name: "ini pair with blanks",
+			in:      "aws_secret_access_key = wJalrXUtnFEMIK7MDENG\nregion = eu",
+			want:    "aws_secret_access_key = " + m + "\nregion = eu",
+			secrets: []string{"wJalrXUtnFEMIK7MDENG"}},
+		{name: "password in prose",
+			in:      "login failed password: hunter2 retry",
+			want:    "login failed password: " + m + " retry",
+			secrets: []string{"hunter2"}},
+		{name: "values with delimiters are redacted whole",
+			in:      "a password=ab;cd b secret=x,y(z)[w] c token=ab'cd d",
+			want:    "a password=" + m + " b secret=" + m + " c token=" + m + " d",
+			secrets: []string{"cd", "y(z)", "[w]"}},
+		{name: "escaped quote inside a quoted value",
+			in:      `password="ab\"cd" next`,
+			want:    "password=" + m + " next",
+			secrets: []string{"ab", "cd"}},
+		{name: "bracketed authorization value",
+			in:      "Authorization: [Negotiate YIIabc123]",
+			want:    "Authorization: [Negotiate " + m + "]",
+			secrets: []string{"YIIabc123"}},
+		{name: "x header keeps the rest of the line",
+			in:      "X-Auth-Token: s3cr3tvalue connection refused",
+			want:    "X-Auth-Token: " + m + " connection refused",
+			secrets: []string{"s3cr3tvalue"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -148,6 +194,10 @@ func TestText_OrdinaryErrorsKept(t *testing.T) {
 		"cloud-init seed: user-data is 70000 bytes, the limit is 65536",
 		"rpc error: code = FailedPrecondition desc = the domain is busy (author=ops)",
 		"résumé é: 100% done #1",
+		"sig: verified; pass: 2 of 3; session: closed; auth: denied",
+		"dial tcp 10.0.0.1:443: connect: connection refused",
+		"invalid --verbose value; map[name:vm-1 uid:300006]",
+		"retry in 5s: the image -o raw is 10 GiB",
 	} {
 		if got := redact.Text(in); got != in {
 			t.Errorf("ordinary error changed:\n  in  %q\n  got %q", in, got)
@@ -193,6 +243,8 @@ func FuzzText(f *testing.F) {
 		"https://u:p@h/x?token=1&sig=2", "Authorization: Basic abc", `{"password":"x"}`,
 		"-----BEGIN A-----\nx", "#cloud-config\na: b", "--token v", "key: value\n secret: s",
 		"Cookie: a=b", "X-Api-Key: k", "eyJabcd.eyJabcd.x", "AKIAABCDEFGHIJKLMNOP",
+		"map[Authorization:[Basic x]]", `{\"token\":\"a\"}`, "Authorization=Basic x", "k = v",
+		"password: a b", `password="a\"b"`, "a=a=a=a=",
 	} {
 		f.Add(s)
 	}
@@ -208,4 +260,73 @@ func FuzzText(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestWindow(t *testing.T) {
+	if got := redact.Window("short text", 64); got != "short text" {
+		t.Fatalf("a text within the window changed: %q", got)
+	}
+	in := "fetch https://admin:hunter2@images.example.com/x failed"
+	for n := len(m) + 2; n < len(in); n++ {
+		got := redact.Window(in, n)
+		if len(got) > n {
+			t.Fatalf("n %d: %d bytes", n, len(got))
+		}
+		if !strings.HasSuffix(got, m) {
+			t.Fatalf("n %d: the dropped tail is not marked: %q", n, got)
+		}
+		for _, s := range []string{"admin", "hunt"} {
+			if strings.Contains(redact.Text(got), s) {
+				t.Fatalf("n %d: part of the userinfo kept: %q", n, got)
+			}
+		}
+	}
+	if got := redact.Window(strings.Repeat("x", 100), 50); got != m {
+		t.Fatalf("one long token: %q", got)
+	}
+}
+
+// TestBound: a secret that crosses the bound at any offset, or the window's
+// edge, never survives; the result is at most n bytes and never ends inside
+// a marker.
+func TestBound(t *testing.T) {
+	const n = 128
+	for pad := 0; pad <= 5*n; pad++ {
+		for _, secret := range []string{" password=" + strings.Repeat("S", 40), " https://u:" + strings.Repeat("S", 40) + "@h/x"} {
+			got := redact.Bound(strings.Repeat("p", pad)+secret+" tail", n, "...")
+			if strings.Contains(got, "SS") || strings.Contains(got, "u:S") {
+				t.Fatalf("pad %d: secret survives: %q", pad, got)
+			}
+			if len(got) > n {
+				t.Fatalf("pad %d: %d bytes", pad, len(got))
+			}
+			body := strings.TrimSuffix(got, "...")
+			if i := strings.LastIndex(body, "["); i >= 0 && !strings.HasPrefix(body[i:], m) {
+				t.Fatalf("pad %d: a marker is split: %q", pad, body[i:])
+			}
+		}
+	}
+	if got := redact.Bound("disk full", n, "..."); got != "disk full" {
+		t.Fatalf("short: %q", got)
+	}
+}
+
+// TestText_Linear: Text caps its input and its cost is linear: the shapes
+// that made the pair scan quadratic finish well inside the bound, and a
+// 4 MiB text (a gRPC message's size) costs no more than MaxInput bytes.
+func TestText_Linear(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing")
+	}
+	const limit = 2 * time.Second
+	for name, in := range adversarial(4 << 20) {
+		start := time.Now()
+		got := redact.Text(in)
+		if d := time.Since(start); d > limit {
+			t.Errorf("%s: %v for 4 MiB (capped at %d bytes)", name, d, redact.MaxInput)
+		}
+		if len(got) > 2*redact.MaxInput {
+			t.Errorf("%s: %d bytes out", name, len(got))
+		}
+	}
 }
