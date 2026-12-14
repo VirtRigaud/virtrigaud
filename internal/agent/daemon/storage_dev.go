@@ -159,6 +159,11 @@ type agentStorage struct {
 	// is started and cleared when it is closed.
 	reporter   atomic.Pointer[storageReporter]
 	reportDone chan struct{}
+
+	// netReport keeps the network report's snapshot, set once the network
+	// is attached and cleared when the storage is closed.
+	netReport     atomic.Pointer[netReporter]
+	netReportDone chan struct{}
 }
 
 // newStorage returns the agent's storage when its executor is a storage
@@ -458,6 +463,7 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		defer close(s.reportDone)
 		rep.run(sctx)
 	}()
+	s.startNetReport(sctx)
 	socket := s.sc.AdminSocket
 	if socket == "" {
 		socket = pool.DefaultAdminSocket
@@ -758,6 +764,7 @@ func (s *agentStorage) close(ctx context.Context) {
 	}
 	log := s.d.log.WithName("storage")
 	s.reporter.Store(nil)
+	s.netReport.Store(nil)
 	if s.stop != nil {
 		s.stop()
 	}
@@ -765,7 +772,7 @@ func (s *agentStorage) close(ctx context.Context) {
 	if s.admin != nil {
 		_ = s.admin.Close()
 	}
-	for _, ch := range []chan struct{}{s.adminDone, s.maintDone, s.reportDone, s.execDone} {
+	for _, ch := range []chan struct{}{s.adminDone, s.maintDone, s.reportDone, s.netReportDone, s.execDone} {
 		if ch == nil {
 			continue
 		}

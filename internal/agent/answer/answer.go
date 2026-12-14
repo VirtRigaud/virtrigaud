@@ -121,8 +121,12 @@ const (
 	// version 7 puts the state of its local storage pools in every answer
 	// to a GetHostInfo that asks for it (with no pools when it runs no local
 	// storage), so a manager that asked can tell a request stripped in
-	// transit from an older agent (hostidentity.StorageAgentAPIVersion).
-	AgentAPIVersion uint32 = 7
+	// transit from an older agent (hostidentity.StorageAgentAPIVersion);
+	// version 8 puts the state of its physical networks for VM NICs in every
+	// answer to a GetHostInfo that asks for it (with no physical networks
+	// when it runs no VM networking), for the same reason
+	// (hostidentity.NetworkAgentAPIVersion).
+	AgentAPIVersion uint32 = 8
 	// GrantVersion is the one operation grant version the agent implements:
 	// the host ledger protocol's.
 	GrantVersion = grantverify.LedgerGrantVersion
@@ -344,6 +348,14 @@ type Host struct {
 	// when StorageRequested is at least 1, and then always, as an empty list
 	// when the agent runs no local storage.
 	StoragePools []*providerv1.StoragePoolState
+	// NetworkRequested is the request's network_version; 0 when it asked for
+	// none.
+	NetworkRequested uint32
+	// Physnets are the states of the host's physical networks for VM NICs, in
+	// configuration order (NetworkSource); they are put in the answer only
+	// when NetworkRequested is at least 1, and then always, as an empty list
+	// when the agent runs no VM networking.
+	Physnets []*providerv1.PhysnetState
 	// LedgerRequested is the request's ledger_version; 0 when it asked for
 	// none. The context echoes it; at 1 or more it carries the attestation
 	// id, a host answer carries the ledger state, and a quarantine an
@@ -423,7 +435,38 @@ func HostAnswer(h Host) (*providerv1.HostAnswer, error) {
 		return nil, err
 	}
 	a.Storage = st
+	nw, err := hostNetwork(h.NetworkRequested, h.Physnets)
+	if err != nil {
+		return nil, err
+	}
+	a.Network = nw
 	return a, nil
+}
+
+// ErrInvalidNetwork is wrapped when a network state breaks a field rule of
+// the contract (hostidentity.VerifyNetwork): no answer is made with it, so a
+// host is never presented as answering while its network report is broken.
+var ErrInvalidNetwork = errors.New("host network state breaks a field rule")
+
+// hostNetwork is the HostNetwork of an answer to a request that asked for
+// network version requested, which it echoes, in content version
+// min(requested, hostidentity.NetworkVersion): nil when it asked for none (a
+// manager that does not know the field refuses an answer that carries it);
+// otherwise the physical networks, an empty list included. The state is
+// checked against the contract's rules (hostidentity.VerifyNetwork) before
+// it is signed: one that breaks them gives no answer (ErrInvalidNetwork).
+func hostNetwork(requested uint32, physnets []*providerv1.PhysnetState) (*providerv1.HostNetwork, error) {
+	if requested == 0 {
+		return nil, nil
+	}
+	nw := &providerv1.HostNetwork{RequestedVersion: requested, Version: min(requested, hostidentity.NetworkVersion)}
+	for _, p := range physnets {
+		nw.Physnets = append(nw.Physnets, proto.CloneOf(p))
+	}
+	if err := hostidentity.VerifyNetwork(nw, requested, AgentAPIVersion); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidNetwork, err)
+	}
+	return nw, nil
 }
 
 // hostStorage is the HostStorage of an answer to a request that asked for

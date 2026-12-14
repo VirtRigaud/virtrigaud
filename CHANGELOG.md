@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 09:30] - Host network report and Host.status.reportedLabels for Cloud Hypervisor hosts (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `proto/provider/v1/host_answer.proto`, `proto/provider/v1/provider.proto`: `HostAnswer.network` (`HostNetwork`, `PhysnetState`, `VLANRange`) and `GetHostInfoRequest.network_version` (additive); generated code regenerated; `proto/rpc/provider/v1/host_network_test.go` pins the shape.
+- `internal/hostidentity/network.go`: `VerifyNetwork`: echo and version, at most 16 physical networks named once, closed reason and capability sets, MTU bounds, ascending separate VLAN ranges, and an agent of API version 8 or later must answer when asked. Wired into `VerifyAnswer`.
+- `internal/agent/answer/answer.go`, `internal/agent/server/`: the agent (API version 8) puts its physical network state in every answer to a `GetHostInfo` that asks for it, checked against the contract before signing.
+- `internal/agent/daemon/network_report_dev.go`: the agent's report of its configured physical network from the bridge's sysfs state (exists, Linux bridge, MTU, not VLAN-filtering, no port other than a TAP below the bridge's MTU), refreshed every 30 seconds off the request path; never a bridge name; no anti-spoofing capability (none is enforced yet).
+- `internal/providers/contracts/host_answer.go`, `internal/transport/grpc/client_answer.go`, `internal/controller/host_answers.go`: the manager asks for the network state on every signed `GetHostInfo` and verifies it.
+- `internal/providers/cloudhypervisor/hello.go`: the Provider speaks agent API version 8 and routes agents of versions 8 and 7.
+- `api/infra.virtrigaud.io/v1beta1/host_types.go`: `Host.status.reportedLabels` (at most 256). CRD regenerated.
+- `internal/netcatalog/labels.go`, `internal/controller/host_network.go`, `internal/controller/host_controller.go`, `internal/controller/host_controller_answer.go`: physical network, capability and catalogue entry labels derived only from a verified signed answer and the HostPool catalogue, cleared on every heartbeat that verifies no fresh answer, recomputed on a HostPool change (new HostPool watch).
+- Tests: `internal/hostidentity/network_test.go`, `internal/agent/answer/network_test.go`, `internal/agent/server/network_test.go`, `internal/agent/daemon/network_report_internal_dev_test.go`, `internal/netcatalog/labels_test.go`, `internal/controller/host_network_test.go`.
+- `docs/operation-grants-wire-shape.md`, `docs/per-host-agent-development.md`, `docs/clustered-agent-provider-development.md`, `docs/network-catalogue.md`: the network state, the labels and agent API version 8.
+
+### Why
+The scheduler must place a VM on a catalogue entry only where the host can realise it as defined, and must learn that from the host's verified report, never from a label an administrator typed. This change adds the report and the labels; the scheduler does not read them yet. The agent enforces no anti-spoofing yet, so it reports no capability and only `Untagged` entries with `antiSpoof: None` (which provides no isolation) can be labelled.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 16:00] - Access VLAN and MTU for Cloud Hypervisor VM NICs (development builds only)
 **Author:** @wrkode (William Rizzo)
 

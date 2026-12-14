@@ -92,6 +92,11 @@ type HostAnswerQuery struct {
 	// or 0 for none. An agent older than the field ignores it and answers
 	// without one.
 	StorageVersion uint32
+	// NetworkVersion asks for the state of the host's physical networks for
+	// VM NICs in the signed answer: the highest network version the caller
+	// implements, or 0 for none. An agent older than the field ignores it and
+	// answers without one.
+	NetworkVersion uint32
 }
 
 // VMAnswerQuery names one VM placement for a Describe that asks for a signed
@@ -123,7 +128,7 @@ type HostAnswerReader interface {
 	VMAnswer(ctx context.Context, q VMAnswerQuery) (DescribeResponse, SignedRead, error)
 	// HostAnswer asks the host about itself (GetHostInfo), with its host
 	// inventory when q.InventoryVersion is at least 1, its store capacity
-	// when q.StoreCapacityVersion is and its storage state when
-	// q.StorageVersion is.
+	// when q.StoreCapacityVersion is, its storage state when
+	// q.StorageVersion is and its network state when q.NetworkVersion is.
 	HostAnswer(ctx context.Context, q HostAnswerQuery) (HostInfo, SignedRead, error)
 }

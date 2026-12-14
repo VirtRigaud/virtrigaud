@@ -1,13 +1,15 @@
 # Network catalogue (Cloud Hypervisor, development builds)
 
-> **Status: API only.** This page describes the network catalogue API: new
-> optional fields on `HostPool`, `VMNetworkAttachment` and `VirtualMachine`,
-> their CRD validation and the `vhostpool.kb.io` admission webhook. **No
-> controller acts on these fields yet.** Nothing resolves a catalogue entry,
-> checks a namespace grant, schedules on an entry, claims an address or
-> enforces anti-spoofing, and the `cloudhypervisor` Provider does not read
-> `spec.network.cloudHypervisor` or `spec.networks[].addresses`. Those come
-> in later changes. The fields are additive: existing objects and the vSphere,
+> **Status: API and host report only.** This page describes the network
+> catalogue API: new optional fields on `HostPool`, `VMNetworkAttachment` and
+> `VirtualMachine`, their CRD validation, the `vhostpool.kb.io` admission
+> webhook, and the labels the manager derives from each host's signed network
+> report ([`Host.status.reportedLabels`](#hoststatusreportedlabels)). **No
+> controller acts on the tenant fields yet.** Nothing resolves a catalogue
+> entry for a VM, checks a namespace grant, schedules on an entry, claims an
+> address or enforces anti-spoofing, and the `cloudhypervisor` Provider does
+> not read `spec.network.cloudHypervisor` or `spec.networks[].addresses`.
+> Those come in later changes. The fields are additive: existing objects and the vSphere,
 > libvirt and Proxmox Providers are unaffected.
 >
 > **Development builds only.** The fields are part of the v1beta1 API in every
@@ -149,6 +151,32 @@ webhook.
 Without webhooks, only the CRD rules apply: an entry with a malformed or
 overlapping prefix is stored. Enable webhooks before defining catalogue
 entries.
+
+## `Host.status.reportedLabels`
+
+For a host of a `cloudhypervisor` Provider, the manager asks the host's agent
+for the state of its physical networks in every signed host answer and, from
+each verified answer and the catalogue of the Host's `HostPool`, sets:
+
+| Label | Set when |
+|-------|----------|
+| `physnet.net.virtrigaud.io/<physicalNetwork>: "true"` | the host reports the physical network ready |
+| `cap.net.virtrigaud.io/<physicalNetwork>.<capability>: "true"` | the host reports it enforces `antispoof-mac`, `antispoof-ipv4` or `antispoof-ipv6` on that physical network |
+| `entry.net.virtrigaud.io/<entry>: "true"` | the entry is valid (the webhook's checks), its physical network is ready, its segment is available (an `Access` VLAN in the host's allow-list on a bridge that filters VLANs, or `Untagged` on one that does not), the host's MTU equals the entry's, and the host reports every protection the entry's `antiSpoof` needs (`MACOnly`: `antispoof-mac`; `Strict`: `antispoof-mac`, plus `antispoof-ipv4` with IPv4 prefixes and `antispoof-ipv6` with IPv6 prefixes; `None`: none) |
+
+The labels come only from the verified report, never from `Host.spec.labels`.
+They are replaced as a whole on each heartbeat that verifies a fresh answer,
+removed on any heartbeat that does not (no answer, a refused answer, an
+unreachable Provider, a revoked or expired host, an agent that does not report
+its network), and recomputed when the `HostPool` changes.
+
+In this release the agent reports one physical network, on the untagged
+segment only, and **no anti-spoofing capability** (it enforces none), so only
+`Untagged` entries with `antiSpoof: None` can be labelled. `None` provides no
+isolation (see [Anti-spoofing modes](#anti-spoofing-modes)). The scheduler does
+not read these labels yet. See
+[Network state](operation-grants-wire-shape.md#network-state) for the wire
+format.
 
 ## Compatibility
 

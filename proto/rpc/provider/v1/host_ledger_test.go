@@ -450,7 +450,7 @@ func plainOperationAnswer() *OperationAnswer {
 func plainHostAnswer() *HostAnswer {
 	a := fullHostAnswer()
 	a.Context = plainAnswerContext()
-	a.Ledger, a.Fencing, a.Storage = nil, nil, nil
+	a.Ledger, a.Fencing, a.Storage, a.Network = nil, nil, nil, nil
 	return a
 }
 

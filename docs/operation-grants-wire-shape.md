@@ -121,10 +121,13 @@ description of every field.
 | `AnswerContext` | message | What binds an answer to one request and to the host's state: `nonce` (1), `provider_uid`, `host_id`, `install_id`, `enrolment_id` (2–5), `chain_position` (6, store identifier, sequence number and chain head, 56 bytes), `agent_state` and `state_reason` (7, 8), `agent_time` (9, informational), and the continuity fields `continuity_head`, `checkpoint_seq`, `checkpoint_head` (10–12). Every answer body carries one. |
 | `OperationAnswer` | message | The answer about one operation: `context` (1), the `op_id` and `op_enrolment_id` asked about (2, 3), `state` (4), `tombstoned` (5), the recorded identity `kind`, `attempt`, `vm_uid`, `binding_id`, `intent_digest` (6–10) and `outcome_reason` (11). `kind` is the number of the recorded `OperationKind`, carried as an `int32` because `provider.proto` imports this file. |
 | `VMAnswer` | message | The answer about one VM placement: `context` (1), the `vm_uid` and `binding_id` asked about (2, 3), `presence` (4), and for a completed Delete `delete_op_id`, `delete_enrolment_id`, `delete_seq` (5–7). |
-| `HostAnswer` | message | The answer about the host itself: `context` (1), `agent_version` (2, informational), `agent_api_version` (3), `grant_versions` (4, ascending), `mode` (5), `journal_schema_version` (6), `clock_floor` (7, informational), `staged_certificate_sha256` (8), `inventory` (9, see [Host inventory](#host-inventory)), `pending_renewal` (10, see [Certificate renewal](#certificate-renewal)), `store_capacity` (11, see [Store capacity](#store-capacity)), `storage` (14, see [Storage state](#storage-state)). |
+| `HostAnswer` | message | The answer about the host itself: `context` (1), `agent_version` (2, informational), `agent_api_version` (3), `grant_versions` (4, ascending), `mode` (5), `journal_schema_version` (6), `clock_floor` (7, informational), `staged_certificate_sha256` (8), `inventory` (9, see [Host inventory](#host-inventory)), `pending_renewal` (10, see [Certificate renewal](#certificate-renewal)), `store_capacity` (11, see [Store capacity](#store-capacity)), `storage` (14, see [Storage state](#storage-state)), `network` (15, see [Network state](#network-state)). |
 | `RenewalRequest` | message | A host's request to renew its identity certificate for a new key, carried as a host-signed `SignedBlob` in `HostAnswer.pending_renewal`: `renewal_version` (1), `provider_uid`, `host_id`, `install_id`, `enrolment_id` (2–5), `current_certificate_sha256` (6), `certificate_request` (7, DER PKCS #10 for the new key). |
 | `StoreCapacity` | message | How full the host's operation store is, in `HostAnswer.store_capacity`: `live_bytes` (1), `threshold_bytes` (2), `level` (3), `requested_version` (4, the request's `store_capacity_version`, echoed), `version` (5, the content version the agent used). |
 | `HostStorage` | message | The state of the host's local storage pools, in `HostAnswer.storage`: `requested_version` (1, the request's `storage_version`, echoed), `version` (2, the content version the agent used), `pools` (3, the default pool first). |
+| `HostNetwork` | message | The state of the host's physical networks for VM NICs, in `HostAnswer.network`: `requested_version` (1, the request's `network_version`, echoed), `version` (2, the content version the agent used), `physnets` (3, configuration order). |
+| `PhysnetState` | message | One physical network: `name` (1, the configured name), `ready` (2), `reason` (3, empty when ready, otherwise one of a closed set), `mtu` (4), `untagged` (5, the bridge does not filter VLANs), `access_vlans` (6, `VLANRange`s), `capabilities` (7, a closed set). |
+| `VLANRange` | message | An inclusive range of VLAN IDs: `first` (1), `last` (2). |
 | `StoragePoolState` | message | One pool: `name` (1, the configured name), `state` (2), `reason` (3, empty when ready, otherwise one of a closed set), `fs_type` (4), `reflink` (5), `capacity_bytes` (6), `free_bytes` (7), `cache_bytes` (8), `bindings` (9), `held_bindings` (10). |
 | `AgentState` | enum | `UNATTESTED`, `READY`, `QUARANTINED` (values 0–3, 0 is `UNSPECIFIED`). `READY` means the store's continuity is established and the recovery of interrupted operations has run. |
 | `OperationRecordState` | enum | `ACCEPTED`, `EXECUTING`, `COMPLETED`, `FAILED_CLEAN`, `FAILED_DIRTY`, `OUTCOME_UNKNOWN`, `RETIRED` (1–7: what the store records for an operation it holds a record or tombstone of), `NO_RECORD` and `UNKNOWN_TO_AGENT` (8, 9: it holds neither; neither proves anything about the operation). |
@@ -172,6 +175,7 @@ Seventeen additive fields on six existing messages:
 | | `renewal_version` | 5 | uint32 |
 | | `store_capacity_version` | 6 | uint32 |
 | | `storage_version` | 9 | uint32 |
+| | `network_version` | 10 | uint32 |
 | `HostInfo` | `host_answer` | 12 | `SignedBlob` |
 
 - `answer_nonce` is exactly 16 random bytes, fresh for each request. An agent signs an
@@ -199,6 +203,9 @@ Seventeen additive fields on six existing messages:
 - `storage_version` asks the agent to put the state of its local storage pools in the
   signed answer; see [Storage state](#storage-state). It is set only together with
   `answer_nonce`.
+- `network_version` asks the agent to put the state of its physical networks for VM
+  NICs in the signed answer; see [Network state](#network-state). It is set only
+  together with `answer_nonce`.
 - The request fields are set only for a Provider whose type requires operation
   identity. They carry no meaning for other Providers: a `Describe` or `GetHostInfo`
   is answered as without them, and a `TaskStatus` is answered from `task` alone, so
@@ -520,6 +527,49 @@ storage is not usable:
   verification. It is a statement by the host, not a proof. It adds no `body_type` and
   changes no framing.
 
+### Network state
+
+A per-host agent that runs VM networking (development builds) reports the state of its
+physical networks in the signed answer of a `GetHostInfo` that asks for it. The manager
+derives a Host's scheduling labels from it (`Host.status.reportedLabels`, see
+[network-catalogue.md](network-catalogue.md#hoststatusreportedlabels)):
+
+- **Asking.** `GetHostInfoRequest.network_version` is the highest version of
+  `HostNetwork` the caller implements (1), or 0 for none, set only together with
+  `answer_nonce`; an agent refuses it without one (`InvalidArgument`). The manager
+  sets it on every signed `GetHostInfo`. `HostAnswer.network` is set only in the
+  answer to such a request; a verifier refuses one the request did not ask for.
+- **Echo, version and presence.** As for the storage state. An agent whose
+  `agent_api_version` is 8 or later answers a network state in every answer to a
+  request that asks for one, with no physical networks when it runs no VM networking
+  (and in a release build), so a verifier that asked refuses such an agent's answer
+  without one. An older agent answers without it: no label is set for its host.
+- **Physical networks.** At most 16, each named once by its configured name (the
+  rule of `HostPool` `spec.networks[].physicalNetwork`). No bridge or interface name
+  leaves the host.
+- **Readiness and reason.** A ready physical network carries no reason and an MTU
+  from 1280 to 9216. One that is not ready carries one reason of a closed set:
+  `BRIDGE_MISSING`, `NOT_FILTERING`, `FILTERING`, `MTU_MISMATCH`, `HELPER_UNAVAILABLE`,
+  `CHECKER_FAILED`; a verifier refuses any other value.
+- **Segments.** `untagged` says the bridge does not filter VLANs; it then names no
+  access VLAN. `access_vlans` are the VLANs (1 to 4094) a NIC may be made an access
+  port of, in ascending, separate (neither overlapping nor adjacent) ranges, at most
+  256.
+- **Capabilities.** A closed set, each at most once, in this order: `antispoof-mac`,
+  `antispoof-ipv4`, `antispoof-ipv6`. An agent reports one only when it enforces it on
+  every NIC of the physical network. The current agent reports none: it enforces no
+  anti-spoofing yet.
+- **What the current agent reports.** Its one configured physical network, from the
+  bridge's sysfs attributes, read off the request path every 30 seconds: ready when
+  the bridge exists, is a Linux bridge, has an MTU within the bounds, does not
+  filter VLANs (it puts VM NICs on the untagged segment only) and has no port other
+  than a TAP with a smaller MTU than its own (`MTU_MISMATCH` otherwise: an uplink at
+  1500 under a bridge set to 9000 carries 1500); `BRIDGE_MISSING`,
+  `MTU_MISMATCH`, `FILTERING` or `CHECKER_FAILED` (also for a snapshot older than two
+  minutes) otherwise; `HELPER_UNAVAILABLE` until the VM network is attached.
+- **Signature.** `network` is a field of the `HostAnswer` body, covered by its
+  signature like every other field.
+
 ### The per-host agent service
 
 [`proto/agent/v1/agent.proto`](../proto/agent/v1/agent.proto) (package `agent.v1`, Go
@@ -621,8 +671,9 @@ The manager's durable ledger state is described in
 
 ### Agent attestation (development builds)
 
-A development-build agent reports agent API version 7 (version 7 adds the storage
-state, see [Storage state](#storage-state); the ledger behaviour is that of version 6),
+A development-build agent reports agent API version 8 (version 8 adds the network
+state, see [Network state](#network-state); version 7 the storage state, see
+[Storage state](#storage-state); the ledger behaviour is that of version 6),
 grant versions `[2]` and host ledger version 2 (version 2 adds the store's attestation
 record to `HostLedgerState`; the agent API version was unchanged by it because the field
 is additive and versioned by `HostLedgerState.version`). Only a development-build manager with host ledger keys
@@ -1214,8 +1265,12 @@ without renumbering anything above.
   way, at field numbers above those the host-scoped fencing reservation uses. It adds no
   `body_type` and changes no framing or existing field; a body without it encodes byte
   for byte as before. Agent API version 7 marks an agent that always answers it when
-  asked. The Cloud Hypervisor Provider speaks agent API version 7 and routes agents of
-  versions 7 and 6; update Providers before agents.
+  asked.
+- The network state (`GetHostInfoRequest.network_version`, `HostAnswer.network`,
+  `HostNetwork`, `PhysnetState`, `VLANRange`) is additive in the same way. Agent API
+  version 8 marks an agent that always answers it when asked. The Cloud Hypervisor
+  Provider speaks agent API version 8 and routes agents of versions 8 and 7; update
+  Providers before agents.
 - The host ledger reservation is additive in the same way: new messages, enums and a
   new file and service, and fields at unused numbers only. `GrantBody` 19 stays
   unassigned and 27 reserved. Because generated code now knows the reserved fields,
