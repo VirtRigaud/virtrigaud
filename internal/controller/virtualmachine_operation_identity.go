@@ -605,6 +605,11 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 				r.updateStatus(ctx, vm)
 				return stepWaiting, ctrl.Result{RequeueAfter: wait}, nil
 			}
+		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded &&
+			opReq.Kind == contracts.OperationKindPowerOn && vm.DeletionTimestamp.IsZero():
+			// A PowerOn superseded by a change of spec.powerState
+			// (supersedeForPowerChange): its op_id is never delivered
+			// again, and a new power-on is a new attempt.
 		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded && opReq.Kind == contracts.OperationKindDelete:
 			return stepSucceeded, ctrl.Result{}, nil
 		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded && repeatableKind(opReq.Kind):

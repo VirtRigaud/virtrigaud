@@ -487,7 +487,12 @@ func (r *VirtualMachineReconciler) reconfiguredResources(vm *infravirtrigaudiov1
 //     Delete;
 //   - a PowerOff (or graceful shutdown) never supersedes a held PowerOn (or
 //     Reboot): the held operation could still run on the host after the
-//     PowerOff and leave the VM on, while the operator reports it off.
+//     PowerOff and leave the VM on, while the operator reports it off. The
+//     one exception is a PowerOn its host signed it holds no record of,
+//     whose redelivery waits for the host to be Ready: once the spec no
+//     longer asks the VM to run it is superseded and never delivered again
+//     (supersedeForPowerChange), so the power-off is not held behind a host
+//     that is not Ready.
 
 // supersedableHoldReasons are the holds of an attempt in flight whose outcome
 // the controller cannot learn.
@@ -498,6 +503,11 @@ var supersedableHoldReasons = map[string]bool{
 	k8s.ReasonOperationIntentTampered:   true,
 	k8s.ReasonOperationStateLost:        true,
 	k8s.ReasonOperationAnswerUnverified: true,
+	// A PowerOn whose redelivery waits for its host to be Ready (its host
+	// signed it holds no record of it): a Delete removes the VM whatever it
+	// does, so the Delete is not held behind it. A Create held so is never
+	// superseded (supersedableByDelete).
+	k8s.ReasonWaitingForHostReady: true,
 }
 
 // supersedableByDelete reports whether the held attempt a in flight may be
@@ -521,6 +531,37 @@ const eventReasonOperationSuperseded = "OperationSuperseded"
 // signed Delete.
 func (r *VirtualMachineReconciler) supersedeForDelete(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	a *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, error) {
+	return r.supersedeAttempt(ctx, vm, a, "the VM's Delete", fmt.Sprintf(
+		"%s attempt %d (op_id %s) was held, and its outcome cannot be learned; it is superseded by the VM's Delete. What it did on the "+
+			"host is unknown; its intent Secret %s is kept in the Provider's namespace as evidence while the VM exists",
+		a.Kind, a.Attempt, a.OpID, intentSecretName(a.OpID)))
+}
+
+// supersedeForPowerChange ends the PowerOn attempt a of vm as
+// Terminal/Superseded when its host has signed it holds no record of it, the
+// host is not Ready (so its redelivery is held), and vm's spec no longer asks
+// to run. The manager never delivers its op_id again: the power state the
+// spec asks for now follows without waiting for the host, and a later
+// power-on is a new attempt (startAttempt). Its intent Secret is kept as
+// evidence while the VM exists, and a Warning event records it. A delivery
+// of it already in transit when the host answered would still need its
+// grant, which the agent refuses once expired; if one ever ran, the next
+// Describe reports the VM on and the power-off the spec asks for follows.
+func (r *VirtualMachineReconciler) supersedeForPowerChange(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	a *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, error) {
+	return r.supersedeAttempt(ctx, vm, a, "a change of spec.powerState", fmt.Sprintf(
+		"%s attempt %d (op_id %s) was not delivered again: its host signed it holds no record of it and is not Ready, and the VM's "+
+			"spec.powerState no longer asks for it to run. It is superseded and never delivered again; its intent Secret %s is kept in "+
+			"the Provider's namespace as evidence while the VM exists",
+		a.Kind, a.Attempt, a.OpID, intentSecretName(a.OpID)))
+}
+
+// supersedeAttempt ends the held attempt a of vm as Terminal/Superseded,
+// keeps its intent Secret, records a Warning event with msg (names and
+// numbers only), and requeues: the next reconcile goes on without it. by
+// names what superseded it, for the log.
+func (r *VirtualMachineReconciler) supersedeAttempt(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	a *infravirtrigaudiov1beta1.OperationAttempt, by, msg string) (ctrl.Result, error) {
 	done := *a
 	done.Phase, done.Outcome = infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded
 	done.OutcomeReason, done.LastTransitionTime = "", metav1.NewTime(r.now())
@@ -528,11 +569,8 @@ func (r *VirtualMachineReconciler) supersedeForDelete(ctx context.Context, vm *i
 		log.FromContext(ctx).Info("The superseded marker was not written; retrying", "error", err.Error())
 		return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
-	log.FromContext(ctx).Info("A held attempt was superseded by the VM's Delete", "kind", a.Kind, "attempt", a.Attempt, "opID", a.OpID)
-	r.recordEvent(vm, corev1.EventTypeWarning, eventReasonOperationSuperseded, fmt.Sprintf(
-		"%s attempt %d (op_id %s) was held, and its outcome cannot be learned; it is superseded by the VM's Delete. What it did on the "+
-			"host is unknown; its intent Secret %s is kept in the Provider's namespace as evidence while the VM exists",
-		a.Kind, a.Attempt, a.OpID, intentSecretName(a.OpID)))
+	log.FromContext(ctx).Info("A held attempt was superseded by "+by, "kind", a.Kind, "attempt", a.Attempt, "opID", a.OpID)
+	r.recordEvent(vm, corev1.EventTypeWarning, eventReasonOperationSuperseded, msg)
 	return ctrl.Result{Requeue: true}, nil
 }
 

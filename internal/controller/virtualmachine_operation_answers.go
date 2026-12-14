@@ -364,9 +364,10 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		// enrolment: a delivery may be lost, so the same op_id is
 		// delivered again under a fresh grant. For a PowerOn or a Create
 		// that delivery would execute it anew, so it waits, like a new
-		// one, until the host is Ready (holdUntilHostReady).
-		if res, held, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); held || err != nil {
-			return stepWaiting, res, err
+		// one, until the host is Ready; a PowerOn the spec no longer asks
+		// for is superseded instead (holdRedeliveryUntilHostReady).
+		if step, res, done, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); done || err != nil {
+			return step, res, err
 		}
 		return r.sendAttempt(ctx, vm, ia, a, prepared, false)
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNKNOWN_TO_AGENT:

@@ -83,7 +83,8 @@ func agentHostGateApplies(providerCR *infravirtrigaudiov1beta1.Provider) bool {
 // Host's state holds.
 func hostNotReadyCause(h *infravirtrigaudiov1beta1.Host) string {
 	if h == nil {
-		return "it is not registered as a Host of the VM's Provider"
+		return "it is not registered as a Host of the VM's Provider (if it is gone for good, delete the VM; for a create, " +
+			"an administrator may instead clear status.placement.pendingHost)"
 	}
 	c := meta.FindStatusCondition(h.Status.Conditions, k8s.ConditionReady)
 	switch {
@@ -116,6 +117,22 @@ func hostReadyHoldMessage(op, hostID, cause string) string {
 		op, hostID, cause)
 }
 
+// hostGateCause returns why the Host hostID of providerCR is not Ready for a
+// power-on (hostNotReadyCause), or "" when it is, or when the gate does not
+// apply (a Provider whose type runs no per-host agent, or no host). Only a
+// failed read of the Host is an error.
+func (r *VirtualMachineReconciler) hostGateCause(ctx context.Context, providerCR *infravirtrigaudiov1beta1.Provider,
+	hostID, op string) (string, error) {
+	if !agentHostGateApplies(providerCR) || hostID == "" {
+		return "", nil
+	}
+	h, err := r.providerHost(ctx, providerCR, hostID)
+	if err != nil {
+		return "", fmt.Errorf("read the Host of a %s: %w", op, err)
+	}
+	return hostNotReadyCause(h), nil
+}
+
 // holdUntilHostReady holds op (hostReadyOpPowerOn or hostReadyOpCreate) of vm
 // on hostID while that Host is not Ready, for a VM of a Provider whose type
 // runs a per-host agent. When held it sets Ready=False/WaitingForHostReady
@@ -124,37 +141,70 @@ func hostReadyHoldMessage(op, hostID, cause string) string {
 // Ready. Only a failed read of the Host is returned as an error.
 func (r *VirtualMachineReconciler) holdUntilHostReady(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, hostID, op string) (ctrl.Result, bool, error) {
-	if !agentHostGateApplies(providerCR) || hostID == "" {
-		return ctrl.Result{}, false, nil
+	cause, err := r.hostGateCause(ctx, providerCR, hostID, op)
+	if err != nil || cause == "" {
+		return ctrl.Result{}, false, err
 	}
-	h, err := r.providerHost(ctx, providerCR, hostID)
-	if err != nil {
-		return ctrl.Result{}, false, fmt.Errorf("read the Host of a %s: %w", op, err)
-	}
-	cause := hostNotReadyCause(h)
-	if cause == "" {
-		return ctrl.Result{}, false, nil
-	}
+	return r.holdForHost(ctx, vm, hostID, op, cause), true, nil
+}
+
+// holdForHost records the hold of op of vm for hostID, not Ready for cause:
+// Ready=False/WaitingForHostReady, the status written, a bounded requeue.
+func (r *VirtualMachineReconciler) holdForHost(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	hostID, op, cause string) ctrl.Result {
 	log.FromContext(ctx).Info("Holding the VM's "+op+" until its host is Ready", "host", hostID, "cause", cause)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonWaitingForHostReady,
 		hostReadyHoldMessage(op, hostID, cause), vm.Generation)
 	r.updateStatus(ctx, vm)
-	return ctrl.Result{RequeueAfter: hostReadyRecheckInterval}, true, nil
+	return ctrl.Result{RequeueAfter: hostReadyRecheckInterval}
 }
 
-// holdRedeliveryUntilHostReady is holdUntilHostReady for the redelivery of an
-// in-flight attempt a the host signed it holds no record of: a PowerOn or a
-// Create, which that delivery would execute anew, is held on a's host while
-// it is not Ready. Any other kind is never held.
+// wantsPowerOn reports whether vm, not being deleted, asks to run: its
+// spec.powerState is On (the default when unset).
+func wantsPowerOn(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
+	if !vm.DeletionTimestamp.IsZero() {
+		return false
+	}
+	return vm.Spec.PowerState == "" || vm.Spec.PowerState == infravirtrigaudiov1beta1.PowerStateOn
+}
+
+// holdRedeliveryUntilHostReady applies the gate to the redelivery of the
+// in-flight attempt a, which its host just signed it holds no record of
+// (NO_RECORD): a PowerOn or a Create, which that delivery would execute
+// anew, is not delivered while a's host is not Ready. done is false when the
+// redelivery may go ahead (another kind, the gate does not apply, or the host
+// is Ready). Otherwise:
+//   - a PowerOn of a VM that no longer asks to run (spec.powerState changed
+//     to Off or OffGraceful) is never delivered: it is superseded
+//     (supersedeForPowerChange), so the power-off the spec now asks for is
+//     not blocked behind it, and a later power-on is a new attempt;
+//   - any other held redelivery is held with stepHeld, a hold a Delete may
+//     supersede (a PowerOn, supersedableByDelete) and force-delete releases
+//     (a PowerOn or a Create); a Create a plain Delete waits for, as for any
+//     Create in flight.
 func (r *VirtualMachineReconciler) holdRedeliveryUntilHostReady(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, bool, error) {
+	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) (step attemptStep, res ctrl.Result, done bool, err error) {
+	var op string
 	switch a.Kind {
 	case infravirtrigaudiov1beta1.OperationAttemptKindPowerOn:
-		return r.holdUntilHostReady(ctx, vm, ia.providerCR, a.HostID, hostReadyOpPowerOn)
+		op = hostReadyOpPowerOn
 	case infravirtrigaudiov1beta1.OperationAttemptKindCreate:
-		return r.holdUntilHostReady(ctx, vm, ia.providerCR, a.HostID, hostReadyOpCreate)
+		op = hostReadyOpCreate
+	default:
+		return stepWaiting, ctrl.Result{}, false, nil
 	}
-	return ctrl.Result{}, false, nil
+	cause, err := r.hostGateCause(ctx, ia.providerCR, a.HostID, op)
+	if err != nil {
+		return stepWaiting, ctrl.Result{}, true, err
+	}
+	if cause == "" {
+		return stepWaiting, ctrl.Result{}, false, nil
+	}
+	if op == hostReadyOpPowerOn && vm.DeletionTimestamp.IsZero() && !wantsPowerOn(vm) {
+		res, err := r.supersedeForPowerChange(ctx, vm, a)
+		return stepWaiting, res, true, err
+	}
+	return stepHeld, r.holdForHost(ctx, vm, a.HostID, op, cause), true, nil
 }
 
 // waitingForHostReady reports whether vm, not being deleted, is held by this

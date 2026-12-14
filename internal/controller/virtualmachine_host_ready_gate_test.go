@@ -387,3 +387,130 @@ func TestHostReadyGate_PowerOnRedeliveryHeld(t *testing.T) {
 	assert.Equal(t, sends[1].Identity.OpID, sends[len(sends)-1].Identity.OpID, "the same op_id")
 	assert.Equal(t, int64(1), findAttempt(idVM(t, r), contracts.OperationKindPowerOn).Attempt, "no new attempt")
 }
+
+// heldPowerOnRedelivery leaves the fixture VM with a PowerOn attempt in
+// flight whose delivery was lost (the host signs NO_RECORD) and whose
+// redelivery is held because the host is not Ready.
+func heldPowerOnRedelivery(t *testing.T) (*VirtualMachineReconciler, *identityStub, reconcile.Request) {
+	t.Helper()
+	stub := newIdentityStub()
+	r, req := createdIdentityVM(t, stub)
+	stub.describeResp.PowerState = "Off"
+	stub.onSend = func(p contracts.PreparedOperation) (contracts.OperationAnswer, error) {
+		if p.Kind == contracts.OperationKindPowerOn {
+			return contracts.OperationAnswer{}, &contracts.ProviderError{Type: contracts.ErrorTypeUnavailable, Message: "host down"}
+		}
+		return contracts.OperationAnswer{ID: "vm-1"}, nil
+	}
+	setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+		vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+	})
+	reconcileN(t, r, req, 1)
+	setHostConditions(t, r, recovering)
+	stub.onSend = nil
+	reconcileN(t, r, req, 2)
+	require.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn))
+	require.Equal(t, k8s.ReasonWaitingForHostReady, readyReason(idVM(t, r)))
+	a := findAttempt(idVM(t, r), contracts.OperationKindPowerOn)
+	require.NotNil(t, a)
+	require.NotEqual(t, infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal, a.Phase, "in flight, held")
+	return r, stub, req
+}
+
+// A Delete is not held behind a PowerOn whose redelivery waits for the
+// host: it supersedes it (never delivered again) and the signed Delete is
+// sent to the host that is not Ready.
+func TestHostReadyGate_DeleteSupersedesHeldPowerOn(t *testing.T) {
+	r, stub, req := heldPowerOnRedelivery(t)
+	markDeleted(t, r, nil)
+	reconcileN(t, r, req, 4)
+	assert.Equal(t, 1, countKind(stub, contracts.OperationKindDelete), "the Delete is sent")
+	assert.True(t, vmGone(t, r), "released once the Delete Succeeded")
+	assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "the held PowerOn is never delivered again")
+}
+
+// Force-delete releases a VM whose PowerOn or Create redelivery is held.
+func TestHostReadyGate_ForceDeleteReleasesHeldRedelivery(t *testing.T) {
+	t.Run("PowerOn", func(t *testing.T) {
+		r, stub, req := heldPowerOnRedelivery(t)
+		markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+		reconcileN(t, r, req, 2)
+		assert.True(t, vmGone(t, r), "force-delete releases it")
+		assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "the held PowerOn is never delivered again")
+	})
+	t.Run("Create", func(t *testing.T) {
+		stub := newIdentityStub()
+		r, req := identityFixture(t, stub)
+		stub.onSend = func(contracts.PreparedOperation) (contracts.OperationAnswer, error) {
+			return contracts.OperationAnswer{}, &contracts.ProviderError{Type: contracts.ErrorTypeUnavailable, Message: "host down"}
+		}
+		reconcileN(t, r, req, 1)
+		require.Equal(t, gateHost, pendingHost(idVM(t, r)))
+		setHostConditions(t, r, recovering)
+		stub.onSend = nil
+		reconcileN(t, r, req, 1)
+		require.Equal(t, k8s.ReasonWaitingForHostReady, readyReason(idVM(t, r)))
+		creates := countKind(stub, contracts.OperationKindCreate)
+
+		markDeleted(t, r, nil)
+		reconcileN(t, r, req, 2)
+		assert.False(t, vmGone(t, r), "a plain Delete waits for a Create in flight, as before")
+		assert.Equal(t, creates, countKind(stub, contracts.OperationKindCreate), "and the Create is not delivered to the host")
+
+		setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Annotations[forceDeleteAnnotation] = "true"
+		})
+		reconcileN(t, r, req, 1)
+		assert.True(t, vmGone(t, r), "force-delete releases it")
+		assert.Equal(t, creates, countKind(stub, contracts.OperationKindCreate))
+	})
+}
+
+// A spec that no longer asks the VM to run while its PowerOn redelivery is
+// held supersedes that PowerOn: it is never delivered, not even once the
+// host is Ready, the power-off the spec asks for is sent at once, and a later
+// power-on is a new attempt.
+func TestHostReadyGate_SpecOffSupersedesHeldPowerOn(t *testing.T) {
+	t.Run("observed off", func(t *testing.T) {
+		r, stub, req := heldPowerOnRedelivery(t)
+		setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff
+		})
+		reconcileN(t, r, req, 3)
+		a := findAttempt(idVM(t, r), contracts.OperationKindPowerOn)
+		require.NotNil(t, a)
+		assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded, a.Outcome)
+		assert.NotEqual(t, k8s.ReasonWaitingForHostReady, readyReason(idVM(t, r)), "nothing waits any more")
+
+		setHostConditions(t, r, recovered)
+		reconcileN(t, r, req, 3)
+		assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "the superseded PowerOn is never delivered")
+
+		// A later power-on is a new attempt.
+		setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
+		reconcileN(t, r, req, 1)
+		assert.Equal(t, 2, countKind(stub, contracts.OperationKindPowerOn))
+		sends := stub.sent()
+		assert.NotEqual(t, sends[1].Identity.OpID, sends[len(sends)-1].Identity.OpID, "a new op_id")
+		assert.Equal(t, int64(2), findAttempt(idVM(t, r), contracts.OperationKindPowerOn).Attempt)
+	})
+	t.Run("observed on", func(t *testing.T) {
+		r, stub, req := heldPowerOnRedelivery(t)
+		stub.describeResp.PowerState = "On"
+		setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff
+		})
+		reconcileN(t, r, req, 3)
+		assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOff), "the power-off is sent to the host that is not Ready")
+		setHostConditions(t, r, recovered)
+		reconcileN(t, r, req, 2)
+		assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "the superseded PowerOn is never delivered")
+	})
+}
+
+// A missing Host names the way out in the hold message.
+func TestHostReadyGate_MissingHostMessage(t *testing.T) {
+	assert.Contains(t, hostNotReadyCause(nil), "status.placement.pendingHost")
+}
