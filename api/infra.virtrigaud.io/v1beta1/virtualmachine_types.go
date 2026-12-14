@@ -579,13 +579,17 @@ type VMNetworkInterfaceStatus struct {
 	// +kubebuilder:validation:MaxLength=63
 	CatalogEntry string `json:"catalogEntry,omitempty"`
 
-	// EntryIdentity is an opaque digest of what the catalogue entry was
-	// when the NIC was placed on it: its physical network, segmentation, MTU
-	// and anti-spoofing mode. It reveals none of them. The operator compares
-	// it with the entry's current definition before every start of the VM:
-	// an entry that was removed and re-added under the same name with
-	// another definition is refused (NetworkAuthorized=False/EntryChanged),
-	// never silently applied to the NIC. Written only by the operator.
+	// EntryIdentity records what the catalogue entry was when the NIC was
+	// placed on it: a version tag ("v1:") and a truncated, unkeyed SHA-256
+	// of the entry's physical network, segmentation, MTU and anti-spoofing
+	// mode. It detects a change of the entry; it is NOT confidential (anyone
+	// who can read this status can test guesses of those values against it).
+	// It is stable across managers and across a re-created Provider. The
+	// operator compares it with the entry's current definition before every
+	// create attempt, start and restart of the VM: an entry that was removed
+	// and re-added under the same name with another definition is refused
+	// (NetworkAuthorized=False/EntryChanged), never silently applied to the
+	// NIC. Written only by the operator.
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	EntryIdentity string `json:"entryIdentity,omitempty"`

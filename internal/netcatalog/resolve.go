@@ -17,7 +17,6 @@ limitations under the License.
 package netcatalog
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -64,23 +63,32 @@ func IdentityOf(e *infrav1beta1.PoolNetworkRef) Identity {
 	return id
 }
 
-// entryIdentityDomain separates the entry digest from every other use of
-// the key.
+// entryIdentityDomain separates the entry digest from every other SHA-256
+// use.
 const entryIdentityDomain = "virtrigaud-entry-identity/1"
 
-// Digest is the opaque record of id kept in VM status
-// (status.networks[].entryIdentity): an HMAC-SHA256 keyed with key (the
-// Provider's UID, which a tenant of another namespace cannot read), so the
-// recorded value does not let a tenant test guesses of the physical network
-// or VLAN. 32 hexadecimal characters.
-func (id Identity) Digest(key string) string {
-	m := hmac.New(sha256.New, []byte(key))
+// EntryIdentityVersion prefixes every Digest: a future change of the
+// canonical form gets another version, so a recorded value of an older
+// version is never mistaken for one of the current form.
+const EntryIdentityVersion = "v1:"
+
+// Digest is the record of id kept in VM status
+// (status.networks[].entryIdentity): EntryIdentityVersion followed by the
+// first 32 hexadecimal characters of an unkeyed SHA-256 of id's canonical
+// form (the domain, physical network, mode, VLAN, MTU and anti-spoofing mode,
+// each NUL-terminated). It is stable: the same definition gives the same
+// value on every manager and across a re-created Provider. It only detects a
+// change of the entry's definition; it is NOT confidential: anyone who can
+// read the VM's status can test guesses of the physical network, VLAN and
+// MTU against it.
+func (id Identity) Digest() string {
+	h := sha256.New()
 	for _, part := range []string{entryIdentityDomain, id.PhysicalNetwork, id.Mode,
 		strconv.FormatInt(int64(id.VLANID), 10), strconv.FormatInt(int64(id.MTU), 10), id.AntiSpoof} {
-		m.Write([]byte(part))
-		m.Write([]byte{0})
+		h.Write([]byte(part))
+		h.Write([]byte{0})
 	}
-	return hex.EncodeToString(m.Sum(nil))[:32]
+	return EntryIdentityVersion + hex.EncodeToString(h.Sum(nil))[:32]
 }
 
 // Entry returns the catalogue entry named name in networks (an item with
@@ -162,8 +170,6 @@ type Request struct {
 	Placed bool
 	// Recorded is the VM's status.networks.
 	Recorded []infrav1beta1.VMNetworkInterfaceStatus
-	// DigestKey keys the entry digests (the Provider's UID).
-	DigestKey string
 }
 
 // ResolvedNIC is one authorised NIC.
@@ -280,7 +286,7 @@ func Resolve(req Request) Decision {
 				"catalogue entry %q (spec.networks[%d], %s) is invalid; the administrator must correct it", e.Name, i, n.Ref.Name)
 		}
 		id := IdentityOf(e)
-		digest := id.Digest(req.DigestKey)
+		digest := id.Digest()
 		if record && req.Recorded[i].EntryIdentity != digest {
 			return refuse(true, k8s.ReasonNetworkEntryChanged,
 				"catalogue entry %q (spec.networks[%d], %s) changed since the NIC was placed on it; the NIC is never "+

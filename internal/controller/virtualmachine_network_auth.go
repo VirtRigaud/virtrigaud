@@ -136,9 +136,8 @@ func (r *VirtualMachineReconciler) resolveNetworkGate(ctx context.Context, vm *i
 	}
 	req := netcatalog.Request{
 		Grant:     netcatalog.Grant{PoolNamespace: providerCR.Namespace, Namespace: vm.Namespace},
-		Placed:    vmPlaced(vm),
-		Recorded:  vm.Status.Networks,
-		DigestKey: string(providerCR.UID),
+		Placed:   vmPlaced(vm),
+		Recorded: vm.Status.Networks,
 	}
 	if pool != nil {
 		req.Networks = pool.Spec.Networks

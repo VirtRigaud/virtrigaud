@@ -30,7 +30,6 @@ import (
 const (
 	poolNS   = "provider-system"
 	tenantNS = "tenant-a"
-	provUID  = "0b5f4c1e-provider-uid"
 )
 
 // grantedEntry is a MACOnly Access entry granted to namespaces labelled
@@ -94,22 +93,36 @@ func TestGranted(t *testing.T) {
 func TestIdentityDigest(t *testing.T) {
 	a := grantedEntry("prod", 120)
 	b := grantedEntry("prod", 121)
-	da, db := IdentityOf(&a).Digest(provUID), IdentityOf(&b).Digest(provUID)
+	da, db := IdentityOf(&a).Digest(), IdentityOf(&b).Digest()
 	if da == db {
 		t.Fatal("entries on different VLANs have the same digest")
 	}
-	if len(da) != 32 || strings.Contains(da, "120") && strings.Contains(da, "datacenter") {
-		t.Fatalf("digest %q is not an opaque 32-character value", da)
-	}
-	if IdentityOf(&a).Digest("another-provider") == da {
-		t.Fatal("the digest does not depend on its key")
+	if !strings.HasPrefix(da, EntryIdentityVersion) || len(da) != len(EntryIdentityVersion)+32 {
+		t.Fatalf("digest %q is not %q and 32 hexadecimal characters", da, EntryIdentityVersion)
 	}
 	// Fields outside the identity (grant, address policy) do not change it.
 	c := grantedEntry("prod", 120)
 	c.ConsumerNamespaceSelector = nil
 	c.IPv4 = nil
-	if IdentityOf(&c).Digest(provUID) != da {
+	if IdentityOf(&c).Digest() != da {
 		t.Fatal("the digest depends on fields outside the entry's identity")
+	}
+}
+
+// TestIdentityDigest_GoldenVector pins the canonical form: the value is
+// unkeyed and stable, so a VM placed under one Provider object keeps its
+// identity when the Provider is re-created (another UID) and on every
+// manager. A change of this vector is a change of the canonical form and
+// needs another EntryIdentityVersion.
+func TestIdentityDigest_GoldenVector(t *testing.T) {
+	id := Identity{PhysicalNetwork: "datacenter", Mode: "Access", VLANID: 120, MTU: 1500, AntiSpoof: "None"}
+	const want = "v1:21d40983778ca150d8dba58b2e95b6ea"
+	if got := id.Digest(); got != want {
+		t.Fatalf("Digest() = %q, want %q", got, want)
+	}
+	untagged := Identity{PhysicalNetwork: "datacenter", Mode: "Untagged", MTU: 1500, AntiSpoof: "None"}
+	if untagged.Digest() == want {
+		t.Fatal("the mode is not part of the digest")
 	}
 }
 
@@ -127,7 +140,7 @@ func TestResolve(t *testing.T) {
 	teamA := tenantGrant(map[string]string{"team": "a"})
 	teamB := tenantGrant(map[string]string{"team": "b"})
 	prod := grantedEntry("prod", 120)
-	prodDigest := IdentityOf(&prod).Digest(provUID)
+	prodDigest := IdentityOf(&prod).Digest()
 	recorded := []infrav1beta1.VMNetworkInterfaceStatus{{Name: "eth0", CatalogEntry: "prod", EntryIdentity: prodDigest}}
 	withIP := func(ip string, prefix int32) NIC {
 		n := nic("eth0", "prod")
@@ -148,9 +161,9 @@ func TestResolve(t *testing.T) {
 			NICs: []NIC{{Ref: infrav1beta1.VMNetworkRef{Name: "eth0"}}}}, ""},
 		{"legacy: no HostPool", Request{NICs: []NIC{nic("eth0", "")}}, ""},
 		{"legacy: catalogue removed under a placed VM", Request{Networks: []infrav1beta1.PoolNetworkRef{{Name: "descriptive"}},
-			NICs: []NIC{nic("eth0", "prod")}, Placed: true, Recorded: recorded, DigestKey: provUID}, k8s.ReasonNetworkEntryNotFound},
+			NICs: []NIC{nic("eth0", "prod")}, Placed: true, Recorded: recorded}, k8s.ReasonNetworkEntryNotFound},
 		{"legacy: catalogue removed, attachment without CH block", Request{NICs: []NIC{{Ref: infrav1beta1.VMNetworkRef{Name: "eth0"}}},
-			Placed: true, Recorded: recorded, DigestKey: provUID}, k8s.ReasonNetworkEntryNotFound},
+			Placed: true, Recorded: recorded}, k8s.ReasonNetworkEntryNotFound},
 		{"legacy: CH block names an entry", Request{Networks: []infrav1beta1.PoolNetworkRef{{Name: "descriptive"}},
 			NICs: []NIC{nic("eth0", "prod")}}, k8s.ReasonNetworkEntryNotFound},
 		{"catalogue: NIC without networkRef", Request{Networks: entries, Grant: teamA,
@@ -167,29 +180,30 @@ func TestResolve(t *testing.T) {
 		{"not granted (never placed)", Request{Networks: entries, Grant: teamB, NICs: []NIC{nic("eth0", "prod")}},
 			k8s.ReasonNetworkNotGranted},
 		{"grant revoked (placed)", Request{Networks: entries, Grant: teamB, NICs: []NIC{nic("eth0", "prod")},
-			Placed: true, Recorded: recorded, DigestKey: provUID}, k8s.ReasonNetworkGrantRevoked},
+			Placed: true, Recorded: recorded}, k8s.ReasonNetworkGrantRevoked},
 		{"None entry: other namespace never granted", Request{Networks: entries, Grant: teamA,
 			NICs: []NIC{nic("eth0", "infra-only")}}, k8s.ReasonNetworkNotGranted},
 		{"None entry: the pool's namespace", Request{Networks: entries, Grant: Grant{PoolNamespace: poolNS, Namespace: poolNS},
 			NICs: []NIC{nic("eth0", "infra-only")}}, k8s.ReasonNetworkAuthorized},
 		{"placed, recorded identity matches", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "prod")},
-			Placed: true, Recorded: recorded, DigestKey: provUID}, k8s.ReasonNetworkAuthorized},
+			Placed: true, Recorded: recorded}, k8s.ReasonNetworkAuthorized},
 		{"placed, entry re-added with another VLAN", Request{Networks: []infrav1beta1.PoolNetworkRef{grantedEntry("prod", 121)},
-			Grant: teamA, NICs: []NIC{nic("eth0", "prod")}, Placed: true, Recorded: recorded, DigestKey: provUID},
+			Grant: teamA, NICs: []NIC{nic("eth0", "prod")}, Placed: true, Recorded: recorded},
 			k8s.ReasonNetworkEntryChanged},
 		{"placed, entry re-added and not granted any more: EntryChanged first", Request{
 			Networks: []infrav1beta1.PoolNetworkRef{grantedEntry("prod", 121)}, Grant: teamB, NICs: []NIC{nic("eth0", "prod")},
-			Placed: true, Recorded: recorded, DigestKey: provUID}, k8s.ReasonNetworkEntryChanged},
-		{"placed, recorded under another key", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "prod")},
-			Placed: true, Recorded: recorded, DigestKey: "other"}, k8s.ReasonNetworkEntryChanged},
+			Placed: true, Recorded: recorded}, k8s.ReasonNetworkEntryChanged},
+		{"placed, recorded under another identity version", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "prod")},
+			Placed: true, Recorded: []infrav1beta1.VMNetworkInterfaceStatus{{Name: "eth0", CatalogEntry: "prod",
+				EntryIdentity: strings.TrimPrefix(prodDigest, EntryIdentityVersion)}}}, k8s.ReasonNetworkEntryChanged},
 		{"placed, NIC added", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "prod"), nic("eth1", "prod")},
-			Placed: true, Recorded: recorded, DigestKey: provUID}, k8s.ReasonNetworkChangeNeedsRecreate},
+			Placed: true, Recorded: recorded}, k8s.ReasonNetworkChangeNeedsRecreate},
 		{"placed, NIC renamed", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth9", "prod")},
-			Placed: true, Recorded: recorded, DigestKey: provUID}, k8s.ReasonNetworkChangeNeedsRecreate},
+			Placed: true, Recorded: recorded}, k8s.ReasonNetworkChangeNeedsRecreate},
 		{"placed, other entry", Request{Networks: withExtra, Grant: teamA, NICs: []NIC{nic("eth0", "macs")},
-			Placed: true, Recorded: recorded, DigestKey: provUID}, k8s.ReasonNetworkChangeNeedsRecreate},
+			Placed: true, Recorded: recorded}, k8s.ReasonNetworkChangeNeedsRecreate},
 		{"placed with no record (adopted)", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "prod")},
-			Placed: true, DigestKey: provUID}, k8s.ReasonNetworkAuthorized},
+			Placed: true}, k8s.ReasonNetworkAuthorized},
 		{"MAC on a Deny entry", Request{Networks: entries, Grant: teamA, NICs: []NIC{withMAC("prod", "02:00:00:00:00:01")}},
 			k8s.ReasonNetworkMACNotPermitted},
 		{"universal MAC on an Allow entry", Request{Networks: withExtra, Grant: teamA,
@@ -250,7 +264,7 @@ func TestResolve(t *testing.T) {
 func TestResolve_RecordAndGuestMTU(t *testing.T) {
 	prod := grantedEntry("prod", 120)
 	d := Resolve(Request{Networks: []infrav1beta1.PoolNetworkRef{prod}, Grant: tenantGrant(map[string]string{"team": "a"}),
-		DigestKey: provUID, NICs: []NIC{
+		NICs: []NIC{
 			{Ref: infrav1beta1.VMNetworkRef{Name: "eth0"}, Attachment: attachment("prod", ptr.To[int32](1500))},
 			nic("eth1", "prod"),
 		}})
@@ -260,7 +274,7 @@ func TestResolve_RecordAndGuestMTU(t *testing.T) {
 	if d.NICs[0].GuestMTU != 1500 || d.NICs[1].GuestMTU != 9000 {
 		t.Fatalf("guest MTUs = %d, %d", d.NICs[0].GuestMTU, d.NICs[1].GuestMTU)
 	}
-	want := infrav1beta1.VMNetworkInterfaceStatus{Name: "eth1", CatalogEntry: "prod", EntryIdentity: IdentityOf(&prod).Digest(provUID)}
+	want := infrav1beta1.VMNetworkInterfaceStatus{Name: "eth1", CatalogEntry: "prod", EntryIdentity: IdentityOf(&prod).Digest()}
 	if d.Record[1] != want {
 		t.Fatalf("record = %+v, want %+v", d.Record[1], want)
 	}

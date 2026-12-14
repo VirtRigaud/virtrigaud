@@ -145,3 +145,31 @@ func TestAgentAnswerConditionMirrored(t *testing.T) {
 		t.Fatalf("scheduler condition %q, Host controller condition %q", scheduler.ConditionAgentAnswerVerified, HostConditionAgentAnswer)
 	}
 }
+
+// TestResolveNetworkGate_StableAcrossProviderRecreate: the entry identity a
+// placed VM records does not depend on the Provider object, so a Provider
+// deleted and re-created under the same name (another UID) still authorises
+// its placed VMs instead of making every one EntryChanged.
+func TestResolveNetworkGate_StableAcrossProviderRecreate(t *testing.T) {
+	if !netcatalog.ActsOnCatalogue {
+		t.Skip("a release build does not act on the catalogue")
+	}
+	ctx := context.Background()
+	r, prov := netGateWorld(t, map[string]string{"team": "a"}, infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor)
+	vm, atts := netGateVM()
+	g, err := r.resolveNetworkGate(ctx, vm, prov, atts)
+	if err != nil || !g.authorized() || len(g.decision.Record) != 1 {
+		t.Fatalf("first resolution: %+v, %v", g.decision, err)
+	}
+	vm.Status.Networks = g.decision.Record
+	vm.Status.ID = "placed"
+	recreated := prov.DeepCopy()
+	recreated.UID = "another-uid"
+	g2, err := r.resolveNetworkGate(ctx, vm, recreated, atts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g2.decision.Reason != k8s.ReasonNetworkAuthorized {
+		t.Fatalf("after the Provider was re-created: %s (%s), want Authorized", g2.decision.Reason, g2.decision.Message)
+	}
+}

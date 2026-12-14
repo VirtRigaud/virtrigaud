@@ -222,10 +222,14 @@ network or VLAN. A release build refuses every VM that names or needs a
 catalogue entry with `DevelopmentBuildRequired`.
 
 **Entry identity.** When a VM is first placed, the manager records, in the
-same status write as its pending host, each NIC's entry name and an opaque
-digest of the entry's physical network, segmentation, MTU and anti-spoofing
-mode in `status.networks[]` (`name`, `catalogEntry`, `entryIdentity`; keyed
-with the Provider's UID, so it reveals none of them). Before each later
+same status write as its pending host, each NIC's entry name and a digest
+of the entry's physical network, segmentation, MTU and anti-spoofing mode in
+`status.networks[]` (`name`, `catalogEntry`, `entryIdentity`). The digest is
+a version tag (`v1:`) followed by a truncated, unkeyed SHA-256 of those
+values: it is the same on every manager and survives a re-created Provider,
+and it only detects a change. It is **not** confidential: anyone who can
+read the VM's status can test guesses of the physical network, VLAN and MTU
+against it, so do not rely on it to hide them. Before each later
 create attempt, power-on or restart the current entry must have the
 recorded identity (`EntryChanged` otherwise). Per-name immutability of an
 entry cannot stop a delete followed by a re-add; this check does. To move a

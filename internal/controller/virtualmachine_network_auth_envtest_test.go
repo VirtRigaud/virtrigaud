@@ -216,7 +216,8 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 		Expect(vm.Status.Networks).To(HaveLen(1))
 		Expect(vm.Status.Networks[0].Name).To(Equal("eth0"))
 		Expect(vm.Status.Networks[0].CatalogEntry).To(Equal(netEnvEntry))
-		Expect(vm.Status.Networks[0].EntryIdentity).To(HaveLen(32))
+		Expect(vm.Status.Networks[0].EntryIdentity).To(HavePrefix(netcatalog.EntryIdentityVersion))
+		Expect(vm.Status.Networks[0].EntryIdentity).To(HaveLen(len(netcatalog.EntryIdentityVersion) + 32))
 
 		auths := e.netAuthsOf(providerv1.Provider_Create_FullMethodName)
 		Expect(auths).To(HaveLen(1))
