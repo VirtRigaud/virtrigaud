@@ -17,12 +17,15 @@ limitations under the License.
 package grpc
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -101,4 +104,53 @@ func TestReadTaskStatus_RedactsTheProviderError(t *testing.T) {
 		assert.True(t, strings.Contains(st.Error, "clone failed"), "the diagnosis is kept: %q", st.Error)
 	}
 	assert.Equal(t, "disk full", readTaskStatus(&providerv1.TaskStatusResponse{Done: true, Error: "disk full"}).Error)
+}
+
+// validateClient answers Validate with a refusal whose message is msg.
+type validateClient struct {
+	providerv1.ProviderClient
+	msg string
+}
+
+func (v validateClient) Validate(context.Context, *providerv1.ValidateRequest, ...grpc.CallOption) (*providerv1.ValidateResponse, error) {
+	return &providerv1.ValidateResponse{Ok: false, Message: v.msg}, nil
+}
+
+// A provider's validation message (logged on every retry) is redacted and
+// bounded.
+func TestValidate_RedactsTheProviderMessage(t *testing.T) {
+	err := (&Client{client: validateClient{msg: providerSecretText}}).Validate(context.Background())
+	require.Error(t, err)
+	assertNoProviderSecret(t, err.Error())
+	assert.Contains(t, err.Error(), "provider validation failed: clone failed")
+
+	err = (&Client{client: validateClient{msg: strings.Repeat("a=", 2<<20)}}).Validate(context.Background())
+	require.Error(t, err)
+	assert.LessOrEqual(t, len(err.Error()), len("provider validation failed: ")+maxProviderTextBytes)
+}
+
+// A large provider text (a gRPC message may hold megabytes) costs a bounded
+// scan, is bounded and still redacted.
+func TestProviderText_Large(t *testing.T) {
+	in := providerSecretText + " " + strings.Repeat("a=", 2<<20)
+	start := time.Now()
+	for range 10 {
+		got := providerText(in)
+		assertNoProviderSecret(t, got)
+		assert.LessOrEqual(t, len(got), maxProviderTextBytes)
+		assert.True(t, strings.HasSuffix(got, providerTextCut))
+	}
+	assert.Less(t, time.Since(start), 2*time.Second, "ten 4 MiB texts")
+
+	mapped := (&Client{}).mapGRPCError("create", status.Error(codes.Internal, in))
+	assertNoProviderSecret(t, mapped.Error())
+	assert.Less(t, len(mapped.Error()), 2*maxProviderTextBytes)
+	st, ok := status.FromError(mapped)
+	require.True(t, ok)
+	// status.FromError of a wrapped status prefixes the wrapper's text.
+	assert.LessOrEqual(t, len(st.Message()), len("create failed: ")+maxProviderTextBytes)
+
+	long := readTaskStatus(&providerv1.TaskStatusResponse{Done: true, Error: in})
+	assertNoProviderSecret(t, long.Error)
+	assert.LessOrEqual(t, len(long.Error), maxProviderTextBytes)
 }

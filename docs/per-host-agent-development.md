@@ -971,10 +971,17 @@ recorded or logged: URL userinfo and credential query parameters
 kept), `Cookie` and credential `X-` headers, bearer credentials, PEM blocks,
 cloud-init user-data bodies (`#cloud-config`, a boothook or a script, to the
 end of the text), `password=`, `secret=`, `token=` style pairs (also as JSON,
-YAML and `--flag value`), JSON Web Tokens and AWS access key ids. The text is
-redacted before it is cut, so a secret across the bound is removed whole, and
-the cut never splits a marker. The Cloud Hypervisor API client redacts the
-start of an error answer's body the same way before it keeps 256 bytes of it.
+a Go map or header, YAML, `key = value`, `password: value` in prose and
+`--flag value`), JSON Web Tokens and AWS access key ids. The text is redacted
+before it is cut, from a window of four times the bound (2 KiB) whose edge
+drops the token it would split, so the scan is bounded whatever the error's
+length, a secret across the bound is removed whole, and the cut never splits a
+marker. The Cloud Hypervisor API client redacts and bounds an error answer's
+body the same way before it keeps 256 bytes of it, and the binding recovery's
+audit detail and the network reconcile's finding detail are redacted and
+bounded too. A secret written without anything that names it (a bare password,
+a key without its PEM armour, an unquoted value with a space in it) is not
+recognised: the redaction backs up the producers, it does not replace them.
 The text stays on the host: the manager's attempt status keeps
 the closed-set `outcomeReason` only, and the provider answer's `error` is
 not changed.

@@ -43,7 +43,8 @@ const providerDetailEllipsis = "…"
 // (newlines included) and invalid UTF-8 become spaces, runs of whitespace
 // collapse to one space, and the result is cut to maxProviderDetailBytes on
 // a rune boundary, never inside a marker. The text is redacted before it is
-// cut, so a secret that crosses the bound is still found whole.
+// cut (from a window of redact.WindowFactor times the bound, so the scan is
+// bounded), so a secret that crosses the bound is still found whole.
 //
 // The messages of the image-prepare paths are written by the manager; the
 // provider's detail is appended to them, never used alone. Providers already
@@ -55,7 +56,10 @@ func sanitizeProviderDetail(err error) string {
 	if err == nil {
 		return ""
 	}
-	msg := redact.Text(stripURLUserinfoInText(providerErrorMessage(err)))
+	// A bounded scan: the detail is redacted from a window of
+	// redact.WindowFactor times the bound (whose edge drops the token it
+	// would split), however long the provider's text is.
+	msg := redact.Text(stripURLUserinfoInText(redact.Window(providerErrorMessage(err), redact.WindowFactor*maxProviderDetailBytes)))
 	msg = strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || unicode.IsControl(r) {
 			return ' '

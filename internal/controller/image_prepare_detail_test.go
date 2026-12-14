@@ -20,6 +20,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -70,6 +71,14 @@ func TestSanitizeProviderDetail(t *testing.T) {
 				assert.True(t, strings.HasPrefix(body[i:], "[REDACTED]"), "pad %d: %q", pad, body[i:])
 			}
 		}
+	})
+
+	t.Run("a very large detail costs a bounded scan", func(t *testing.T) {
+		start := time.Now()
+		got := sanitizeProviderDetail(errors.New("import password=imgpw42 " + strings.Repeat("a=", 2<<20)))
+		assert.Less(t, time.Since(start), 2*time.Second)
+		assert.NotContains(t, got, "imgpw42")
+		assert.LessOrEqual(t, len(got), maxProviderDetailBytes)
 	})
 
 	t.Run("a long detail is cut on a rune boundary", func(t *testing.T) {
