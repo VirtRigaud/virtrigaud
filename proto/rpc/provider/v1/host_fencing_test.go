@@ -491,7 +491,7 @@ func fullAnswerContextNoFencing() *AnswerContext {
 func fullHostAnswerNoFencing() *HostAnswer {
 	a := fullHostAnswer()
 	a.Context = fullAnswerContextNoFencing()
-	a.Fencing, a.Storage = nil, nil
+	a.Fencing, a.Storage, a.Network = nil, nil, nil
 	return a
 }
 
