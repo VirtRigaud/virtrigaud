@@ -561,8 +561,10 @@ derives a Host's scheduling labels from it (`Host.status.reportedLabels`, see
   anti-spoofing yet.
 - **What the current agent reports.** Its one configured physical network, from the
   bridge's sysfs attributes, read off the request path every 30 seconds: ready when
-  the bridge exists, is a Linux bridge, has an MTU within the bounds and does not
-  filter VLANs (it puts VM NICs on the untagged segment only); `BRIDGE_MISSING`,
+  the bridge exists, is a Linux bridge, has an MTU within the bounds, does not
+  filter VLANs (it puts VM NICs on the untagged segment only) and has no port other
+  than a TAP with a smaller MTU than its own (`MTU_MISMATCH` otherwise: an uplink at
+  1500 under a bridge set to 9000 carries 1500); `BRIDGE_MISSING`,
   `MTU_MISMATCH`, `FILTERING` or `CHECKER_FAILED` (also for a snapshot older than two
   minutes) otherwise; `HELPER_UNAVAILABLE` until the VM network is attached.
 - **Signature.** `network` is a field of the `HostAnswer` body, covered by its
