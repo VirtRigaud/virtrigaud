@@ -13,6 +13,8 @@
 #                                the VirtualMachine of the check: one network,
 #                                a static guest address on the lab bridge;
 #                                HOST_PIN=<Host> pins it to that Host,
+#                                POLICY_REF=<VMPlacementPolicy> references
+#                                that policy instead (it must exist),
 #                                PEER_ADDR=<addr> makes the guest ping that
 #                                address and write VRTG-PING ok|fail to its
 #                                serial console
@@ -75,6 +77,7 @@ IMAGE=${IMAGE:-noble-raw}
 # UPLINK: an interface enslaved to the bridge at setup (default none).
 UPLINK=${UPLINK:-}
 HOST_PIN=${HOST_PIN:-}
+POLICY_REF=${POLICY_REF:-}
 PEER_ADDR=${PEER_ADDR:-}
 # PING_WAIT: how long the guest tries to reach PEER_ADDR (seconds).
 PING_WAIT=${PING_WAIT:-600}
@@ -220,7 +223,13 @@ workload)
   # be deleted before this one is made).
   $K -n "$PROVIDER_NS" get vmclass ch-small >/dev/null && $K -n "$PROVIDER_NS" get vmimage "$IMAGE" >/dev/null ||
     fail "run workload.sh first: the VMClass ch-small and the VMImage $IMAGE are missing"
-  pin=$(pin_ref "$HOST_PIN") || fail "cannot pin the workload to $HOST_PIN"
+  if [ -n "$POLICY_REF" ]; then
+    [ -z "$HOST_PIN" ] || fail "HOST_PIN and POLICY_REF are exclusive"
+    $K -n "$PROVIDER_NS" get vmplacementpolicy "$POLICY_REF" >/dev/null || fail "no VMPlacementPolicy $POLICY_REF"
+    pin="  placementRef: {name: $POLICY_REF}"
+  else
+    pin=$(pin_ref "$HOST_PIN") || fail "cannot pin the workload to $HOST_PIN"
+  fi
   peer=
   if [ -n "$PEER_ADDR" ]; then
     # The guest pings the peer until it answers or PING_WAIT passes, then
@@ -267,7 +276,7 @@ $pin
           - [sh, -c, 'i=\$(ls /sys/class/net | grep -v "^lo\$" | head -n1); ${guest_mtu}ip link set "\$i" up; ip addr add $GUEST_ADDR/24 dev "\$i"; echo "VRTG-CH-NET iface=\$i mac=\$(cat /sys/class/net/\$i/address) mtu=\$(cat /sys/class/net/\$i/mtu) addr=$GUEST_ADDR" > /dev/ttyS0']
 $peer
 EOF
-  log "VirtualMachine $PROVIDER_NS/$VM created with one network${HOST_PIN:+, pinned to $HOST_PIN}${PEER_ADDR:+, pinging $PEER_ADDR}" ;;
+  log "VirtualMachine $PROVIDER_NS/$VM created with one network${HOST_PIN:+, pinned to $HOST_PIN}${POLICY_REF:+, policy $POLICY_REF}${PEER_ADDR:+, pinging $PEER_ADDR}" ;;
 
 check-peer)
   VM=${2:-ch-net}

@@ -41,7 +41,9 @@
 #   mh-ctl.sh vm NAME HOST GUEST_ADDR [PEER_ADDR]
 #                                      a VirtualMachine with one network,
 #                                      pinned to HOST (HOST "-": not
-#                                      pinned, the scheduler chooses),
+#                                      pinned, the scheduler chooses;
+#                                      HOST "policy:NAME": references the
+#                                      VMPlacementPolicy NAME),
 #                                      pinging PEER_ADDR
 #   mh-ctl.sh status                   Hosts and VirtualMachines
 #   mh-ctl.sh managers                 each manager replica: unit, main pid,
@@ -153,8 +155,9 @@ objects)
 
 vm)
   VM=${1:?name}; H=${2:?host or -}; GA=${3:?guest address}
-  pin=$H; [ "$H" != - ] || pin=
-  export H; HOST_PIN=$pin GUEST_ADDR=$GA PEER_ADDR=${4:-} OUT=${OUT:-/root/ev-net} bash "$HERE/network.sh" workload "$VM" ;;
+  pin=$H; pol=
+  case "$H" in -) pin= ;; policy:*) pin=; pol=${H#policy:} ;; esac
+  export H; HOST_PIN=$pin POLICY_REF=$pol GUEST_ADDR=$GA PEER_ADDR=${4:-} OUT=${OUT:-/root/ev-net} bash "$HERE/network.sh" workload "$VM" ;;
 
 status)
   $K -n "$PROVIDER_NS" get hosts -o wide

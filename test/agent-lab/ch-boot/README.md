@@ -353,7 +353,9 @@ hosts.
   in-process position.
 
 `mh-ctl.sh vm NAME - GUEST_ADDR` creates a VM that is not pinned: the
-scheduler chooses its host.
+scheduler chooses its host. `mh-ctl.sh vm NAME policy:POLICY GUEST_ADDR`
+references an existing VMPlacementPolicy instead (`POLICY_REF` of
+`network.sh workload`).
 
 `power-loop.sh run VM OUT` (control-plane VM) keeps one VM cycling Off and
 On, logging each step's duration or timeout to OUT, until `power-loop.sh
