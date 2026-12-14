@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -40,17 +41,23 @@ import (
 // applyNetworkBlocks reads no block of a VMNetworkAttachment for it. What
 // an attachment asks of it falls in two classes:
 //
-//   - Security controls (cloudHypervisorSecurityFields): a network type
-//     other than bridged, a VLAN, trunk or private VLAN, port security, a
-//     filter, isolation, a firewall or encryption. A VM that asks for one
-//     is never run without it:
+//   - Security controls (cloudHypervisorSecurityFields): a segment selector
+//     (a libvirt network or bridge, a Proxmox bridge, a vSphere portgroup or
+//     distributed switch: the NIC would land on the host's own physical
+//     network instead), a network type other than bridged, a VLAN, trunk or
+//     private VLAN, port security, a filter, isolation, any firewall or
+//     encryption block. A VM that asks for one is never run without it:
 //   - no Create is sent: Ready and Provisioning are False with
 //     ReasonNetworkNotSupported (refuseCreateUnsupportedNetworks);
 //   - a Create attempt already in flight is never sent again: the host is
-//     asked about its op_id (the operation-identity machinery), and one
-//     the host has no record of is closed as not performed
-//     (networkRefusedCreate); one the host completed is recorded (id and
-//     placement) and the VM is then kept powered off and held
+//     asked about its op_id (the operation-identity machinery). A bare
+//     NO_RECORD is no proof it will not run (a delivery may still be in
+//     transit under its grant), so the attempt is held, never delivered
+//     again (networkRefusedCreate); it is closed only on durable evidence:
+//     on a host the host ledger drives, the host signs its retirement
+//     (retireUnknown, RETIRED: Retired), which a Delete of the VM also
+//     accepts. One the host ran is recorded (id and placement) when its
+//     record shows it, and the VM is then kept powered off and held
 //     (holdExistingUnsupportedNetworks); one whose outcome is unknown stays
 //     in the operation-identity hold, with the security reason added to its
 //     message (noteNetworkRefusalOnHold);
@@ -85,9 +92,17 @@ const (
 		"the VLAN the host's administrator configured, and no isolation is enforced): "
 	networkRefusalCreateTail   = "; remove them"
 	networkRefusalExistingTail = "; remove them or delete the VM"
-	// networkRefusalNotResent is the outcome reason of a Create attempt the
-	// host had no record of and that was therefore not sent again.
+	// networkRefusalNotResent is the outcome reason of a power-on or reboot
+	// attempt the host had no record of and that was therefore not sent
+	// again.
 	networkRefusalNotResent = "not sent again: a network attachment asks for a security control the Provider does not enforce"
+	// msgNetworkCreateHeld is the hold of an in-flight Create the host has
+	// no record of whose VM's network attachments ask for a security
+	// control the Provider does not enforce (followed by the detail).
+	msgNetworkCreateHeld = "Create attempt %d is held and never delivered again: its host signs it holds no record of it, which " +
+		"does not prove a delivery still in transit will not run; it closes only when its host signs its retirement (a host " +
+		"the host ledger drives), and the VM is recorded and kept powered off if its host ever shows it ran. Remove the " +
+		"refused fields to let it complete, or force-delete the VM (any VM it made is then left on the host): "
 )
 
 // cloudHypervisorSecurityFields lists, for one attachment, the security
@@ -100,6 +115,28 @@ func cloudHypervisorSecurityFields(net *infravirtrigaudiov1beta1.VMNetworkAttach
 	n := net.Spec.Network
 	if n.Type != "" && n.Type != infravirtrigaudiov1beta1.NetworkTypeBridged {
 		out = append(out, "spec.network.type")
+	}
+	// A segment selector names a network of another hypervisor: the NIC
+	// would land on the host's own physical network instead, so it is
+	// refused like a VLAN.
+	if vs := n.VSphere; vs != nil {
+		if vs.Portgroup != "" {
+			out = append(out, "spec.network.vsphere.portgroup")
+		}
+		if vs.DistributedSwitch != nil {
+			out = append(out, "spec.network.vsphere.distributedSwitch")
+		}
+	}
+	if lv := n.Libvirt; lv != nil {
+		if lv.NetworkName != "" {
+			out = append(out, "spec.network.libvirt.networkName")
+		}
+		if lv.Bridge != nil {
+			out = append(out, "spec.network.libvirt.bridge")
+		}
+	}
+	if px := n.Proxmox; px != nil && px.Bridge != "" {
+		out = append(out, "spec.network.proxmox.bridge")
 	}
 	if vs := n.VSphere; vs != nil {
 		if v := vs.VLAN; v != nil && (v.VlanID != nil || len(v.TrunkVlanIDs) != 0 || v.PrimaryVlanID != nil ||
@@ -125,10 +162,12 @@ func cloudHypervisorSecurityFields(net *infravirtrigaudiov1beta1.VMNetworkAttach
 		if sec.Isolation != nil {
 			out = append(out, "spec.security.isolation")
 		}
-		if sec.Firewall != nil && (sec.Firewall.Enabled || len(sec.Firewall.Rules) != 0) {
+		// Any firewall or encryption block asks for something (a default
+		// policy, a key) whether or not it is marked enabled.
+		if sec.Firewall != nil {
 			out = append(out, "spec.security.firewall")
 		}
-		if sec.Encryption != nil && sec.Encryption.Enabled {
+		if sec.Encryption != nil {
 			out = append(out, "spec.security.encryption")
 		}
 	}
@@ -274,11 +313,14 @@ func (r *VirtualMachineReconciler) holdExistingUnsupportedNetworks(ctx context.C
 }
 
 // networkRefusedCreate reports whether the in-flight attempt a, which its
-// host signed it has no record of, must be closed as not performed instead
-// of being sent again: ia.networkRefusal is set (the VM's network
-// attachments ask for a security control the Provider does not enforce) and
-// a would start the VM's guest on its network (a Create, a PowerOn or a
-// Reboot). Other kinds (a power-off, a Delete) are delivered again as usual.
+// host signed it has no record of, must not be sent again: ia.networkRefusal
+// is set (the VM's network attachments ask for a security control the
+// Provider does not enforce) and a would start the VM's guest on its
+// network (a Create, a PowerOn or a Reboot). A Create is then held (no
+// closure on a bare NO_RECORD); a PowerOn or Reboot is closed Cancelled
+// (the VM exists: should a delivery in transit still run it, the next
+// Describe shows it running and holdExistingUnsupportedNetworks powers it
+// off). Other kinds (a power-off, a Delete) are delivered again as usual.
 func networkRefusedCreate(ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) bool {
 	if ia.networkRefusal == "" || mutationOff(guardCHNetworkNoResend) {
 		return false
@@ -338,4 +380,37 @@ func (r *VirtualMachineReconciler) noteIgnoredNetworkHints(vm *infravirtrigaudio
 	if !warned {
 		r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonIgnoredByProvider, msg)
 	}
+}
+
+// networkRefusalOf is unsupportedNetworkRefusal of vm's network attachments
+// read now, for a path that has not resolved them (the Delete). An
+// attachment that cannot be read is refused (fail closed: an in-flight
+// Create is then never delivered again).
+func (r *VirtualMachineReconciler) networkRefusalOf(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	provider *infravirtrigaudiov1beta1.Provider) string {
+	if providerType(provider) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
+		return ""
+	}
+	var nets []*infravirtrigaudiov1beta1.VMNetworkAttachment
+	var unreadable []string
+	for _, ref := range vm.Spec.Networks {
+		if ref.NetworkRef == nil {
+			continue
+		}
+		n := &infravirtrigaudiov1beta1.VMNetworkAttachment{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: vm.Namespace, Name: ref.NetworkRef.Name}, n); err != nil {
+			unreadable = append(unreadable, ref.NetworkRef.Name)
+			continue
+		}
+		nets = append(nets, n)
+	}
+	detail := unsupportedNetworkRefusal(provider, nets)
+	if len(unreadable) != 0 && !mutationOff(guardCHNetworkRefused) {
+		u := "VMNetworkAttachment " + strings.Join(unreadable, ", ") + " cannot be read"
+		if detail == "" {
+			return networkRefusalDetail + u
+		}
+		return detail + "; " + u
+	}
+	return detail
 }

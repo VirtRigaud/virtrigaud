@@ -56,8 +56,21 @@ func TestCloudHypervisorNetworkFields(t *testing.T) {
 	}{
 		{name: "nothing", spec: spec{}},
 		{name: "default MTU, bridged", spec: spec{Network: nc{MTU: i32(1500), Type: infravirtrigaudiov1beta1.NetworkTypeBridged}}},
+		{name: "a libvirt model only", spec: spec{Network: nc{Libvirt: &infravirtrigaudiov1beta1.LibvirtNetworkConfig{Model: "virtio"}}}},
 		{name: "a libvirt bridge", spec: spec{Network: nc{Libvirt: &infravirtrigaudiov1beta1.LibvirtNetworkConfig{
-			Bridge: &infravirtrigaudiov1beta1.BridgeConfig{Name: "br0"}}}}},
+			Bridge: &infravirtrigaudiov1beta1.BridgeConfig{Name: "br0"}}}}, security: []string{"spec.network.libvirt.bridge"}},
+		{name: "a libvirt network", spec: spec{Network: nc{Libvirt: &infravirtrigaudiov1beta1.LibvirtNetworkConfig{
+			NetworkName: "isolated-pci"}}}, security: []string{"spec.network.libvirt.networkName"}},
+		{name: "a proxmox bridge", spec: spec{Network: nc{Proxmox: &infravirtrigaudiov1beta1.ProxmoxNetworkConfig{Bridge: "vmbr1"}}},
+			security: []string{"spec.network.proxmox.bridge"}},
+		{name: "a vsphere portgroup and switch", spec: spec{Network: nc{VSphere: &infravirtrigaudiov1beta1.VSphereNetworkConfig{
+			Portgroup: "pg-dmz", DistributedSwitch: &infravirtrigaudiov1beta1.DistributedSwitchConfig{Name: "dvs"}}}},
+			security: []string{"spec.network.vsphere.portgroup", "spec.network.vsphere.distributedSwitch"}},
+		{name: "a firewall default policy alone", spec: spec{Security: &infravirtrigaudiov1beta1.NetworkSecurityConfig{
+			Firewall: &infravirtrigaudiov1beta1.FirewallConfig{DefaultPolicy: "deny"}}}, security: []string{"spec.security.firewall"}},
+		{name: "an encryption key, not enabled", spec: spec{Security: &infravirtrigaudiov1beta1.NetworkSecurityConfig{
+			Encryption: &infravirtrigaudiov1beta1.NetworkEncryptionConfig{KeyRef: &infravirtrigaudiov1beta1.LocalObjectReference{Name: "k"}}}},
+			security: []string{"spec.security.encryption"}},
 		{name: "vsphere VLAN type none", spec: spec{Network: nc{VSphere: &infravirtrigaudiov1beta1.VSphereNetworkConfig{
 			VLAN: &infravirtrigaudiov1beta1.VLANConfig{Type: "none"}}}}},
 		{name: "proxmox firewall off", spec: spec{Network: nc{Proxmox: &infravirtrigaudiov1beta1.ProxmoxNetworkConfig{Firewall: boolp(false)}}}},

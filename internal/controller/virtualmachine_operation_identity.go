@@ -1367,6 +1367,10 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 		return res, nil
 	}
 	ia.deleteRef = &ref
+	// An in-flight Create of a VM whose network attachments ask for a
+	// security control the Provider does not enforce is never delivered
+	// again for its Delete either.
+	ia.networkRefusal = r.networkRefusalOf(ctx, vm, providerCR)
 	if stateLost(vm) {
 		if force {
 			return r.releaseLeavingHypervisorVM(ctx, vm, vmLeftOperationHeld)

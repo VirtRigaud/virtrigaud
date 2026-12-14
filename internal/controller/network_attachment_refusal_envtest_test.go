@@ -71,7 +71,7 @@ func (e *identityEnv) askVLAN(ctx context.Context) {
 
 // vlanSpec asks for VLAN 120.
 var vlanSpec = infravirtrigaudiov1beta1.VMNetworkAttachmentSpec{Network: infravirtrigaudiov1beta1.NetworkConfig{
-	Proxmox: &infravirtrigaudiov1beta1.ProxmoxNetworkConfig{Bridge: "vmbr0", VLANTag: i32(120)}}}
+	Proxmox: &infravirtrigaudiov1beta1.ProxmoxNetworkConfig{VLANTag: i32(120)}}}
 
 // readyOf is the VM's Ready condition (it must exist).
 func readyOf(ctx context.Context, g Gomega, key client.ObjectKey) *metav1.Condition {
@@ -109,7 +109,7 @@ var _ = Describe("Cloud Hypervisor network attachment refusal (envtest, developm
 		}, 2*time.Second, 100*time.Millisecond).Should(Succeed())
 	})
 
-	It("closes an in-flight Create the host has no record of as not performed, and never sends it", func() {
+	It("holds an in-flight Create the host has no record of, and never sends it", func() {
 		e := newIdentityEnv(ctx)
 		crashed := make(chan struct{})
 		stop := e.startManager(ctx, crashAt(crashAfterPrepared, contracts.OperationKindCreate, crashed))
@@ -123,12 +123,12 @@ var _ = Describe("Cloud Hypervisor network attachment refusal (envtest, developm
 			got := getIdentityVM(ctx, g, key)
 			a := findAttempt(got, contracts.OperationKindCreate)
 			g.Expect(a).NotTo(BeNil())
-			g.Expect(a.Phase).To(Equal(infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal))
-			g.Expect(a.Outcome).To(Equal(infravirtrigaudiov1beta1.OperationAttemptOutcomeCancelled))
-			g.Expect(a.OutcomeReason).To(ContainSubstring("not sent again"))
+			g.Expect(a.Phase).NotTo(Equal(infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal),
+				"a bare NO_RECORD never closes it (no host ledger here to sign a retirement)")
 			c := readyOf(ctx, g, key)
 			g.Expect(c.Reason).To(Equal(k8s.ReasonNetworkNotSupported), c.Message)
-			g.Expect(c.Message).To(ContainSubstring(networkRefusalCreatePrefix))
+			g.Expect(c.Message).To(ContainSubstring("held and never delivered again"))
+			g.Expect(c.Message).To(ContainSubstring("spec.network.proxmox.vlanTag"))
 		}, "30s", "100ms").Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(e.delivered(providerv1.Provider_Create_FullMethodName)).To(BeZero(), "never delivered")
@@ -209,5 +209,41 @@ var _ = Describe("Cloud Hypervisor network attachment refusal (envtest, developm
 			g.Expect(c.Message).To(ContainSubstring("spec.qos"))
 		}, "30s", "100ms").Should(Succeed())
 		Expect(e.target.AcceptedOperations(providerv1.OperationKind_OPERATION_KIND_CREATE)).To(Equal(1))
+	})
+	It("closes an in-flight power-on the host has no record of, never sends it, and keeps the VM off", func() {
+		e := newIdentityEnv(ctx)
+		stop := e.startManager(ctx, nil)
+		key := e.networkVM(ctx, "poweron", infravirtrigaudiov1beta1.VMNetworkAttachmentSpec{}, infravirtrigaudiov1beta1.PowerStateOff)
+		e.waitCreated(ctx, key)
+		stop()
+		crashed := make(chan struct{})
+		stop = e.startManager(ctx, crashAt(crashAfterPrepared, contracts.OperationKindPowerOn, crashed))
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			vm := getIdentityVM(ctx, Default, key)
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+			return k8sClient.Update(ctx, vm)
+		})).To(Succeed())
+		Eventually(crashed, "30s").Should(BeClosed())
+		stop()
+		e.askVLAN(ctx)
+
+		e.startManager(ctx, nil)
+		Eventually(func(g Gomega) {
+			g.Expect(e.target.FinishTasks()).To(Succeed())
+			got := getIdentityVM(ctx, g, key)
+			a := findAttempt(got, contracts.OperationKindPowerOn)
+			g.Expect(a).NotTo(BeNil())
+			g.Expect(a.Phase).To(Equal(infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal))
+			g.Expect(a.Outcome).To(Equal(infravirtrigaudiov1beta1.OperationAttemptOutcomeCancelled))
+			c := readyOf(ctx, g, key)
+			g.Expect(c.Reason).To(Equal(k8s.ReasonNetworkNotSupported), c.Message)
+			g.Expect(c.Message).To(ContainSubstring(networkRefusalExistingPrefix))
+		}, "30s", "100ms").Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(e.target.FinishTasks()).To(Succeed())
+			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName)).To(BeZero(), "the power-on is never delivered")
+			g.Expect(e.target.AcceptedOperations(providerv1.OperationKind_OPERATION_KIND_POWER_ON)).To(BeZero())
+			g.Expect(getIdentityVM(ctx, g, key).Status.PowerState).To(Equal(infravirtrigaudiov1beta1.ObservedPowerStateOff))
+		}, 2*time.Second, 100*time.Millisecond).Should(Succeed())
 	})
 })

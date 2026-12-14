@@ -374,9 +374,18 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			}
 		}
 		if networkRefusedCreate(ia, a) {
-			// Nothing ran, and the VM's network attachments now ask for a
-			// security control the Provider does not enforce: the Create (or
-			// power-on) is closed as not performed, never delivered again.
+			// The VM's network attachments now ask for a security control
+			// the Provider does not enforce: the attempt is never delivered
+			// again. A bare NO_RECORD does not prove a Create will not run
+			// (a delivery may be in transit under its grant): it is held,
+			// and closes only on the host's signed retirement (above, on a
+			// host the ledger drives). A PowerOn or Reboot of a VM that
+			// exists is closed: if a delivery in transit runs it anyway,
+			// the next Describe sees it and the VM is powered off.
+			if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate {
+				return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonNetworkNotSupported,
+					fmt.Sprintf(msgNetworkCreateHeld, a.Attempt)+ia.networkRefusal, operationHoldRecheckInterval), nil
+			}
 			return r.closeAttempt(ctx, vm, ia, a, infravirtrigaudiov1beta1.OperationAttemptOutcomeCancelled, networkRefusalNotResent, "")
 		}
 		// The host signed that it has no record under its current
