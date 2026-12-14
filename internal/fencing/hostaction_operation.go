@@ -65,6 +65,16 @@ type HostActionOperation struct {
 	Attempt uint64
 }
 
+// maxOperationVMUID bounds an operation's VM UID (a Kubernetes uid).
+const maxOperationVMUID = 128
+
+// valid reports whether o names an operation completely: 16-byte op_id and
+// binding, a VM UID, a specified kind and an attempt of at least 1.
+func (o *HostActionOperation) valid() bool {
+	return len(o.OpID) == recordIDLen && len(o.BindingID) == recordIDLen && o.VMUID != "" && len(o.VMUID) <= maxOperationVMUID &&
+		o.Kind != providerv1.OperationKind_OPERATION_KIND_UNSPECIFIED && o.Attempt > 0
+}
+
 // attemptKinds maps an attempt marker's kind to the wire kind.
 var attemptKinds = map[infrav1beta1.OperationAttemptKind]providerv1.OperationKind{
 	infrav1beta1.OperationAttemptKindCreate:           providerv1.OperationKind_OPERATION_KIND_CREATE,
@@ -82,10 +92,20 @@ func attemptInFlight(p infrav1beta1.OperationAttemptPhase) bool {
 		p == infrav1beta1.OperationAttemptPhaseAccepted
 }
 
+// supersededHold reports whether a is an attempt the VM's Delete superseded
+// (Terminal/Superseded): the manager stopped asking about it, but its host
+// may still hold it OutcomeUnknown and refuse the Delete VM_BUSY, so a
+// release must reach it. The host acts only if it holds the operation
+// OutcomeUnknown.
+func supersededHold(a *infrav1beta1.OperationAttempt) bool {
+	return a.Phase == infrav1beta1.OperationAttemptPhaseTerminal && a.Outcome == infrav1beta1.OperationAttemptOutcomeSuperseded
+}
+
 // operationTarget reads the attempt an operation action names: the VM must
 // exist with the request's uid and use the request's Provider, and carry an
 // attempt with the request's op_id on host. inFlight additionally requires
-// the attempt to be in flight (before consumption). It returns the
+// the attempt to be in flight or superseded by the VM's Delete (before
+// consumption). It returns the
 // operation, or why not and whether that is final.
 func operationTarget(ctx context.Context, c client.Reader, fr *infrav1alpha1.FencingRecoveryRequest, host string,
 	inFlight bool) (*HostActionOperation, string, bool) {
@@ -122,8 +142,9 @@ func operationTarget(ctx context.Context, c client.Reader, fr *infrav1alpha1.Fen
 		switch {
 		case a.HostID != host:
 			return nil, fmt.Sprintf("the attempt %s was sent to another host than %s", a.OpID, host), true
-		case inFlight && !attemptInFlight(a.Phase):
-			return nil, fmt.Sprintf("the attempt %s is not in flight (%s)", a.OpID, a.Phase), true
+		case inFlight && !attemptInFlight(a.Phase) && !supersededHold(a):
+			return nil, fmt.Sprintf("the attempt %s is neither in flight nor superseded by the VM's Delete (%s %s)", a.OpID, a.Phase,
+				a.Outcome), true
 		case !okKind || errOp != nil || errBinding != nil || len(op) != recordIDLen || len(binding) != recordIDLen || a.Attempt <= 0:
 			return nil, fmt.Sprintf("the attempt %s does not name a kind, binding and attempt number", a.OpID), true
 		}
