@@ -3093,23 +3093,42 @@ and isolated bridges.
 **What the access VLAN isolates, and what it does not.** The access VLAN is
 the host administrator's choice, per host, for every VM NIC on that host;
 no field of a VirtualMachine or a VMNetworkAttachment selects it. The
-manager does not create a VM on a `cloudhypervisor` Provider whose
-VMNetworkAttachment sets a network type other than `bridged`
-(`network.type`: `isolated`, `nat`, `host-only`, `external`), a VLAN or trunk
-(`vsphere.vlan`, `proxmox.vlanTag`), an MTU other than the default 1500
-(`network.mtu`, `proxmox.mtu`), or an isolation, firewall, encryption,
-port-security or filter setting (`security.*`, `proxmox.firewall: true`,
-`vsphere.security`, `libvirt.filterRef`): the VM's Ready and Provisioning
-conditions are False with reason `NetworkNotSupported`, naming the fields, a
-Warning event is recorded, and nothing is sent, not even an image prepare or
-a placement. It is checked at every Create and re-create; an attachment
-edited after the VM was created changes nothing on the host. A Create already
-in flight (a placement's pending host, a create marker or a Create operation
-attempt) is not held: it may already have made the VM, so it is sent again
-as it was, and one Warning event says the fields are ignored. Bandwidth
-settings (`spec.qos`, `proxmox.rateLimit`, `vsphere.trafficShaping`) claim
-no isolation and are ignored for a `cloudhypervisor` Provider, as they are
-for the others. The agent also refuses
+manager never runs a VM on a `cloudhypervisor` Provider without a network
+**security control** its VMNetworkAttachment asks for and the Provider does
+not enforce: a network type other than `bridged` (`network.type`:
+`isolated`, `nat`, `host-only`, `external`), a VLAN, trunk or private VLAN
+(`vsphere.vlan`, `proxmox.vlanTag`), port security (`vsphere.security`), a
+filter (`libvirt.filterRef`), a firewall (`proxmox.firewall: true`,
+`security.firewall`), isolation or encryption (`security.isolation`,
+`security.encryption`):
+
+- **Not created yet:** no Create is sent, not even an image prepare or a
+  placement. Ready and Provisioning are False with reason
+  `NetworkNotSupported`, naming the fields, and a Warning event is recorded.
+- **A Create already in flight** (its attempt marker exists, it may have
+  been sent) is never sent again. The host is asked about its op_id through
+  the operation-identity answers, and nothing new is executed:
+  - the host signs it has no record of it: the attempt is closed as
+    `Cancelled` (not performed, never delivered again) and the VM is held as
+    not created, as above;
+  - the host completed it: the VM is recorded as created (its id and host),
+    then powered off (a hard power-off) and kept off, with Ready=False and
+    `NetworkNotSupported` ("The VM exists and is kept powered off");
+  - the outcome is unknown, or the attempt is held for another reason: the
+    existing operation-identity hold (`OperationOutcomeUnknown`, ...) and its
+    operator recovery path stay as they are, and the hold's message names the
+    refused fields too.
+- **A VM that exists** (or whose attachment is edited later to ask for such a
+  control) is powered off and kept off: no power-on, reboot or reconfigure is
+  sent while the field is set. Remove the field, or delete the VM.
+
+**Configuration hints** the Provider ignores are said, not refused: an MTU
+other than the default 1500 (`network.mtu`, `proxmox.mtu`; the MTU is the
+host's physical network's), `spec.qos`, `proxmox.rateLimit` and
+`vsphere.trafficShaping` (no bandwidth is shaped). The VM is created and
+runs; the condition `NetworkSettingsApplied` is False with reason
+`IgnoredByProvider`, naming them, and a Warning event is recorded once per
+generation. VMs of other Provider types are unaffected. The agent also refuses
 a Create request whose network entry names a VLAN. It keeps the VMs' frames on that
 VLAN, apart from the other VLANs of the same bridge (for example the host's
 own management VLAN): the bridge drops a guest's frame tagged with any
