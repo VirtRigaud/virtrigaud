@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -31,6 +32,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/wire"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 )
 
@@ -59,6 +61,79 @@ type TapInfo struct {
 	// VLANs are its bridge VLANs as the kernel reports them (they act only
 	// while the bridge filters VLANs).
 	VLANs []TapVLAN
+	// Filter is its anti-spoofing filter as read back (nil: none). Only
+	// TAP_LIST reports it.
+	Filter *FilterState
+}
+
+// TapFilter is a TAP's anti-spoofing filter, as asked for.
+type TapFilter struct {
+	// Mode is netfilter.ModeMACOnly or netfilter.ModeStrict.
+	Mode netfilter.Mode
+	// GuestMAC is the guest's MAC.
+	GuestMAC net.HardwareAddr
+	// Addresses are the authorised source addresses (Strict only).
+	Addresses []netip.Addr
+}
+
+// FilterState is a TAP's filter as the helper read it back.
+type FilterState struct {
+	// Mode is its mode (netfilter.ModeUnknown when it cannot be read).
+	Mode netfilter.Mode
+	// Active: the authorised traffic passes; false: deny-all.
+	Active bool
+	// Intact: every object is present and exactly what its mode, MAC and
+	// addresses render.
+	Intact bool
+	// GuestMAC is the guest MAC it lets through.
+	GuestMAC net.HardwareAddr
+	// Addresses are the installed authorised addresses.
+	Addresses []netip.Addr
+}
+
+// wire is f as the protocol carries it.
+func (f *TapFilter) wire() *pb.TapFilter {
+	if f == nil {
+		return nil
+	}
+	w := &pb.TapFilter{GuestMac: append([]byte(nil), f.GuestMAC...)}
+	switch f.Mode {
+	case netfilter.ModeMACOnly:
+		w.Mode = pb.FilterMode_FILTER_MODE_MAC_ONLY
+	case netfilter.ModeStrict:
+		w.Mode = pb.FilterMode_FILTER_MODE_STRICT
+	}
+	for _, a := range f.Addresses {
+		w.Addresses = append(w.Addresses, a.AsSlice())
+	}
+	return w
+}
+
+// filterState is a read-back filter state (nil: none).
+func filterState(st *pb.TapFilterState) *FilterState {
+	if st == nil {
+		return nil
+	}
+	out := &FilterState{Active: st.GetActive(), Intact: st.GetIntact(), GuestMAC: append(net.HardwareAddr(nil), st.GetGuestMac()...)}
+	switch st.GetMode() {
+	case pb.FilterMode_FILTER_MODE_MAC_ONLY:
+		out.Mode = netfilter.ModeMACOnly
+	case pb.FilterMode_FILTER_MODE_STRICT:
+		out.Mode = netfilter.ModeStrict
+	}
+	for _, raw := range st.GetAddresses() {
+		a, ok := netip.AddrFromSlice(raw)
+		if !ok {
+			// An address that does not decode makes the state unusable.
+			out.Intact = false
+			continue
+		}
+		if len(raw) == net.IPv4len {
+			a = a.Unmap()
+		}
+		out.Addresses = append(out.Addresses, a)
+	}
+	return out
 }
 
 // TapVLAN is one bridge VLAN of a TAP.
@@ -88,6 +163,10 @@ type TapSegment struct {
 	// MTU is the physical network's MTU, which must be the bridge's (0: the
 	// bridge's, whatever it is).
 	MTU uint32
+	// Filter, when set, makes the TAP a filtered one: its filter is
+	// installed deny-all before it is enslaved (its Addresses are not read
+	// here).
+	Filter *TapFilter
 }
 
 func tapInfo(ti *pb.TapInfo) TapInfo {
@@ -96,6 +175,7 @@ func tapInfo(ti *pb.TapInfo) TapInfo {
 	for _, v := range ti.GetVlans() {
 		out.VLANs = append(out.VLANs, TapVLAN{VID: v.GetVid(), PVID: v.GetPvid(), Untagged: v.GetUntagged()})
 	}
+	out.Filter = filterState(ti.GetFilter())
 	return out
 }
 
@@ -125,6 +205,7 @@ func checkTap(ti *pb.TapInfo, name, stamp string) error {
 func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr, seg TapSegment) (TapInfo, error) {
 	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapEnsure{TapEnsure: &pb.TapEnsure{
 		Name: name, Stamp: stamp, OwnerUid: owner, Bridge: bridge, GuestMac: guestMAC, AccessVlan: uint32(seg.AccessVLAN), Mtu: seg.MTU,
+		Filter: seg.Filter.wire(),
 	}}})
 	if err != nil {
 		return TapInfo{}, err
@@ -240,6 +321,25 @@ func (c *Client) SetTapState(ctx context.Context, name, stamp string, up bool) (
 	return tapInfo(resp.GetTap()), nil
 }
 
+// ActivateTap makes the attachment's filtered TAP's filter f active and
+// sets the TAP up. The helper installs f, reads it back and sets the TAP up
+// only when it is intact and the one asked for; on any failure the TAP is
+// left or set down.
+func (c *Client) ActivateTap(ctx context.Context, name, stamp string, f TapFilter) (TapInfo, error) {
+	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapSetState{TapSetState: &pb.TapSetState{Name: name, Stamp: stamp,
+		Up: true, Filter: f.wire()}}})
+	if err != nil {
+		return TapInfo{}, err
+	}
+	if err := checkTap(resp.GetTap(), name, stamp); err != nil {
+		return TapInfo{}, err
+	}
+	if !resp.GetTap().GetUp() {
+		return TapInfo{}, fmt.Errorf("host helper net: the TAP's state read back is not up: %w", ErrProtocol)
+	}
+	return tapInfo(resp.GetTap()), nil
+}
+
 // DeleteTap deletes the attachment's TAP; an absent TAP is deleted.
 func (c *Client) DeleteTap(ctx context.Context, name, stamp string) error {
 	_, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapDelete{TapDelete: &pb.TapDelete{Name: name, Stamp: stamp}}})
@@ -252,23 +352,43 @@ var ErrTapListOverflow = errors.New("host helper net: more TAPs than one answer 
 
 // ListTaps lists every TAP of the agent's shape.
 func (c *Client) ListTaps(ctx context.Context) ([]TapInfo, error) {
+	out, _, err := c.ListTapsFiltering(ctx)
+	return out, err
+}
+
+// ListTapsFiltering lists every TAP of the agent's shape with its filter,
+// and reports whether the helper enforces TAP filters now.
+func (c *Client) ListTapsFiltering(ctx context.Context) ([]TapInfo, bool, error) {
+	out, err := c.listTaps(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return out.taps, out.filtering, nil
+}
+
+type tapList struct {
+	taps      []TapInfo
+	filtering bool
+}
+
+func (c *Client) listTaps(ctx context.Context) (tapList, error) {
 	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapList{TapList: &pb.TapList{}}})
 	if err != nil {
-		return nil, err
+		return tapList{}, err
 	}
 	res := resp.GetTaps()
 	if res == nil {
-		return nil, fmt.Errorf("host helper net: TAP_LIST answered no list: %w", ErrProtocol)
+		return tapList{}, fmt.Errorf("host helper net: TAP_LIST answered no list: %w", ErrProtocol)
 	}
 	if res.GetOverflow() {
-		return nil, ErrTapListOverflow
+		return tapList{}, ErrTapListOverflow
 	}
 	out := make([]TapInfo, 0, len(res.GetTaps()))
 	for _, ti := range res.GetTaps() {
 		if !netlife.ValidTapName(ti.GetName()) {
-			return nil, fmt.Errorf("host helper net: a listed TAP of another shape: %w", ErrProtocol)
+			return tapList{}, fmt.Errorf("host helper net: a listed TAP of another shape: %w", ErrProtocol)
 		}
 		out = append(out, tapInfo(ti))
 	}
-	return out, nil
+	return tapList{taps: out, filtering: res.GetFiltering()}, nil
 }

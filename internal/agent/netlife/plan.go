@@ -125,6 +125,15 @@ func Plan(desired []Desired, observed []Observed) ReconcilePlan {
 				up := d.Active
 				act.SetUp = &up
 			}
+			// A running filtered endpoint whose filter is not its desired
+			// one (deleted, changed, not intact) is activated again: the
+			// backend installs the filter whole before it forwards.
+			if d.Active && o.Up && d.Allow.Mode != AntiSpoofNone && !o.Filter.Enforces(d.Allow) &&
+				!guard.Off(guard.NetFilterDriftReactivates) {
+				up := true
+				act.SetUp = &up
+				p.Drift = append(p.Drift, Finding{TapName: name, Detail: "the endpoint's anti-spoofing filter was not its desired one: activated again"})
+			}
 			p.Actions = append(p.Actions, act)
 		}
 	}
@@ -207,7 +216,7 @@ func RunPlan(ctx context.Context, b Primitives, p ReconcilePlan) (Report, error)
 				continue
 			}
 			if *act.SetUp {
-				if err := b.Activate(ctx, a.ID, a.BindingID, AllowSet{}); err != nil {
+				if err := b.Activate(ctx, a.ID, a.BindingID, act.Desired.Allow); err != nil {
 					fail(a, "activate", err)
 					continue
 				}

@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/netip"
 	"sync"
 	"testing"
 
@@ -29,6 +30,7 @@ import (
 
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 )
 
@@ -202,5 +204,45 @@ func TestClientOpenTapChecksDescriptor(t *testing.T) {
 		if file != nil {
 			_ = file.Close()
 		}
+	}
+}
+
+// TestClientTapFilter: EnsureTap and ActivateTap carry the filter (mode,
+// guest MAC, addresses) and ListTapsFiltering reports the helper's filter
+// states and whether it filters.
+func TestClientTapFilter(t *testing.T) {
+	a := netAttachment(1)
+	name, _ := a.TapName()
+	stamp := a.Stamp().String()
+	v4, v6 := netip.MustParseAddr("10.20.0.10"), netip.MustParseAddr("2001:db8::10")
+	rc := &recorder{resp: func(_ role.Role, req *pb.Request) *pb.Response {
+		ti := &pb.TapInfo{Name: name, Stamp: stamp, OwnerUid: netlife.TapOwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp()}
+		if req.GetTapList() != nil {
+			ti.Filter = &pb.TapFilterState{Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, Intact: true, GuestMac: a.MAC,
+				Addresses: [][]byte{v4.AsSlice(), v6.AsSlice()}}
+			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: &pb.TapListResult{Taps: []*pb.TapInfo{ti}, Filtering: true}}}
+		}
+		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Tap{Tap: ti}}
+	}}
+	c := vmClient(t, rc)
+	ctx := context.Background()
+	f := &TapFilter{Mode: netfilter.ModeStrict, GuestMAC: a.MAC, Addresses: []netip.Addr{v4, v6}}
+	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, TapSegment{Filter: f}); err != nil {
+		t.Fatal(err)
+	}
+	if got := rc.last(role.Net).GetTapEnsure().GetFilter(); got.GetMode() != pb.FilterMode_FILTER_MODE_STRICT || !bytes.Equal(got.GetGuestMac(), a.MAC) {
+		t.Errorf("ensure filter %+v", got)
+	}
+	if _, err := c.ActivateTap(ctx, name, stamp, *f); err != nil {
+		t.Fatal(err)
+	}
+	got := rc.last(role.Net).GetTapSetState()
+	if !got.GetUp() || len(got.GetFilter().GetAddresses()) != 2 || len(got.GetFilter().GetAddresses()[0]) != 4 {
+		t.Errorf("activate request %+v", got)
+	}
+	l, filtering, err := c.ListTapsFiltering(ctx)
+	if err != nil || !filtering || len(l) != 1 || l[0].Filter == nil || !l[0].Filter.Intact || l[0].Filter.Mode != netfilter.ModeStrict ||
+		len(l[0].Filter.Addresses) != 2 || l[0].Filter.Addresses[0] != v4 {
+		t.Errorf("list: %+v %v %v", l, filtering, err)
 	}
 }

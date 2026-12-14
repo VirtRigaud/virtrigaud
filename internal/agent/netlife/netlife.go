@@ -48,9 +48,15 @@ limitations under the License.
 // segment and refuses another (ErrSegment), so a recorded attachment is
 // never silently moved to another VLAN.
 //
-// Not here yet (seams only): trunk segmentation, more than one NIC, MAC and
-// IP authorisation (AllowSet is accepted and must be empty) and
-// anti-spoofing, multi-queue endpoints, and migration (PrepareIncoming).
+// Anti-spoofing: an attachment with a mode (AntiSpoof) has its endpoint
+// filtered deny-all from the moment it exists; Activate makes the filter's
+// allow-set (AllowSet: the guest MAC and, Strict, its addresses) active
+// before the endpoint forwards, and a backend refuses an allow-set it does
+// not enforce. Reconcile activates again an Active attachment whose filter
+// read back (Observed.Filter) is not its desired one (drift repair).
+//
+// Not here yet (seams only): trunk segmentation, multi-queue endpoints, and
+// migration (PrepareIncoming).
 package netlife
 
 import (
@@ -59,6 +65,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 )
 
 // EndpointKind is how the VMM receives its host-side endpoint.
@@ -118,21 +125,87 @@ type PhysnetReadiness struct {
 	Reason string
 }
 
-// AllowSet is the seam for the traffic an Active attachment may send (the
-// future anti-spoofing). Nothing enforces it today: no backend filters a
-// guest's frames, and an Active attachment forwards whatever the guest
-// sends. A backend refuses a non-empty set (ErrNotSupported) so that no
-// caller believes it applied.
+// AntiSpoof is an attachment's anti-spoofing mode.
+type AntiSpoof int
+
+// The modes.
+const (
+	// AntiSpoofNone: no anti-spoofing and no isolation; the endpoint
+	// forwards whatever the guest sends.
+	AntiSpoofNone AntiSpoof = iota
+	// AntiSpoofMACOnly: the source MAC (and ARP sender MAC) is the
+	// attachment's, no VLAN tag and no DHCP or router server message; any
+	// IP source address.
+	AntiSpoofMACOnly
+	// AntiSpoofStrict: MACOnly and the IPv4 and IPv6 source addresses are
+	// the allow-set's (netfilter documents the exact rules).
+	AntiSpoofStrict
+)
+
+// AllowSet is the traffic an Active attachment may send. With Mode none it
+// must be empty (nothing is enforced). With a mode, MACs holds exactly the
+// attachment's guest MAC, and Prefixes the authorised single addresses
+// (/32, /128; Strict only). A backend refuses an allow-set it does not
+// enforce (ErrNotSupported) so that no caller believes it applied.
 type AllowSet struct {
+	// Mode is the anti-spoofing mode.
+	Mode AntiSpoof
 	// MACs are the source MACs the VM may use.
 	MACs []net.HardwareAddr
 	// Prefixes are the source addresses the VM may use.
 	Prefixes []netip.Prefix
 }
 
-// Empty reports an allow-set that names nothing (the only kind a backend
-// accepts today; it restricts nothing).
-func (a AllowSet) Empty() bool { return len(a.MACs) == 0 && len(a.Prefixes) == 0 }
+// Empty reports an allow-set that names nothing and enforces nothing.
+func (a AllowSet) Empty() bool {
+	return a.Mode == AntiSpoofNone && len(a.MACs) == 0 && len(a.Prefixes) == 0
+}
+
+// Addrs returns the allow-set's addresses, sorted, IPv4 first; ok is false
+// when a prefix is not a single address.
+func (a AllowSet) Addrs() (out []netip.Addr, ok bool) {
+	for _, p := range a.Prefixes {
+		if !p.IsSingleIP() {
+			return nil, false
+		}
+		out = append(out, p.Addr())
+	}
+	slices.SortFunc(out, func(x, y netip.Addr) int {
+		if x.Is4() != y.Is4() {
+			if x.Is4() {
+				return -1
+			}
+			return 1
+		}
+		return x.Compare(y)
+	})
+	return out, true
+}
+
+// ObservedFilter is an endpoint's anti-spoofing filter as the backend read
+// it back.
+type ObservedFilter struct {
+	// Mode is its mode.
+	Mode AntiSpoof
+	// Active: its allow-set passes; false: it drops everything.
+	Active bool
+	// Intact: every part of it is present and as made.
+	Intact bool
+	// MAC is the guest MAC it lets through.
+	MAC net.HardwareAddr
+	// Addresses are its authorised addresses, IPv4 first, sorted.
+	Addresses []netip.Addr
+}
+
+// Enforces reports a filter that is intact, active and enforces exactly
+// allow.
+func (f *ObservedFilter) Enforces(allow AllowSet) bool {
+	if f == nil || !f.Intact || !f.Active || f.Mode != allow.Mode || len(allow.MACs) != 1 || !slices.Equal(f.MAC, allow.MACs[0]) {
+		return false
+	}
+	want, ok := allow.Addrs()
+	return ok && slices.Equal(f.Addresses, want)
+}
 
 // Observed is one endpoint a backend found on the host.
 type Observed struct {
@@ -153,6 +226,8 @@ type Observed struct {
 	AccessVLAN uint16
 	// MTU is its MTU.
 	MTU uint32
+	// Filter is its anti-spoofing filter (nil: none).
+	Filter *ObservedFilter
 }
 
 // Desired is one attachment the agent's records name, for Reconcile.
@@ -164,6 +239,9 @@ type Desired struct {
 	// Releasing reports an attachment whose release was begun: Reconcile
 	// finishes it.
 	Releasing bool
+	// Allow is what an Active attachment is activated with (empty: no
+	// anti-spoofing).
+	Allow AllowSet
 }
 
 // Finding is an endpoint Reconcile reports and leaves as it is.

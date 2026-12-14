@@ -23,12 +23,15 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 )
 
@@ -38,6 +41,10 @@ type fakeHelper struct {
 	calls []string
 	// segs are the segments TAP_ENSURE was asked for, by TAP.
 	segs map[string]client.TapSegment
+	// filtering is what TAP_LIST says about the helper's filters.
+	filtering bool
+	// activateErr fails ActivateTap.
+	activateErr error
 }
 
 func newFakeHelper() *fakeHelper {
@@ -73,7 +80,38 @@ func (f *fakeHelper) EnsureTap(_ context.Context, name, stamp string, owner uint
 		t.VLANs = []client.TapVLAN{{VID: uint32(seg.AccessVLAN), PVID: true, Untagged: true}}
 	}
 	f.segs[name] = seg
+	if seg.Filter != nil {
+		if t.Filter == nil || !t.Filter.Active || t.Filter.Mode != seg.Filter.Mode {
+			t.Filter = &client.FilterState{Mode: seg.Filter.Mode, Intact: true, GuestMAC: mac}
+		}
+	}
 	return *t, nil
+}
+
+func (f *fakeHelper) ActivateTap(_ context.Context, name, stamp string, fl client.TapFilter) (client.TapInfo, error) {
+	f.calls = append(f.calls, "activate "+name)
+	t, err := f.owned(name, stamp)
+	if err != nil {
+		return client.TapInfo{}, err
+	}
+	if t == nil {
+		return client.TapInfo{}, &client.StatusError{Status: pb.Status_LEAF_UNKNOWN, Reason: role.ReasonTapMissing}
+	}
+	if t.Filter == nil {
+		return client.TapInfo{}, &client.StatusError{Status: pb.Status_TARGET_MISMATCH, Reason: role.ReasonFilter}
+	}
+	if f.activateErr != nil {
+		t.Up = false
+		return client.TapInfo{}, f.activateErr
+	}
+	t.Filter = &client.FilterState{Mode: fl.Mode, Active: true, Intact: true, GuestMAC: fl.GuestMAC, Addresses: fl.Addresses}
+	t.Up = true
+	return *t, nil
+}
+
+func (f *fakeHelper) ListTapsFiltering(ctx context.Context) ([]client.TapInfo, bool, error) {
+	l, err := f.ListTaps(ctx)
+	return l, f.filtering, err
 }
 
 func (f *fakeHelper) OpenTap(_ context.Context, name, stamp string) (*os.File, error) {
@@ -97,7 +135,13 @@ func (f *fakeHelper) SetTapState(_ context.Context, name, stamp string, up bool)
 	if t == nil {
 		return client.TapInfo{}, &client.StatusError{Status: pb.Status_LEAF_UNKNOWN, Reason: role.ReasonTapMissing}
 	}
+	if up && t.Filter != nil {
+		return client.TapInfo{}, &client.StatusError{Status: pb.Status_TARGET_MISMATCH, Reason: role.ReasonFilter}
+	}
 	t.Up = up
+	if !up && t.Filter != nil {
+		t.Filter.Active, t.Filter.Addresses = false, nil
+	}
 	return *t, nil
 }
 
@@ -323,5 +367,63 @@ func TestSegment(t *testing.T) {
 	// The untagged default reports no segmentation.
 	if c := newBackend(t, newFakeHelper()).Capabilities(); len(c.Segmentation) != 0 || c.MTUMax != 0 {
 		t.Errorf("untagged capabilities %+v", c)
+	}
+}
+
+// TestAntiSpoof: a filtered attachment's TAP is ensured with its filter's
+// mode and guest MAC, activated through its filter (never a plain set up),
+// with exactly its allow-set; a malformed allow-set is refused; the
+// capabilities follow the helper's filtering; List reads the filters back.
+func TestAntiSpoof(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	a := att(vm1, 1)
+	a.AntiSpoof = netlife.AntiSpoofStrict
+	name, _ := a.TapName()
+	if _, err := b.Prepare(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if fl := f.segs[name].Filter; fl == nil || fl.Mode != netfilter.ModeStrict || !bytes.Equal(fl.GuestMAC, a.MAC) {
+		t.Fatalf("ensure filter %+v", fl)
+	}
+	ip := netip.MustParseAddr("10.20.0.10")
+	allow := netlife.AllowSet{Mode: netlife.AntiSpoofStrict, MACs: []net.HardwareAddr{a.MAC}, Prefixes: []netip.Prefix{netip.PrefixFrom(ip, 32)}}
+	for name, bad := range map[string]netlife.AllowSet{
+		"two MACs":           {Mode: netlife.AntiSpoofStrict, MACs: []net.HardwareAddr{a.MAC, a.MAC}},
+		"no MAC":             {Mode: netlife.AntiSpoofStrict},
+		"a prefix":           {Mode: netlife.AntiSpoofStrict, MACs: []net.HardwareAddr{a.MAC}, Prefixes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")}},
+		"MACOnly addresses":  {Mode: netlife.AntiSpoofMACOnly, MACs: []net.HardwareAddr{a.MAC}, Prefixes: allow.Prefixes},
+		"no mode with a MAC": {MACs: []net.HardwareAddr{a.MAC}},
+	} {
+		if err := b.Activate(ctx, a.ID, a.BindingID, bad); err == nil {
+			t.Errorf("%s: activated", name)
+		}
+	}
+	if f.taps[name].Up {
+		t.Fatal("a refused allow-set set the TAP up")
+	}
+	if err := b.Activate(ctx, a.ID, a.BindingID, allow); err != nil {
+		t.Fatal(err)
+	}
+	tap := f.taps[name]
+	if !tap.Up || tap.Filter == nil || !tap.Filter.Active || len(tap.Filter.Addresses) != 1 || tap.Filter.Addresses[0] != ip {
+		t.Fatalf("activated TAP %+v filter %+v", tap, tap.Filter)
+	}
+	obs, err := b.List(ctx)
+	if err != nil || len(obs) != 1 || !obs[0].Filter.Enforces(allow) {
+		t.Fatalf("list: %+v %v", obs, err)
+	}
+	// The filter's activation failing leaves the TAP down.
+	f.activateErr = &client.StatusError{Status: pb.Status_UNSUPPORTED_HOST, Reason: role.ReasonFilter}
+	if err := b.Activate(ctx, a.ID, a.BindingID, allow); err == nil || f.taps[name].Up {
+		t.Errorf("a failed activation: %v, up %v", err, f.taps[name].Up)
+	}
+	if c := b.FilterCapabilities(ctx); len(c) != 0 {
+		t.Errorf("capabilities without helper filtering: %v", c)
+	}
+	f.filtering = true
+	if c := b.FilterCapabilities(ctx); !slices.Equal(c, []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}) {
+		t.Errorf("capabilities: %v", c)
 	}
 }

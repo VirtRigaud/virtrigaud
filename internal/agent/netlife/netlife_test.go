@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -333,4 +334,56 @@ func TestSegmentValidate(t *testing.T) {
 			t.Errorf("an attachment with segment %+v: %v", s, err)
 		}
 	}
+}
+
+// TestPlanRepairsFilterDrift: a running filtered attachment whose filter
+// read back is not its desired one is activated again with its allow-set;
+// one whose filter is exactly the desired one is left alone.
+func TestPlanRepairsFilterDrift(t *testing.T) {
+	a := testAttachment("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", 1)
+	a.AntiSpoof = AntiSpoofStrict
+	ip := netip.MustParseAddr("10.20.0.10")
+	allow := AllowSet{Mode: AntiSpoofStrict, MACs: []net.HardwareAddr{a.MAC}, Prefixes: []netip.Prefix{netip.PrefixFrom(ip, 32)}}
+	d := Desired{Attachment: a, Active: true, Allow: allow}
+	good := &ObservedFilter{Mode: AntiSpoofStrict, Active: true, Intact: true, MAC: a.MAC, Addresses: []netip.Addr{ip}}
+	for name, tc := range map[string]struct {
+		f      *ObservedFilter
+		repair bool
+	}{
+		"exact":      {good, false},
+		"missing":    {nil, true},
+		"not intact": {&ObservedFilter{Mode: AntiSpoofStrict, Active: true, MAC: a.MAC, Addresses: []netip.Addr{ip}}, true},
+		"deny-all":   {&ObservedFilter{Mode: AntiSpoofStrict, Intact: true, MAC: a.MAC}, true},
+		"other mode": {&ObservedFilter{Mode: AntiSpoofMACOnly, Active: true, Intact: true, MAC: a.MAC}, true},
+		"widened":    {&ObservedFilter{Mode: AntiSpoofStrict, Active: true, Intact: true, MAC: a.MAC, Addresses: []netip.Addr{ip, netip.MustParseAddr("10.20.0.11")}}, true},
+		"other MAC":  {&ObservedFilter{Mode: AntiSpoofStrict, Active: true, Intact: true, MAC: net.HardwareAddr{2, 0, 0, 0, 0, 9}, Addresses: []netip.Addr{ip}}, true},
+	} {
+		o := observedOf(a, true)
+		o.Filter = tc.f
+		p := Plan([]Desired{d}, []Observed{o})
+		if len(p.Actions) != 1 || p.Actions[0].Kind != ActAdopt {
+			t.Fatalf("%s: %+v", name, p.Actions)
+		}
+		repaired := p.Actions[0].SetUp != nil && *p.Actions[0].SetUp
+		if repaired != tc.repair {
+			t.Errorf("%s: activated again %v, want %v", name, repaired, tc.repair)
+		}
+		r := &recorder{}
+		if _, err := RunPlan(context.Background(), allowRecorder{r, &allow}, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// allowRecorder checks the allow-set every Activate carries.
+type allowRecorder struct {
+	*recorder
+	want *AllowSet
+}
+
+func (a allowRecorder) Activate(ctx context.Context, id AttachmentID, b []byte, allow AllowSet) error {
+	if allow.Mode != a.want.Mode || len(allow.Prefixes) != len(a.want.Prefixes) {
+		return errors.New("activated with another allow-set")
+	}
+	return a.recorder.Activate(ctx, id, b, allow)
 }
