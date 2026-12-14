@@ -144,6 +144,9 @@ func (r *VirtualMachineReconciler) resolveNetworkGate(ctx context.Context, vm *i
 		Grant:    netcatalog.Grant{PoolNamespace: providerCR.Namespace, Namespace: vm.Namespace},
 		Placed:   vmPlaced(vm),
 		Recorded: vm.Status.Networks,
+		// A tenant MAC or a configured address is claimed before anything
+		// carrying it is sent; without the claim store it is refused.
+		ClaimsAvailable: r.claimsAvailable(),
 	}
 	if pool != nil {
 		req.Networks = pool.Spec.Networks
@@ -328,7 +331,11 @@ func (r *VirtualMachineReconciler) holdNetworkUnauthorized(ctx context.Context, 
 		setCreateFailure(vm, g.decision.Reason, msg)
 	}
 	r.updateStatus(ctx, vm)
-	if g.decision.Reason == k8s.ReasonNetworkHostCannotEnforce {
+	// A host that cannot enforce, or a claim another VM may release (or a
+	// claim store that may recover), is re-checked sooner than a refusal
+	// only an administrator's change lifts (those changes re-drive the VM
+	// through the watches anyway).
+	if g.decision.Reason == k8s.ReasonNetworkHostCannotEnforce || claimHoldReason(g.decision.Reason) {
 		return ctrl.Result{RequeueAfter: networkHostRetryInterval}
 	}
 	return ctrl.Result{RequeueAfter: networkRefusalRetryInterval}

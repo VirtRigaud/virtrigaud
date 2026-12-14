@@ -51,6 +51,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/netclaim"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	grpcClient "github.com/projectbeskar/virtrigaud/internal/transport/grpc"
@@ -96,6 +97,11 @@ type identityEnv struct {
 	recorder *record.FakeRecorder
 	eventsMu sync.Mutex
 	events   []string
+	// claims, when set, gives every manager started a network address
+	// claim store (its writes through claimClient, when set) and this
+	// policy gate.
+	claims      *netclaim.PolicyGate
+	claimClient func(client.Client) client.Client
 }
 
 // allEvents lists the events drained so far (a failure message).
@@ -399,6 +405,7 @@ func (e *identityEnv) startManager(ctx context.Context, hook func(context.Contex
 		Client: mgr.GetClient(), Scheme: mgr.GetScheme(), APIReader: mgr.GetAPIReader(),
 		RemoteResolver: identityResolver{p: e.client}, Recorder: e.recorder,
 		HostAnswers: e.hostAnswers(ctx, e.trust), OperationIntentAuth: e.auth, operationCrashHook: hook,
+		NetworkClaims: e.claimStore(mgr), NetworkClaimPolicy: e.claims,
 	}).SetupWithManager(mgr)).To(Succeed())
 	done := make(chan struct{})
 	go func() {
@@ -410,6 +417,19 @@ func (e *identityEnv) startManager(ctx context.Context, hook func(context.Contex
 	stop = func() { once.Do(func() { cancel(); <-done }) }
 	DeferCleanup(stop)
 	return stop
+}
+
+// claimStore is the claim store of a manager started on mgr (nil without
+// e.claims).
+func (e *identityEnv) claimStore(mgr ctrl.Manager) *netclaim.Store {
+	if e.claims == nil {
+		return nil
+	}
+	c := mgr.GetClient()
+	if e.claimClient != nil {
+		c = e.claimClient(c)
+	}
+	return &netclaim.Store{Client: c, Reader: mgr.GetAPIReader()}
 }
 
 // hostAnswers is a manager's fresh state of signed host answers over trust,
