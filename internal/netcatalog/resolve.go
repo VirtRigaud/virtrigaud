@@ -226,10 +226,18 @@ func refuse(catalogue bool, reason, format string, args ...any) Decision {
 //     and the guest MTU must not exceed the entry's (AddressOutsidePolicy).
 //
 // A placed VM with no record (placed before the catalogue existed) is
-// authorised against the current entries and recorded then.
+// authorised against the current entries and recorded then; a placed VM
+// with a record is refused when the catalogue is gone (EntryNotFound).
 func Resolve(req Request) Decision {
 	catalogue := HasCatalogue(req.Networks)
 	if !catalogue {
+		// A VM placed on catalogue entries never falls back to the legacy
+		// (host-configured) network when the catalogue is removed.
+		if req.Placed && len(req.Recorded) > 0 {
+			return refuse(false, k8s.ReasonNetworkEntryNotFound,
+				"the catalogue entries the VM's NICs were placed on no longer exist (the Provider's HostPool has no "+
+					"network catalogue); a NIC is never moved: restore the entries or recreate the VM")
+		}
 		for i, n := range req.NICs {
 			if chBlock(n) != nil {
 				return refuse(false, k8s.ReasonNetworkEntryNotFound,

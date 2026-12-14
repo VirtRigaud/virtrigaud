@@ -324,7 +324,22 @@ func (r *VirtualMachineReconciler) startIdentityPowerOp(ctx context.Context, vm 
 	if !ref.Routed() || vm.Status.ID == "" {
 		return r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgOperationStateLost, operationHoldRecheckInterval), nil
 	}
-	step, res, err := r.startAttempt(ctx, vm, ia, contracts.OperationRequest{Kind: kind, VM: ref}, ref.HostID)
+	opReq := contracts.OperationRequest{Kind: kind, VM: ref}
+	// A power-on or reboot of a VM on network catalogue entries is
+	// authorised again (a revoked grant or a changed entry holds it, with
+	// nothing sent) and carries its NICs' authorisation. Stopping a VM is
+	// never held by its networks.
+	if kind == contracts.OperationKindPowerOn || kind == contracts.OperationKindReboot {
+		auth, held, err := r.powerOnNetworkGate(ctx, vm, providerCR, ref.HostID)
+		if err != nil || held != nil {
+			if held != nil {
+				return *held, nil
+			}
+			return ctrl.Result{}, err
+		}
+		opReq.NetworkAuthorization = auth
+	}
+	step, res, err := r.startAttempt(ctx, vm, ia, opReq, ref.HostID)
 	if err == nil && step == stepSucceeded {
 		a := findAttempt(vm, kind)
 		if a == nil {

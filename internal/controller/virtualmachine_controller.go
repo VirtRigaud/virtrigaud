@@ -819,6 +819,17 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonReconcileSuccess, "VM reconfigured successfully", vm.Generation)
 	}
 
+	// The NICs of a VM of a cloudhypervisor Provider are resolved against
+	// its HostPool's network catalogue on every reconcile
+	// (NetworkAuthorized, virtualmachine_network_auth.go). A refusal holds
+	// only the VM's creation (below) and its power-on (startIdentityPowerOp),
+	// never a VM that is running.
+	netGate, netErr := r.resolveNetworkGate(ctx, vm, provider, networks)
+	if netErr != nil {
+		return ctrl.Result{}, netErr
+	}
+	applyNetworkCondition(vm, netGate)
+
 	// Ensure VM exists.
 	//
 	// An adopted VM (labeled virtrigaud.io/adopted=true) has its underlying
@@ -842,6 +853,11 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		// is bound, so its refusals were deferred to here).
 		if err := deps.createRefusal(); err != nil {
 			return r.refuseConsumer(ctx, vm, persisted, err)
+		}
+		// Nor with networks the catalogue does not authorise: nothing is
+		// placed, prepared or sent.
+		if !netGate.authorized() {
+			return r.holdNetworkUnauthorized(ctx, vm, netGate, false), nil
 		}
 		// A single-host Create the provider already confirmed, whose record
 		// was not written, is recorded again rather than sent a second time
@@ -1980,6 +1996,20 @@ func (r *VirtualMachineReconciler) createVMOn(
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
+	// The NICs of a VM of a cloudhypervisor Provider are authorised on its
+	// catalogue (checked again here: nothing is placed or sent otherwise),
+	// and the authorisation rides in the signed Create; placement then
+	// requires hosts that report its entries.
+	netGate, err := r.resolveNetworkGate(ctx, vm, providerCR, networks)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !netGate.authorized() {
+		return r.holdNetworkUnauthorized(ctx, vm, netGate, false), nil
+	}
+	applyNetworkCondition(vm, netGate)
+	req.NetworkAuthorization = networkAuthorizationFor(netGate)
+
 	// ADR-0007 P1 (D4): a clustered provider's VMs are scheduled onto a specific
 	// host by the operator BEFORE Create. Resolve the host and set
 	// req.TargetHostID here; a single-host / thin-client provider skips this
@@ -2025,6 +2055,12 @@ func (r *VirtualMachineReconciler) createVMOn(
 				// scheduler did not choose.
 				return res, nil
 			}
+			// The NICs' catalogue entries are recorded in the same status
+			// write (status.networks): from here on an entry that changes is
+			// EntryChanged, never applied to the NIC.
+			if netGate.decision.Catalogue {
+				vm.Status.Networks = netGate.decision.Record
+			}
 			// ADR-0007 Addendum A, A2: durably record the attempted host BEFORE
 			// Create, so a retry after a lost status write (or a Create that ran
 			// past its deadline) lands on this same host instead of a second one.
@@ -2069,6 +2105,17 @@ func (r *VirtualMachineReconciler) createVMOn(
 		if res, held, err := r.holdUntilHostReady(ctx, vm, providerCR, host, hostReadyOpCreate); held || err != nil {
 			return res, err
 		}
+		// A network authorisation goes only to an agent that takes it, and
+		// only once the VM's entries are recorded.
+		if req.NetworkAuthorization != nil {
+			if !r.HostAnswers.hostTakesNetworkAuthorization(providerCR, host) {
+				return r.holdNetworkHost(ctx, vm, false), nil
+			}
+			if err := r.persistNetworkRecord(ctx, vm, netGate); err != nil {
+				logger.Info("The VM's network entries were not recorded; the Create is not sent", "error", err.Error())
+				return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
+			}
+		}
 	} else {
 		// A single-host Create is sent only once its marker is recorded.
 		res, ok := r.requestCreate(ctx, vm, providerCR, attempt)
@@ -2095,6 +2142,13 @@ func (r *VirtualMachineReconciler) createVMOn(
 	// (instead of the unsigned Create below).
 	if clustered && identityRequired(providerCR) {
 		return r.startIdentityCreate(ctx, vm, providerCR, provider, vmClass, req)
+	}
+
+	// A network authorisation is only ever sent inside a signed Create: a
+	// VM that has one is never created unsigned (its controls would be
+	// dropped).
+	if req.NetworkAuthorization != nil {
+		return r.holdNetworkHost(ctx, vm, false), nil
 	}
 
 	// Create VM
@@ -2436,6 +2490,9 @@ func (r *VirtualMachineReconciler) resolveClusterPlacement(
 		CurrentBinding:   currentBinding,
 		ExcludedHosts:    excludedHosts,
 		RequiredNetworks: requiredNetworksForScheduling(networks),
+		// A VM on network catalogue entries needs hosts whose verified
+		// report shows they can realise them (Host.status.reportedLabels).
+		RequiredReportedLabels: requiredEntryLabels(req.NetworkAuthorization),
 		// A migration target needs room for its source disk on the host its
 		// import lands on (ADR-0007 Addendum B, B7.4).
 		RequiredStorageBytes: importedDiskPlacementBytes(vm),
@@ -3793,6 +3850,7 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b = r.withCreateRefusalWatches(b)
 	b = r.withCapacityWakeWatches(b, mgr)
 	b = r.withOperationHoldWakes(b)
+	b = r.withNetworkCatalogWatches(b)
 	return withConsumerGrantWatches(b, r.vmsForGrantChange).
 		WithEventFilter(predicate.Funcs{
 			UpdateFunc: func(e event.UpdateEvent) bool {
