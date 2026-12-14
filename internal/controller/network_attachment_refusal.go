@@ -100,31 +100,52 @@ const (
 	// msgNetworkCreateHeld is the hold of an in-flight Create the host has
 	// no record of whose VM's network attachments ask for a security
 	// control the Provider does not enforce (followed by the detail), for
-	// an attempt its host can be asked to retire: one prepared under the
-	// host ledger of a host it drives (identity or fencing mode).
+	// an attempt the host ledger retires (ledgerRetires).
 	msgNetworkCreateHeld = "Create attempt %d is held and never delivered again: its host signs it holds no record of it, which " +
 		"does not prove a delivery still in transit will not run; it closes when its host signs its retirement (asked for " +
 		"again at each re-check), and the VM is recorded and kept powered off if its host ever shows it ran. Remove the " +
 		"refused fields to let it complete, or force-delete the VM (any VM it made is then left on the host): "
-	// msgNetworkCreateHeldNoRetirement is that hold for an attempt its host
-	// is never asked to retire (no host ledger drives the host, or the
-	// attempt was prepared without the host ledger recorded in it).
+	// msgNetworkCreateHeldNoRetirement is that hold for an attempt the host
+	// ledger never retires (no host ledger drives the host, or the attempt
+	// is not continuous with the host's current ledger, has a receipt the
+	// ledger covers, or predates the last restore ceremony).
 	msgNetworkCreateHeldNoRetirement = "Create attempt %d is held and never delivered again: its host signs it holds no record " +
 		"of it, which does not prove a delivery still in transit will not run; its host is never asked to retire it (the " +
-		"attempt was not prepared under a host ledger), so it stays held, and the VM is recorded and kept powered off if its " +
+		"attempt is not one the host ledger retires), so it stays held, and the VM is recorded and kept powered off if its " +
 		"host ever shows it ran. Remove the refused fields to let it complete, or force-delete the VM (any VM it made is " +
 		"then left on the host): "
 )
 
 // networkCreateHeldMessage is the hold message of in-flight Create attempt a
-// (prepared as p) that networkRefusedCreate holds on a bare NO_RECORD: ledger
-// is true when the answer came from a host the host ledger drives; only an
-// attempt stamped with a host ledger can then be retired.
-func networkCreateHeldMessage(a *infravirtrigaudiov1beta1.OperationAttempt, p contracts.PreparedOperation, ledger bool) string {
-	if ledger && p.LedgerGeneration != 0 {
+// that networkRefusedCreate holds on a bare NO_RECORD; retires is whether the
+// host ledger retires it (ledgerRetires).
+func networkCreateHeldMessage(a *infravirtrigaudiov1beta1.OperationAttempt, retires bool) string {
+	if retires {
 		return fmt.Sprintf(msgNetworkCreateHeld, a.Attempt)
 	}
 	return fmt.Sprintf(msgNetworkCreateHeldNoRetirement, a.Attempt)
+}
+
+// ledgerRetires reports whether the host ledger would ask the host to retire
+// attempt a (prepared as p) on the verified NO_RECORD of poll, by the rules
+// retireUnknown applies: a host the ledger drives, a marker not older than
+// the last restore ceremony, and an attempt continuous with the ledger of
+// the answer's store (read bound) whose receipt, if any, does not count as
+// ledgered. Any doubt (a read that fails) reports false.
+func (r *VirtualMachineReconciler) ledgerRetires(ctx context.Context, ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
+	p contracts.PreparedOperation, poll opPoll) bool {
+	l := r.HostAnswers.Ledger
+	if !poll.ledger || l == nil {
+		return false
+	}
+	if old, err := r.HostAnswers.predatesCeremony(ctx, ia.providerCR, a.LastTransitionTime.Time); err != nil || old {
+		return false
+	}
+	rec, err := l.LoadBound(ctx, ia.providerCR, a.HostID, poll.v.Position.StoreID)
+	if err != nil || !ledgerContinuous(p, rec) {
+		return false
+	}
+	return a.Receipt == nil || !receiptLedgered(rec, a.Receipt)
 }
 
 // cloudHypervisorSecurityFields lists, for one attachment, the security

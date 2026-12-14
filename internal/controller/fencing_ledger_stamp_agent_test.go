@@ -274,3 +274,31 @@ func TestFencingManager_FrozenPredecessorClosure(t *testing.T) {
 		assert.NotEqual(t, a.OpID, ef.OpID, "the operation never ran")
 	}
 }
+
+// TestFencingManager_LedgerRetires: the held-Create message's choice follows
+// the host ledger's retirement rules on the host's verified NO_RECORD: a
+// stamped attempt continuous with the ledger is one it retires; one stamped
+// under another generation or store, or unstamped, is not.
+func TestFencingManager_LedgerRetires(t *testing.T) {
+	e := newFencingAgentEnv(t)
+	ctx := context.Background()
+	a, p := e.fencingLostCreate(t)
+	vm := e.vm(t)
+	ia, _, ok := e.r.identityAttemptFor(ctx, vm, e.provider, e.cli)
+	require.True(t, ok)
+	poll := e.r.pollSigned(ctx, vm, ia, refOf(p))
+	require.True(t, poll.ledger, "a verified answer from a host the ledger drives")
+	assert.True(t, e.r.ledgerRetires(ctx, ia, a, p, poll), "stamped and continuous")
+	other := p
+	other.LedgerGeneration++
+	assert.False(t, e.r.ledgerRetires(ctx, ia, a, other, poll), "stamped under another generation")
+	other = p
+	other.LedgerStoreID = bytes.Repeat([]byte{0xee}, 16)
+	assert.False(t, e.r.ledgerRetires(ctx, ia, a, other, poll), "stamped under another store")
+	other = p
+	other.LedgerStoreID, other.LedgerGeneration = nil, 0
+	assert.False(t, e.r.ledgerRetires(ctx, ia, a, other, poll), "unstamped")
+	noLedger := poll
+	noLedger.ledger = false
+	assert.False(t, e.r.ledgerRetires(ctx, ia, a, p, noLedger), "not a host the ledger drives")
+}

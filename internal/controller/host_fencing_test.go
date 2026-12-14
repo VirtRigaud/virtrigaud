@@ -620,15 +620,13 @@ func TestFencingManager_AttemptLedgerStamp(t *testing.T) {
 
 // TestNetworkCreateHeldMessage: the hold message of a refused in-flight
 // Create says it closes on its host's signed retirement only for an attempt
-// stamped with the host ledger and answered by a host the ledger drives
-// (identity or fencing mode); otherwise it says the host is never asked.
+// the host ledger retires; otherwise it says the host is never asked.
 func TestNetworkCreateHeldMessage(t *testing.T) {
 	a := &infravirtrigaudiov1beta1.OperationAttempt{Attempt: 3}
-	stamped := contracts.PreparedOperation{LedgerStoreID: bytes.Repeat([]byte{1}, 16), LedgerGeneration: 2}
-	assert.Contains(t, networkCreateHeldMessage(a, stamped, true), "closes when its host signs its retirement")
-	assert.True(t, strings.HasPrefix(networkCreateHeldMessage(a, stamped, true), "Create attempt 3 is held"))
-	assert.Contains(t, networkCreateHeldMessage(a, stamped, false), "never asked to retire it", "no host ledger drives the host")
-	assert.Contains(t, networkCreateHeldMessage(a, contracts.PreparedOperation{}, true), "never asked to retire it", "unstamped")
+	assert.Contains(t, networkCreateHeldMessage(a, true), "closes when its host signs its retirement")
+	assert.True(t, strings.HasPrefix(networkCreateHeldMessage(a, true), "Create attempt 3 is held"))
+	assert.Contains(t, networkCreateHeldMessage(a, false), "never asked to retire it")
+	assert.True(t, strings.HasPrefix(networkCreateHeldMessage(a, false), "Create attempt 3 is held"))
 }
 
 // TestFencingManager_RekeyNoDowngrade: no identity-mode record is drawn for a
