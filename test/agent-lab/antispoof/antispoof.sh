@@ -131,7 +131,11 @@ c = json.load(open(p))
 c.setdefault("network", {})["nft"] = nft
 open(p, "w").write(json.dumps(c, indent=2) + "\n")
 ' "$HELPER_JSON" "$NFT"
-  systemctl restart vrtg-helper-net.service "$AGENT_UNIT"
+  # Every helper reports helper.json's digest and the agent refuses helpers
+  # that run another configuration: restart them all, then the agent.
+  systemctl restart vrtg-helper-scope.service vrtg-helper-vmm.service vrtg-helper-fs.service vrtg-helper-net.service
+  systemctl reset-failed "$AGENT_UNIT" 2>/dev/null || true
+  systemctl restart "$AGENT_UNIT"
   "$NFT" list table netdev vrtg > "$OUT/setup-table.txt" || fail "the net helper made no table netdev vrtg (its nft check failed: see its journal)"
   end=$(($(date +%s) + 180))
   until $K -n "$PROVIDER_NS" get hosts -o json | grep -q "cap.net.virtrigaud.io/$PHYSNET.antispoof-ipv6"; do
