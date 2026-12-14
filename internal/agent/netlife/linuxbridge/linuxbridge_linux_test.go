@@ -27,6 +27,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -45,6 +46,8 @@ type fakeHelper struct {
 	filtering bool
 	// activateErr fails ActivateTap.
 	activateErr error
+	// listErr fails TAP_LIST.
+	listErr error
 }
 
 func newFakeHelper() *fakeHelper {
@@ -110,6 +113,9 @@ func (f *fakeHelper) ActivateTap(_ context.Context, name, stamp string, fl clien
 }
 
 func (f *fakeHelper) ListTapsFiltering(ctx context.Context) ([]client.TapInfo, bool, error) {
+	if f.listErr != nil {
+		return nil, false, f.listErr
+	}
 	l, err := f.ListTaps(ctx)
 	return l, f.filtering, err
 }
@@ -425,5 +431,61 @@ func TestAntiSpoof(t *testing.T) {
 	f.filtering = true
 	if c := b.FilterCapabilities(ctx); !slices.Equal(c, []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}) {
 		t.Errorf("capabilities: %v", c)
+	}
+}
+
+// TestLiveFilterCapabilities: the live capabilities follow the helper's
+// latest TAP_LIST answer, whichever call asked for it (List, as the network
+// reconcile does; CheckReadiness): withdrawn by the first answer that says
+// the helper does not filter, or by a list that fails, and given back by
+// the first that says it does; none before any answer or after maxAge.
+func TestLiveFilterCapabilities(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	now := time.Unix(1_800_000_000, 0)
+	b.now = func() time.Time { return now }
+	const maxAge = 2 * time.Minute
+	all := []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}
+	if c := b.LiveFilterCapabilities(maxAge); c != nil {
+		t.Fatalf("capabilities before any answer: %v", c)
+	}
+	f.filtering = true
+	if _, err := b.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c := b.LiveFilterCapabilities(maxAge); !slices.Equal(c, all) {
+		t.Fatalf("after a filtering answer: %v", c)
+	}
+	// The helper stops filtering: the next answer, from any call,
+	// withdraws them.
+	f.filtering = false
+	b.CheckReadiness(ctx)
+	if c := b.LiveFilterCapabilities(maxAge); c != nil {
+		t.Errorf("after a not-filtering answer: %v", c)
+	}
+	f.filtering = true
+	if _, err := b.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c := b.LiveFilterCapabilities(maxAge); !slices.Equal(c, all) {
+		t.Errorf("given back: %v", c)
+	}
+	// A list that fails withdraws them.
+	f.listErr = errors.New("the helper does not answer")
+	if _, err := b.List(ctx); err == nil {
+		t.Fatal("a failed list succeeded")
+	}
+	if c := b.LiveFilterCapabilities(maxAge); c != nil {
+		t.Errorf("after a failed list: %v", c)
+	}
+	// An answer older than maxAge counts for nothing.
+	f.listErr = nil
+	if _, err := b.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(maxAge + time.Second)
+	if c := b.LiveFilterCapabilities(maxAge); c != nil {
+		t.Errorf("from a stale answer: %v", c)
 	}
 }

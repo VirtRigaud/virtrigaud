@@ -142,6 +142,10 @@ type agentStorage struct {
 	// netCaps reports the anti-spoofing capabilities the net helper
 	// enforces now (set with the network backend).
 	netCaps func(context.Context) []string
+	// netLiveCaps reports the anti-spoofing capabilities from the net
+	// helper's latest TAP_LIST answer, without waiting (set with the
+	// network backend).
+	netLiveCaps func() []string
 	// killHelpersAtStart is set when preAttest ran before the scope
 	// watcher: start kills the orphan helpers after its first pass.
 	killHelpersAtStart bool

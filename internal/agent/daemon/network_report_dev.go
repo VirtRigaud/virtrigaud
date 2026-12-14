@@ -65,6 +65,11 @@ type netReporter struct {
 	// caps reports the anti-spoofing capabilities the net helper enforces
 	// now (nil: none).
 	caps func(context.Context) []string
+	// live, when set, reports the anti-spoofing capabilities from the net
+	// helper's latest TAP_LIST answer, without waiting; state() reports
+	// them in place of the snapshot's, so they follow the helper's
+	// filtering at once rather than one refresh late.
+	live func() []string
 	// repair, when set, reconciles the VM network before each refresh of
 	// run (the network reconcile).
 	repair func(context.Context)
@@ -197,12 +202,21 @@ func readSysUint(path string) (uint64, error) {
 
 // state returns the physical network's state from the snapshot: not ready
 // (CHECKER_FAILED) when there is none or it is older than netReportMaxAge.
+// A ready physical network's anti-spoofing capabilities are the live ones
+// (the net helper's latest TAP_LIST answer: the network reconcile's, the
+// refresh's or any other) when there is a live source: a helper that stops
+// filtering loses them with the first answer that says so, and gets them
+// back the same way.
 func (r *netReporter) state() *providerv1.PhysnetState {
 	sn := r.snap.Load()
 	if sn == nil || r.now().Sub(sn.at) > netReportMaxAge {
 		return r.notReady(hostidentity.PhysnetCheckerFailed)
 	}
-	return proto.CloneOf(sn.state)
+	st := proto.CloneOf(sn.state)
+	if st.GetReady() && r.live != nil && !guard.Off(guard.NetFilterLiveCapabilities) {
+		st.Capabilities = r.live()
+	}
+	return st
 }
 
 // netSource is the agent's network report as the server's NetworkSource;
@@ -262,6 +276,7 @@ func (s *agentStorage) startNetReport(ctx context.Context, log logr.Logger) {
 		return
 	}
 	r := newNetReporter(s.sc.CloudHypervisor.Network, sysClassNet, time.Now, s.netCaps)
+	r.live = s.netLiveCaps
 	r.repair = func(ctx context.Context) { s.repairNetwork(ctx, log) }
 	r.refresh()
 	s.netReport.Store(r)

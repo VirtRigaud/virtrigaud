@@ -215,6 +215,55 @@ func TestNetReporter_Capabilities(t *testing.T) {
 	}
 }
 
+// TestNetReporter_LiveCapabilities: with a live source, the reported
+// capabilities follow the helper's latest answer between refreshes, both
+// ways (the lab saw them lag the helper by one report in each direction);
+// a physical network that is not ready (or a stale snapshot) still reports
+// none.
+func TestNetReporter_LiveCapabilities(t *testing.T) {
+	n := &config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}
+	all := []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}
+	dir := t.TempDir()
+	fakeBridge(t, dir, "br0", "1500", "0")
+	now := time.Unix(1_800_000_000, 0)
+	filtering := true
+	live := func() []string {
+		if filtering {
+			return all
+		}
+		return nil
+	}
+	r := newNetReporter(n, dir, func() time.Time { return now }, func(context.Context) []string { return live() })
+	r.live = live
+	r.refresh()
+	if got := r.state().GetCapabilities(); !slices.Equal(got, all) {
+		t.Fatalf("filtering: %v", got)
+	}
+	// The helper stops filtering after the refresh: withdrawn at once.
+	filtering = false
+	if got := r.state().GetCapabilities(); got != nil {
+		t.Errorf("withdrawn one refresh late: %v", got)
+	}
+	// It filters again: given back at once.
+	r.refresh()
+	filtering = true
+	if got := r.state().GetCapabilities(); !slices.Equal(got, all) {
+		t.Errorf("given back one refresh late: %v", got)
+	}
+	// Not ready: none, whatever the helper says.
+	if err := os.WriteFile(filepath.Join(dir, "br0", "bridge", "vlan_filtering"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.refresh()
+	if got := r.state(); got.GetReady() || got.GetCapabilities() != nil {
+		t.Errorf("not ready: %v", got)
+	}
+	now = now.Add(netReportMaxAge + time.Second)
+	if got := r.state(); got.GetReady() || got.GetCapabilities() != nil {
+		t.Errorf("stale: %v", got)
+	}
+}
+
 // TestNetReportReconcilesPeriodically: every refresh of the running report
 // is preceded by the network reconcile (before, it ran at the agent's start
 // only, so a TAP the net helper set down stayed down, and one it did not

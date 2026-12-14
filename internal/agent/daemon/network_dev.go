@@ -99,6 +99,7 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 	}
 	s.netAttached = true
 	s.netCaps = b.FilterCapabilities
+	s.netLiveCaps = func() []string { return b.LiveFilterCapabilities(netReportMaxAge) }
 	log.Info("VM network attached", "backend", b.String())
 	return nil
 }

@@ -57,6 +57,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -108,8 +110,39 @@ func antiSpoof(m netfilter.Mode) netlife.AntiSpoof {
 // which says whether its nft passed its start check and its table can be
 // read.
 func (b *Backend) FilterCapabilities(ctx context.Context) []string {
-	_, filtering, err := b.h.ListTapsFiltering(ctx)
+	_, filtering, err := b.listTaps(ctx)
 	if err != nil || !filtering {
+		return nil
+	}
+	return append([]string(nil), netfilter.Capabilities...)
+}
+
+// filterObservation is what the helper's latest TAP_LIST answer said about
+// its filters.
+type filterObservation struct {
+	filtering bool
+	at        time.Time
+}
+
+// listTaps lists the TAPs and keeps what the answer says about the
+// helper's filters (a list that fails: not filtering), whichever call asked
+// (List, the network reconcile, CheckReadiness, FilterCapabilities).
+func (b *Backend) listTaps(ctx context.Context) ([]client.TapInfo, bool, error) {
+	taps, filtering, err := b.h.ListTapsFiltering(ctx)
+	filtering = filtering && err == nil
+	b.filter.Store(&filterObservation{filtering: filtering, at: b.now()})
+	return taps, filtering, err
+}
+
+// LiveFilterCapabilities reports the anti-spoofing capabilities from the
+// helper's latest TAP_LIST answer, without asking it (it never waits):
+// netfilter.Capabilities when that answer, no older than maxAge, said the
+// helper filters; none otherwise (no answer yet, an older one, a failed
+// list). A capability is thus withdrawn, or given back, by the first TAP_LIST
+// answer that says so, not by the next network report.
+func (b *Backend) LiveFilterCapabilities(maxAge time.Duration) []string {
+	o := b.filter.Load()
+	if o == nil || !o.filtering || b.now().Sub(o.at) > maxAge {
 		return nil
 	}
 	return append([]string(nil), netfilter.Capabilities...)
@@ -129,6 +162,10 @@ type Backend struct {
 	h Helper
 	// physnets maps each physical network to its bridge and segment.
 	physnets map[string]Physnet
+	// filter is the helper's latest TAP_LIST answer about its filters.
+	filter atomic.Pointer[filterObservation]
+	// now is the clock (time.Now; tests set their own).
+	now func() time.Time
 }
 
 var (
@@ -152,7 +189,7 @@ func New(h Helper, physnets map[string]Physnet) (*Backend, error) {
 		}
 		m[p] = pn
 	}
-	return &Backend{h: h, physnets: m}, nil
+	return &Backend{h: h, physnets: m, now: time.Now}, nil
 }
 
 // Name implements netlife.Backend.
@@ -182,7 +219,7 @@ func (b *Backend) Segment(physnet string) (netlife.Segment, bool) {
 // while the net helper answers. (Each bridge is checked by the helper at
 // every TAP_ENSURE.)
 func (b *Backend) CheckReadiness(ctx context.Context) []netlife.PhysnetReadiness {
-	_, err := b.h.ListTaps(ctx)
+	_, _, err := b.listTaps(ctx)
 	var out []netlife.PhysnetReadiness
 	for p := range b.physnets {
 		r := netlife.PhysnetReadiness{Physnet: p, Ready: err == nil}
@@ -337,7 +374,7 @@ func (b *Backend) Release(ctx context.Context, id netlife.AttachmentID, binding 
 
 // List implements netlife.Backend.
 func (b *Backend) List(ctx context.Context) ([]netlife.Observed, error) {
-	taps, err := b.h.ListTaps(ctx)
+	taps, _, err := b.listTaps(ctx)
 	if err != nil {
 		return nil, err
 	}
