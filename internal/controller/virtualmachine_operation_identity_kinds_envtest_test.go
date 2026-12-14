@@ -230,7 +230,7 @@ var _ = Describe("Operation identity: power, Reconfigure and serialisation again
 				Expect(err).NotTo(HaveOccurred())
 				Expect(e.target.FinishTasks()).To(Succeed())
 				vm = getIdentityVM(ctx, Default, key)
-				_, _, err = r.reconcileIdentityGate(ctx, vm, provider, e.client, nil)
+				_, _, err = r.reconcileIdentityGate(ctx, vm, provider, e.client, nil, nil)
 			}
 			Expect(fired.Load()).To(BeTrue(), "the attempt stopped at %s", point)
 			Expect(err).To(MatchError(errOperationCrashed))

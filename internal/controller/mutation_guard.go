@@ -215,12 +215,16 @@ const (
 	// at or above its target.
 	guardHostActionJumpUsed mutationGuard = "host-action-jump-used"
 	// guardCHNetworkRefused: a cloudhypervisor VM whose network attachment
-	// asks for a network type, VLAN, MTU or isolation the Provider does not
-	// apply is not created.
+	// asks for a security control the Provider does not enforce is never run
+	// without it (refused, not created).
 	guardCHNetworkRefused mutationGuard = "ch-network-attachment-refused"
-	// guardCHNetworkInFlightNotHeld: that refusal never holds a Create
-	// already in flight (pendingHost, create marker, Create attempt).
-	guardCHNetworkInFlightNotHeld mutationGuard = "ch-network-inflight-not-held"
+	// guardCHNetworkNoResend: an in-flight Create attempt of such a VM that
+	// its host has no record of is closed as not performed, never sent
+	// again.
+	guardCHNetworkNoResend mutationGuard = "ch-network-no-resend"
+	// guardCHNetworkExistingKeptOff: such a VM that exists is powered off
+	// and kept off.
+	guardCHNetworkExistingKeptOff mutationGuard = "ch-network-existing-kept-off"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -239,5 +243,5 @@ func mutationGuards() []mutationGuard {
 		guardGenerationAgentUnsupported, guardHostActionActivatedScoped, guardHostActionJudgeAction, guardHostActionFencingOnly,
 		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported, guardHostActionJumpUsed,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff,
-		guardCHNetworkRefused, guardCHNetworkInFlightNotHeld}
+		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff}
 }

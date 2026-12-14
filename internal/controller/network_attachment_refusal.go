@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -37,24 +36,34 @@ import (
 
 // A cloudhypervisor Provider puts every NIC on its host's physical network,
 // with the access VLAN and the MTU the host's administrator configured, and
-// enforces no network isolation, firewall or encryption. applyNetworkBlocks
-// reads no block of a VMNetworkAttachment for it, so a VLAN, a trunk, an MTU
-// or a security setting in an attachment would be dropped silently while
-// the VM is made on whatever VLAN its host has. Instead, a VM whose
-// attachments ask for any of them is not created: Ready=False and
-// Provisioning=False with ReasonNetworkNotSupported name the fields, a
-// Warning event is recorded, and nothing is sent to the Provider.
+// enforces no network isolation, firewall, port security or encryption.
+// applyNetworkBlocks reads no block of a VMNetworkAttachment for it. What
+// an attachment asks of it falls in two classes:
 //
-// Only a Create (or re-create) is held: the NIC of a VM already created is
-// recorded on its host and does not change with its attachments. Nor is a
-// Create already in flight held (a clustered placement's pendingHost, a
-// create marker, or a Create operation attempt): it may already have made
-// the VM, and its re-send is the same request, which carries none of these
-// fields. One Warning event then says they are ignored.
+//   - Security controls (cloudHypervisorSecurityFields): a network type
+//     other than bridged, a VLAN, trunk or private VLAN, port security, a
+//     filter, isolation, a firewall or encryption. A VM that asks for one
+//     is never run without it:
+//   - no Create is sent: Ready and Provisioning are False with
+//     ReasonNetworkNotSupported (refuseCreateUnsupportedNetworks);
+//   - a Create attempt already in flight is never sent again: the host is
+//     asked about its op_id (the operation-identity machinery), and one
+//     the host has no record of is closed as not performed
+//     (networkRefusedCreate); one the host completed is recorded (id and
+//     placement) and the VM is then kept powered off and held
+//     (holdExistingUnsupportedNetworks); one whose outcome is unknown stays
+//     in the operation-identity hold, with the security reason added to its
+//     message (noteNetworkRefusalOnHold);
+//   - a VM that exists is powered off (a hard power-off, never held) and
+//     kept off, with Ready=False and ReasonNetworkNotSupported, until the
+//     fields are removed or the VM is deleted.
+//   - Configuration hints (cloudHypervisorHintFields): an MTU other than
+//     the default, QoS, a rate limit, traffic shaping. They claim no
+//     guarantee, so they are ignored, and said so: the condition
+//     NetworkSettingsApplied=False (reason IgnoredByProvider) names them,
+//     with a Warning event once per generation (noteIgnoredNetworkHints).
 //
-// spec.qos, proxmox.rateLimit and vsphere.trafficShaping ask for no
-// isolation; they are ignored for a cloudhypervisor Provider, as for the
-// other Providers.
+// Other Provider types are unaffected.
 
 // unsupportedNetworkRetryInterval is how often a held VM is checked again
 // (an edit of its attachments is not watched).
@@ -64,14 +73,26 @@ const unsupportedNetworkRetryInterval = 30 * time.Second
 const errReasonNetworkNotSupported = "network-not-supported"
 
 // defaultNetworkMTU is spec.network.mtu's API default, which is the guest's
-// own default MTU: an attachment that leaves it (or sets 1500) asks nothing
-// a cloudhypervisor Provider does not do.
+// own default MTU: an attachment that leaves it (or sets 1500) asks nothing.
 const defaultNetworkMTU = 1500
 
-// cloudHypervisorUnsupportedNetworkFields lists, for one attachment, the
-// fields a cloudhypervisor Provider does not apply and that ask for a VLAN,
-// a trunk, an MTU or an isolation, firewall or encryption setting.
-func cloudHypervisorUnsupportedNetworkFields(net *infravirtrigaudiov1beta1.VMNetworkAttachment) []string {
+// The parts of the NetworkNotSupported messages.
+const (
+	networkRefusalCreatePrefix   = "Not creating the VM: "
+	networkRefusalExistingPrefix = "The VM exists and is kept powered off: "
+	networkRefusalDetail         = "a cloudhypervisor Provider enforces no network type, VLAN, trunk, port-security, filter, " +
+		"isolation, firewall or encryption setting of a network attachment (every NIC is on its host's physical network, with " +
+		"the VLAN the host's administrator configured, and no isolation is enforced): "
+	networkRefusalCreateTail   = "; remove them"
+	networkRefusalExistingTail = "; remove them or delete the VM"
+	// networkRefusalNotResent is the outcome reason of a Create attempt the
+	// host had no record of and that was therefore not sent again.
+	networkRefusalNotResent = "not sent again: a network attachment asks for a security control the Provider does not enforce"
+)
+
+// cloudHypervisorSecurityFields lists, for one attachment, the security
+// controls a cloudhypervisor Provider does not enforce.
+func cloudHypervisorSecurityFields(net *infravirtrigaudiov1beta1.VMNetworkAttachment) []string {
 	if net == nil {
 		return nil
 	}
@@ -79,9 +100,6 @@ func cloudHypervisorUnsupportedNetworkFields(net *infravirtrigaudiov1beta1.VMNet
 	n := net.Spec.Network
 	if n.Type != "" && n.Type != infravirtrigaudiov1beta1.NetworkTypeBridged {
 		out = append(out, "spec.network.type")
-	}
-	if n.MTU != nil && *n.MTU != defaultNetworkMTU {
-		out = append(out, "spec.network.mtu")
 	}
 	if vs := n.VSphere; vs != nil {
 		if v := vs.VLAN; v != nil && (v.VlanID != nil || len(v.TrunkVlanIDs) != 0 || v.PrimaryVlanID != nil ||
@@ -95,9 +113,6 @@ func cloudHypervisorUnsupportedNetworkFields(net *infravirtrigaudiov1beta1.VMNet
 	if px := n.Proxmox; px != nil {
 		if px.VLANTag != nil {
 			out = append(out, "spec.network.proxmox.vlanTag")
-		}
-		if px.MTU != nil {
-			out = append(out, "spec.network.proxmox.mtu")
 		}
 		if px.Firewall != nil && *px.Firewall {
 			out = append(out, "spec.network.proxmox.firewall")
@@ -120,54 +135,71 @@ func cloudHypervisorUnsupportedNetworkFields(net *infravirtrigaudiov1beta1.VMNet
 	return out
 }
 
-// unsupportedNetworkRefusal returns the message of a Create provider cannot
-// honour because of networks, or "" when it can. Only a cloudhypervisor
-// Provider refuses.
-func unsupportedNetworkRefusal(provider *infravirtrigaudiov1beta1.Provider, networks []*infravirtrigaudiov1beta1.VMNetworkAttachment) string {
-	if providerType(provider) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
-		return ""
+// cloudHypervisorHintFields lists, for one attachment, the configuration
+// hints a cloudhypervisor Provider ignores: they claim no guarantee.
+func cloudHypervisorHintFields(net *infravirtrigaudiov1beta1.VMNetworkAttachment) []string {
+	if net == nil {
+		return nil
 	}
-	var parts []string
-	for _, net := range networks {
-		if fields := cloudHypervisorUnsupportedNetworkFields(net); len(fields) != 0 {
-			parts = append(parts, fmt.Sprintf("VMNetworkAttachment %s sets %s", net.Name, strings.Join(fields, ", ")))
+	var out []string
+	n := net.Spec.Network
+	if n.MTU != nil && *n.MTU != defaultNetworkMTU {
+		out = append(out, "spec.network.mtu")
+	}
+	if px := n.Proxmox; px != nil {
+		if px.MTU != nil {
+			out = append(out, "spec.network.proxmox.mtu")
+		}
+		if px.RateLimit != nil {
+			out = append(out, "spec.network.proxmox.rateLimit")
 		}
 	}
-	if len(parts) == 0 {
-		return ""
+	if vs := n.VSphere; vs != nil && vs.TrafficShaping != nil && vs.TrafficShaping.Enabled {
+		out = append(out, "spec.network.vsphere.trafficShaping")
 	}
-	return "Not creating the VM: a cloudhypervisor Provider applies no network type, VLAN, trunk, MTU, isolation, firewall or encryption " +
-		"setting of a network attachment (every NIC is on its host's physical network, with the VLAN and MTU the host's " +
-		"administrator configured, and no isolation is enforced); remove them: " + strings.Join(parts, "; ")
+	if net.Spec.QoS != nil {
+		out = append(out, "spec.qos")
+	}
+	return out
 }
 
-// refuseCreateUnsupportedNetworks holds vm when a Create of it through
-// provider would drop a network attachment's VLAN, trunk, MTU or security
-// setting. It reports whether it held vm; the caller must then return res.
-// The hold sets Ready=False (and Provisioning=False unless a create marker is
-// set) with ReasonNetworkNotSupported, records a Warning event when it begins
-// or its message changes, and re-checks every
-// unsupportedNetworkRetryInterval. persisted is the status as read.
-func (r *VirtualMachineReconciler) refuseCreateUnsupportedNetworks(
-	ctx context.Context,
-	vm *infravirtrigaudiov1beta1.VirtualMachine,
-	persisted *infravirtrigaudiov1beta1.VirtualMachineStatus,
-	provider *infravirtrigaudiov1beta1.Provider,
-	networks []*infravirtrigaudiov1beta1.VMNetworkAttachment,
-) (ctrl.Result, bool) {
-	msg := unsupportedNetworkRefusal(provider, networks)
-	if msg == "" || mutationOff(guardCHNetworkRefused) {
-		return ctrl.Result{}, false
+// networkFieldList renders, per attachment of networks, what fields lists.
+func networkFieldList(networks []*infravirtrigaudiov1beta1.VMNetworkAttachment,
+	fields func(*infravirtrigaudiov1beta1.VMNetworkAttachment) []string) string {
+	var parts []string
+	for _, net := range networks {
+		if fs := fields(net); len(fs) != 0 {
+			parts = append(parts, fmt.Sprintf("VMNetworkAttachment %s sets %s", net.Name, strings.Join(fs, ", ")))
+		}
 	}
-	if createInFlight(vm) && !mutationOff(guardCHNetworkInFlightNotHeld) {
-		r.warnIgnoredNetworkFields(vm, msg)
-		return ctrl.Result{}, false
+	return strings.Join(parts, "; ")
+}
+
+// unsupportedNetworkRefusal returns why provider does not enforce what
+// networks ask for (the NetworkNotSupported detail, without a prefix), or ""
+// when it enforces all of it. Only a cloudhypervisor Provider refuses.
+func unsupportedNetworkRefusal(provider *infravirtrigaudiov1beta1.Provider, networks []*infravirtrigaudiov1beta1.VMNetworkAttachment) string {
+	if providerType(provider) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor || mutationOff(guardCHNetworkRefused) {
+		return ""
 	}
+	list := networkFieldList(networks, cloudHypervisorSecurityFields)
+	if list == "" {
+		return ""
+	}
+	return networkRefusalDetail + list
+}
+
+// setNetworkRefusal sets Ready (and, with provisioning, Provisioning) False
+// with ReasonNetworkNotSupported and msg, records the Warning event when the
+// condition is new or its message changed, and writes the status when it
+// changed (persisted nil: always).
+func (r *VirtualMachineReconciler) setNetworkRefusal(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	persisted *infravirtrigaudiov1beta1.VirtualMachineStatus, msg string, provisioning bool) {
 	prev := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady)
 	isNew := prev == nil || prev.Reason != k8s.ReasonNetworkNotSupported || prev.Message != msg
-	condTypes := []string{k8s.ConditionReady, k8s.ConditionProvisioning}
-	if createRequested(vm) {
-		condTypes = condTypes[:1]
+	condTypes := []string{k8s.ConditionReady}
+	if provisioning {
+		condTypes = append(condTypes, k8s.ConditionProvisioning)
 	}
 	for _, condType := range condTypes {
 		meta.SetStatusCondition(&vm.Status.Conditions, metav1.Condition{
@@ -178,62 +210,123 @@ func (r *VirtualMachineReconciler) refuseCreateUnsupportedNetworks(
 			ObservedGeneration: vm.Generation,
 		})
 	}
-	log.FromContext(ctx).Info("Not creating the VM: a network attachment asks for what its Provider does not apply",
+	log.FromContext(ctx).Info("VM held: a network attachment asks for a security control its Provider does not enforce",
 		"reason", k8s.ReasonNetworkNotSupported, "retryAfter", unsupportedNetworkRetryInterval.String())
 	metrics.RecordError(errReasonNetworkNotSupported, metrics.ComponentManager)
-	if statusDiffers(persisted, vm) {
+	if persisted == nil || statusDiffers(persisted, vm) {
 		r.updateStatus(ctx, vm)
 	}
 	if isNew {
 		r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonNetworkNotSupported, msg)
 	}
+}
+
+// refuseCreateUnsupportedNetworks holds vm before a Create (or re-create)
+// through provider whose network attachments ask for a security control
+// the Provider does not enforce: nothing is sent, not even an image prepare
+// or a placement. It reports whether it held vm; the caller must then
+// return res. A Create attempt in flight never reaches it: the
+// operation-identity gate drives that attempt first (networkRefusedCreate).
+// The Provisioning condition is left alone while a create marker is set.
+func (r *VirtualMachineReconciler) refuseCreateUnsupportedNetworks(
+	ctx context.Context,
+	vm *infravirtrigaudiov1beta1.VirtualMachine,
+	persisted *infravirtrigaudiov1beta1.VirtualMachineStatus,
+	provider *infravirtrigaudiov1beta1.Provider,
+	networks []*infravirtrigaudiov1beta1.VMNetworkAttachment,
+) (ctrl.Result, bool) {
+	detail := unsupportedNetworkRefusal(provider, networks)
+	if detail == "" {
+		return ctrl.Result{}, false
+	}
+	r.setNetworkRefusal(ctx, vm, persisted, networkRefusalCreatePrefix+detail+networkRefusalCreateTail, !createRequested(vm))
 	return ctrl.Result{RequeueAfter: unsupportedNetworkRetryInterval}, true
 }
 
-// createInFlight reports a Create of vm that may already have been sent: a
-// clustered placement's pendingHost, a create marker, or a Create operation
-// attempt that is not over.
-func createInFlight(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
-	if pendingHost(vm) != "" || createRequested(vm) {
-		return true
+// holdExistingUnsupportedNetworks keeps a VM that exists (its id recorded:
+// a Create completed, or its attachments were edited since) powered off
+// while its network attachments ask for a security control provider does
+// not enforce: a VM described as anything but off is sent a hard power-off
+// (desc, ref as described this reconcile); one that is off is held with
+// Ready=False and ReasonNetworkNotSupported, and nothing else is sent for it
+// (no power-on, reboot or reconfigure). handled is false when nothing is
+// asked that the Provider does not enforce.
+func (r *VirtualMachineReconciler) holdExistingUnsupportedNetworks(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	persisted *infravirtrigaudiov1beta1.VirtualMachineStatus, provider *infravirtrigaudiov1beta1.Provider, instance contracts.Provider,
+	ref contracts.VMRef, desc contracts.DescribeResponse, networks []*infravirtrigaudiov1beta1.VMNetworkAttachment) (ctrl.Result, bool, error) {
+	detail := unsupportedNetworkRefusal(provider, networks)
+	if detail == "" || mutationOff(guardCHNetworkExistingKeptOff) {
+		return ctrl.Result{}, false, nil
 	}
-	a := findAttempt(vm, contracts.OperationKindCreate)
-	return a != nil && a.Phase != infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal
+	msg := networkRefusalExistingPrefix + detail + networkRefusalExistingTail
+	if !poweredOff(desc) {
+		log.FromContext(ctx).Info("Powering the VM off: a network attachment asks for a security control its Provider does not enforce",
+			"powerState", desc.PowerState)
+		prev := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady)
+		if prev == nil || prev.Reason != k8s.ReasonNetworkNotSupported || prev.Message != msg {
+			r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonNetworkNotSupported, msg)
+		}
+		res, err := r.setPowerState(ctx, vm, provider, instance, ref, string(infravirtrigaudiov1beta1.PowerStateOff))
+		return res, true, err
+	}
+	r.setNetworkRefusal(ctx, vm, persisted, msg, false)
+	return ctrl.Result{RequeueAfter: unsupportedNetworkRetryInterval}, true, nil
 }
 
-// ignoredNetworkWarnings remembers, per VM UID, the generation and message of
-// the last "ignored" Warning event, so it is recorded once per VM generation
-// and message. Entries older than ignoredNetworkWarningForget are dropped.
-var ignoredNetworkWarnings sync.Map
-
-// ignoredNetworkWarningForget bounds how long an entry is kept.
-const ignoredNetworkWarningForget = time.Hour
-
-// ignoredNetworkWarning is one remembered warning.
-type ignoredNetworkWarning struct {
-	generation int64
-	message    string
-	at         time.Time
+// networkRefusedCreate reports whether the in-flight Create attempt a, which
+// its host signed it has no record of, must be closed as not performed
+// instead of being sent again: ia.networkRefusal is set (the VM's network
+// attachments ask for a security control the Provider does not enforce).
+func networkRefusedCreate(ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	return ia.networkRefusal != "" && a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate &&
+		!mutationOff(guardCHNetworkNoResend)
 }
 
-// warnIgnoredNetworkFields records, once per generation and message of vm, a
-// Warning event that its Create in flight goes on without its attachments'
-// unsupported fields.
-func (r *VirtualMachineReconciler) warnIgnoredNetworkFields(vm *infravirtrigaudiov1beta1.VirtualMachine, refusal string) {
-	now := time.Now()
-	msg := "A Create of the VM is already in flight and is sent again as it was: " +
-		strings.TrimPrefix(refusal, "Not creating the VM: ") + " (these fields are ignored for this VM)"
-	if v, ok := ignoredNetworkWarnings.Load(vm.UID); ok {
-		if w, ok := v.(ignoredNetworkWarning); ok && w.generation == vm.Generation && w.message == msg {
-			return
-		}
+// noteNetworkRefusalOnHold adds, to the Ready condition of a VM whose
+// in-flight attempt is held by the operation-identity machinery (an outcome
+// unknown, an intent lost, ...), why its network attachments are refused, so
+// the security reason is visible beside the hold's own; the hold and its
+// recovery path are unchanged. A Warning event is recorded when it is first
+// added.
+func (r *VirtualMachineReconciler) noteNetworkRefusalOnHold(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, detail string) {
+	c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady)
+	if c == nil || c.Status != metav1.ConditionFalse || strings.Contains(c.Message, networkRefusalDetail) {
+		return
 	}
-	ignoredNetworkWarnings.Range(func(k, v any) bool {
-		if w, ok := v.(ignoredNetworkWarning); !ok || now.Sub(w.at) > ignoredNetworkWarningForget {
-			ignoredNetworkWarnings.Delete(k)
-		}
-		return true
+	add := "; and it is never run as asked: " + detail
+	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, c.Reason, c.Message+add, vm.Generation)
+	r.updateStatus(ctx, vm)
+	r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonNetworkNotSupported, "An operation of the VM is held ("+c.Reason+")"+add)
+}
+
+// noteIgnoredNetworkHints records on vm the configuration hints of its
+// network attachments that provider ignores (cloudhypervisor only):
+// NetworkSettingsApplied=False with ReasonIgnoredByProvider naming them,
+// and a Warning event once per generation; no condition otherwise. Ready is
+// never touched. The reconcile's status write persists it.
+func (r *VirtualMachineReconciler) noteIgnoredNetworkHints(vm *infravirtrigaudiov1beta1.VirtualMachine,
+	provider *infravirtrigaudiov1beta1.Provider, networks []*infravirtrigaudiov1beta1.VMNetworkAttachment) {
+	list := ""
+	if providerType(provider) == infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
+		list = networkFieldList(networks, cloudHypervisorHintFields)
+	}
+	if list == "" {
+		meta.RemoveStatusCondition(&vm.Status.Conditions, k8s.ConditionNetworkSettingsApplied)
+		return
+	}
+	msg := "A cloudhypervisor Provider ignores these network settings (the MTU is the host's physical network's; " +
+		"bandwidth is not shaped): " + list + ". The VM runs without them. Remove them to clear this condition"
+	prev := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionNetworkSettingsApplied)
+	warned := prev != nil && prev.Status == metav1.ConditionFalse && prev.Reason == k8s.ReasonIgnoredByProvider &&
+		prev.ObservedGeneration == vm.Generation && prev.Message == msg
+	meta.SetStatusCondition(&vm.Status.Conditions, metav1.Condition{
+		Type:               k8s.ConditionNetworkSettingsApplied,
+		Status:             metav1.ConditionFalse,
+		Reason:             k8s.ReasonIgnoredByProvider,
+		Message:            msg,
+		ObservedGeneration: vm.Generation,
 	})
-	ignoredNetworkWarnings.Store(vm.UID, ignoredNetworkWarning{generation: vm.Generation, message: msg, at: now})
-	r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonNetworkNotSupported, msg)
+	if !warned {
+		r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonIgnoredByProvider, msg)
+	}
 }

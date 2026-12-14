@@ -294,6 +294,13 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 	pre := predecessor || poll.predecessor()
 	switch st := poll.state(); st {
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING:
+		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) && networkRefusedCreate(ia, a) {
+			// Adopting it would resume a Create the VM's network
+			// attachments now refuse: it is not delivered again.
+			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(
+				"%s attempt %d is held on its host from an earlier manager term and is not adopted (delivered again); %s",
+				a.Kind, a.Attempt, operationHoldRecovery), operationHoldRecheckInterval), nil
+		}
 		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) {
 			// An operation the host holds from an earlier manager term:
 			// delivered again, same op_id, under the term's epoch, so the
@@ -365,6 +372,12 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			if d, done := r.retireUnknown(ctx, vm, ia, a, prepared, poll); done {
 				return d.step, d.res, d.err
 			}
+		}
+		if networkRefusedCreate(ia, a) {
+			// Nothing ran, and the VM's network attachments now ask for a
+			// security control the Provider does not enforce: the Create is
+			// closed as not performed, never delivered again.
+			return r.closeAttempt(ctx, vm, ia, a, infravirtrigaudiov1beta1.OperationAttemptOutcomeCancelled, networkRefusalNotResent, "")
 		}
 		// The host signed that it has no record under its current
 		// enrolment: a delivery may be lost, so the same op_id is
