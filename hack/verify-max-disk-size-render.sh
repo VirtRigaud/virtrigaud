@@ -7,7 +7,8 @@
 #   1. Default values: the manager gets no --max-disk-size flag, and with
 #      webhooks.enabled=true the ValidatingWebhookConfiguration holds
 #      vprovider.kb.io, the HostPool webhook vhostpool.kb.io, the
-#      warning-only vvmclone-customization.kb.io and the VirtualMachine webhook vvirtualmachine.kb.io (its reboot-request check
+#      warning-only vvmclone-customization.kb.io and the VirtualMachine webhook
+#      vvirtualmachine.kb.io (its reboot-request check
 #      applies without a disk-size limit) with failurePolicy Ignore, whatever
 #      webhooks.validating.failurePolicy says, so VM writes gain no hard
 #      admission dependency; there is no VMClass webhook. With
