@@ -17,8 +17,11 @@ limitations under the License.
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -38,8 +41,12 @@ import (
 //   - an access VLAN (VLAN access ports are not realised by this agent);
 //   - anti-spoofing MAC_ONLY or STRICT (not enforced by this agent) and an
 //     unspecified mode;
-//   - a MAC (only the derived MAC is used) and claimed addresses (no address
-//     is authorised by this agent);
+//   - a MAC that is not exactly six bytes, unicast, locally administered and
+//     non-zero (and not starting with 0xfe, the host side of the TAP), or used
+//     by two NICs; claimed addresses that are not valid
+//     unicast addresses with a sensible prefix, more than
+//     maxAuthorizedAddresses of them, a duplicate, or addresses without a MAC
+//     (an address is authorised only together with the MAC claimed with it);
 //   - an MTU outside the catalogue bounds or a guest MTU above it.
 //
 // The physical network and the MTU are checked by the executor against the
@@ -54,6 +61,10 @@ const (
 	// minAuthorizedMTU and maxAuthorizedMTU bound a NIC's MTU.
 	minAuthorizedMTU = 1280
 	maxAuthorizedMTU = 9216
+	// maxAuthorizedAddresses is the most claimed addresses one NIC may carry.
+	maxAuthorizedAddresses = 16
+	// macLen is the length of an Ethernet MAC in bytes.
+	macLen = 6
 )
 
 // errNetworkNotRealisable is the cause of every refusal of a network
@@ -90,7 +101,9 @@ func checkAuthorization(a *providerv1.NetworkAuthorization) error {
 		return bad("%d NICs", n)
 	}
 	names := map[string]bool{}
+	macs := map[[macLen]byte]bool{}
 	for i, n := range a.GetNics() {
+		addrErr := checkAuthorizedAddresses(n.GetAddresses())
 		switch {
 		case n.GetName() == "" || names[n.GetName()]:
 			return bad("NIC %d has no name or a name used twice", i)
@@ -100,16 +113,72 @@ func checkAuthorization(a *providerv1.NetworkAuthorization) error {
 			return bad("NIC %d asks for an access VLAN, which this agent does not realise", i)
 		case n.GetAntiSpoof() != providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE:
 			return bad("NIC %d asks for anti-spoofing mode %s, which this agent does not enforce", i, n.GetAntiSpoof())
-		case len(n.GetMac()) != 0:
-			return bad("NIC %d names a MAC; this agent uses the derived MAC only", i)
-		case len(n.GetAddresses()) != 0:
-			return bad("NIC %d names claimed addresses, which this agent does not authorise", i)
+		case !validClaimedMAC(n.GetMac()):
+			return bad("NIC %d names a MAC that is not a unicast, locally administered, non-zero MAC", i)
+		case len(n.GetMac()) == macLen && macs[[macLen]byte(n.GetMac())]:
+			return bad("NIC %d names a MAC another NIC names", i)
+		case len(n.GetAddresses()) != 0 && len(n.GetMac()) == 0:
+			return bad("NIC %d names claimed addresses without a claimed MAC", i)
+		case addrErr != nil:
+			return bad("NIC %d: %v", i, addrErr)
 		case n.GetMtu() < minAuthorizedMTU || n.GetMtu() > maxAuthorizedMTU:
 			return bad("NIC %d has MTU %d", i, n.GetMtu())
 		case n.GetGuestMtu() < minAuthorizedMTU || n.GetGuestMtu() > n.GetMtu():
 			return bad("NIC %d has guest MTU %d (entry MTU %d)", i, n.GetGuestMtu(), n.GetMtu())
 		}
 		names[n.GetName()] = true
+		if len(n.GetMac()) == macLen {
+			macs[[macLen]byte(n.GetMac())] = true
+		}
+	}
+	return nil
+}
+
+// validClaimedMAC reports whether mac is acceptable as a claimed MAC: empty
+// (the agent derives the MAC) or exactly six bytes, unicast, locally
+// administered and not all zero.
+func validClaimedMAC(mac []byte) bool {
+	if len(mac) == 0 {
+		return true
+	}
+	if len(mac) != macLen {
+		return false
+	}
+	const multicastBit, localBit = 0x01, 0x02
+	if mac[0]&multicastBit != 0 || mac[0]&localBit == 0 {
+		return false
+	}
+	// A first octet of 0xfe is the host side of the NIC's TAP (netlife.HostMAC):
+	// a guest MAC with it would equal its own TAP's.
+	const hostSideOctet = 0xfe
+	if mac[0] == hostSideOctet {
+		return false
+	}
+	return !bytes.Equal(mac, make([]byte, macLen))
+}
+
+// checkAuthorizedAddresses checks the claimed addresses of one NIC. The error
+// names an index, never the address.
+func checkAuthorizedAddresses(addrs []*providerv1.AuthorizedAddress) error {
+	if len(addrs) > maxAuthorizedAddresses {
+		return fmt.Errorf("%d claimed addresses, at most %d", len(addrs), maxAuthorizedAddresses)
+	}
+	seen := map[netip.Addr]bool{}
+	for j, a := range addrs {
+		ip, ok := netip.AddrFromSlice(a.GetIp())
+		if !ok || len(a.GetIp()) != net.IPv4len && len(a.GetIp()) != net.IPv6len {
+			return fmt.Errorf("address %d is not a 4 or 16 byte IP", j)
+		}
+		if ip.Is4In6() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return fmt.Errorf("address %d is not a valid unicast address", j)
+		}
+		if maxLen := uint32(ip.BitLen()); a.GetPrefixLen() < 1 || a.GetPrefixLen() > maxLen {
+			return fmt.Errorf("address %d has prefix length %d", j, a.GetPrefixLen())
+		}
+		if seen[ip] {
+			return fmt.Errorf("address %d is claimed twice", j)
+		}
+		seen[ip] = true
 	}
 	return nil
 }
