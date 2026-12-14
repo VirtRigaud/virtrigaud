@@ -1855,6 +1855,24 @@ const (
 	NetTapFDChecked Name = "net-tap-fd-checked"
 	// NetActivateEmptyAllow: a Linux bridge attachment is activated only with an empty allow-set (no anti-spoofing is enforced yet, so none is claimed).
 	NetActivateEmptyAllow Name = "net-activate-empty-allow"
+	// HelperNetFilterReadBack: the net helper trusts an installed TAP filter only after reading it back intact and equal to the one asked for.
+	HelperNetFilterReadBack Name = "helper-net-filter-read-back"
+	// HelperNetFilterMACOfTap: the net helper activates a TAP filter only for the guest MAC the TAP's host-side MAC derives from.
+	HelperNetFilterMACOfTap Name = "helper-net-filter-mac-of-tap"
+	// HelperNetFilterLostSetsDown: a filtered TAP that is up while its filter is gone or not intact is set down at the next TAP list.
+	HelperNetFilterLostSetsDown Name = "helper-net-filter-lost-sets-down"
+	// HelperNetFilterFailClosed: a TAP whose filter cannot be installed or activated is set down.
+	HelperNetFilterFailClosed Name = "helper-net-filter-fail-closed"
+	// HelperNetFilterRequired: a filtered TAP is never set up without its filter.
+	HelperNetFilterRequired Name = "helper-net-filter-required"
+	// NetFilterActivated: an anti-spoofing attachment is activated only with its allow-set enforced (never an empty one).
+	NetFilterActivated Name = "net-filter-activated"
+	// NetFilterDriftReactivates: a reconcile activates again an Active filtered attachment whose filter read back is not the desired one.
+	NetFilterDriftReactivates Name = "net-filter-drift-reactivates"
+	// CHNetAntiSpoofCapability: the executor realises an anti-spoofing mode only on a physical network that reports its capabilities.
+	CHNetAntiSpoofCapability Name = "ch-net-antispoof-capability"
+	// CHNetNICStateEnforced: a NIC's reported allow-set is the one the host read back, never the recorded one.
+	CHNetNICStateEnforced Name = "ch-net-nic-state-enforced"
 	// HelperNetTapNameDerived: the net helper acts only on the TAP whose name is derived from the stamp's VM and NIC.
 	HelperNetTapNameDerived Name = "helper-net-tap-name-derived"
 	// HelperNetBridgeConfigured: the net helper attaches a TAP only to a bridge its configuration names.
@@ -2141,5 +2159,7 @@ func All() []Name {
 		HelperNetVLANAllowed, HelperNetVLANEnforceable, HelperNetAccessPortExact, HelperNetSegmentFailClosed, HelperNetMTUChecked,
 		HelperNetNoReenslave, HelperNetUpRechecksVLAN,
 		NetSegmentMatch, NetSegmentReadBack, CHNetSegmentRecorded,
+		HelperNetFilterReadBack, HelperNetFilterMACOfTap, HelperNetFilterLostSetsDown, HelperNetFilterFailClosed, HelperNetFilterRequired,
+		NetFilterActivated, NetFilterDriftReactivates, CHNetAntiSpoofCapability, CHNetNICStateEnforced,
 	}
 }

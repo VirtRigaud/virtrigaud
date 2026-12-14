@@ -5,9 +5,15 @@
 # devices, and attaches each to one of the bridges helper.json names
 # (network.bridges). The administrator makes those bridges beforehand; the
 # role never creates, changes or removes a bridge, an uplink, an address, a
-# route or a firewall rule, and changes no link it did not make (a TAP of the
+# route or a firewall rule outside its own table, and changes no link it did not make (a TAP of the
 # agent's name shape, stamped with its owner). Without a network section
 # every TAP verb answers NOT_YET (network).
+#
+# With network.nft set (the absolute path of a root-owned nft binary) it
+# also filters the TAPs the agent asks for anti-spoofing: it owns one
+# nftables table (netdev vrtg), runs nft with a script it renders itself
+# (no shell, empty environment) and never lists, changes or flushes any
+# other table or the ruleset. Those are its only firewall writes.
 #
 # It holds CAP_NET_ADMIN only and keeps it effective, in the host's network
 # namespace (PrivateNetwork=no: the TAPs and bridges live there), with no IP

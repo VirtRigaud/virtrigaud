@@ -38,8 +38,9 @@ package server
 //  3. acts, serialised with every other verb of the role, and reads back.
 //
 // The role never creates, changes or deletes a bridge, an uplink, an
-// address, a route or a filter, and touches no link it did not make: the
-// only writes are to TAPs of the agent's shape.
+// address or a route, and touches no link it did not make: the only writes
+// are to TAPs of the agent's shape and, for a filtered TAP, to the TAP's
+// objects in the one nftables table it owns (netfilter_linux.go).
 
 import (
 	"errors"
@@ -175,6 +176,8 @@ type netBackend struct {
 	log logr.Logger
 	// mu serialises the verbs: a TAP is checked and changed under it.
 	mu sync.Mutex
+	// f is the TAP filters' state (anti-spoofing), under mu.
+	f filters
 }
 
 // netOutcome is one verb's closed outcome.
@@ -474,6 +477,19 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	if !hasAgentShape(l) || !isAgentTap(l) {
 		return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP's owner, group or flags are not the ones the helper sets"))
 	}
+	// A filtered TAP gets its filter (deny-all) before it is enslaved: a
+	// TAP whose filter cannot be installed never forwards (a new one is
+	// never enslaved, an existing one is set down).
+	if f := r.GetFilter(); f != nil {
+		if bad := b.ensureFilter(l, f, r.GetGuestMac()); bad != nil {
+			if l.Up && !guard.Off(guard.HelperNetFilterFailClosed) {
+				if err := b.ops.setUp(l.Index, false); err != nil {
+					bad.err = errors.Join(bad.err, fmt.Errorf("set the TAP down: %w", err))
+				}
+			}
+			return *bad
+		}
+	}
 	// An existing TAP is never moved to another bridge (it would carry that
 	// bridge's default PVID until made an access port again), and one on no
 	// bridge is set down before it is enslaved.
@@ -607,10 +623,32 @@ func (b *netBackend) setState(r *pb.TapSetState) netOutcome {
 			return *bad
 		}
 	}
+	// A TAP is set up only with its filter active when it is a filtered
+	// one, and never with a filter it does not have; a TAP whose filter
+	// cannot be made active is set down.
+	if r.GetUp() {
+		var bad *netOutcome
+		if f := r.GetFilter(); f != nil {
+			bad = b.activateFilter(l, f)
+		} else if !guard.Off(guard.HelperNetFilterRequired) {
+			bad = b.unfilteredUp(l)
+		}
+		if bad != nil {
+			if l.Up && !guard.Off(guard.HelperNetFilterFailClosed) {
+				if err := b.ops.setUp(l.Index, false); err != nil {
+					bad.err = errors.Join(bad.err, fmt.Errorf("set the TAP down: %w", err))
+				}
+			}
+			return *bad
+		}
+	}
 	if l.Up != r.GetUp() {
 		if err := b.ops.setUp(l.Index, r.GetUp()); err != nil {
 			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 		}
+	}
+	if !r.GetUp() {
+		b.denyFilter(l.Name)
 	}
 	return b.readBack(l.Name)
 }
@@ -682,20 +720,25 @@ func (b *netBackend) remove(r *pb.TapDelete) netOutcome {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	l, missing, bad := b.existing(r.GetName(), r.GetStamp(), true)
-	switch {
-	case bad != nil:
+	if bad != nil {
 		return *bad
-	case missing:
-		return netOK()
 	}
-	if err := b.ops.del(l.Index); err != nil && !errors.Is(err, unix.ENODEV) {
+	if !missing {
+		if err := b.ops.del(l.Index); err != nil && !errors.Is(err, unix.ENODEV) {
+			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+		}
+	}
+	// The filter goes after its TAP: a TAP never forwards without it.
+	if err := b.removeFilter(r.GetName()); err != nil {
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 	}
 	return netOK()
 }
 
-// list serves TAP_LIST: every TAP of the agent's shape.
+// list serves TAP_LIST: every TAP of the agent's shape, with its filter.
 func (b *netBackend) list() netOutcome {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	ls, err := b.ops.links()
 	if err != nil {
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
@@ -710,7 +753,8 @@ func (b *netBackend) list() netOutcome {
 	if err != nil {
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("read the bridge VLANs: %w", err))
 	}
-	res := &pb.TapListResult{}
+	states, filtering, downed := b.listFilters(ls)
+	res := &pb.TapListResult{Filtering: filtering}
 	for _, l := range ls {
 		if !isAgentTap(l) {
 			continue
@@ -726,6 +770,10 @@ func (b *netBackend) list() netOutcome {
 		}
 		if l.Tun.HasOwner {
 			ti.OwnerUid = l.Tun.Owner
+		}
+		ti.Filter = states[l.Name]
+		if downed[l.Name] {
+			ti.Up = false
 		}
 		res.Taps = append(res.Taps, ti)
 	}
@@ -750,6 +798,11 @@ func (s *Server) initNet() {
 		ops = realNetOps{}
 	}
 	s.net = &netBackend{cfg: s.o.Config, ops: ops, log: s.o.Log}
+	nft := s.o.nftOps
+	if nft == nil && s.o.Config.Network != nil && s.o.Config.Network.Nft != "" {
+		nft = realNft{path: s.o.Config.Network.Nft}
+	}
+	s.net.initFilters(nft)
 }
 
 // dispatchNet answers a net role verb.

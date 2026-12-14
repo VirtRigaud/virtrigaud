@@ -130,6 +130,11 @@ type Network struct {
 	// only while the bridge does not filter VLANs). Every key must be one of
 	// Bridges.
 	AccessVLANs map[string][]uint16 `json:"accessVLANs,omitempty"`
+	// Nft is the absolute path of the nft binary the net role filters TAPs
+	// with (anti-spoofing). Empty: the role filters nothing and refuses a
+	// TAP filter. The binary must be a regular file owned by root and
+	// writable by nobody else; the role checks it at every run.
+	Nft string `json:"nft,omitempty"`
 }
 
 // MaxBridges bounds network.bridges.
@@ -165,6 +170,9 @@ func (n *Network) AllowsVLAN(bridge string, vlan uint16) bool {
 func (n *Network) validate() error {
 	if n == nil {
 		return nil
+	}
+	if n.Nft != "" && (!filepath.IsAbs(n.Nft) || filepath.Clean(n.Nft) != n.Nft) {
+		return invalid("network.nft must be a clean absolute path")
 	}
 	if len(n.Bridges) == 0 || len(n.Bridges) > MaxBridges {
 		return invalid("network.bridges must name between 1 and %d bridges", MaxBridges)

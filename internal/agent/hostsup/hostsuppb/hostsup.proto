@@ -282,6 +282,51 @@ message TapEnsure {
   // mtu is the physical network's MTU: it must be the bridge's MTU, and no
   // other port of the bridge may have a smaller one. 0: the bridge's MTU.
   uint32 mtu = 7;
+  // filter, when set, makes the TAP an anti-spoofing filtered one: before
+  // a new TAP is enslaved (and before an existing one is re-asserted) its
+  // filter is installed deny-all in the filter's mode, unless an intact
+  // active filter of that mode and MAC is already installed. Its active
+  // and addresses are not read here. Its guest_mac must be guest_mac.
+  // Without it the TAP is not filtered (no anti-spoofing).
+  TapFilter filter = 8;
+}
+
+// FilterMode is a TAP's anti-spoofing mode.
+enum FilterMode {
+  // FILTER_MODE_UNSPECIFIED is refused.
+  FILTER_MODE_UNSPECIFIED = 0;
+  // FILTER_MODE_MAC_ONLY: the source MAC, the ARP sender MAC, VLAN tags
+  // and DHCP and router server messages are enforced; any IP source passes.
+  FILTER_MODE_MAC_ONLY = 1;
+  // FILTER_MODE_STRICT: MAC_ONLY and the IPv4 and IPv6 source addresses
+  // (the ARP sender address, the neighbour advertisement target) against
+  // the authorised addresses.
+  FILTER_MODE_STRICT = 2;
+}
+
+// TapFilter is the anti-spoofing filter of a TAP.
+message TapFilter {
+  FilterMode mode = 1;
+  // guest_mac is the guest's MAC: the only source MAC that passes. The
+  // helper checks that the TAP's host-side MAC is derived from it.
+  bytes guest_mac = 2;
+  // addresses are the authorised source addresses (4 or 16 bytes each,
+  // global unicast, at most 16 of each family), STRICT only.
+  repeated bytes addresses = 3;
+}
+
+// TapFilterState is a TAP's filter as read back from the host.
+message TapFilterState {
+  FilterMode mode = 1;
+  // active: the authorised traffic passes; false: everything is dropped.
+  bool active = 2;
+  // intact: every object of the filter is present and exactly what its
+  // mode, MAC and addresses render. False: not to be relied on.
+  bool intact = 3;
+  bytes guest_mac = 4;
+  // addresses are the installed authorised addresses, IPv4 first, each
+  // family sorted.
+  repeated bytes addresses = 5;
 }
 
 // TapOpen opens one queue of the attachment's TAP and answers it as a file
@@ -297,6 +342,12 @@ message TapSetState {
   string name = 1;
   string stamp = 2;
   bool up = 3;
+  // filter is the TAP's filter to make active before the TAP is set up
+  // (up true): required, and only allowed, on a TAP that has a filter. The
+  // helper installs it (one transaction), reads it back and sets the TAP up
+  // only when it is intact and the one asked for; otherwise the TAP is set
+  // down. Setting a TAP down makes its filter deny-all again.
+  TapFilter filter = 4;
 }
 
 // TapDelete deletes the attachment's TAP; an absent TAP is deleted.
@@ -464,6 +515,9 @@ message TapInfo {
   // bridge that does not filter VLANs). An access port has exactly one,
   // its PVID, egress untagged.
   repeated TapVlan vlans = 10;
+  // filter is the TAP's anti-spoofing filter as read back (absent: the TAP
+  // has none).
+  TapFilterState filter = 11;
 }
 
 // TapVlan is one bridge VLAN of a TAP.
@@ -481,4 +535,9 @@ message TapListResult {
   // overflow: more TAPs than taps holds; a TAP missing from taps is then
   // unknown, never absent.
   bool overflow = 2;
+  // filtering: the helper enforces TAP filters now (an nft binary is
+  // configured, its check of every filter expression passed at start and
+  // its table was read for this list). False: a TAP filter cannot be
+  // installed, and the filter states listed are not to be relied on.
+  bool filtering = 3;
 }

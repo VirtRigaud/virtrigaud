@@ -152,6 +152,8 @@ type Options struct {
 	vmmBackend *vmmBackend
 	// netOps, in tests, replaces the net role's host calls.
 	netOps netOps
+	// nftOps, in tests, replaces the net role's nft calls.
+	nftOps nftOps
 }
 
 // Server is a running helper server.

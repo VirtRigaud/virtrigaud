@@ -46,14 +46,21 @@ const (
 	// ReasonMTU: the bridge's MTU is not the request's, or a port of the
 	// bridge has a smaller one (UNSUPPORTED_HOST).
 	ReasonMTU = "mtu"
+	// ReasonFilter: the TAP's anti-spoofing filter cannot be enforced: the
+	// helper has no working nft, or the filter could not be installed or
+	// read back as asked (UNSUPPORTED_HOST; the TAP is left or set down);
+	// or the request's filter does not fit the TAP (a filtered TAP set up
+	// without its filter, a filter for an unfiltered TAP, another guest
+	// MAC: TARGET_MISMATCH).
+	ReasonFilter = "filter"
 )
 
 // netReasons extends the closed reason sets with the net role's.
 var netReasons = map[pb.Status][]string{
 	pb.Status_NOT_YET:          {ReasonNetwork},
-	pb.Status_UNSUPPORTED_HOST: {ReasonBridge, ReasonVLAN, ReasonMTU},
+	pb.Status_UNSUPPORTED_HOST: {ReasonBridge, ReasonVLAN, ReasonMTU, ReasonFilter},
 	pb.Status_OUT_OF_RANGE:     {ReasonVLAN},
-	pb.Status_TARGET_MISMATCH:  {ReasonStamp, ReasonBridge},
+	pb.Status_TARGET_MISMATCH:  {ReasonStamp, ReasonBridge, ReasonFilter},
 	pb.Status_LEAF_UNKNOWN:     {ReasonTapMissing},
 	pb.Status_LEAF_BUSY:        {ReasonTapBusy},
 }
