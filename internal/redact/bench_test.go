@@ -38,6 +38,11 @@ func adversarial(size int) map[string]string {
 		"quotes":    rep(`"a":"`),
 		"run":       rep("x"),
 		"sensitive": rep("password=x "),
+		"pwbracket": rep("password:[") + redact.Marker,
+		"pwquote":   rep("password:'") + redact.Marker,
+		"jsonesc":   rep(`\"password\":\"`) + redact.Marker,
+		"authzq":    rep(`Authorization="`) + redact.Marker,
+		"redacted":  rep(`password:"` + redact.Marker),
 		"realistic": rep("open /var/lib/virtrigaud/pools/p1/vm-1/root.raw: permission denied; https://h.example/x?token=t&a=b "),
 	}
 }

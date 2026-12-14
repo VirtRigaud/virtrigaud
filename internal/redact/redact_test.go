@@ -159,6 +159,52 @@ func TestText(t *testing.T) {
 			in:      "X-Auth-Token: s3cr3tvalue connection refused",
 			want:    "X-Auth-Token: " + m + " connection refused",
 			secrets: []string{"s3cr3tvalue"}},
+		// An unclosed value that runs into a marker another rule wrote.
+		{name: "unclosed json value before a url",
+			in:      `unmarshal {"password":"hunter2 truncated; fetch https://u:p@img/x`,
+			want:    `unmarshal {"password":` + m + ` https://` + m + `@img/x`,
+			secrets: []string{"hunter2", "u:p"}},
+		{name: "unclosed quoted value before a bearer",
+			in: `password="hunter2 Authorization: Bearer abcdefghijkl`,
+			// The value runs to the bearer's marker: over-redacted, never leaked.
+			want:    `password=` + m + ` ` + m,
+			secrets: []string{"hunter2", "abcdefghijkl"}},
+		{name: "unclosed single-quoted value before an x header",
+			in:      `token='t0k3n-value x-api-key: k1`,
+			want:    `token=` + m + ` ` + m,
+			secrets: []string{"t0k3n", "k1"}},
+		{name: "unclosed bracketed value before a cookie",
+			in:      `password:[hunter2 cookie: a=b`,
+			want:    `password:[` + m + `] ` + m,
+			secrets: []string{"hunter2", "a=b"}},
+		{name: "closed quoted value with a url inside",
+			in:      `password="hunter2 https://u:p@h/x" next`,
+			secrets: []string{"hunter2", "u:p"},
+			want:    `password=` + m + ` https://` + m + `@h/x" next`},
+		// YAML keys that are also ordinary words.
+		{name: "yaml registry auth",
+			in:      "auths:\n  registry.example:\n    auth: dXNlcjpodW50ZXIy\n",
+			want:    "auths:\n  registry.example:\n    auth: " + m + "\n",
+			secrets: []string{"dXNlcjpodW50ZXIy"}},
+		{name: "yaml weak keys with credentials",
+			in:      "session: 8f14e45fceea167a5a36dedd4bea2543\nsig: MEUCIQDabcdefghijklmn\notp: 123456",
+			want:    "session: " + m + "\nsig: " + m + "\notp: " + m,
+			secrets: []string{"8f14e45f", "MEUCIQ", "123456"}},
+		{name: "authorization at a line start in prose",
+			in:   "authorization: permission denied",
+			want: "authorization: permission denied"},
+		{name: "weak key in prose before a credential",
+			in:      "api token: ghp_abcdefghijklmnop1234 rejected",
+			want:    "api token: " + m + " rejected",
+			secrets: []string{"ghp_abcdefghijklmnop1234"}},
+		{name: "quoted x header",
+			in:      `X-Auth-Token: "tok one" rest`,
+			want:    "X-Auth-Token: " + m + " rest",
+			secrets: []string{"tok", "one"}},
+		{name: "jwt cut in its payload",
+			in:      "verify eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn",
+			want:    "verify " + m,
+			secrets: []string{"eyJzdWIi"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -196,6 +242,8 @@ func TestText_OrdinaryErrorsKept(t *testing.T) {
 		"rpc error: code = FailedPrecondition desc = the domain is busy (author=ops)",
 		"résumé é: 100% done #1",
 		"sig: verified; pass: 2 of 3; session: closed; auth: denied",
+		"sig: verified\npass: 2 of 3\nsession: closed",
+		"parse token: authentication_required_by_server; session: reestablishment",
 		"dial tcp 10.0.0.1:443: connect: connection refused",
 		"invalid --verbose value; map[name:vm-1 uid:300006]",
 		"retry in 5s: the image -o raw is 10 GiB",
@@ -331,6 +379,21 @@ func TestText_Linear(t *testing.T) {
 		}
 		if len(got) > 2*redact.MaxInput {
 			t.Errorf("%s: %d bytes out", name, len(got))
+		}
+	}
+}
+
+// TestBound_QuotedValueAcrossTheWindow: a long quoted value (an STS JSON
+// SessionToken) that the window cuts runs into the window's marker; it is
+// still redacted, at every bound and offset.
+func TestBound_QuotedValueAcrossTheWindow(t *testing.T) {
+	for _, n := range []int{256, 512, 1024, 4096} {
+		for _, pre := range []int{10, n / 2, n - 20} {
+			in := strings.Repeat("p", pre) + ` {"SessionToken":"` + strings.Repeat("J", redact.WindowFactor*n) + `"}`
+			got := redact.Bound(in, n, "...")
+			if strings.Contains(got, "JJJJ") || len(got) > n {
+				t.Fatalf("n %d pre %d: %q", n, pre, got[max(0, len(got)-40):])
+			}
 		}
 	}
 }

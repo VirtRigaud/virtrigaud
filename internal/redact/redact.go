@@ -23,13 +23,16 @@ limitations under the License.
 // with credentials, headers or key material into an error); Text catches what
 // a producer, a library or a remote peer puts there anyway.
 //
-// Text is deterministic, and idempotent on texts of at most MaxInput bytes:
-// the same input always gives the same output, and Text(Text(s)) == Text(s).
+// Text is deterministic: the same input always gives the same output. It is
+// idempotent, Text(Text(s)) == Text(s), whenever Text(s) is at most MaxInput
+// bytes long (a longer output is windowed again).
 // It replaces each secret with Marker and keeps everything else (the error's
 // kind, the names of steps, files and hosts, exit codes) so that the text
 // stays useful for diagnosis.
 //
-// Its cost is linear in its input, which it caps at MaxInput bytes itself. A
+// Its cost is linear in its input (each rule is one regular-expression pass
+// or one scan that never re-reads a value), and it caps its input at
+// MaxInput bytes itself. A
 // caller that bounds the text to n bytes redacts Window(s, 4*n) (or uses
 // Bound), so that a large text costs a bounded scan, a secret that starts
 // within the bound is seen whole, and a secret that crosses the window's edge
@@ -76,15 +79,17 @@ var (
 	// form, with its value up to the end of the line or a closing quote.
 	cookieHeader = regexp.MustCompile(`(?i)\b((?:set-)?cookie"?[ \t]*:[ \t]*"?)[^\r\n"]*`)
 	// xHeader is an X- header whose name says it carries a credential, in
-	// its "Name: value" form, with the first token of its value.
-	xHeader = regexp.MustCompile(`(?i)\b(x-[a-z0-9-]*(?:token|api-?key|auth|secret|signature|credential)[a-z0-9-]*"?[ \t]*:[ \t]*"?)[^\s"]+`)
+	// its "Name: value" form, with its quoted value or the first token of
+	// its value.
+	xHeader = regexp.MustCompile(`(?i)\b(x-[a-z0-9-]*(?:token|api-?key|auth|secret|signature|credential)[a-z0-9-]*"?[ \t]*:[ \t]*)(?:"[^"\r\n]*"?|[^\s"]+)`)
 	// bearer is a bearer credential outside a header.
 	bearer = regexp.MustCompile(`(?i)\b(bearer)[ \t]+[A-Za-z0-9\-._~+/]{8,}=*`)
 	// urlUserinfo is the userinfo of a URL: everything between "://" and
 	// the last '@' of the authority.
 	urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://)[^\s/?#@]*(?:@[^\s/?#@]*)*@`)
-	// jwt is a JSON Web Token (a JWS in compact form).
-	jwt = regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{4,}\.eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*`)
+	// jwt is a JSON Web Token (a JWS in compact form), also one cut in its
+	// payload or before its signature.
+	jwt = regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{4,}\.eyJ[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]*)?`)
 	// awsKeyID is an AWS access key id.
 	awsKeyID = regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)
 )
@@ -216,8 +221,9 @@ const (
 
 // weakWords are the sensitiveWords that are also ordinary words ("sig:
 // verified", "pass: 2 of 3", "session: closed"): they name a secret in a
-// key=value pair, a JSON key, a Go map or a flag, not at the start of a line.
-var weakWords = map[string]bool{"sig": true, "pass": true, "auth": true, "session": true, "otp": true, "cookie": true}
+// key=value pair, a JSON key, a Go map or a flag; at the start of a line
+// only when the value looks like a credential (rawCredential).
+var weakWords = map[string]bool{"sig": true, "pass": true, "session": true, "cookie": true}
 
 // lineWords are the sensitiveWords that name a secret as a YAML key.
 var lineWords = func() map[string]bool {
@@ -231,17 +237,21 @@ var lineWords = func() map[string]bool {
 }()
 
 // sensitiveFor reports whether key names a secret in form: in prose only a
-// strong key does, and at the start of a line a key that is not also an
-// ordinary word.
+// strong key does (redactPairs further requires a credential-like value of
+// a weak key at the start of a line, weakAtLineStart).
 func sensitiveFor(key string, form pairForm) bool {
 	switch form {
 	case formProse:
 		return strongKey(key) || authorizationKey(key)
 	case formLine:
-		return matchKey(key, lineWords, sensitiveSuffixes)
+		return sensitiveKey(key)
 	}
 	return sensitiveKey(key)
 }
+
+// weakAtLineStart reports whether key names a secret at the start of a line
+// only when its value looks like a credential.
+func weakAtLineStart(key string) bool { return !matchKey(key, lineWords, sensitiveSuffixes) }
 
 // quotedEnd returns the end (exclusive) of the quoted value at s[i:], which
 // starts with its opening quote: a backslash-escaped quote ("\"") opens a
@@ -324,8 +334,24 @@ func redactValue(s string, i int, key string, form pairForm) (repl string, end i
 		return "", i, false
 	}
 	end, wrapped := valueSpan(s, i)
-	if strings.Contains(s[i:end], Marker) {
+	if wrapped && redactedAlready(s[i:end], key) {
 		return "", end, false
+	}
+	if k := strings.Index(s[i:end], Marker); k >= 0 {
+		// An unclosed quoted or bracketed value ran into a marker an
+		// earlier pass (or Window) put later on the line: the value ends
+		// before it, at the white space before the marker's token, or at
+		// the marker itself.
+		end = i + k
+		if w := strings.LastIndexAny(s[i:end], " \t"); w >= 0 {
+			end = i + w
+		}
+		for end > i && isBlank(s[end-1]) {
+			end--
+		}
+		if end == i {
+			return "", i + k, false
+		}
 	}
 	if !authorizationKey(key) {
 		if s[i] == '[' {
@@ -369,10 +395,30 @@ func redactValue(s string, i int, key string, form pairForm) (repl string, end i
 	if scheme, _, ok := strings.Cut(inner, " "); ok && authSchemes[strings.ToLower(scheme)] {
 		return open + scheme + " " + Marker + close, end, true
 	}
-	if !wrapped && form == formProse && !rawCredential(inner) {
+	if !wrapped && (form == formProse || form == formLine) && !rawCredential(inner) {
 		return "", end, false
 	}
 	return open + Marker + close, end, true
+}
+
+// redactedAlready reports whether the quoted or bracketed value v is one
+// Text wrote: its content starts with Marker, or, for an Authorization
+// value, with a scheme followed by Marker. A marker later in a value was put
+// there by another rule, and the value before it is still redacted.
+func redactedAlready(v, key string) bool {
+	w := 1
+	if v[0] == '\\' {
+		w = 2
+	}
+	inner := v[min(w, len(v)):]
+	if strings.HasPrefix(inner, Marker) {
+		return true
+	}
+	if !authorizationKey(key) {
+		return false
+	}
+	scheme, rest, ok := strings.Cut(inner, " ")
+	return ok && authSchemes[strings.ToLower(scheme)] && strings.HasPrefix(rest, Marker)
 }
 
 // schemeAt returns the authentication scheme that starts at s[i:] and is
@@ -401,6 +447,13 @@ func rawCredential(v string) bool {
 		}
 	}
 	return true
+}
+
+// proseCredential reports whether v, the value of a weak key in prose,
+// looks like a credential: a bare credential (rawCredential) with a digit,
+// which a long ordinary word does not have.
+func proseCredential(v string) bool {
+	return rawCredential(v) && strings.ContainsAny(v, "0123456789")
 }
 
 // atLineStart reports whether only blanks and list dashes are between the
@@ -513,8 +566,9 @@ func pairAt(s string, i int) (key string, form pairForm, vStart int, ok bool) {
 // key=value pair (a URL query, an environment, a command line, an INI line),
 // a JSON "key": value, a Go map's key:value, a YAML key: value, a key: value
 // in prose for a strong key, and a --flag value. An Authorization value
-// keeps its scheme. It makes one pass over s; each separator looks back at
-// most maxKey bytes for its key, so its cost is linear in len(s).
+// keeps its scheme. It makes one pass over s: each separator looks back at
+// most maxKey bytes for its key, and the pass resumes after every value it
+// scanned, redacted or kept, so its cost is linear in len(s).
 func redactPairs(s string) string {
 	var b strings.Builder
 	last := 0
@@ -524,11 +578,25 @@ func redactPairs(s string) string {
 			continue
 		}
 		key, form, vStart, ok := pairAt(s, i)
-		if !ok || !sensitiveFor(key, form) {
+		if !ok {
+			continue
+		}
+		switch {
+		case form == formProse && !sensitiveFor(key, form):
+			// A weak key in prose ("api token: ghp_…") only before a
+			// credential-like value: long, with a digit.
+			if !sensitiveKey(key) || !proseCredential(s[vStart:tokenEnd(s, vStart)]) {
+				continue
+			}
+		case !sensitiveFor(key, form):
+			continue
+		case form == formLine && weakAtLineStart(key) && !rawCredential(s[vStart:tokenEnd(s, vStart)]):
 			continue
 		}
 		repl, vEnd, ok := redactValue(s, vStart, key, form)
 		if !ok {
+			// The value kept is not scanned again.
+			i = max(i, vEnd-1)
 			continue
 		}
 		if b.Len() == 0 {

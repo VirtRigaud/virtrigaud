@@ -979,9 +979,11 @@ length, a secret across the bound is removed whole, and the cut never splits a
 marker. The Cloud Hypervisor API client redacts and bounds an error answer's
 body the same way before it keeps 256 bytes of it, and the binding recovery's
 audit detail and the network reconcile's finding detail are redacted and
-bounded too. A secret written without anything that names it (a bare password,
-a key without its PEM armour, an unquoted value with a space in it) is not
-recognised: the redaction backs up the producers, it does not replace them.
+bounded too. The redaction's cost is linear in the text it scans. A secret
+written without anything that names it (a bare password, a key without its PEM
+armour, the part of an unquoted value after a space, a short value of a key
+that is also an ordinary word such as `sig: MEUCIQ`) is not recognised: the
+redaction backs up the producers, it does not replace them.
 The text stays on the host: the manager's attempt status keeps
 the closed-set `outcomeReason` only, and the provider answer's `error` is
 not changed.
