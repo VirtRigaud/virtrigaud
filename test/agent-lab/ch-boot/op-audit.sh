@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Per-operation audit of a host's agent journal (development builds only),
+# run on a Cloud Hypervisor host test VM of a multi-host lab:
+#
+#   op-audit.sh HOST [SINCE]
+#
+# reads the agent's JSON log lines (journalctl -u vrtg-agent-HOST, from SINCE,
+# default the unit's whole journal) and prints, per operation id: its kind,
+# VM, how many times it was accepted, every step with how many times it
+# started and ended, and its terminal events. Then one summary line:
+#
+#   ops=N accepted-twice=N step-started-twice=N no-terminal=N
+#
+# An operation accepted or a step started more than once is listed after the
+# summary as "REPEAT op=... what=...": whether that is a duplicate execution
+# or a recovery replay the design allows (an interrupted step resumed after a
+# restart) is the reader's call, with the timestamps printed beside it.
+#
+# Run as root INSIDE A DISPOSABLE TEST VM only.
+set -euo pipefail
+
+H=${1:?host}
+since=()
+[ -z "${2:-}" ] || since=(--since "$2")
+journalctl -u "vrtg-agent-$H.service" "${since[@]}" -o cat --no-pager | python3 -I -c '
+import collections, json, sys
+ops = collections.OrderedDict()
+def op(i):
+    if i not in ops:
+        ops[i] = {"kind": "", "vm": "", "accepted": [], "steps": collections.OrderedDict(), "terminal": []}
+    return ops[i]
+for line in sys.stdin:
+    if not line.startswith("{"):
+        continue
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    i = e.get("op")
+    if not i:
+        continue
+    o = op(i)
+    o["kind"] = e.get("kind") or o["kind"]
+    o["vm"] = e.get("vm") or o["vm"]
+    t = e.get("time", "")
+    if e.get("msg") == "operation event":
+        ev = e.get("event")
+        if ev == "accepted":
+            o["accepted"].append(t)
+        elif ev == "terminal":
+            o["terminal"].append("%s %s%s" % (t, e.get("state", ""), " replayed" if e.get("replayed") else ""))
+    elif e.get("msg") == "operation step":
+        s = o["steps"].setdefault(e.get("step", "?"), {"start": [], "end": [], "failed": 0})
+        if e.get("phase") == "start":
+            s["start"].append(t)
+        elif e.get("phase") == "end":
+            s["end"].append(t)
+            if e.get("failed"):
+                s["failed"] += 1
+twice_acc = twice_step = noterm = 0
+repeats = []
+for i, o in ops.items():
+    steps = " ".join("%s:%d/%d%s" % (k, len(v["start"]), len(v["end"]), "!" * v["failed"]) for k, v in o["steps"].items())
+    print("op=%s kind=%s vm=%s accepted=%d steps=[%s] terminal=%s" % (i, o["kind"].replace("OPERATION_KIND_", ""), o["vm"][:8],
+          len(o["accepted"]), steps, "; ".join(o["terminal"]) or "-"))
+    if len(o["accepted"]) > 1:
+        twice_acc += 1
+        repeats.append("REPEAT op=%s what=accepted times=%s" % (i, ",".join(o["accepted"])))
+    for k, v in o["steps"].items():
+        if len(v["start"]) > 1:
+            twice_step += 1
+            repeats.append("REPEAT op=%s what=step:%s starts=%s" % (i, k, ",".join(v["start"])))
+    if not o["terminal"]:
+        noterm += 1
+print("ops=%d accepted-twice=%d step-started-twice=%d no-terminal=%d" % (len(ops), twice_acc, twice_step, noterm))
+for r in repeats:
+    print(r)'

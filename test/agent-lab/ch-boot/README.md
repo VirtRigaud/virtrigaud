@@ -360,6 +360,14 @@ On, logging each step's duration or timeout to OUT, until `power-loop.sh
 stop OUT`; it is the load that runs on every host while a failure is
 injected.
 
+`op-audit.sh HOST [SINCE]` (on a host) reads the agent's JSON journal and
+prints, per operation id, how many times it was accepted, how many times
+each step started and ended, and its terminal state; then
+`ops= accepted-twice= step-started-twice= no-terminal=` and a `REPEAT` line
+with timestamps for each operation accepted, or step started, more than
+once. Whether a repeat is a duplicate execution or an allowed recovery
+replay is for the reader to judge from the timestamps.
+
 ## Crash recovery and leaks
 
 `crash-matrix.sh` kills one component at a chosen executor step and checks

@@ -70,6 +70,7 @@ timeline)
       while IFS= read -r l; do
         k=$(echo "$l" | cut -d' ' -f1-2); seen[$k]=1
         # The heartbeat changes every poll; it is printed, not compared.
+        # shellcheck disable=SC2001 # a regex, not a fixed string
         cmp=$(echo "$l" | sed 's/ hb=[^ ]*//')
         if [ "${last[$k]:-}" != "$cmp" ]; then echo "$ts $l" >> "$out"; last[$k]=$cmp; fi
       done <<< "$s"

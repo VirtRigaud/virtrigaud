@@ -60,7 +60,7 @@ kill_exact() { local u=$1 p=$2
   case "$p" in ''|0|*[!0-9]*) echo "bad pid '$p' for $u" >&2; return 1 ;; esac
   [ "$(mainpid "$u")" = "$p" ] || { echo "$p is no longer $u's main pid; not killed" >&2; return 1; }
   kill -KILL "$p"; log "SIGKILL $u pid $p"; }
-ms_sleep() { [ "${1:-0}" -gt 0 ] && sleep "$(awk -v m="$1" 'BEGIN { printf "%.3f", m / 1000 }')" || true; }
+ms_sleep() { if [ "${1:-0}" -gt 0 ]; then sleep "$(awk -v m="$1" 'BEGIN { printf "%.3f", m / 1000 }')"; fi; }
 
 case "$what" in
 now)
