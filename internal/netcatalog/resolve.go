@@ -1,0 +1,445 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package netcatalog
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/netip"
+	"strconv"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+
+	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/netclaim"
+)
+
+// Identity is what a catalogue entry is on the wire: the part of its
+// definition a NIC realised on it depends on. Two definitions with the same
+// Identity put a NIC on the same segment with the same MTU and protection.
+type Identity struct {
+	// PhysicalNetwork is the entry's physicalNetwork.
+	PhysicalNetwork string
+	// Mode is the segmentation mode (Access or Untagged).
+	Mode string
+	// VLANID is the access VLAN (0 for Untagged).
+	VLANID int32
+	// MTU is the entry's MTU.
+	MTU int32
+	// AntiSpoof is the entry's anti-spoofing mode.
+	AntiSpoof string
+}
+
+// IdentityOf returns the identity of catalogue entry e. e must have passed
+// ValidateEntry.
+func IdentityOf(e *infrav1beta1.PoolNetworkRef) Identity {
+	id := Identity{PhysicalNetwork: e.PhysicalNetwork, AntiSpoof: e.AntiSpoof}
+	if e.Segmentation != nil {
+		id.Mode = e.Segmentation.Mode
+		if e.Segmentation.VLANID != nil {
+			id.VLANID = *e.Segmentation.VLANID
+		}
+	}
+	if e.MTU != nil {
+		id.MTU = *e.MTU
+	}
+	return id
+}
+
+// entryIdentityDomain separates the entry digest from every other use of
+// the key.
+const entryIdentityDomain = "virtrigaud-entry-identity/1"
+
+// Digest is the opaque record of id kept in VM status
+// (status.networks[].entryIdentity): an HMAC-SHA256 keyed with key (the
+// Provider's UID, which a tenant of another namespace cannot read), so the
+// recorded value does not let a tenant test guesses of the physical network
+// or VLAN. 32 hexadecimal characters.
+func (id Identity) Digest(key string) string {
+	m := hmac.New(sha256.New, []byte(key))
+	for _, part := range []string{entryIdentityDomain, id.PhysicalNetwork, id.Mode,
+		strconv.FormatInt(int64(id.VLANID), 10), strconv.FormatInt(int64(id.MTU), 10), id.AntiSpoof} {
+		m.Write([]byte(part))
+		m.Write([]byte{0})
+	}
+	return hex.EncodeToString(m.Sum(nil))[:32]
+}
+
+// Entry returns the catalogue entry named name in networks (an item with
+// physicalNetwork set), or nil.
+func Entry(networks []infrav1beta1.PoolNetworkRef, name string) *infrav1beta1.PoolNetworkRef {
+	for i := range networks {
+		if networks[i].IsNetworkCatalogEntry() && networks[i].Name == name {
+			return &networks[i]
+		}
+	}
+	return nil
+}
+
+// HasCatalogue reports whether networks hold at least one catalogue entry
+// (valid or not): the HostPool is then in catalogue mode.
+func HasCatalogue(networks []infrav1beta1.PoolNetworkRef) bool {
+	for i := range networks {
+		if networks[i].IsNetworkCatalogEntry() {
+			return true
+		}
+	}
+	return false
+}
+
+// Grant is what decides whether a namespace may use an entry: the
+// namespace and the labels of its Namespace object.
+type Grant struct {
+	// PoolNamespace is the HostPool's namespace (always granted).
+	PoolNamespace string
+	// Namespace is the consumer (the VM's) namespace.
+	Namespace string
+	// Labels are the consumer Namespace's labels.
+	Labels map[string]string
+	// NamespaceFound is false when the Namespace object does not exist
+	// (refused whatever the selector).
+	NamespaceFound bool
+}
+
+// Granted reports whether g's namespace may use entry e, with exactly the
+// semantics of a Provider's spec.consumerNamespaceSelector: the HostPool's
+// own namespace always; otherwise an unset selector refuses, a selector
+// that does not parse refuses, an empty selector grants every existing
+// namespace, and any other selector grants the namespaces whose labels
+// match.
+func Granted(e *infrav1beta1.PoolNetworkRef, g Grant) bool {
+	if g.Namespace != "" && g.Namespace == g.PoolNamespace {
+		return true
+	}
+	if e.ConsumerNamespaceSelector == nil || g.Namespace == "" || !g.NamespaceFound {
+		return false
+	}
+	sel, err := metav1.LabelSelectorAsSelector(e.ConsumerNamespaceSelector)
+	if err != nil {
+		return false
+	}
+	return sel.Empty() || sel.Matches(labels.Set(g.Labels))
+}
+
+// NIC is one spec.networks item of a VM and its resolved
+// VMNetworkAttachment (nil when it has no networkRef).
+type NIC struct {
+	// Ref is the spec.networks item.
+	Ref infrav1beta1.VMNetworkRef
+	// Attachment is the VMNetworkAttachment it references, or nil.
+	Attachment *infrav1beta1.VMNetworkAttachment
+}
+
+// Request is the input of Resolve.
+type Request struct {
+	// Networks are the HostPool's spec.networks (nil: no HostPool).
+	Networks []infrav1beta1.PoolNetworkRef
+	// Grant decides the entry grants.
+	Grant Grant
+	// NICs are the VM's NICs, in spec order.
+	NICs []NIC
+	// Placed is true once the VM was placed on a host (a pending or bound
+	// host, or a provider id): from then on its NICs never move and a
+	// refused grant is GrantRevoked.
+	Placed bool
+	// Recorded is the VM's status.networks.
+	Recorded []infrav1beta1.VMNetworkInterfaceStatus
+	// DigestKey keys the entry digests (the Provider's UID).
+	DigestKey string
+}
+
+// ResolvedNIC is one authorised NIC.
+type ResolvedNIC struct {
+	// Name is spec.networks[].name.
+	Name string
+	// Entry is the catalogue entry's name.
+	Entry string
+	// Identity is the entry's identity.
+	Identity Identity
+	// GuestMTU is the MTU to configure in the guest.
+	GuestMTU int32
+}
+
+// Decision is the outcome of Resolve.
+type Decision struct {
+	// Catalogue is true when the HostPool is in catalogue mode.
+	Catalogue bool
+	// Reason is a k8s.ReasonNetwork* reason: ReasonNetworkAuthorized when
+	// every NIC is authorised in catalogue mode, a refusal otherwise, and
+	// empty in legacy mode with nothing refused (no condition applies).
+	Reason string
+	// Message explains Reason. It names only the VM's own NICs and
+	// catalogue entry names, never another namespace or owner.
+	Message string
+	// NICs are the authorised NICs, in spec order (catalogue mode,
+	// authorised only).
+	NICs []ResolvedNIC
+	// Record is the status.networks to keep for the VM (catalogue mode,
+	// authorised only).
+	Record []infrav1beta1.VMNetworkInterfaceStatus
+}
+
+// Authorized reports whether the VM may be realised: legacy mode with
+// nothing refused, or catalogue mode with every NIC authorised.
+func (d Decision) Authorized() bool {
+	return d.Reason == "" || d.Reason == k8s.ReasonNetworkAuthorized
+}
+
+func refuse(catalogue bool, reason, format string, args ...any) Decision {
+	return Decision{Catalogue: catalogue, Reason: reason, Message: fmt.Sprintf(format, args...)}
+}
+
+// Resolve decides whether a VM of a cloudhypervisor Provider may be
+// realised (created, started, restarted) with its NICs, from its HostPool's
+// catalogue (manager side; the host checks again):
+//
+//   - legacy mode (no catalogue entry): a NIC whose attachment names a
+//     catalogue entry is refused (EntryNotFound); otherwise nothing applies;
+//   - catalogue mode: every NIC must reference an attachment naming an
+//     entry (CatalogEntryRequired) that exists (EntryNotFound) and is valid
+//     (EntryInvalid); a placed VM's NICs must be the ones recorded (same
+//     names, order and entries: NetworkChangeNeedsRecreate) on entries with
+//     the recorded identity (EntryChanged); the VM's namespace must be
+//     granted each entry (NotGranted, or GrantRevoked once placed); a
+//     tenant MAC is refused unless the entry allows it (MACNotPermitted),
+//     and an allowed one needs an address claim, which this release does
+//     not have (ClaimStoreUnavailable); every configured address must
+//     parse canonically and be permitted by the entry's address policy,
+//     and the guest MTU must not exceed the entry's (AddressOutsidePolicy).
+//
+// A placed VM with no record (placed before the catalogue existed) is
+// authorised against the current entries and recorded then.
+func Resolve(req Request) Decision {
+	catalogue := HasCatalogue(req.Networks)
+	if !catalogue {
+		for i, n := range req.NICs {
+			if chBlock(n) != nil {
+				return refuse(false, k8s.ReasonNetworkEntryNotFound,
+					"spec.networks[%d] (%s) names catalogue entry %q, and the Provider's HostPool has no network catalogue",
+					i, n.Ref.Name, chBlock(n).CatalogEntry)
+			}
+		}
+		return Decision{}
+	}
+	record := req.Placed && len(req.Recorded) > 0
+	if record && len(req.Recorded) != len(req.NICs) {
+		return refuse(true, k8s.ReasonNetworkChangeNeedsRecreate,
+			"the VM's NICs changed since it was placed (%d recorded, %d now); a NIC is never moved: recreate the VM",
+			len(req.Recorded), len(req.NICs))
+	}
+	d := Decision{Catalogue: true}
+	seen := map[string]bool{}
+	for i, n := range req.NICs {
+		ch := chBlock(n)
+		if ch == nil {
+			return refuse(true, k8s.ReasonNetworkCatalogEntryRequired,
+				"spec.networks[%d] (%s) must reference a VMNetworkAttachment with spec.network.cloudHypervisor.catalogEntry: "+
+					"the Provider's HostPool has a network catalogue", i, n.Ref.Name)
+		}
+		if record {
+			rec := req.Recorded[i]
+			if rec.Name != n.Ref.Name || rec.CatalogEntry != ch.CatalogEntry {
+				return refuse(true, k8s.ReasonNetworkChangeNeedsRecreate,
+					"spec.networks[%d] (%s) is not the NIC the VM was placed with (or names another catalogue entry); "+
+						"a NIC is never moved: recreate the VM", i, n.Ref.Name)
+			}
+		}
+		e := Entry(req.Networks, ch.CatalogEntry)
+		if e == nil {
+			return refuse(true, k8s.ReasonNetworkEntryNotFound,
+				"spec.networks[%d] (%s) names catalogue entry %q, which does not exist", i, n.Ref.Name, ch.CatalogEntry)
+		}
+		if len(ValidateEntry(nil, e)) != 0 {
+			return refuse(true, k8s.ReasonNetworkEntryInvalid,
+				"catalogue entry %q (spec.networks[%d], %s) is invalid; the administrator must correct it", e.Name, i, n.Ref.Name)
+		}
+		id := IdentityOf(e)
+		digest := id.Digest(req.DigestKey)
+		if record && req.Recorded[i].EntryIdentity != digest {
+			return refuse(true, k8s.ReasonNetworkEntryChanged,
+				"catalogue entry %q (spec.networks[%d], %s) changed since the NIC was placed on it; the NIC is never "+
+					"moved to the new definition: recreate the VM, or restore the entry", e.Name, i, n.Ref.Name)
+		}
+		if !Granted(e, req.Grant) {
+			if req.Placed {
+				return refuse(true, k8s.ReasonNetworkGrantRevoked,
+					"the namespace is no longer granted catalogue entry %q (spec.networks[%d], %s); the VM keeps running "+
+						"and is not started again until the grant is restored", e.Name, i, n.Ref.Name)
+			}
+			return refuse(true, k8s.ReasonNetworkNotGranted,
+				"the namespace is not granted catalogue entry %q (spec.networks[%d], %s): the entry's "+
+					"consumerNamespaceSelector must select it", e.Name, i, n.Ref.Name)
+		}
+		if r := checkMAC(e, n, i); r.Reason != "" {
+			return r
+		}
+		guestMTU := id.MTU
+		if ch.MTU != nil {
+			if *ch.MTU > id.MTU {
+				return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+					"spec.networks[%d] (%s): the guest MTU %d exceeds catalogue entry %q's MTU %d",
+					i, n.Ref.Name, *ch.MTU, e.Name, id.MTU)
+			}
+			guestMTU = *ch.MTU
+		}
+		if r := checkAddresses(e, id, n, i, seen); r.Reason != "" {
+			return r
+		}
+		d.NICs = append(d.NICs, ResolvedNIC{Name: n.Ref.Name, Entry: e.Name, Identity: id, GuestMTU: guestMTU})
+		d.Record = append(d.Record, infrav1beta1.VMNetworkInterfaceStatus{Name: n.Ref.Name, CatalogEntry: e.Name, EntryIdentity: digest})
+	}
+	d.Reason = k8s.ReasonNetworkAuthorized
+	d.Message = "every NIC is authorised on its catalogue entry"
+	return d
+}
+
+// chBlock is the NIC attachment's cloudHypervisor block, or nil.
+func chBlock(n NIC) *infrav1beta1.CloudHypervisorNetworkConfig {
+	if n.Attachment == nil {
+		return nil
+	}
+	return n.Attachment.Spec.Network.CloudHypervisor
+}
+
+// checkMAC applies entry e's MAC policy to NIC n (index i). A NIC with no
+// macAddress is always allowed: the host derives a stable MAC from the VM.
+func checkMAC(e *infrav1beta1.PoolNetworkRef, n NIC, i int) Decision {
+	if n.Ref.MACAddress == "" {
+		return Decision{}
+	}
+	if e.MACPolicy == nil || e.MACPolicy.TenantSupplied != infrav1beta1.MACPolicyAllow {
+		return refuse(true, k8s.ReasonNetworkMACNotPermitted,
+			"spec.networks[%d] (%s) sets macAddress, and catalogue entry %q does not allow tenant MACs; remove it",
+			i, n.Ref.Name, e.Name)
+	}
+	_, hw, err := netclaim.ParseMAC(n.Ref.MACAddress)
+	if err != nil || !netclaim.LocallyAdministered(hw) {
+		return refuse(true, k8s.ReasonNetworkMACNotPermitted,
+			"spec.networks[%d] (%s): macAddress must be a locally administered unicast MAC", i, n.Ref.Name)
+	}
+	// An allowed tenant MAC must be claimed on the physical network before
+	// it is used, and this release has no address claims: refused before
+	// anything is sent, never used unclaimed.
+	return refuse(true, k8s.ReasonNetworkClaimStoreUnavailable,
+		"spec.networks[%d] (%s): a tenant-supplied MAC must be claimed before use, and this release cannot claim "+
+			"addresses; remove macAddress", i, n.Ref.Name)
+}
+
+// configuredAddress is one static address of a NIC as the tenant wrote it.
+type configuredAddress struct {
+	text   string
+	prefix int32
+}
+
+// configuredAddresses are NIC n's static addresses: ipAddress/prefix and
+// addresses[].
+func configuredAddresses(n NIC) []configuredAddress {
+	var out []configuredAddress
+	if n.Ref.IPAddress != "" {
+		out = append(out, configuredAddress{text: n.Ref.IPAddress, prefix: n.Ref.Prefix})
+	}
+	for _, a := range n.Ref.Addresses {
+		out = append(out, configuredAddress{text: a.Address, prefix: a.Prefix})
+	}
+	return out
+}
+
+// checkAddresses parses and canonicalises NIC n's configured addresses
+// (index i) and checks each against entry e's policy for its family: inside
+// one of the family's prefixes, not reserved, not an IPv4 prefix's network
+// or broadcast address, and not configured twice on one segment within the
+// VM (seen, keyed by segment and canonical address).
+func checkAddresses(e *infrav1beta1.PoolNetworkRef, id Identity, n NIC, i int, seen map[string]bool) Decision {
+	for _, ca := range configuredAddresses(n) {
+		a, err := netclaim.ParseIP(ca.text)
+		if err != nil {
+			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+				"spec.networks[%d] (%s): a configured address %s", i, n.Ref.Name, err.Error())
+		}
+		policy := e.IPv4
+		if a.Is6() {
+			policy = e.IPv6
+		}
+		if !permitted(policy, a) {
+			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+				"spec.networks[%d] (%s): address %s is not permitted by catalogue entry %q", i, n.Ref.Name, a, e.Name)
+		}
+		if max := int32(a.BitLen()); ca.prefix < 1 || ca.prefix > max {
+			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+				"spec.networks[%d] (%s): address %s needs a prefix length between 1 and %d", i, n.Ref.Name, a, max)
+		}
+		key := fmt.Sprintf("%s/%d/%s", id.PhysicalNetwork, id.VLANID, a)
+		if seen[key] {
+			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
+				"spec.networks[%d] (%s): address %s is configured twice on one network segment", i, n.Ref.Name, a)
+		}
+		seen[key] = true
+	}
+	return Decision{}
+}
+
+// permitted reports whether address a is inside one of policy's prefixes,
+// is not reserved, and is not the network or broadcast address of an IPv4
+// prefix that contains it. A nil policy permits nothing. Entries are
+// validated before this is called; an item that does not parse is skipped
+// for containment (it cannot make an address permitted) and refuses for
+// reservation (fail closed).
+func permitted(policy *infrav1beta1.CatalogAddressPolicy, a netip.Addr) bool {
+	if policy == nil {
+		return false
+	}
+	inside := false
+	for _, s := range policy.Prefixes {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || !p.Contains(a) {
+			continue
+		}
+		if a.Is4() && p.Bits() < 31 && (a == p.Masked().Addr() || a == lastAddr(p)) {
+			return false
+		}
+		inside = true
+	}
+	if !inside {
+		return false
+	}
+	for _, s := range policy.Reserved {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			if p.Contains(a) {
+				return false
+			}
+			continue
+		}
+		r, err := netip.ParseAddr(s)
+		if err != nil || r == a {
+			return false
+		}
+	}
+	return true
+}
+
+// lastAddr is the last address of IPv4 prefix p (its broadcast address).
+func lastAddr(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().As4()
+	host := 32 - p.Bits()
+	v := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	v |= (1 << host) - 1
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
+}
