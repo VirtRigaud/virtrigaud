@@ -858,6 +858,11 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		if res, held := r.refuseCreateOverDiskSizeLimit(ctx, vm, persisted, provider, vmClass); held {
 			return res, nil
 		}
+		// Nor a NIC whose attachment asks for a VLAN, an MTU or an isolation
+		// the Provider does not apply (network_attachment_refusal.go).
+		if res, held := r.refuseCreateUnsupportedNetworks(ctx, vm, persisted, provider, networks); held {
+			return res, nil
+		}
 		// A Create the provider refused as invalid is sent again only after
 		// its backoff, or at once when anything the answer depends on
 		// changed (holdRefusedCreate) — nor is an image prepare or a
@@ -948,6 +953,11 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		// Nor with a disk above the disk-size limit: a re-create creates its
 		// disks anew.
 		if res, held := r.refuseCreateOverDiskSizeLimit(ctx, vm, persisted, provider, vmClass); held {
+			return res, nil
+		}
+		// Nor a NIC whose attachment asks for a VLAN, an MTU or an isolation
+		// the Provider does not apply (network_attachment_refusal.go).
+		if res, held := r.refuseCreateUnsupportedNetworks(ctx, vm, persisted, provider, networks); held {
 			return res, nil
 		}
 		logger.Info("VM no longer exists, recreating")

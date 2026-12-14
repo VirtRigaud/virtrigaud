@@ -40,7 +40,10 @@ func providerType(providerCR *infravirtrigaudiov1beta1.Provider) infravirtrigaud
 // bridge, VLAN or model, so the provider's defaults apply. A cloudhypervisor
 // target (development-only) has no block of its own yet, and none of the
 // others is read: another hypervisor's portgroup, bridge or VLAN must not
-// become its NIC's settings, so its provider's defaults apply. For a Provider
+// become its NIC's settings, so its provider's defaults apply; an attachment
+// that asks it for a VLAN, a trunk, an MTU or an isolation setting is not
+// dropped silently, the VM is not created (refuseCreateUnsupportedNetworks).
+// For a Provider
 // type with no block of its own (firecracker, qemu) or an unknown one (nil
 // Provider), every block is read, as before.
 func applyNetworkBlocks(attachment *contracts.NetworkAttachment, net *infravirtrigaudiov1beta1.VMNetworkAttachment, target infravirtrigaudiov1beta1.ProviderType) {
