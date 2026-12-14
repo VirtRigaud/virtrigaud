@@ -243,6 +243,12 @@ func main() {
 			"and watch on its <provider>-hosts Secret (Helm experimental.agentProviderInventoryWatch, which sets this flag "+
 			"from the same list); without the grant the Provider stops at start with a 403. Honoured only by a manager "+
 			"built with the "+devgate.BuildTag+" build tag; a release build refuses to start when it is set.")
+	var networkClaimsFlag bool
+	flag.BoolVar(&networkClaimsFlag, controller.DevNetworkClaimsFlagName, false,
+		"DEVELOPMENT ONLY. Run the network address claim controller (NetworkAddressClaim: address and MAC ownership "+
+			"for the network catalogue of cloudhypervisor Providers). Needs the claims RBAC and admission policy "+
+			"(Helm experimental.networkClaims, which sets this flag). Honoured only by a manager built with the "+
+			devgate.BuildTag+" build tag; a release build refuses to start when it is set.")
 	var hostEnrolmentFlags controller.HostEnrolmentFlags
 	devOnly := "DEVELOPMENT ONLY. Honoured only by a manager built with the " + devgate.BuildTag +
 		" build tag; a release build refuses to start when it is set. "
@@ -419,6 +425,11 @@ func main() {
 	}
 	if devOperationEnrolments != nil {
 		setupLog.Info("WARNING: a development operation-identity enrolment file is loaded; this manager is not for production use")
+	}
+
+	if err := controller.CheckNetworkClaimsFlag(networkClaimsFlag); err != nil {
+		setupLog.Error(err, "invalid --"+controller.DevNetworkClaimsFlagName)
+		os.Exit(1)
 	}
 
 	agentProviderInventoryWatch, err := controller.ParseAgentProviderInventoryWatch(agentProviderInventoryWatchFlag)
@@ -1173,6 +1184,20 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HostPool")
 		os.Exit(1)
+	}
+
+	// Development builds started with --dev-network-claims: the network
+	// address claim controller (orphans the claims of a deleted owner,
+	// releases never-sent ones; nothing else releases a claim).
+	if networkClaimsFlag {
+		if err = (&controller.NetworkAddressClaimReconciler{
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Recorder:  mgr.GetEventRecorderFor("networkaddressclaim-controller"),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "NetworkAddressClaim")
+			os.Exit(1)
+		}
 	}
 	//+kubebuilder:scaffold:builder
 
