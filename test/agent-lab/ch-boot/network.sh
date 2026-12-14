@@ -19,16 +19,30 @@
 #   network.sh check-peer [VM]   on the VM's host: wait for the guest's
 #                                VRTG-PING line and fail unless it is ok
 #   network.sh check [VM]        the TAP (name, stamp, root tun owner, master, up,
-#                                host MAC), the VMM (holds a tun queue, no
-#                                capability, no network namespace of its own),
-#                                the guest's MAC on the bridge and a ping
+#                                host MAC; with VLAN: exactly an access port of
+#                                VLAN; with MTU: the MTU), the VMM (holds a tun
+#                                queue, no capability, no network namespace of
+#                                its own), the guest's MAC on the bridge and a
+#                                ping (with MTU: a full-size unfragmented one)
+#   network.sh check-isolation [VM]
+#                                with VLAN: a host probe on OTHER_VLAN of the
+#                                same bridge must NOT reach the guest, and the
+#                                host address on VLAN must
 #   network.sh stop [VM]         power the VM off: its TAP must be down
 #   network.sh start [VM]        power it on again: its TAP must be up
 #   network.sh restart-agent [VM]
 #                                restart the agent: the running VM's TAP stays
 #                                up and is adopted (the reconcile log line)
 #   network.sh delete [VM]       delete the VM: its TAP must be gone
-#   network.sh teardown          remove the lab bridge
+#   network.sh teardown          remove the lab bridge (and the probe)
+#
+# VLAN mode (VLAN=<1-4094>, optional MTU=<1280-9216>): the lab bridge filters
+# VLANs (802.1Q), its own port and the uplink carry VLAN (the bridge's port
+# untagged, the uplink tagged), VLAN 1 is removed from both, the helper
+# allows VLAN on the bridge (network.accessVLANs) and the agent puts every
+# VM NIC on it (cloudHypervisor.network.accessVLAN, .mtu). With MTU the
+# bridge and the uplink get that MTU, and the workload's guest sets it on its
+# interface (nothing else tells the guest: the VMM is given no MTU).
 #
 # Every step writes its evidence to OUT (default /root/ev-net). It runs after
 # host-runtime.sh, enrol-online.sh, components.sh and register-pool.sh.
@@ -44,7 +58,7 @@
 # never touches an interface it did not create other than reading it.
 set -euo pipefail
 
-what=${1:?setup|bridge|workload|check|check-peer|stop|start|restart-agent|delete|teardown}
+what=${1:?setup|bridge|workload|check|check-isolation|check-peer|stop|start|restart-agent|delete|teardown}
 H=${H:-h1}
 LAB=${LAB:-/root/lab}
 PKG=${PKG:-$LAB/repo/packaging/systemd}
@@ -64,6 +78,13 @@ HOST_PIN=${HOST_PIN:-}
 PEER_ADDR=${PEER_ADDR:-}
 # PING_WAIT: how long the guest tries to reach PEER_ADDR (seconds).
 PING_WAIT=${PING_WAIT:-600}
+# VLAN: the access VLAN of every VM NIC (default none: an untagged bridge
+# without VLAN filtering). MTU: the physical network's MTU (default none:
+# the bridge's own). OTHER_VLAN: the probe VLAN of check-isolation.
+VLAN=${VLAN:-}
+MTU=${MTU:-}
+OTHER_VLAN=${OTHER_VLAN:-$(( ${VLAN:-1} == 4094 ? 4093 : ${VLAN:-1} + 1 ))}
+PROBE_ADDR=${PROBE_ADDR:-10.77.0.2/24}
 K="kubectl --kubeconfig ${LAB_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 # shellcheck source=lab-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lab-lib.sh"
@@ -102,11 +123,19 @@ make_bridge() {
     # STP off, no IPv6 router advertisements accepted from a guest, no
     # uplink. The host address is the lab's ping target only: nothing else
     # may listen on it.
-    ip link add "$BR" type bridge stp_state 0
+    if [ -n "$VLAN" ]; then
+      ip link add "$BR" type bridge stp_state 0 vlan_filtering 1 vlan_protocol 802.1Q
+      # The bridge's own port (the host address) is an access port of VLAN.
+      bridge vlan add dev "$BR" vid "$VLAN" pvid untagged self
+      bridge vlan del dev "$BR" vid 1 self
+    else
+      ip link add "$BR" type bridge stp_state 0
+    fi
+    [ -z "$MTU" ] || ip link set "$BR" mtu "$MTU"
     sysctl -qw "net.ipv6.conf.$BR.accept_ra=0" 2>/dev/null || true
     ip addr add "$HOST_ADDR" dev "$BR"
     ip link set "$BR" up
-    log "bridge $BR made with $HOST_ADDR"
+    log "bridge $BR made with $HOST_ADDR${VLAN:+, VLAN filtering, access VLAN $VLAN}${MTU:+, MTU $MTU}"
   fi
   [ "$(cat "/sys/class/net/$BR/bridge/bridge_id" 2>/dev/null | wc -c)" -gt 0 ] || fail "$BR is not a bridge"
   if [ -n "$UPLINK" ]; then
@@ -120,10 +149,17 @@ make_bridge() {
       printf '[Network]\nKeepMaster=yes\n' > "/etc/systemd/network/$(basename "$nf").d/vrtg-uplink.conf"
       networkctl reload
     fi
+    [ -z "$MTU" ] || ip link set "$UPLINK" mtu "$MTU"
     ip link set "$UPLINK" master "$BR"
+    if [ -n "$VLAN" ]; then
+      # The uplink carries VLAN tagged (the peer host does the same), and
+      # no untagged VLAN 1.
+      bridge vlan add dev "$UPLINK" vid "$VLAN"
+      bridge vlan del dev "$UPLINK" vid 1
+    fi
     ip link set "$UPLINK" up
     [ "$(basename "$(readlink "/sys/class/net/$UPLINK/master")")" = "$BR" ] || fail "$UPLINK is not in $BR"
-    log "uplink $UPLINK enslaved to $BR"
+    log "uplink $UPLINK enslaved to $BR${VLAN:+, carrying VLAN $VLAN tagged}"
   fi
 }
 
@@ -145,6 +181,11 @@ MACAddressPolicy=none
 EOF
   json_set /etc/virtrigaud/helper.json 'c["network"] = {"bridges": ["'"$BR"'"]}'
   json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"]["network"] = {"physnet": "'"$PHYSNET"'", "bridge": "'"$BR"'"}'
+  if [ -n "$VLAN" ]; then
+    json_set /etc/virtrigaud/helper.json 'c["network"]["accessVLANs"] = {"'"$BR"'": ['"$VLAN"']}'
+    json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"]["network"]["accessVLAN"] = '"$VLAN"
+  fi
+  [ -z "$MTU" ] || json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"]["network"]["mtu"] = '"$MTU"
   for f in vrtg-helper-net.socket vrtg-helper-net.service; do install -m 0644 "$PKG/$f" "/etc/systemd/system/$f"; done
   # components.sh delivers the helper as a merged system extension, which
   # makes /usr read-only: install only a helper that differs, and then
@@ -202,6 +243,10 @@ workload)
         runcmd:
           - [sh, -c, 'nohup /usr/local/sbin/vrtg-ping-peer >/dev/null 2>&1 &']"
   fi
+  # With MTU the guest sets it on its interface: the VMM is given no MTU,
+  # so the virtio-net device advertises none.
+  guest_mtu=
+  [ -z "$MTU" ] || guest_mtu="ip link set \"\$i\" mtu $MTU; "
   $K apply -f - <<EOF
 apiVersion: infra.virtrigaud.io/v1beta1
 kind: VirtualMachine
@@ -219,7 +264,7 @@ $pin
       inline: |
         #cloud-config
         bootcmd:
-          - [sh, -c, 'i=\$(ls /sys/class/net | grep -v "^lo\$" | head -n1); ip link set "\$i" up; ip addr add $GUEST_ADDR/24 dev "\$i"; echo "VRTG-CH-NET iface=\$i mac=\$(cat /sys/class/net/\$i/address) addr=$GUEST_ADDR" > /dev/ttyS0']
+          - [sh, -c, 'i=\$(ls /sys/class/net | grep -v "^lo\$" | head -n1); ${guest_mtu}ip link set "\$i" up; ip addr add $GUEST_ADDR/24 dev "\$i"; echo "VRTG-CH-NET iface=\$i mac=\$(cat /sys/class/net/\$i/address) mtu=\$(cat /sys/class/net/\$i/mtu) addr=$GUEST_ADDR" > /dev/ttyS0']
 $peer
 EOF
   log "VirtualMachine $PROVIDER_NS/$VM created with one network${HOST_PIN:+, pinned to $HOST_PIN}${PEER_ADDR:+, pinging $PEER_ADDR}" ;;
@@ -249,6 +294,8 @@ check)
     echo "operstate: $(cat "/sys/class/net/$tap/operstate")"
     echo "address: $(cat "/sys/class/net/$tap/address")"
     bridge link show dev "$tap"
+    echo "vlans:"; bridge -d vlan show dev "$tap"
+    echo "mtu: $(cat "/sys/class/net/$tap/mtu") bridge-mtu: $(cat "/sys/class/net/$BR/mtu")"
     bridge fdb show br "$BR" | grep -i "$mac" || true
     ip neigh show dev "$BR"
     pid=$(pgrep -x cloud-hyperviso | head -n1)
@@ -275,10 +322,51 @@ check)
   grep -q '^CapEff:	0000000000000000' "$f" || fail "the VMM holds a capability"
   grep -q "^queue fd .* iff $tap\$" "$f" || fail "the VMM holds no queue of $tap"
   [ "$(awk '/^address:/ {print $2}' "$f")" = "fe:${mac#02:}" ] || fail "the TAP's host MAC is not fe: and the guest MAC"
+  if [ -n "$VLAN" ]; then
+    # Exactly one bridge VLAN: VLAN, PVID, egress untagged (no VLAN 1).
+    [ "$(bridge -j vlan show dev "$tap" | python3 -I -c '
+import json, sys
+v = [x for p in json.load(sys.stdin) for x in p.get("vlans", [])]
+print(";".join(sorted("%d:%s" % (x["vlan"], ",".join(sorted(x.get("flags", [])))) for x in v)))')" = "$VLAN:Egress Untagged,PVID" ] ||
+      fail "the TAP is not exactly an access port of VLAN $VLAN"
+  fi
+  if [ -n "$MTU" ]; then
+    [ "$(cat "/sys/class/net/$tap/mtu")" = "$MTU" ] || fail "the TAP's MTU is not $MTU"
+  fi
+  [ "$(cat "/sys/class/net/$tap/mtu")" = "$(cat "/sys/class/net/$BR/mtu")" ] || fail "the TAP's MTU is not the bridge's"
   for _ in $(seq 1 90); do ping -c1 -W1 "$GUEST_ADDR" >/dev/null 2>&1 && break; sleep 2; done
   ping -c3 -W2 "$GUEST_ADDR" | tee -a "$f" || fail "the guest does not answer on $GUEST_ADDR"
+  if [ -n "$MTU" ]; then
+    # A full-size frame, not fragmented, both ways (the guest set its MTU).
+    ping -c3 -W2 -M do -s $((MTU - 28)) "$GUEST_ADDR" | tee -a "$f" || fail "a $MTU-byte packet does not reach the guest unfragmented"
+  fi
   ip neigh show "$GUEST_ADDR" dev "$BR" | tee -a "$f" | grep -qi "$mac" || fail "the guest answers with another MAC than $mac"
   log "check passed: $f" ;;
+
+check-isolation)
+  VM=${2:-ch-net}
+  [ -n "$VLAN" ] || fail "check-isolation needs VLAN"
+  [ "$OTHER_VLAN" != "$VLAN" ] || fail "OTHER_VLAN is VLAN"
+  probe=vrtgprobe
+  # A probe port of the same bridge on OTHER_VLAN, with an address of the
+  # guest's subnet: only the VLAN separates it from the guest.
+  if ! ip link show "$probe" >/dev/null 2>&1; then
+    ip link add "$probe" type veth peer name "${probe}p"
+    ip link set "${probe}p" master "$BR"
+    bridge vlan add dev "${probe}p" vid "$OTHER_VLAN" pvid untagged
+    bridge vlan del dev "${probe}p" vid 1
+    ip link set "${probe}p" up
+    ip addr add "$PROBE_ADDR" dev "$probe"
+    ip link set "$probe" up
+  fi
+  f=$OUT/check-isolation-$(date -u +%H%M%S).txt
+  bridge -d vlan show > "$f"
+  if ping -c3 -W2 -I "$probe" "$GUEST_ADDR" >> "$f" 2>&1; then
+    fail "the guest on VLAN $VLAN answers a probe on VLAN $OTHER_VLAN"
+  fi
+  ping -c3 -W2 "$GUEST_ADDR" >> "$f" 2>&1 || fail "the guest does not answer on VLAN $VLAN"
+  ip link del "$probe"
+  log "check-isolation passed: VLAN $OTHER_VLAN does not reach the guest on VLAN $VLAN ($f)" ;;
 
 stop|start)
   VM=${2:-ch-net}
@@ -309,6 +397,10 @@ restart-agent)
   journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -E 'VM network' | tee "$OUT/restart-agent.txt"
   grep -q '"adopted":1' "$OUT/restart-agent.txt" || grep -q 'adopted=1' "$OUT/restart-agent.txt" || fail "the TAP was not adopted"
   [ "$(cat "/sys/class/net/$tap/ifindex")" = "$before" ] || fail "the TAP was made again"
+  if [ -n "$VLAN" ]; then
+    bridge -d vlan show dev "$tap" | tee -a "$OUT/restart-agent.txt" | grep -Eq "^\S*\s+$VLAN PVID Egress Untagged" ||
+      fail "the TAP is not an access port of VLAN $VLAN after the restart"
+  fi
   ping -c3 -W2 "$GUEST_ADDR" >/dev/null || fail "the guest stopped answering across the agent restart"
   log "restart-agent: the TAP was adopted and the guest still answers" ;;
 
@@ -321,6 +413,7 @@ delete)
   log "delete: the TAP is gone ($(wc -l < "$OUT/delete-taps.txt") agent TAPs left on the host)" ;;
 
 teardown)
+  if ip link show vrtgprobe >/dev/null 2>&1; then ip link del vrtgprobe; fi
   if ip link show "$BR" >/dev/null 2>&1; then ip link del "$BR"; fi
   log "teardown: bridge $BR removed" ;;
 

@@ -148,6 +148,35 @@ configures its address at every boot and answers a ping from
 `10.77.0.1` with the derived MAC. Evidence goes to `OUT` (default
 `/root/ev-net`).
 
+### Access VLAN and MTU (not run yet)
+
+With `VLAN=<1-4094>` (and optionally `MTU=<1280-9216>`) set on every step,
+`setup` makes `vrtgbr0` a VLAN-filtering bridge whose own port is an access
+port of `VLAN` (VLAN 1 removed), carries `VLAN` tagged on the uplink, gives
+the bridge and the uplink the MTU, allows the VLAN in `helper.json`
+(`network.accessVLANs`) and sets `cloudHypervisor.network.accessVLAN` and
+`.mtu`. The workload's guest sets the MTU on its interface itself: the VMM
+is given no MTU, so nothing else tells the guest.
+
+```sh
+export VLAN=120 MTU=9000
+./network.sh teardown            # a bridge made without VLAN filtering is not changed
+./network.sh setup
+./network.sh workload ch-net
+./network.sh check ch-net        # also: exactly one bridge VLAN (120, PVID, untagged), MTU 9000, a 9000-byte ping
+./network.sh check-isolation ch-net   # a probe on VLAN 121 of the same bridge does not reach the guest
+./network.sh restart-agent ch-net     # the TAP is adopted and still an access port of 120
+./network.sh stop ch-net && ./network.sh start ch-net
+./network.sh delete ch-net
+```
+
+After a host reboot (`network.sh bridge` again, then the agent's start),
+`check` must pass again on the same VM without a new Create: the agent
+makes the TAP again on its recorded VLAN and MTU. A bridge without VLAN
+filtering with `VLAN` set, or a bridge MTU other than `MTU`, must make the
+Create fail (the agent log names the helper's `vlan` or `mtu` refusal) and
+leave no TAP.
+
 ## Several hosts (control plane and hosts on separate test VMs)
 
 The same scripts run a lab whose control plane (k3s, cert-manager, the
