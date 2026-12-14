@@ -107,6 +107,12 @@ var fencingOutcomeReasons = []string{opstore.ReasonStaleEpoch, opstore.ReasonSta
 	opstore.ReasonRequestConsumed, opstore.ReasonRequestJournalFull, opstore.ReasonPreconditionFailed, opstore.ReasonSiteRestored,
 	opstore.ReasonClockProbation}
 
+// operationOutcomeReasons are the outcome reasons of an answer to an
+// operation action (an administrative grant naming one operation), signed
+// only by a host in fencing mode.
+var operationOutcomeReasons = []string{opstore.ReasonEvidenceAbsent, opstore.ReasonEvidenceUndecided, opstore.ReasonStepNotStarted,
+	opstore.ReasonOpNotFound}
+
 // ledgerAware reports whether h answers a request of the host ledger
 // protocol: one that asked for a ledger version, or a host authority
 // request.
@@ -289,13 +295,17 @@ func AuthorityAnswer(a Authority) (*providerv1.AuthorityAnswer, error) {
 	case a.Outcome == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_UNSPECIFIED || providerv1.AuthorityOutcome_name[int32(a.Outcome)] == "":
 		return nil, fmt.Errorf("%w: authority outcome %v", ErrSign, a.Outcome)
 	case a.Reason != "" && !slices.Contains(outcomeReasons, a.Reason) &&
-		(!FencingMode(h.Record) || !slices.Contains(fencingOutcomeReasons, a.Reason)):
+		(!FencingMode(h.Record) || !slices.Contains(fencingOutcomeReasons, a.Reason)) &&
+		(!FencingMode(h.Record) || a.GrantKind != providerv1.GrantKind_GRANT_KIND_ADMIN || !slices.Contains(operationOutcomeReasons, a.Reason)):
 		return nil, fmt.Errorf("%w: outcome reason %q is not in the closed set", ErrSign, a.Reason)
 	case len(a.GrantDigest) != 0 && len(a.GrantDigest) != grantverify.DigestLen:
 		return nil, fmt.Errorf("%w: grant digest of %d bytes", ErrSign, len(a.GrantDigest))
-	case a.GrantKind != providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN &&
+	case a.GrantKind != providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN && a.GrantKind != providerv1.GrantKind_GRANT_KIND_ADMIN &&
 		(len(a.OpID) != 0 || a.OpState != providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNSPECIFIED):
-		return nil, fmt.Errorf("%w: an operation in an authority answer that is not a retirement", ErrSign)
+		return nil, fmt.Errorf("%w: an operation in an authority answer that is not a retirement or an operation action", ErrSign)
+	case a.GrantKind == providerv1.GrantKind_GRANT_KIND_ADMIN &&
+		(len(a.OpID) == 0) != (a.OpState == providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNSPECIFIED):
+		return nil, fmt.Errorf("%w: an administrative answer names an op_id without a state, or a state without an op_id", ErrSign)
 	case len(a.OpID) != 0 && len(a.OpID) != idLen:
 		return nil, fmt.Errorf("%w: op_id of %d bytes", ErrSign, len(a.OpID))
 	case retireTookEffect(a.Outcome) && a.GrantKind == providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN &&

@@ -220,7 +220,29 @@ const (
 	// epoch beyond its activation jump bound; the order carries the host
 	// action record that authorises it.
 	AdminActionJumpApproval = "jump_approval"
+	// AdminActionOperationReinspect asks the host to inspect again, read
+	// only, the one operation AdminOrder.Operation names (held
+	// OutcomeUnknown) and to record it completed only on proof.
+	AdminActionOperationReinspect = "operation_reinspect"
+	// AdminActionOperationRelease asks the host to end the one operation
+	// AdminOrder.Operation names (held OutcomeUnknown) as a dirty failure
+	// after which its VM admits a Delete only.
+	AdminActionOperationRelease = "operation_release"
 )
+
+// AdminOperation is the identity of the one operation an operation action
+// names (from the VM's attempt marker; the host matches it against its own
+// record).
+type AdminOperation struct {
+	// OpID and BindingID are 16 bytes each.
+	OpID      []byte
+	BindingID []byte
+	// VMUID is the VirtualMachine metadata.uid.
+	VMUID string
+	// Kind is the operation's kind; Attempt its attempt number.
+	Kind    providerv1.OperationKind
+	Attempt uint64
+}
 
 // AdminOrder is what an administrative grant names (host-scoped fencing,
 // development builds): one host's part of an approved recovery request.
@@ -239,7 +261,7 @@ type AdminOrder struct {
 	// manager verified while preparing the grant (the host action record's
 	// own sequence number once it is written).
 	EALSeq uint64
-	// Action is AdminActionQuarantine or AdminActionJumpApproval.
+	// Action is one of the AdminAction constants.
 	Action string
 	// RequestUID and SpecDigest name the approved recovery request (the
 	// digest as 32 bytes).
@@ -252,6 +274,9 @@ type AdminOrder struct {
 	// action record that authorises the action (a jump approval): the
 	// grant names its body's digest and the request carries it.
 	AuthorityRecord []byte
+	// Operation is, for an operation action, the operation it names; nil
+	// otherwise.
+	Operation *AdminOperation
 }
 
 // HostAdministrator is an optional capability of a Provider client: the

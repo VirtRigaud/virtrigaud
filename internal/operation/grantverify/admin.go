@@ -40,7 +40,24 @@ const (
 	// epoch beyond its activation jump bound; the request carries the host
 	// action record that authorises it.
 	AdminActionJumpApproval = "jump_approval"
+	// AdminActionOperationReinspect: the host inspects again, read-only,
+	// every step of the one operation the grant names (op_id, vm_uid,
+	// binding_id, kind, attempt), held OutcomeUnknown, and records it
+	// COMPLETED only when every step's effect is proven.
+	AdminActionOperationReinspect = "operation_reinspect"
+	// AdminActionOperationRelease: the host ends the one operation the grant
+	// names, held OutcomeUnknown, FAILED_DIRTY{operation_release}; its VM
+	// then admits a Delete and nothing else.
+	AdminActionOperationRelease = "operation_release"
 )
+
+// OperationAdminAction reports whether action is an administrative action
+// that names one operation (operation_reinspect, operation_release): its
+// grant carries the operation's identity (op_id, vm_uid, binding_id, kind,
+// attempt) and no other operation field.
+func OperationAdminAction(action string) bool {
+	return action == AdminActionOperationReinspect || action == AdminActionOperationRelease
+}
 
 // Bounds of an administrative grant's fields.
 const (
@@ -58,7 +75,7 @@ const (
 const RuleAdminRecord Rule = "admin_record"
 
 // adminActions is the closed set of administrative actions.
-var adminActions = []string{AdminActionQuarantine, AdminActionJumpApproval}
+var adminActions = []string{AdminActionQuarantine, AdminActionJumpApproval, AdminActionOperationReinspect, AdminActionOperationRelease}
 
 // AdminGrant is what a verified version 3 administrative grant asks of the
 // host.
@@ -79,6 +96,22 @@ type AdminGrant struct {
 	// RecordDigest is, for a jump approval, the SHA-256 digest of the host
 	// action record's body; nil otherwise.
 	RecordDigest []byte
+	// Operation is, for an operation action (OperationAdminAction), the
+	// identity of the one operation the grant names; nil otherwise.
+	Operation *AdminOperation
+}
+
+// AdminOperation is the identity of the operation an operation action's
+// grant names.
+type AdminOperation struct {
+	// OpID and BindingID are 16 bytes each.
+	OpID      []byte
+	BindingID []byte
+	// VMUID is the VirtualMachine metadata.uid.
+	VMUID string
+	// Kind and Attempt are the operation's kind and attempt number.
+	Kind    providerv1.OperationKind
+	Attempt uint64
 }
 
 // CheckAdminBody applies every rule that a GRANT_KIND_ADMIN body at
@@ -109,7 +142,7 @@ func CheckAdminBody(b *providerv1.GrantBody) *Refusal {
 	if r := checkEpochHolderAt(b, FencingGrantVersion); r != nil {
 		return r
 	}
-	if r := checkNoOperationFields(b, "an administrative grant"); r != nil {
+	if r := checkAdminOperationFields(b); r != nil {
 		return r
 	}
 	switch {
@@ -148,6 +181,38 @@ func CheckAdminBody(b *providerv1.GrantBody) *Refusal {
 	}
 	return nil
 }
+
+// checkAdminOperationFields checks the operation fields (10 to 18) of an
+// administrative grant: an operation action (OperationAdminAction) names
+// exactly one operation's op_id (16 bytes), vm_uid (1 to 128 bytes),
+// binding_id (16 bytes), kind (one the verifier implements) and attempt (at
+// least 1), and nothing else of an operation grant (no intent digest, salt,
+// mint epoch or expect_known: the host matches the identity against its own
+// record); every other administrative action sets none of them.
+func checkAdminOperationFields(b *providerv1.GrantBody) *Refusal {
+	if !OperationAdminAction(b.GetAction()) {
+		return checkNoOperationFields(b, "an administrative grant")
+	}
+	switch {
+	case len(b.GetOpId()) != IDLen || len(b.GetBindingId()) != IDLen:
+		return mismatch(RuleMalformedField, "an operation action's op_id and binding_id must be %d bytes", IDLen)
+	case b.GetVmUid() == "" || len(b.GetVmUid()) > maxAdminVMUID:
+		return mismatch(RuleMalformedField, "an operation action's vm_uid is %d bytes, not 1 to %d", len(b.GetVmUid()), maxAdminVMUID)
+	case b.GetKind() == providerv1.OperationKind_OPERATION_KIND_UNSPECIFIED:
+		return mismatch(RuleUnspecifiedEnum, "an operation action's kind is UNSPECIFIED")
+	case b.GetAttempt() == 0:
+		return mismatch(RuleCounterZero, "an operation action's attempt is 0")
+	case len(b.GetIntentDigest()) > 0 || len(b.GetDigestSalt()) > 0 || b.GetMintEpoch() != nil || b.GetExpectKnown():
+		return mismatch(RuleFieldNotForKind, "an intent digest, salt, mint epoch or expect_known is set in an operation action")
+	}
+	if _, ok := RowFor(b.GetKind()); !ok {
+		return mismatch(RuleUnknownEnum, "kind %d is not implemented", b.GetKind())
+	}
+	return nil
+}
+
+// maxAdminVMUID bounds an operation action's vm_uid (a Kubernetes uid).
+const maxAdminVMUID = 128
 
 // checkAdminFields checks the administrative fields 20 to 24 and eal_seq.
 func checkAdminFields(b *providerv1.GrantBody) *Refusal {
@@ -210,6 +275,10 @@ func checkNoOperationFields(b *providerv1.GrantBody, what string) *Refusal {
 func checkAdminRecord(req *providerv1.AdminRequest, b *providerv1.GrantBody, issuer *x509.Certificate) (*AdminGrant, *Refusal) {
 	out := &AdminGrant{Action: b.GetAction(), RequestUID: b.GetRequestUid(), SpecDigest: bytes.Clone(b.GetSpecDigest()),
 		StoreID: bytes.Clone(b.GetPrecondition().GetStoreId()), SingleUseNonce: bytes.Clone(b.GetSingleUseNonce())}
+	if OperationAdminAction(b.GetAction()) {
+		out.Operation = &AdminOperation{OpID: bytes.Clone(b.GetOpId()), BindingID: bytes.Clone(b.GetBindingId()), VMUID: b.GetVmUid(),
+			Kind: b.GetKind(), Attempt: b.GetAttempt()}
+	}
 	blob, digest := req.GetAuthorityRecord(), b.GetCeremonyRecordDigest()
 	switch {
 	case blob == nil && len(digest) == 0:

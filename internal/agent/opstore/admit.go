@@ -571,7 +571,7 @@ func decideIdentity(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd
 		return Decision{}, false, err
 	}
 	if hasVM && len(vm.GetBusyOpId()) > 0 && !guard.Off(guard.VMBusy) {
-		released, err := busyReleased(tx, vm)
+		released, err := busyReleased(tx, vm, r.Kind)
 		if err != nil {
 			return Decision{}, false, err
 		}
@@ -619,7 +619,7 @@ func decideIdentity(tx *journal.Tx, r Request, id *pb.OpIdentity, key []byte, fd
 // VM's Delete be admitted after an upgrade. Any other mark holds: an
 // operation without a tombstone is not over, and a terminal operation that
 // still marks its VM busy is an inconsistency never taken for a release.
-func busyReleased(tx *journal.Tx, vm *pb.VMRecord) (bool, error) {
+func busyReleased(tx *journal.Tx, vm *pb.VMRecord, kind providerv1.OperationKind) (bool, error) {
 	t := &pb.Tombstone{}
 	ok, err := get(tx, bucketTombstones, opKey(vm.GetBusyEnrolmentId(), vm.GetBusyOpId()), t)
 	if err != nil {
@@ -627,6 +627,12 @@ func busyReleased(tx *journal.Tx, vm *pb.VMRecord) (bool, error) {
 	}
 	if !ok {
 		return guard.Off(guard.BusyReleaseNeedsTombstone), nil
+	}
+	// An operation an approved recovery request released (operation_release)
+	// lets a Delete of its VM in, and nothing else: what it began on the host
+	// is unknown, and a Delete only removes it.
+	if releasedForDelete(t.GetState(), t.GetReason()) {
+		return kind == providerv1.OperationKind_OPERATION_KIND_DELETE, nil
 	}
 	return releasedDirty(t.GetState(), t.GetReason()), nil
 }

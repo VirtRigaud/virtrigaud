@@ -57,6 +57,10 @@ type AdminMintRequest struct {
 	// RecordDigest is, for a jump approval, the SHA-256 digest of the body
 	// of the host action record the request carries; nil otherwise.
 	RecordDigest []byte
+	// Operation is, for an operation action (operation_reinspect,
+	// operation_release), the identity of the one operation the grant
+	// names; nil for every other action.
+	Operation *grantverify.AdminOperation
 	// IssuedAt is the manager's clock at signing.
 	IssuedAt time.Time
 	// Lifetime is the grant's validity from IssuedAt; 0 means
@@ -109,6 +113,10 @@ func MintAdminGrant(ctx context.Context, s Signer, r AdminMintRequest) (*provide
 	}
 	if len(r.RecordDigest) == 0 {
 		body.CeremonyRecordDigest = nil
+	}
+	if o := r.Operation; o != nil {
+		body.OpId, body.BindingId, body.VmUid = append([]byte(nil), o.OpID...), append([]byte(nil), o.BindingID...), o.VMUID
+		body.Kind, body.Attempt = o.Kind, o.Attempt
 	}
 	if refusal := grantverify.CheckAdminBody(body); refusal != nil {
 		return nil, fmt.Errorf("%s: %w", what, refusal)

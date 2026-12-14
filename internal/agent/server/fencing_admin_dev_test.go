@@ -152,3 +152,45 @@ func TestFencingServer_AdminQuarantine(t *testing.T) {
 	wantOutcome(t, e.adminV3(t, s, grantverify.AdminActionQuarantine, "req-q2", epoch, l.StoreID[:], nil, nil),
 		providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, "")
 }
+
+// TestFencingServer_AdminOperationAction: an operation action is answered
+// signed with the operation it names and its state: an operation that is
+// not held OutcomeUnknown is NOT_APPLICABLE (nothing changes); other
+// identity fields are REFUSED op_known; an op_id the store has no record of
+// REFUSED op_not_found; another store PRECONDITION_FAILED.
+func TestFencingServer_AdminOperationAction(t *testing.T) {
+	e := newFencingEnv(t)
+	_, c := e.attestV3(t, pAttest, termEpoch(), 1, nil)
+	s := ceremonySigner(t, e, e.grants.AuthorityGeneration())
+	l := e.store.Position()
+	store := l.StoreID[:]
+	o := e.newOp(kCreate, "vm-1", randID(), 1, createReq("vm-1", nil))
+	require.NoError(t, e.sendV3(t, o, termEpoch(), c))
+	naming := func(edit func(*providerv1.GrantBody)) func(*providerv1.GrantBody) {
+		return func(b *providerv1.GrantBody) {
+			b.OpId, b.BindingId, b.VmUid, b.Kind, b.Attempt = o.id.OpID, o.id.BindingID, o.id.VMUID, o.id.Kind, o.id.Attempt
+			if edit != nil {
+				edit(b)
+			}
+		}
+	}
+	refused := providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED
+	for _, action := range []string{grantverify.AdminActionOperationReinspect, grantverify.AdminActionOperationRelease} {
+		a := e.adminV3(t, s, action, "req-"+action, termEpoch(), store, nil, naming(nil))
+		wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, "")
+		assert.Equal(t, o.id.OpID, a.GetOpId())
+		assert.Equal(t, providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, a.GetOpState())
+
+		wantOutcome(t, e.adminV3(t, s, action, "req-k", termEpoch(), store, nil, naming(func(b *providerv1.GrantBody) {
+			b.Attempt = 7
+		})), refused, answer.ReasonOpKnown)
+		wantOutcome(t, e.adminV3(t, s, action, "req-n", termEpoch(), store, nil, naming(func(b *providerv1.GrantBody) {
+			b.OpId = randID()
+		})), refused, opstore.ReasonOpNotFound)
+		wantOutcome(t, e.adminV3(t, s, action, "req-s", termEpoch(), nonce(0x99), nil, naming(nil)), refused,
+			opstore.ReasonPreconditionFailed)
+	}
+	st, _, err := e.store.Fencing(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, st.ConsumedRequests, "nothing applied, nothing journalled")
+}

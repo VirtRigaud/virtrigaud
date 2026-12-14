@@ -241,10 +241,15 @@ func (c *Client) Admin(ctx context.Context, o contracts.AdminOrder) (contracts.A
 			return contracts.AuthorityRead{}, fmt.Errorf("admin: %w", err)
 		}
 	}
+	var op *grantverify.AdminOperation
+	if o.Operation != nil {
+		op = &grantverify.AdminOperation{OpID: o.Operation.OpID, BindingID: o.Operation.BindingID, VMUID: o.Operation.VMUID,
+			Kind: o.Operation.Kind, Attempt: o.Operation.Attempt}
+	}
 	grant, err := operation.MintAdminGrant(ctx, c.opSigner, operation.AdminMintRequest{ProviderUID: o.ProviderUID,
 		TargetNamespace: o.TargetNamespace, HostID: o.HostID, EnrolmentID: o.EnrolmentID,
 		Epoch: operation.Epoch{Counter: o.Epoch.Counter, Holder: o.Epoch.Holder}, EALSeq: o.EALSeq, Action: o.Action,
-		RequestUID: o.RequestUID, SpecDigest: o.SpecDigest, StoreID: o.StoreID, RecordDigest: digest, IssuedAt: time.Now()})
+		RequestUID: o.RequestUID, SpecDigest: o.SpecDigest, StoreID: o.StoreID, RecordDigest: digest, Operation: op, IssuedAt: time.Now()})
 	if err != nil {
 		return contracts.AuthorityRead{}, fmt.Errorf("admin: %w", err)
 	}

@@ -258,6 +258,18 @@ type administration struct {
 	outcome providerv1.AuthorityOutcome
 	reason  string
 	res     opstore.AdminResult
+	// opID and opState are, for an operation action whose grant verified,
+	// the operation it names and its state after the grant.
+	opID    []byte
+	opState providerv1.OperationRecordState
+}
+
+// OperationAdministrator is implemented by an Authority that applies the
+// operation actions of approved recovery requests
+// (opstore.Store.OperationAdmin; host-scoped fencing, development builds).
+type OperationAdministrator interface {
+	// OperationAdmin applies a verified operation action.
+	OperationAdmin(ctx context.Context, r opstore.OperationAdminRequest) (opstore.OperationAdminResult, error)
 }
 
 // Admin applies an administrative grant (host-scoped fencing, development
@@ -303,7 +315,7 @@ func (a *authorityService) Admin(ctx context.Context, req *providerv1.AdminReque
 		}
 		h.View = view
 		return answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_ADMIN, GrantDigest: digest,
-			Outcome: d.outcome, Reason: d.reason})
+			Outcome: d.outcome, Reason: d.reason, OpID: d.opID, OpState: d.opState})
 	})
 	s.opts.Log.Info("administrative grant", "outcome", d.outcome.String(), "reason", d.reason)
 	return &providerv1.AuthorityResponse{HostAnswer: blob}, nil
@@ -334,6 +346,9 @@ func (s *Server) admin(ctx context.Context, req *providerv1.AdminRequest) admini
 		return quarantined
 	}
 	b := got.Body
+	if got.Admin.Operation != nil {
+		return s.operationAdmin(ctx, got.Admin, b)
+	}
 	res, err := s.opts.Authority.Admin(ctx, opstore.AdminRequest{EnrolmentID: bytes.Clone(b.GetEnrolmentId()), Epoch: epochOf(b.GetEpoch()),
 		Generation: b.GetAuthorityGeneration(), Action: got.Admin.Action, RequestUID: got.Admin.RequestUID,
 		StoreID: bytes.Clone(got.Admin.StoreID)})
@@ -467,6 +482,62 @@ func (s *Server) activate(ctx context.Context, req *providerv1.ActivateRequest) 
 	out := activation{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED, res: res}
 	if res.Outcome == opstore.ActivateApplied {
 		out.outcome = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED
+	}
+	return out
+}
+
+// operationAdmin applies a verified operation action (operation_reinspect,
+// operation_release) of grant body b (Admin step 4 for an operation action):
+//
+//   - another store PRECONDITION_FAILED, a generation below the minimum
+//     grant_invalid, STALE_EPOCH, REQUEST_CONSUMED or REQUEST_JOURNAL_FULL
+//     refused, as for every administrative grant;
+//   - no record of the operation under the grant's enrolment REFUSED
+//     op_not_found; other identity fields, or a VM record that does not
+//     hold the operation, REFUSED op_known; an operation with a runner, or a
+//     store that cannot commit yet, REFUSED store_busy;
+//   - applied: APPLIED (or ALREADY_APPLIED for a request journalled
+//     already) with the operation's new state;
+//   - not applicable: NOT_APPLICABLE with the operation's state and, for a
+//     reinspection that did not prove every step, the missing evidence.
+func (s *Server) operationAdmin(ctx context.Context, g *grantverify.AdminGrant, b *providerv1.GrantBody) administration {
+	o := g.Operation
+	opID := bytes.Clone(o.OpID)
+	refused := func(reason string) administration {
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, reason: reason}
+	}
+	adm, ok := s.opts.Authority.(OperationAdministrator)
+	if !ok {
+		return refused(answer.ReasonStoreBusy)
+	}
+	res, err := adm.OperationAdmin(ctx, opstore.OperationAdminRequest{Admin: opstore.AdminRequest{EnrolmentID: bytes.Clone(b.GetEnrolmentId()),
+		Epoch: epochOf(b.GetEpoch()), Generation: b.GetAuthorityGeneration(), Action: g.Action, RequestUID: g.RequestUID,
+		StoreID: bytes.Clone(g.StoreID)}, OpID: opID, BindingID: bytes.Clone(o.BindingID), VMUID: o.VMUID, Kind: o.Kind, Attempt: o.Attempt})
+	if o, reason, ok := fencingOutcome(err); ok {
+		return administration{outcome: o, reason: reason}
+	}
+	switch {
+	case errors.Is(err, journal.ErrLost):
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED}
+	case errors.Is(err, opstore.ErrEnrolmentNotActive), errors.Is(err, opstore.ErrNotFencing):
+		return refused(answer.ReasonEnrolmentNotActive)
+	case errors.Is(err, opstore.ErrUnknownOperation):
+		return refused(opstore.ReasonOpNotFound)
+	case errors.Is(err, opstore.ErrOperationIdentity):
+		return refused(answer.ReasonOpKnown)
+	case err != nil:
+		s.logNoAnswer(err, "the operation action could not be decided")
+		return refused(answer.ReasonStoreBusy)
+	}
+	for _, p := range res.Steps {
+		s.opts.Log.Info("operation action step", "request", g.RequestUID, "step", p.Name, "proof", p.Proof)
+	}
+	out := administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, opID: opID, opState: answer.OpRecordState(res.State)}
+	switch res.Outcome {
+	case opstore.OperationAdminAlreadyApplied:
+		out.outcome = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED
+	case opstore.OperationAdminNotApplicable:
+		out.outcome, out.reason = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, res.Reason
 	}
 	return out
 }
