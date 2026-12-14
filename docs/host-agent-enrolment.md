@@ -1377,7 +1377,11 @@ when only its reason or message does. While a revoked or expired Host is not pol
 `AgentAnswerVerified` (when the Host has it) is `False` with reason
 `NoVerifiedAnswer`; their messages say that the host is not polled and why
 (`Revoked` or `CertificateExpired`), rather than keeping a verdict from
-before. A status update that loses an optimistic-lock race with another
+before. A Host that is still polled but stops answering keeps
+`AgentAnswerVerified=True` only for the answer lifetime (120 s after its last
+verified answer); then it is `Unknown` with reason `AnswerStale`, its message
+naming when the last answer verified and what it showed (see
+[`operation-grants-manager.md`](operation-grants-manager.md)). A status update that loses an optimistic-lock race with another
 writer is retried at once without an error log (a verbosity 1 log line
 records it).
 

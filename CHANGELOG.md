@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 00:30] - Host `AgentAnswerVerified` turns `Unknown` when the last verified answer is stale
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/host_controller_answer.go`, `internal/controller/host_controller.go`: `AgentAnswerVerified` is `True` only while the last verified signed host answer is younger than the answer lifetime the operation gate uses (two heartbeats, 120 s), counted from `status.lastHeartbeatTime`. Past it the condition is `Unknown` with the new reason `AnswerStale`, and its message keeps when the last answer verified and what it showed. It stayed `True` for the whole of a host outage before. The condition is written only on a transition, so failing heartbeats write nothing, and the Host is requeued just after the lifetime runs out. `lastHeartbeatTime` is stamped with the clock the inventory verdicts use (the wall clock in a running manager).
+- `internal/controller/host_controller_answer.go`: a manager without per-host agent enrolment sets a `True` `AgentAnswerVerified` left by an earlier configuration to `False` (`NoVerifiedAnswer`); its heartbeat stays fresh, so it would never expire.
+- `internal/controller/host_answer_freshness_test.go`: tests for fresh, stale and fresh again, the kept last verification, no status write across repeated failing heartbeats, the operation gate refusing the stale host, and the host's VM left unchanged.
+- `docs/operation-grants-manager.md`, `docs/host-agent-enrolment.md`, `docs/per-host-agent-development.md`: the condition's lifetime and the `AnswerStale` reason.
+
+### Why
+A host that lost power went `Ready=False` within a heartbeat, but `AgentAnswerVerified` stayed `True/Verified` for minutes. A signature verified in the past does not show that the host is available now. Existing VMs are never changed for a stale answer, and new operations already waited for a fresh one.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 00:15] - A VM's power-on waits for its Host to be Ready (per-host agent Providers)
 **Author:** @wrkode (William Rizzo)
 
