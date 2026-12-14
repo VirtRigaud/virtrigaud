@@ -224,13 +224,12 @@ func (r *VirtualMachineReconciler) warnIgnoredNetworkFields(vm *infravirtrigaudi
 	msg := "A Create of the VM is already in flight and is sent again as it was: " +
 		strings.TrimPrefix(refusal, "Not creating the VM: ") + " (these fields are ignored for this VM)"
 	if v, ok := ignoredNetworkWarnings.Load(vm.UID); ok {
-		w := v.(ignoredNetworkWarning)
-		if w.generation == vm.Generation && w.message == msg {
+		if w, ok := v.(ignoredNetworkWarning); ok && w.generation == vm.Generation && w.message == msg {
 			return
 		}
 	}
 	ignoredNetworkWarnings.Range(func(k, v any) bool {
-		if now.Sub(v.(ignoredNetworkWarning).at) > ignoredNetworkWarningForget {
+		if w, ok := v.(ignoredNetworkWarning); !ok || now.Sub(w.at) > ignoredNetworkWarningForget {
 			ignoredNetworkWarnings.Delete(k)
 		}
 		return true
