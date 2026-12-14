@@ -70,6 +70,7 @@ var releaseSiteCallees = map[string]bool{
 	"closeAttempt":               true,
 	"removeFinalizer":            true,
 	"releaseLeavingHypervisorVM": true,
+	"supersedeForPowerChange":    true,
 }
 
 // releaseSite is one (file, enclosing function, callee) triple.
@@ -96,6 +97,14 @@ var releaseSites = map[releaseSite]int{
 	// transit still run it, the next Describe sees the VM running and it is
 	// powered off (holdExistingUnsupportedNetworks).
 	{"virtualmachine_operation_answers.go", "driveSigned", "closeAttempt"}: 1, // signed NO_RECORD of a PowerOn/Reboot, network refusal
+	// A power attempt (PowerOn, PowerOff, ShutdownGraceful, Reboot) its
+	// host signed (verified, READY, current enrolment, not a predecessor's,
+	// not delivered by this reconcile) it has no record of, which the VM's
+	// spec.powerState no longer asks for (powerIntentWithdrawn): superseded
+	// instead of being delivered again. Should a delivery in transit still
+	// run it, the next Describe sees the power state and the one the spec
+	// asks for follows.
+	{"virtualmachine_operation_answers.go", "driveSigned", "supersedeForPowerChange"}: 1, // signed NO_RECORD, power intent withdrawn
 	// Host ledger (development builds): a host-signed retirement answer of
 	// the attempt's op_id in the ledger's adopted session, covered by the
 	// ledger, or a signed NO_RECORD under a frozen enrolment continuous with
@@ -145,7 +154,7 @@ var releaseSites = map[releaseSite]int{
 }
 
 // releaseSiteTotal is the number of calls releaseSites enumerates.
-const releaseSiteTotal = 40
+const releaseSiteTotal = 41
 
 // lastArgName returns the identifier or selector name of the last argument
 // of call, or "" when it is neither.
