@@ -254,28 +254,63 @@ left in status by a manager that stopped are not trusted).
 reboot (`CreateRequest.network_authorization`,
 `PowerRequest.network_authorization`): per NIC its name, entry name, physical
 network, access VLAN, MTU, guest MTU and anti-spoofing mode (no MAC and no
-addresses in this release). It is sent only to a host whose last verified
-answer came from an agent of API version 8 or later
-(`HostCannotEnforce` otherwise), and never on an unsigned call. The agent
+addresses in this release). It is sent only to a host that can carry it:
+its last verified answer came from an agent of API version 8 or later, and
+its `Host` passes the scheduling rules above for every entry the VM uses
+(same `HostPool`, not being deleted, `AgentAnswerVerified` `True`, the entry
+label in `reportedLabels`). Otherwise the VM is held with `HostCannotEnforce`
+and nothing is sent; that hold is decided again on every reconcile, so it
+writes the VM and records its Warning event once, not on every reconcile. It
+is never sent on an unsigned call. The agent
 checks it before admitting the operation and refuses it definitely
-(`GRANT_MISMATCH`) when it asks for anything the agent cannot realise
-exactly: an access VLAN, `MACOnly` or `Strict`, a MAC or addresses. When it
-runs, the agent checks that every NIC is on its configured physical network,
-which must be reported ready, not VLAN-filtering and at exactly the
-authorised MTU, and that a power-on's NICs are the ones the VM was created
-with. In this release, therefore, only `Untagged` entries with
-`antiSpoof: None` in the Provider's own namespace can be realised, and
-`None` provides **no isolation**.
+(`GRANT_MISMATCH`, with ErrorInfo metadata
+`cause: network_authorization_not_realisable`) when it asks for anything the
+agent cannot realise exactly: an access VLAN, `MACOnly` or `Strict`, a MAC or
+addresses. The manager then reports `HostCannotEnforce` naming the agent's
+refusal and does not deliver the same authorisation to that host again for
+10 minutes (or until it changes); the refusal is unsigned, so it is only ever
+a reason not to send. When it runs, the agent checks that every NIC is on
+its configured physical network, which must be reported ready, not
+VLAN-filtering and at exactly the authorised MTU, and that a power-on's NICs
+are the ones the VM was created with. Each NIC records the authorisation it
+was realised under, so a power-on or restart resumed without its request
+after an agent restart (the request is kept in memory only) is checked
+against the recorded values instead of skipping the check. In this release,
+therefore, only `Untagged` entries with `antiSpoof: None` in the Provider's
+own namespace can be realised, and `None` provides **no isolation**.
 
-**Lab check** (two namespaces): define an `Untagged`/`None` entry and a
-`MACOnly` entry granted to namespaces labelled `team=a`; a VM in the
-Provider's namespace on the `None` entry is created and boots on the bridge;
-a VM in an unlabelled tenant namespace on the `MACOnly` entry reports
-`NotGranted` and the Provider receives no call; labelling the namespace
-`team=a` makes it `Authorized`, and the agent then refuses the Create
-(`GRANT_MISMATCH`, `MACOnly` is not enforced yet) with nothing made on the
-host; removing the label from a namespace with a running VM reports
-`GrantRevoked` and the VM keeps running.
+**Redelivery.** A Create, power-on or restart whose delivery was lost (its
+host signs that it holds no record of the operation) is delivered again only
+after the network gate is decided again on its host and the authorisation in
+the stored request equals the one the gate gives now. Otherwise nothing is
+sent: a power-on is superseded (a later power-on is a new, newly authorised
+attempt), a restart is closed as cancelled, and a Create is held with the
+gate's reason (`EntryChanged` when only the stored authorisation differs);
+as for every held Create, it ends only on the host's signed retirement, a
+Delete or a force-delete.
+
+**Lab check** (two namespaces). In this release only an `Untagged`/`None`
+entry can get an entry label (no agent reports the anti-spoofing
+capabilities a `MACOnly` or `Strict` entry needs, so no host ever carries
+such an entry's label), and a `None` entry cannot be granted to another
+namespace. A tenant VM can therefore be authorised but never placed. Define
+an `Untagged`/`None` entry and a `MACOnly` entry granted to namespaces
+labelled `team=a`:
+
+- a VM in the Provider's namespace on the `None` entry is created and boots
+  on the bridge, with `NetworkAuthorized` `True` and `status.networks[]`
+  recorded;
+- a VM in an unlabelled tenant namespace on the `MACOnly` entry reports
+  `NotGranted` and the Provider receives no call;
+- labelling that namespace `team=a` makes it `Authorized`, but it stays
+  unschedulable (no host reports the `MACOnly` entry's label) and nothing is
+  sent to the Provider.
+
+`GrantRevoked` needs a running tenant VM and cannot happen in a lab in this
+release; a lost delivery and an agent's refusal cannot be produced on
+demand. They are covered by the controller's envtest
+(`internal/controller/virtualmachine_network_auth_envtest_test.go`), as are
+`EntryChanged` and `HostCannotEnforce`.
 
 ## Compatibility
 
