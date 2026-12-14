@@ -971,8 +971,9 @@ a release build.
   attempt. `NOT_APPLICABLE` (the host holds a record now) leaves the attempt in
   flight and asks again; `REFUSED` `stale_attestation` attests the agent again and
   asks again; `QUARANTINED`, or `REFUSED` `op_trace_found`, holds the host and the VM
-  (`OperationOutcomeUnknown`); `REFUSED` `op_known`, `enrolment_not_active` or
-  `trace_scan_unavailable`, which asking again does not change, holds the VM
+  (`OperationOutcomeUnknown`); `REFUSED` `op_known`, `enrolment_not_active`,
+  `trace_scan_unavailable` or (a host in fencing mode, restored mode) `SITE_RESTORED`,
+  which asking again does not change, holds the VM
   (`OperationOutcomeUnknown`) and is asked again only at the hold re-check interval;
   any other refusal, or no verified answer, asks again. A manager that stops between
   the agent's answer and the ledger raise leaves the attempt in flight: the next poll

@@ -706,8 +706,11 @@ new generation), it enters **restored mode** in the same commit:
   runs;
 - a retire-if-unknown of any operation minted before the site restore is refused
   `SITE_RESTORED`, whether or not the agent holds a record of it (and so whether or not
-  it was marked): the restored store may have forgotten it. Operations minted at or
-  after the epoch of the attestation that carried the record are retired as before;
+  it was marked): the restored store may have forgotten it. The agent refuses it before
+  scanning its executor for traces, and the manager holds the attempt
+  (`OperationOutcomeUnknown`), asking again only at the hold re-check interval.
+  Operations minted at or after the epoch of the attestation that carried the record are
+  retired as before;
 - a later, different site restore replaces the mode's epoch, so the refusal widens to
   operations minted before the later one;
 - no VM is stopped. A VM with no open operation takes new operations at once.

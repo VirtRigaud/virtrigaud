@@ -825,7 +825,7 @@ its VM). An operation that had a runner, minted below the epoch of the grant tha
 carried the record, becomes `OutcomeUnknown{site_restore}` in the commit that ends its
 current step (or when its run stops), unless that step ended it. From then on a
 retire-if-unknown of any operation minted below that epoch is refused `SITE_RESTORED`,
-whether or not the store holds a record of it. The mode is recorded in the fencing
+whether or not the store holds a record of it, before any trace scan. The mode is recorded in the fencing
 state (the request and that epoch) and survives a restart; the same record again
 changes nothing, and a later, different site restore replaces the epoch. A generation
 advance never enters restored mode, whatever its cause.
