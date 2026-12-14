@@ -8,11 +8,12 @@
 > ([`Host.status.reportedLabels`](#hoststatusreportedlabels)), and how the
 > manager [resolves and authorises](#resolution-namespace-grant-and-scheduling)
 > a VM's NICs against the catalogue, schedules it and sends the
-> authorisation to the host. **Not implemented yet:** address claims (a
-> configured address is checked against the entry's policy, never claimed),
-> tenant-supplied MACs (refused), anti-spoofing enforcement (the agent
-> refuses `MACOnly` and `Strict`), VLAN access ports, more than one NIC per
-> VM, and guest MTU configuration. The fields are additive: existing objects
+> authorisation to the host. With `--dev-network-claims`, each NIC's MAC and
+> configured addresses are [claimed](network-address-claims.md) before
+> anything is sent, and the authorisation carries them. **Not implemented
+> yet:** anti-spoofing enforcement (the agent refuses `MACOnly` and
+> `Strict`; `None` provides no isolation), VLAN access ports, and more than
+> one NIC per VM. The fields are additive: existing objects
 > and the vSphere, libvirt and Proxmox Providers are unaffected.
 >
 > **Development builds only.** The fields are part of the v1beta1 API in every
@@ -213,7 +214,10 @@ mode*; without one it is in *legacy mode*:
 | `EntryChanged` | the VM was placed and the entry now has another physical network, segmentation, MTU or anti-spoofing mode than when the NIC was placed on it (it was removed and re-added under the same name) |
 | `NotGranted` / `GrantRevoked` | the VM's namespace is not the `HostPool`'s and the entry's `consumerNamespaceSelector` does not select it (`GrantRevoked` once the VM was placed). Same semantics as a Provider's selector: unset grants no other namespace, `{}` grants every namespace |
 | `MACNotPermitted` | `macAddress` is set and the entry's `macPolicy.tenantSupplied` is not `Allow`, or the MAC is not a locally administered unicast address |
-| `ClaimStoreUnavailable` | `macAddress` is set on an `Allow` entry: a tenant MAC must be claimed before use, and this release cannot claim addresses |
+| `ClaimStoreUnavailable` | a tenant `macAddress` or a configured address must be claimed before use, and the manager has no claim store (it was not started with `--dev-network-claims`), or the claim store or its admission policy failed (the manager log has the cause); also when a stored request is about to be delivered again and the VM no longer holds its claims |
+| `AddressInUse` / `MACInUse` | another VM holds the claim of a configured address on its segment, or of the NIC's MAC on its physical network (a derived MAC is first retried with up to three alternate derivations). The first claim wins; a VM is never pre-empted, and the message names no other VM |
+| `ClaimHeldByPreviousBinding` | the VM itself still holds the address for an earlier host binding that is not proven gone |
+| `ClaimCollision` | an object under a claim's name does not match its address (fail closed) |
 | `AddressOutsidePolicy` | a configured address (`ipAddress` or `addresses[]`) does not parse as a plain unicast address (it is parsed and canonicalised, not trusted from the schema's shape check), is outside the entry's prefixes of its family, is reserved, is an IPv4 prefix's network or broadcast address, lacks a valid prefix length, or is configured twice on one segment; or the guest `mtu` exceeds the entry's |
 
 When every NIC passes, the condition is `True` (`Authorized`). Messages name

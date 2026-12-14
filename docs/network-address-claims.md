@@ -6,12 +6,12 @@ network segment of the [network catalogue](network-catalogue.md) of a
 `cloudhypervisor` Provider. It is the source of truth for address ownership:
 an address is to be authorised on a NIC only while its VM holds its claim.
 
-> **Status.** This release adds the kind, its admission policy, the claim
-> store and the claim controller. The VirtualMachine controller does **not**
-> acquire claims yet: a configured address is still only checked against the
-> entry's policy, and a tenant-supplied MAC is still refused with
-> `ClaimStoreUnavailable`. The recovery action that releases orphaned claims
-> is not implemented yet either: an `Orphaned` claim stays until it is.
+> **Status.** The kind, its admission policy, the claim store, the claim
+> controller and the VirtualMachine controller's claims (see
+> [Claims of a VirtualMachine](#claims-of-a-virtualmachine)) are
+> implemented. The recovery action that releases orphaned claims is not
+> implemented yet: an `Orphaned` claim stays (its address taken) until it
+> is.
 > Every install has the CRD; only a development manager (built with the
 > `virtrigaud_dev` tag and started with `--dev-network-claims`) acts on
 > claims. A release manager refuses that flag.
@@ -115,6 +115,46 @@ will release it; that action is not implemented yet.
 In this release the claim controller applies the rows for a gone owner and
 completes the releases the manager recorded; the rows that need the VM's signed
 host answers come with the VirtualMachine controller's use of claims.
+
+## Claims of a VirtualMachine
+
+A development manager started with `--dev-network-claims` claims, for each
+NIC of a `cloudhypervisor` VM authorised on the catalogue, its MAC (on the
+entry's physical network) and each configured address (`ipAddress`,
+`addresses[]`, on the entry's segment):
+
+1. **Binding.** When the VM is first placed, a binding id is drawn and
+   recorded as `status.placement.pendingBindingID` in the same
+   `resourceVersion`-checked write as its pending host; its first Create
+   attempt records it as `status.placement.bindingID`. Every claim is bound
+   to the VM's uid, that host and binding id, and the NIC.
+2. **Order.** The claims admission policy is verified; the claims are
+   acquired; they are marked `InUse`; then the attempt is recorded; then the
+   request is sent. A failure at any step sends nothing
+   (`ClaimStoreUnavailable`), and a manager that restarts in between finds
+   the claims and continues (a `Reserved` claim is adopted).
+3. **What is sent.** The network authorisation inside the signed Create,
+   power-on or reboot carries each NIC's MAC and addresses **from the held
+   claims only**. The MAC is the tenant's `macAddress` (on an `Allow` entry)
+   or the MAC the host derives from the VM; when another VM holds that
+   derived MAC, the next of three alternate derivations is used (a Create
+   only; a power-on keeps the MAC the NIC was created with).
+4. **Redelivery.** A stored request delivered again (its host signs it has
+   no record of it) or adopted from an earlier manager term goes ahead only
+   while the VM still holds its claims `InUse` for that attempt's binding,
+   and only with exactly those MACs and addresses.
+5. **Release.** When the VM is deleted, the claims of a binding are released
+   only with proof: the host signs that the VM's placement of that binding
+   is deleted, or that no Create of it was ever performed. Until then the VM
+   keeps its finalizer (for example while its host is unreachable). A VM
+   removed without that proof (`virtrigaud.io/force-delete`,
+   `virtrigaud.io/orphan-on-delete`) leaves its sent claims `Orphaned` (hold
+   reason `OwnerGone`): the address stays taken, because the old VM may still
+   run on an unreachable host. A claim never sent (`Reserved`) is released.
+
+Without `--dev-network-claims`, nothing is claimed: a VM whose NICs use only
+the derived MAC is created as before, and one with a tenant MAC or a
+configured address is refused `ClaimStoreUnavailable` with nothing sent.
 
 ## Who may write claims
 
