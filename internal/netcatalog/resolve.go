@@ -245,11 +245,12 @@ func refuse(catalogue bool, reason, format string, args ...any) Decision {
 //     names, order and entries: NetworkChangeNeedsRecreate) on entries with
 //     the recorded identity (EntryChanged); the VM's namespace must be
 //     granted each entry (NotGranted, or GrantRevoked once placed); a
-//     tenant MAC is refused unless the entry allows it (MACNotPermitted),
-//     and an allowed one needs an address claim, which this release does
-//     not have (ClaimStoreUnavailable); every configured address must
-//     parse canonically and be permitted by the entry's address policy,
-//     and the guest MTU must not exceed the entry's (AddressOutsidePolicy).
+//     tenant MAC is refused unless the entry allows it (MACNotPermitted);
+//     every configured address must parse canonically and be permitted by
+//     the entry's address policy, and the guest MTU must not exceed the
+//     entry's (AddressOutsidePolicy); a tenant MAC or a configured address
+//     needs an address claim, so without Request.ClaimsAvailable it is
+//     refused (ClaimStoreUnavailable).
 //
 // A placed VM with no record (placed before the catalogue existed) is
 // authorised against the current entries and recorded then; a placed VM
@@ -338,6 +339,11 @@ func Resolve(req Request) Decision {
 		addrs, r := checkAddresses(e, id, n, i, seen)
 		if r.Reason != "" {
 			return r
+		}
+		if len(addrs) > 0 && !req.ClaimsAvailable {
+			return refuse(true, k8s.ReasonNetworkClaimStoreUnavailable,
+				"spec.networks[%d] (%s): a configured address must be claimed before use, and address claims are not "+
+					"available; remove the address or enable address claims", i, n.Ref.Name)
 		}
 		d.NICs = append(d.NICs, ResolvedNIC{Name: n.Ref.Name, Entry: e.Name, Identity: id, GuestMTU: guestMTU, MAC: mac,
 			Addresses: addrs})

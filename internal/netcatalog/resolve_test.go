@@ -216,9 +216,11 @@ func TestResolve(t *testing.T) {
 			NICs: []NIC{withMAC("macs", "02:00:00:00:00:01")}}, k8s.ReasonNetworkAuthorized},
 		{"MAC on a Deny entry, claims available", Request{Networks: entries, Grant: teamA, ClaimsAvailable: true,
 			NICs: []NIC{withMAC("prod", "02:00:00:00:00:01")}}, k8s.ReasonNetworkMACNotPermitted},
-		{"address inside the prefix", Request{Networks: entries, Grant: teamA, NICs: []NIC{withIP("192.0.2.10", 24)}},
-			k8s.ReasonNetworkAuthorized},
-		{"IPv6 address via addresses[]", Request{Networks: entries, Grant: teamA, NICs: []NIC{{
+		{"address inside the prefix", Request{Networks: entries, Grant: teamA, ClaimsAvailable: true,
+			NICs: []NIC{withIP("192.0.2.10", 24)}}, k8s.ReasonNetworkAuthorized},
+		{"address inside the prefix, claims not available", Request{Networks: entries, Grant: teamA,
+			NICs: []NIC{withIP("192.0.2.10", 24)}}, k8s.ReasonNetworkClaimStoreUnavailable},
+		{"IPv6 address via addresses[]", Request{Networks: entries, Grant: teamA, ClaimsAvailable: true, NICs: []NIC{{
 			Ref:        infrav1beta1.VMNetworkRef{Name: "eth0", Addresses: []infrav1beta1.VMNetworkAddress{{Address: "2001:DB8::0:10", Prefix: 64}}},
 			Attachment: attachment("prod", nil)}}}, k8s.ReasonNetworkAuthorized},
 		{"shape-valid but unparsable address", Request{Networks: entries, Grant: teamA, NICs: []NIC{withIP("ff", 24)}},
@@ -239,7 +241,7 @@ func TestResolve(t *testing.T) {
 			Grant: Grant{PoolNamespace: poolNS, Namespace: poolNS}, NICs: []NIC{{
 				Ref:        infrav1beta1.VMNetworkRef{Name: "eth0", IPAddress: "192.0.2.10", Prefix: 24},
 				Attachment: attachment("v4only", nil)}}}, k8s.ReasonNetworkAddressOutsidePolicy},
-		{"same address twice on one segment", Request{Networks: entries, Grant: teamA, NICs: []NIC{withIP("192.0.2.10", 24),
+		{"same address twice on one segment", Request{Networks: entries, Grant: teamA, ClaimsAvailable: true, NICs: []NIC{withIP("192.0.2.10", 24),
 			{Ref: infrav1beta1.VMNetworkRef{Name: "eth1", IPAddress: "192.0.2.10", Prefix: 24}, Attachment: attachment("prod", nil)}}},
 			k8s.ReasonNetworkAddressOutsidePolicy},
 		{"guest MTU above the entry's", Request{Networks: entries, Grant: teamA, NICs: []NIC{{
