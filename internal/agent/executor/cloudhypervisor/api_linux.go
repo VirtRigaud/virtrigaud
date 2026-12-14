@@ -37,6 +37,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/redact"
 )
 
 // APISocketName is the file name of a VMM's API socket in its socket
@@ -54,6 +55,10 @@ const (
 	MaxResponseBytes = 256 << 10
 	// maxErrorText bounds the text of an error body kept in an error.
 	maxErrorText = 256
+	// redactWindow bounds the start of an error body that is redacted
+	// before it is cut to maxErrorText: four times the bound, so that a
+	// secret that starts within the bound is seen whole.
+	redactWindow = 4 * maxErrorText
 	// maxSocketPath is the longest path a unix socket address holds
 	// (sun_path is 108 bytes with its terminating NUL).
 	maxSocketPath = 107
@@ -370,18 +375,25 @@ func (c *Client) do(ctx context.Context, method, call string, timeout time.Durat
 	return nil
 }
 
-// printable is the start of b with every byte outside printable ASCII
-// replaced, so an error never carries control characters.
+// printable is the start of b with every secret internal/redact recognises
+// replaced by redact.Marker and every byte outside printable ASCII replaced,
+// so an error never carries control characters or a credential the VMM
+// quoted back. The body is redacted before it is cut to maxErrorText (from a
+// prefix of redactWindow bytes, so a large body costs a bounded scan), and
+// the cut never falls inside a marker.
 func printable(b []byte) string {
-	if len(b) > maxErrorText {
-		b = b[:maxErrorText]
+	if len(b) > redactWindow {
+		b = b[:redactWindow]
 	}
-	out := make([]byte, len(b))
-	for i, c := range b {
+	s := redact.Text(string(b))
+	if len(s) > maxErrorText {
+		s = s[:redact.SafeCut(s, maxErrorText)]
+	}
+	out := []byte(s)
+	for i, c := range out {
 		if c < 0x20 || c > 0x7e {
-			c = '?'
+			out[i] = '?'
 		}
-		out[i] = c
 	}
 	return string(out)
 }

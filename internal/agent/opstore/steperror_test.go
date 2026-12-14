@@ -110,3 +110,86 @@ func TestStepErrorText(t *testing.T) {
 		t.Fatalf("cut not at a rune boundary: %q", got[len(got)-8:])
 	}
 }
+
+// secretErr is an executor error that quotes secrets a helper, a library or
+// the VMM could put in an error text: an image URL with userinfo and a
+// presigned query, an Authorization header, a key=value credential, a PEM
+// private key and a cloud-config body.
+func secretErr() (error, []string) {
+	secrets := []string{"hunter2", "sigvalue42", "tokvalue42", "pwvalue42", "MIIEkeybody42", "chpasswd-root-42"}
+	return errors.New("prepare: fetch https://alice:hunter2@img.example/a.img?X-Amz-Signature=sigvalue42: " +
+		"Authorization: Bearer tokvalue42tokvalue42\nexec helper PGPASSWORD=pwvalue42 exit status 1 " +
+		"-----BEGIN PRIVATE KEY-----\nMIIEkeybody42\n-----END PRIVATE KEY----- user data #cloud-config\nchpasswd-root-42\n"), secrets
+}
+
+// TestExecute_StepErrorRedacted: a step's run error and its inspection's
+// error are redacted before they are recorded with the step and traced (the
+// trace is what the agent logs at WARN): no secret in the executor's error
+// reaches the store or the log, and the diagnosis around it is kept.
+func TestExecute_StepErrorRedacted(t *testing.T) {
+	h := newHarness(t)
+	var mu sync.Mutex
+	var got []opstore.StepEvent
+	h.opts = func(o *opstore.Options) {
+		o.StepTrace = func(ev opstore.StepEvent) {
+			mu.Lock()
+			got = append(got, ev)
+			mu.Unlock()
+		}
+	}
+	h.fresh()
+	r := h.req("vm", rid(), kCreate, 1)
+	h.mustAccept(r)
+	runErr, secrets := secretErr()
+	h.exec.fail["prepare"] = runErr
+	h.exec.probe = errors.New("find the VMM: GET http://bob:inspectpw42@localhost/api?token=inspecttok42")
+	secrets = append(secrets, "inspectpw42", "inspecttok42")
+	v := h.run(r)
+	if v.State != opstore.StateOutcomeUnknown || v.Reason != opstore.ReasonProbeError {
+		t.Fatalf("state %v reason %s", v.State, v.Reason)
+	}
+	steps, err := opstore.StepRecords(context.Background(), h.s, opstore.OpRef{EnrolmentID: r.EnrolmentID, OpID: r.OpID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := []string{steps[0].GetError(), steps[0].GetInspectError()}
+	mu.Lock()
+	for _, ev := range got {
+		texts = append(texts, ev.Err)
+	}
+	mu.Unlock()
+	for _, text := range texts {
+		for _, s := range secrets {
+			if strings.Contains(text, s) {
+				t.Fatalf("secret %q recorded or traced: %q", s, text)
+			}
+		}
+	}
+	if !strings.HasPrefix(steps[0].GetError(), "prepare: fetch https://[REDACTED]@img.example/a.img?X-Amz-Signature=[REDACTED]") ||
+		!strings.Contains(steps[0].GetError(), "exit status 1") {
+		t.Fatalf("diagnosis lost: %q", steps[0].GetError())
+	}
+	if steps[0].GetInspectError() != "find the VMM: GET http://[REDACTED]@localhost/api?token=[REDACTED]" {
+		t.Fatalf("inspection: %q", steps[0].GetInspectError())
+	}
+}
+
+// TestStepErrorText_RedactBeforeBound: a secret that crosses the 512-byte
+// bound is redacted whole (the text is redacted before it is cut), and the
+// cut never ends in part of a redaction marker.
+func TestStepErrorText_RedactBeforeBound(t *testing.T) {
+	for pad := 480; pad <= 512; pad++ {
+		in := strings.Repeat("p", pad) + " password=" + strings.Repeat("S", 40) + " tail"
+		got := opstore.StepErrorText(errors.New(in))
+		if strings.Contains(got, "SSS") || strings.Contains(got, "password=S") {
+			t.Fatalf("pad %d: secret survives the cut: %q", pad, got[len(got)-40:])
+		}
+		if len(got) > 512 {
+			t.Fatalf("pad %d: %d bytes", pad, len(got))
+		}
+		body := strings.TrimSuffix(got, "...")
+		if i := strings.LastIndex(body, "["); i >= 0 && !strings.HasPrefix(body[i:], "[REDACTED]") {
+			t.Fatalf("pad %d: the cut splits a marker: %q", pad, body[i:])
+		}
+	}
+}

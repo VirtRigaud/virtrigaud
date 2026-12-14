@@ -167,7 +167,7 @@ type Options struct {
 
 // StepEvent is a step's start or end, or the end of its inspection, for
 // Options.StepTrace. It holds identity fields and, on a failed end, the
-// error's bounded text (StepErrorText) only.
+// error's redacted, bounded text (StepErrorText) only.
 type StepEvent struct {
 	// Ref names the operation.
 	Ref OpRef
@@ -185,7 +185,7 @@ type StepEvent struct {
 	// store then resolves the step by its evidence), and on an
 	// inspection's end when the inspection or goal check failed.
 	Failed bool
-	// Err is, when Failed, the error's text (StepErrorText): what the step
+	// Err is, when Failed, the error's redacted text (StepErrorText): what the step
 	// or its inspection returned. It is also recorded with the step.
 	Err string
 	// Inspection marks the end of the inspection (or goal check) that
