@@ -79,10 +79,12 @@ type StoragePoolRef struct {
 
 // Catalogue anti-spoofing modes (PoolNetworkRef.AntiSpoof).
 const (
-	// NetworkAntiSpoofNone enforces no anti-spoofing: a VM on the entry can
-	// send frames with any source MAC or IP address, and its only separation
-	// from other VLANs is the bridge's VLAN filtering. Allowed only on an entry
-	// that grants no other namespace (no consumerNamespaceSelector).
+	// NetworkAntiSpoofNone enforces no anti-spoofing and provides NO
+	// isolation, not even between VMs of one namespace: a VM on the entry can
+	// send frames with any source MAC or IP address and impersonate any other
+	// VM or host on the segment. Allowed only on an entry that grants no other
+	// namespace (no consumerNamespaceSelector); never use it where isolation
+	// matters.
 	NetworkAntiSpoofNone = "None"
 	// NetworkAntiSpoofMACOnly enforces, on the VM's TAP before the bridge: the
 	// source MAC, the ARP sender MAC and the neighbour-discovery link-layer
@@ -127,6 +129,8 @@ const (
 //
 // In this release the API server and the HostPool admission webhook validate
 // catalogue entries; no controller resolves, grants or enforces them yet.
+// Cloud Hypervisor networking is limited to development builds: release
+// builds validate these fields but never act on them.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.physicalNetwork) == has(self.segmentation) && has(self.physicalNetwork) == has(self.mtu) && has(self.physicalNetwork) == has(self.antiSpoof)",message="physicalNetwork, segmentation, mtu and antiSpoof are set together (a catalogue entry) or not at all"
 // +kubebuilder:validation:XValidation:rule="has(self.physicalNetwork) || (!has(self.ipv4) && !has(self.ipv6) && !has(self.macPolicy) && !has(self.consumerNamespaceSelector))",message="ipv4, ipv6, macPolicy and consumerNamespaceSelector are only valid on a catalogue entry (physicalNetwork set)"
@@ -165,9 +169,10 @@ type PoolNetworkRef struct {
 	// +kubebuilder:validation:Maximum=9216
 	MTU *int32 `json:"mtu,omitempty"`
 
-	// AntiSpoof is what the host enforces on every NIC of the entry: None,
-	// MACOnly or Strict. A host that cannot enforce it cannot realise the
-	// entry, so a VM is never placed where its entry would be weakened.
+	// AntiSpoof is what the host enforces on every NIC of the entry: None
+	// (nothing; provides no isolation), MACOnly or Strict. A host that cannot
+	// enforce it cannot realise the entry, so a VM is never placed where its
+	// entry would be weakened.
 	// Required on a catalogue entry. Immutable per entry name.
 	// +optional
 	// +kubebuilder:validation:MaxLength=8
@@ -195,7 +200,8 @@ type PoolNetworkRef struct {
 	//   - {} (an empty selector): EVERY namespace;
 	//   - matchLabels / matchExpressions: the namespaces whose labels match.
 	// A namespace must also be allowed to use the Provider itself. Whoever can
-	// label namespaces controls this grant. Not allowed with antiSpoof None.
+	// label namespaces controls this grant. Not allowed with antiSpoof None,
+	// which provides no isolation.
 	// +optional
 	ConsumerNamespaceSelector *metav1.LabelSelector `json:"consumerNamespaceSelector,omitempty"`
 }

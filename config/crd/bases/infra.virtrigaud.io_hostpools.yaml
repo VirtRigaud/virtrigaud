@@ -138,12 +138,15 @@ spec:
 
                     In this release the API server and the HostPool admission webhook validate
                     catalogue entries; no controller resolves, grants or enforces them yet.
+                    Cloud Hypervisor networking is limited to development builds: release
+                    builds validate these fields but never act on them.
                   properties:
                     antiSpoof:
                       description: |-
-                        AntiSpoof is what the host enforces on every NIC of the entry: None,
-                        MACOnly or Strict. A host that cannot enforce it cannot realise the
-                        entry, so a VM is never placed where its entry would be weakened.
+                        AntiSpoof is what the host enforces on every NIC of the entry: None
+                        (nothing; provides no isolation), MACOnly or Strict. A host that cannot
+                        enforce it cannot realise the entry, so a VM is never placed where its
+                        entry would be weakened.
                         Required on a catalogue entry. Immutable per entry name.
                       enum:
                       - None
@@ -160,7 +163,8 @@ spec:
                           - {} (an empty selector): EVERY namespace;
                           - matchLabels / matchExpressions: the namespaces whose labels match.
                         A namespace must also be allowed to use the Provider itself. Whoever can
-                        label namespaces controls this grant. Not allowed with antiSpoof None.
+                        label namespaces controls this grant. Not allowed with antiSpoof None,
+                        which provides no isolation.
                       properties:
                         matchExpressions:
                           description: matchExpressions is a list of label selector

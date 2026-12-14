@@ -81,6 +81,7 @@ type NetworkConfig struct {
 	// or physical network. For such a Provider no other block, and not the
 	// top-level mtu, is read. Ignored for other Provider types. In this
 	// release the API server validates it; no controller resolves it yet.
+	// Release builds never act on it (development builds only).
 	// +optional
 	CloudHypervisor *CloudHypervisorNetworkConfig `json:"cloudHypervisor,omitempty"`
 

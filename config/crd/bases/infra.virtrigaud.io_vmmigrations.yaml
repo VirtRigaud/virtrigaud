@@ -654,7 +654,8 @@ spec:
                             cloud-init and, on a Strict catalogue entry, to be the only source
                             address the NIC may use. Other Provider types read ipAddress/prefix and
                             ignore it. Mutually exclusive with ipAddress. In this release the API
-                            server validates it; no controller acts on it yet.
+                            server validates it; no controller acts on it yet. Release builds never
+                            act on it (development builds only).
                           items:
                             description: VMNetworkAddress is one static address of
                               a VM NIC.

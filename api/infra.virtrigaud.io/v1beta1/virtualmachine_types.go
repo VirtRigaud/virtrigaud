@@ -1051,7 +1051,8 @@ type VMNetworkRef struct {
 	// cloud-init and, on a Strict catalogue entry, to be the only source
 	// address the NIC may use. Other Provider types read ipAddress/prefix and
 	// ignore it. Mutually exclusive with ipAddress. In this release the API
-	// server validates it; no controller acts on it yet.
+	// server validates it; no controller acts on it yet. Release builds never
+	// act on it (development builds only).
 	// +optional
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
