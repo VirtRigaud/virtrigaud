@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -246,23 +247,29 @@ type Executor struct {
 type vmLocks struct {
 	mu sync.Mutex
 	m  map[string]*vmLock
+	// steps counts the locks given back: a change means a step may have
+	// changed a VM's network since it was read.
+	steps atomic.Uint64
 }
 
+// vmLock is one VM's lock: a token in a channel of one, so a wait for it
+// ends with its context.
 type vmLock struct {
-	sync.Mutex
+	ch   chan struct{}
 	refs int
 }
 
-// acquire takes vm's lock, waiting for it, or only when it is free (try);
-// ok is false when try found it held. release gives it back.
-func (l *vmLocks) acquire(vm string, try bool) (release func(), ok bool) {
+// acquire takes vm's lock, waiting for it until ctx ends, or only when it
+// is free (try); ok is false when try found it held or ctx ended first.
+// release gives it back.
+func (l *vmLocks) acquire(ctx context.Context, vm string, try bool) (release func(), ok bool) {
 	l.mu.Lock()
 	if l.m == nil {
 		l.m = map[string]*vmLock{}
 	}
 	x := l.m[vm]
 	if x == nil {
-		x = &vmLock{}
+		x = &vmLock{ch: make(chan struct{}, 1)}
 		l.m[vm] = x
 	}
 	x.refs++
@@ -276,14 +283,21 @@ func (l *vmLocks) acquire(vm string, try bool) (release func(), ok bool) {
 		l.mu.Unlock()
 	}
 	if try {
-		if !x.TryLock() {
+		select {
+		case x.ch <- struct{}{}:
+		default:
 			drop()
 			return nil, false
 		}
 	} else {
-		x.Lock()
+		select {
+		case x.ch <- struct{}{}:
+		case <-ctx.Done():
+			drop()
+			return nil, false
+		}
 	}
-	return func() { x.Unlock(); drop() }, true
+	return func() { <-x.ch; l.steps.Add(1); drop() }, true
 }
 
 var (
@@ -672,7 +686,10 @@ func (e *Executor) readSettled(ctx context.Context, v VMM, vm string) (state, er
 func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor.Step) error {
 	// A step holds its VM's lock: the network reconcile leaves its NICs
 	// to it.
-	release, _ := e.vmLocks.acquire(op.VMUID, false)
+	release, ok := e.vmLocks.acquire(ctx, op.VMUID, false)
+	if !ok {
+		return fmt.Errorf("cloudhypervisor: wait for VM %s's lock: %w", op.VMUID, ctx.Err())
+	}
 	defer release()
 	switch step.Name {
 	case StepPrepareStorage:

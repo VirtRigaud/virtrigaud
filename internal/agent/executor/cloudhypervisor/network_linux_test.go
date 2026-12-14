@@ -581,3 +581,17 @@ func TestNetworkRelaunchReleasesEarlierNIC(t *testing.T) {
 		assert.True(t, claimed, "TAP %s was released while the VM's uid was still claimed", name)
 	}
 }
+
+// A step waits for its VM's lock (held by the network reconcile) only until
+// its context ends.
+func TestStepLockHonoursContext(t *testing.T) {
+	x, _ := newNetHx(t)
+	vm := "vm-a"
+	release := x.exec.HoldVMForTest(vm)
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: rid(), Kind: kPowerOff}
+	err := x.exec.Run(ctx, op, executor.Step{Name: ch.StepPowerOff})
+	require.ErrorIs(t, err, context.Canceled)
+}

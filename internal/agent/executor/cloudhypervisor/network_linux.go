@@ -75,6 +75,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -580,11 +581,12 @@ func (e *Executor) releaseLaunchNICs(ctx context.Context, vm string, cause error
 // network report: every recorded NIC is re-asserted (a missing TAP is made
 // again, not forwarding), its forwarding state set to its VM's, begun
 // releases finished; TAPs of other placements and TAPs no record names are
-// reported and never touched. It runs only for the VMs whose lock it takes
-// at once (no step of theirs is running: a VM's operation sets its NICs
-// itself), with their records read again under the lock; the other VMs and
-// a VM whose state cannot be read are left out (reported as drift), and so
-// are their TAPs.
+// reported and never touched. It goes VM by VM and holds a VM's lock (the
+// one every step of the VM holds) only while it reads and acts on that VM,
+// taken only when it is free: a VM with a step running is left to its
+// operation, and so are its TAPs. A VM whose state cannot be read is left
+// out (reported as drift). The TAPs are listed again before a VM's actions
+// when a step ran since the last listing.
 func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error) {
 	b, _ := e.network()
 	if b == nil {
@@ -598,85 +600,118 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 	if err != nil {
 		return netlife.Report{}, err
 	}
-	var skipped []netlife.Finding
-	all := map[string]vmRecord{}
-	busy := map[string]bool{}
-	var releases []func()
-	defer func() {
-		for _, release := range releases {
-			release()
-		}
-	}()
-	for vm := range listed {
-		release, ok := e.vmLocks.acquire(vm, true)
-		if !ok {
-			busy[vm] = true
-			skipped = append(skipped, netlife.Finding{Detail: "VM " + vm + " has a step running: its NICs are left to its operation"})
-			continue
-		}
-		releases = append(releases, release)
-		rec, found, err := e.rec.read(vm)
-		if err != nil {
-			return netlife.Report{}, err
-		}
-		if found {
-			all[vm] = rec
-		}
-	}
-	var desired []netlife.Desired
-	for vm, rec := range all {
-		if len(rec.NICs) == 0 {
-			continue
-		}
-		st, err := e.read(ctx, v, vm)
-		if err != nil {
-			busy[vm] = true
-			skipped = append(skipped, netlife.Finding{Detail: "the state of VM " + vm + " is unknown: its NICs were not reconciled"})
-			continue
-		}
-		for _, n := range rec.NICs {
-			a, err := attachment(vm, &rec, n)
-			if err != nil {
-				// The detail is logged: redacted and bounded.
-				skipped = append(skipped, netlife.Finding{Detail: redact.Bound(err.Error(), maxErrorText, "...")})
-				continue
-			}
-			desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing, Allow: n.allowSet(a.MAC)})
-		}
-	}
+	seq := e.vmLocks.steps.Load()
 	obs, err := b.List(ctx)
 	if err != nil {
-		return netlife.Report{Drift: skipped}, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err)
+		return netlife.Report{}, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err)
 	}
-	// The TAPs of a VM left out are neither reconciled nor orphans.
-	kept := obs[:0]
-	for _, o := range obs {
-		if s, perr := netlife.ParseStamp(o.Stamp); perr == nil && busy[s.VMUID] {
+	var rep netlife.Report
+	var errs []error
+	vms := make([]string, 0, len(listed))
+	for vm := range listed {
+		vms = append(vms, vm)
+	}
+	sort.Strings(vms)
+	for _, vm := range vms {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		release, ok := e.vmLocks.acquire(ctx, vm, true)
+		if !ok {
+			rep.Drift = append(rep.Drift, netlife.Finding{Detail: "VM " + vm + " has a step running: its NICs are left to its operation"})
 			continue
 		}
-		kept = append(kept, o)
+		if now := e.vmLocks.steps.Load(); now != seq {
+			// A step ran since the listing: list again, under this lock.
+			if obs, err = b.List(ctx); err != nil {
+				release()
+				errs = append(errs, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err))
+				break
+			}
+			seq = now
+		}
+		r, err := e.reconcileVM(ctx, b, v, vm, obs)
+		release()
+		mergeReport(&rep, r)
+		errs = append(errs, err)
 	}
-	rep, err := netlife.RunPlan(ctx, b, netlife.Plan(desired, kept))
+	// TAPs that no record names are orphans (reported, never touched).
+	for _, o := range obs {
+		if s, perr := netlife.ParseStamp(o.Stamp); perr == nil {
+			if _, recorded := listed[s.VMUID]; recorded {
+				continue
+			}
+		}
+		rep.Orphans = append(rep.Orphans, netlife.Finding{TapName: o.TapName, Detail: "an endpoint with the agent's prefix that no record names"})
+	}
+	return rep, errors.Join(errs...)
+}
+
+// reconcileVM reconciles vm's NICs against obs, under vm's lock: its
+// record is read again, its finished releases leave it.
+func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string, obs []netlife.Observed) (netlife.Report, error) {
+	rec, found, err := e.rec.read(vm)
+	if err != nil || !found || len(rec.NICs) == 0 {
+		return netlife.Report{}, err
+	}
+	st, err := e.read(ctx, v, vm)
+	if err != nil {
+		return netlife.Report{Drift: []netlife.Finding{{Detail: "the state of VM " + vm + " is unknown: its NICs were not reconciled"}}}, nil
+	}
+	var skipped []netlife.Finding
+	var desired []netlife.Desired
+	names := map[string]bool{}
+	for _, n := range rec.NICs {
+		a, err := attachment(vm, &rec, n)
+		if err != nil {
+			// The detail is logged: redacted and bounded.
+			skipped = append(skipped, netlife.Finding{Detail: redact.Bound(err.Error(), maxErrorText, "...")})
+			continue
+		}
+		if name, err := a.TapName(); err == nil {
+			names[name] = true
+		}
+		desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing, Allow: n.allowSet(a.MAC)})
+	}
+	// The VM's TAPs: the ones its NICs name, and any stamped for it.
+	var mine []netlife.Observed
+	for _, o := range obs {
+		s, perr := netlife.ParseStamp(o.Stamp)
+		if names[o.TapName] || (perr == nil && s.VMUID == vm) {
+			mine = append(mine, o)
+		}
+	}
+	rep, err := netlife.RunPlan(ctx, b, netlife.Plan(desired, mine))
 	rep.Drift = append(rep.Drift, skipped...)
-	// Finished releases leave the records.
+	// Finished releases leave the record.
 	done := map[netlife.AttachmentID]bool{}
 	for _, id := range rep.Released {
 		done[id] = true
 	}
-	var errs []error
-	for vm, rec := range all {
-		var left []nicRecord
-		for _, n := range rec.NICs {
-			if !done[netlife.AttachmentID{VMUID: vm, NIC: n.Name}] {
-				left = append(left, n)
-			}
-		}
-		if len(left) != len(rec.NICs) {
-			rec.NICs = left
-			errs = append(errs, e.rec.write(vm, rec))
+	var left []nicRecord
+	for _, n := range rec.NICs {
+		if !done[netlife.AttachmentID{VMUID: vm, NIC: n.Name}] {
+			left = append(left, n)
 		}
 	}
-	return rep, errors.Join(append(errs, err)...)
+	if len(left) != len(rec.NICs) {
+		rec.NICs = left
+		err = errors.Join(err, e.rec.write(vm, rec))
+	}
+	return rep, err
+}
+
+// mergeReport appends r to rep.
+func mergeReport(rep *netlife.Report, r netlife.Report) {
+	rep.Adopted = append(rep.Adopted, r.Adopted...)
+	rep.Recreated = append(rep.Recreated, r.Recreated...)
+	rep.Released = append(rep.Released, r.Released...)
+	rep.Activated = append(rep.Activated, r.Activated...)
+	rep.Deactivated = append(rep.Deactivated, r.Deactivated...)
+	rep.Conflicts = append(rep.Conflicts, r.Conflicts...)
+	rep.Orphans = append(rep.Orphans, r.Orphans...)
+	rep.Drift = append(rep.Drift, r.Drift...)
 }
 
 // VMNetworkState reports vm's NICs as the host enforces them now (for the

@@ -18,9 +18,11 @@ limitations under the License.
 
 package cloudhypervisor
 
+import "context"
+
 // HoldVMForTest takes vm's lock as a running step does; the returned
 // function gives it back.
 func (e *Executor) HoldVMForTest(vm string) func() {
-	release, _ := e.vmLocks.acquire(vm, false)
+	release, _ := e.vmLocks.acquire(context.Background(), vm, false)
 	return release
 }
