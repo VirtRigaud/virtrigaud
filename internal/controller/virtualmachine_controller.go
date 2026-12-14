@@ -849,7 +849,7 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// decided where the claims are acquired (createVMOn, the power-on
 	// gate): it is kept here, so a reconcile never flips it to Authorized
 	// and back.
-	if !(netGate.authorized() && claimHoldReason(networkConditionReason(persisted.Conditions))) {
+	if !netGate.authorized() || !claimHoldReason(networkConditionReason(persisted.Conditions)) {
 		r.noteNetworkCondition(vm, netGate)
 	}
 
