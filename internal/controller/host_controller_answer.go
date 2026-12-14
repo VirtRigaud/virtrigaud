@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -34,7 +35,13 @@ import (
 // Host conditions of signed host answers (development builds).
 const (
 	// HostConditionAgentAnswer is True while the host's last answer to the
-	// heartbeat was a verified signed host answer, False otherwise.
+	// heartbeat was a verified signed host answer no older than
+	// hostAnswerTTL, the window in which the manager signs new operations
+	// for the host. It is False when an answer was missing, failed
+	// verification or cannot be checked, and Unknown (reason AnswerStale)
+	// when no answer has verified for longer than that window: the host may
+	// be fine or gone, and the message keeps when the last answer verified
+	// and what it showed. A stale answer never changes the host's VMs.
 	HostConditionAgentAnswer = "AgentAnswerVerified"
 	// HostConditionAgentStoreRegressed is True while the host is held because
 	// its operation store was replaced, rolled back or forked: nothing is
@@ -45,9 +52,13 @@ const (
 
 // Reasons of the signed host answer conditions.
 const (
-	reasonHostAnswerVerified    = "Verified"
-	reasonHostAnswerMissing     = "NoVerifiedAnswer"
-	reasonHostAnswerNoTrust     = "NoTrust"
+	reasonHostAnswerVerified = "Verified"
+	reasonHostAnswerMissing  = "NoVerifiedAnswer"
+	reasonHostAnswerNoTrust  = "NoTrust"
+	// reasonHostAnswerStale is AgentAnswerVerified=Unknown: the last
+	// verified signed host answer is older than hostAnswerTTL, so the host's
+	// current state is not known and nothing new is signed for it.
+	reasonHostAnswerStale       = "AnswerStale"
 	reasonHostStoreRegressed    = "StoreRegressed"
 	reasonHostStoreNotRegressed = "NotRegressed"
 )
@@ -62,6 +73,14 @@ const (
 func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudiov1beta1.Host,
 	provider *infravirtrigaudiov1beta1.Provider, instance contracts.Provider) (contracts.HostInfo, inventoryObservation, error) {
 	if !identityRequired(provider) {
+		if meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentAnswer) != nil {
+			// A condition left from when the Host's Provider required
+			// operation identity (spec.providerRef repointed, or the
+			// Provider recreated under the same name as another type): the
+			// heartbeat below stays fresh, so a True would never expire.
+			setHostCondition(host, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing,
+				"the Host's Provider does not require operation identity, so no signed host answer is asked for")
+		}
 		info, err := instance.GetHostInfo(ctx, host.Name)
 		return info, inventoryObservation{}, err
 	}
@@ -69,6 +88,11 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 	if r.HostAnswers == nil {
 		clearAgentAnswerStatus(host)
 		obs.noAnswer = "per-host agent enrolment is not configured on this manager, so the host's answers cannot be verified"
+		if meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentAnswer) != nil {
+			// A condition left by a manager that had enrolment configured:
+			// the heartbeat below stays fresh, so it would never expire.
+			setHostCondition(host, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing, obs.noAnswer)
+		}
 		info, err := instance.GetHostInfo(ctx, host.Name)
 		return info, obs, err
 	}
@@ -163,4 +187,62 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 func setHostCondition(host *infravirtrigaudiov1beta1.Host, typ string, status metav1.ConditionStatus, reason, msg string) {
 	meta.SetStatusCondition(&host.Status.Conditions, metav1.Condition{Type: typ, Status: status, Reason: reason, Message: msg,
 		ObservedGeneration: host.Generation})
+}
+
+// agentAnswerExpiry is when a True AgentAnswerVerified expires: hostAnswerTTL
+// after the last verified signed host answer. Every heartbeat that reaches a
+// polled agent host either verifies its answer (the condition is set True)
+// or sets the condition False, and status.lastHeartbeatTime is stamped in the
+// same write, so while the condition is True the last heartbeat is within a
+// second of the last verified answer (it is taken just after the in-memory
+// answer time grantReady reads, and the status keeps whole seconds, so the
+// difference can go either way). Unlike that in-memory time, it survives a
+// manager restart. ok is false unless the condition is True.
+func agentAnswerExpiry(host *infravirtrigaudiov1beta1.Host) (expiry time.Time, ok bool) {
+	c := meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentAnswer)
+	if c == nil || c.Status != metav1.ConditionTrue {
+		return time.Time{}, false
+	}
+	if host.Status.LastHeartbeatTime == nil {
+		return time.Time{}, true // no evidence time at all: already expired
+	}
+	return host.Status.LastHeartbeatTime.Add(hostAnswerTTL), true
+}
+
+// expireAgentAnswer turns a True AgentAnswerVerified whose last verified
+// answer is older than hostAnswerTTL at now into Unknown (AnswerStale),
+// keeping when that answer verified and what it showed in the message. It
+// changes the condition only on that transition: an Unknown is left as it
+// is (its message names a fixed past time, never an age), so heartbeats
+// that keep failing write nothing, and a verified answer sets it True again.
+// It changes nothing else: the host's VMs are never touched for a stale
+// answer, and the operation gate (grantReady) refuses on its own clock.
+func expireAgentAnswer(host *infravirtrigaudiov1beta1.Host, now time.Time) {
+	expiry, ok := agentAnswerExpiry(host)
+	if !ok || now.Before(expiry) {
+		return
+	}
+	prev := meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentAnswer)
+	last := "at an unknown time"
+	if t := host.Status.LastHeartbeatTime; t != nil {
+		last = "at " + t.UTC().Format(time.RFC3339)
+	}
+	setHostCondition(host, HostConditionAgentAnswer, metav1.ConditionUnknown, reasonHostAnswerStale, fmt.Sprintf(
+		"no signed host answer has verified for longer than %s, so the host's current state is unknown and nothing new is "+
+			"signed for it until a fresh answer verifies; its VMs are not changed. The last answer verified %s: %s",
+		hostAnswerTTL, last, prev.Message))
+}
+
+// untilAgentAnswerExpiry caps requeueAfter so that a Host whose
+// AgentAnswerVerified is True is reconciled again just after it would
+// expire (a second later), not up to a backoff after.
+func untilAgentAnswerExpiry(host *infravirtrigaudiov1beta1.Host, now time.Time, requeueAfter time.Duration) time.Duration {
+	expiry, ok := agentAnswerExpiry(host)
+	if !ok {
+		return requeueAfter
+	}
+	if d := expiry.Sub(now) + time.Second; d > 0 && d < requeueAfter {
+		return d
+	}
+	return requeueAfter
 }

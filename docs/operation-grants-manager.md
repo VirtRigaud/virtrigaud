@@ -406,7 +406,19 @@ such a Provider for a signed host answer and records whether it verified
 a verified host answer under its current enrolment younger than two heartbeats, from an
 agent in state `READY` that implements grant version 1: such a VM reports
 `Ready=False/OperationHostAnswerUnavailable`. The gate concerns new operations only;
-attempts in flight are still asked about. The same heartbeat asks for the host inventory;
+attempts in flight are still asked about. `AgentAnswerVerified` follows the same lifetime:
+it is `True` (reason `Verified`) only while the last verified host answer is younger than
+two heartbeats (120 s), counted from the Host's `status.lastHeartbeatTime`, which a
+heartbeat stamps in the same status write that records the verified answer. When a host
+stops answering (it lost power, say), the condition stays `True` until that lifetime runs
+out and then turns `Unknown` with reason `AnswerStale`; its message keeps when the last
+answer verified and what it showed (agent state, store position). It is written once on
+that transition, not on every failed heartbeat, and turns `True` again with the next
+verified answer. A stale answer changes no VM: the host's VMs are neither stopped nor
+deleted, and only new operations wait for a fresh answer. `False` keeps its meaning: the
+host answered, but the answer was missing, failed verification or cannot be checked.
+`Ready` is not derived from `AgentAnswerVerified` (a host that cannot be reached is
+already `Ready=False`, reason `ProviderUnavailable`). The same heartbeat asks for the host inventory;
 the Host is ready for placement only while the verified inventory is complete, recent and
 allow-listed (`AgentInventoryVerified`, `ComponentsReady`; see
 [`host-inventory-manager.md`](host-inventory-manager.md)). An answer without the

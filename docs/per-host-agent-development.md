@@ -1160,7 +1160,8 @@ when asked, and echoes the version asked for in the signed report, so a request
 whose `store_capacity_version` was stripped or changed in transit makes the
 answer fail verification instead of reading as "not reported". A heartbeat that
 gets no verified answer from a host it still polls keeps a `True` (beside
-`AgentAnswerVerified=False`) and turns a `False` into `Unknown` (reason
+`AgentAnswerVerified`: `False` if the answer failed verification, else `True` for up
+to 120 s after the last verified answer and then `Unknown`, reason `AnswerStale`) and turns a `False` into `Unknown` (reason
 `StoreCapacityStale`), so an old "OK" is never shown as current. The condition
 is removed when the Host is no longer polled for, or cannot be checked with,
 signed answers: its Provider no longer requires operation identity, is gone, is not clustered or does not implement `GetHostInfo`; the manager has no host answer verification configured, or the Provider's client cannot ask for signed answers; the manager holds no trust state for the Host (no Host or no current enrolment; a trust state that cannot be read for a moment counts as a failed heartbeat); the Host's store regressed; or the Host is revoked or its agent certificate expired. To alert, watch for the condition or
