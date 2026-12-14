@@ -1818,7 +1818,17 @@ for a clustered provider.
   watch that wakes VMs waiting for capacity also wakes these), and at the
   latest every 30 seconds. Power-off, graceful shutdown, reboot, delete and
   orphan-on-delete are **never** held, so a VM on a degraded host can always be
-  stopped or removed. Other Providers are unchanged.
+  stopped or removed. Nor are they held behind a held re-delivery: a Delete
+  supersedes a held PowerOn (it is never delivered again) and is sent at once;
+  force-delete releases a VM whose PowerOn or Create re-delivery is held; and
+  when `spec.powerState` no longer asks the VM to run, a held PowerOn is
+  superseded (a Warning event `OperationSuperseded`; its intent Secret is kept
+  as evidence while the VM exists), the power state the spec asks for follows
+  at once, and a later power-on is a new attempt. A plain Delete of a VM whose
+  Create is in flight still waits for that Create, as for any Create in
+  flight; use force-delete to release it. If the Host itself is gone, the
+  message says so: delete the VM or, for a create, clear
+  `status.placement.pendingHost`. Other Providers are unchanged.
 
   ```sh
   # VMs whose power-on or create waits for their Host.
