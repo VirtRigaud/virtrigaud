@@ -3083,10 +3083,81 @@ allocator. Networking is limited to the first NIC (below).
 ### VM networking (development builds)
 
 A Cloud Hypervisor VM can have one virtio-net NIC, attached through a TAP to
-one Linux bridge the host's administrator made beforehand. This is the first
-slice of networking: there are no VLANs, no second NIC, no MAC or IP
-authorisation and no anti-spoofing yet, so a guest on the bridge can send
-any frame. Use it only on disposable development hosts and isolated bridges.
+one Linux bridge the host's administrator made beforehand, optionally as an
+access port of one VLAN with a set MTU. This is an early slice of
+networking: there is no trunk, no second NIC, no MAC or IP authorisation
+and no anti-spoofing yet, so a guest can send any frame into its VLAN (or
+onto the bridge without one). Use it only on disposable development hosts
+and isolated bridges.
+
+**What the access VLAN isolates, and what it does not.** The access VLAN is
+the host administrator's choice, per host, for every VM NIC on that host;
+no field of a VirtualMachine or a VMNetworkAttachment selects it. The
+manager never runs a VM on a `cloudhypervisor` Provider without a network
+**security control** its VMNetworkAttachment asks for and the Provider does
+not enforce: a segment selector, which names another hypervisor's network
+(`libvirt.networkName`, `libvirt.bridge`, `proxmox.bridge`,
+`vsphere.portgroup`, `vsphere.distributedSwitch`: the NIC would land on the
+host's own physical network instead; none is accepted, not even one naming
+the host's bridge), a network type other than `bridged` (`network.type`:
+`isolated`, `nat`, `host-only`, `external`), a VLAN, trunk or private VLAN
+(`vsphere.vlan`, `proxmox.vlanTag`), port security (`vsphere.security`), a
+filter (`libvirt.filterRef`), a firewall (`proxmox.firewall: true`, or any
+`security.firewall` block), isolation (`security.isolation`) or any
+`security.encryption` block (a block counts even when it is not marked
+enabled, for example a default policy or a key alone):
+
+- **Not created yet:** no Create is sent, not even an image prepare or a
+  placement. Ready and Provisioning are False with reason
+  `NetworkNotSupported`, naming the fields, and a Warning event is recorded.
+- **A Create already in flight** (its attempt marker exists, it may have
+  been sent) is never sent again. The host is asked about its op_id through
+  the operation-identity answers, and nothing new is executed:
+  - the host signs it has no record of it: that alone does not prove the
+    Create will not run (a delivery may still be in transit under its grant,
+    and the grant's expiry is defence in depth, never proof of what a host
+    executed), so the attempt is held (`NetworkNotSupported`, "held and
+    never delivered again") and closed only on durable evidence: on a host
+    the host ledger drives, the manager has the host sign its retirement of
+    the op_id (`Retired`). The VM is then held as not created, as above, and
+    a plain Delete releases it (the host signs `RETIRED` again). Without a
+    signed retirement it stays held: remove the refused fields to let the
+    Create complete, or force-delete the VM (any VM the Create made is then
+    left on the host);
+  - the host ran it (also a copy that arrived after a `NO_RECORD` answer):
+    the VM is recorded as created (its id and host), then powered off (a hard
+    power-off) and kept off, with Ready=False and `NetworkNotSupported` ("The
+    VM exists and is kept powered off"), never reported as not created;
+  - the outcome is unknown, or the attempt is held for another reason: the
+    existing operation-identity hold (`OperationOutcomeUnknown`, ...) and its
+    operator recovery path stay as they are, and the hold's message names the
+    refused fields too.
+- **A VM that exists** (or whose attachment is edited later to ask for such a
+  control) is powered off and kept off: no power-on, reboot or reconfigure is
+  sent while the field is set, and an in-flight power-on or reboot the host
+  has no record of is closed as `Cancelled`, never delivered again (should a
+  delivery in transit still run it, the next Describe sees the VM running
+  and it is powered off). A Delete of the VM never delivers an in-flight
+  Create again either (an attachment it cannot read counts as refused).
+  Remove the field, or delete the VM.
+
+**Configuration hints** the Provider ignores are said, not refused: an MTU
+other than the default 1500 (`network.mtu`, `proxmox.mtu`; the MTU is the
+host's physical network's), `spec.qos`, `proxmox.rateLimit` and
+`vsphere.trafficShaping` (no bandwidth is shaped). The VM is created and
+runs; the condition `NetworkSettingsApplied` is False with reason
+`IgnoredByProvider`, naming them, and a Warning event is recorded once per
+generation. VMs of other Provider types are unaffected. The agent also refuses
+a Create request whose network entry names a VLAN. It keeps the VMs' frames on that
+VLAN, apart from the other VLANs of the same bridge (for example the host's
+own management VLAN): the bridge drops a guest's frame tagged with any
+other VLAN, and frames of other VLANs never reach the guest. It does **not**
+isolate tenants from one another: every namespace that may use the Provider
+lands on the same VLAN of the hosts it is placed on, and within that VLAN a
+guest can still spoof MACs and addresses, answer as a DHCP server or send
+router advertisements to the other guests. Per-namespace network grants
+and anti-spoofing come with later slices; until then, treat one VLAN as one
+trust domain.
 
 **What an unprotected bridge port exposes.** Nothing filters a guest's
 frames before they reach the bridge. A guest can therefore:
@@ -3097,7 +3168,11 @@ frames before they reach the bridge. A guest can therefore:
   redirect or capture other hosts' traffic;
 - send STP BPDUs and disturb the bridge's topology;
 - send 802.1Q-tagged frames, which reach other VLANs through a trunk uplink
-  while the bridge's `vlan_filtering` is off (VLAN hopping);
+  while the bridge's `vlan_filtering` is off (VLAN hopping); with an access
+  VLAN the bridge filters VLANs and drops a frame tagged with another VLAN,
+  but an 802.1ad (`0x88a8`) or `0x9100` outer tag is not a VLAN tag to an
+  802.1Q bridge: such a frame enters the access VLAN with its tags, and a
+  switch upstream that reads them could forward it elsewhere;
 - fill the bridge's forwarding database with made-up MACs (FDB exhaustion),
   so the bridge floods every frame to every port;
 - reach every host service that listens on the bridge's own address.
@@ -3108,7 +3183,10 @@ The administrator must therefore:
   service reachable on it;
 - set `accept_ra=0` on the bridge interface (`net.ipv6.conf.<bridge>.accept_ra`),
   so a guest's router advertisement cannot configure the host;
-- connect no trunk uplink to the bridge (no uplink at all, or an access port);
+- connect no trunk uplink to the bridge (no uplink at all, or an access
+  port), unless the bridge filters VLANs and the VMs use an access VLAN; then
+  the uplink should carry only the VLANs the host needs, never VLAN 1
+  untagged;
 - keep STP off on the bridge.
 
 **What the agent can do with a queue.** `TAP_OPEN` hands the agent an
@@ -3123,7 +3201,12 @@ bridges must be isolated development networks.
 
 1. Make the bridge (with its uplinks, addresses and VLAN settings, if any).
    VirtRigaud never creates, changes or removes a bridge, an uplink, an
-   address, a route or a firewall rule.
+   address, a route or a firewall rule. For an access VLAN, the bridge must
+   filter VLANs with the 802.1Q protocol
+   (`ip link add vrtgbr0 type bridge vlan_filtering 1 vlan_protocol 802.1Q`),
+   and the uplink must carry the VLAN (`bridge vlan add dev <uplink> vid 120`).
+   For an MTU, the bridge's MTU must be exactly it and no port of the bridge
+   may have a smaller one.
 2. Name it in the helper configuration and enable the `net` helper's socket
    (`systemctl enable --now vrtg-helper-net.socket`; the agent's unit does
    not pull it in):
@@ -3133,9 +3216,17 @@ bridges must be isolated development networks.
    ```
 
    `bridges` holds one to eight interface names (at most 15 characters,
-   `^[a-z][a-z0-9_.-]{0,14}$`, never of the agent's TAP name shape). The
-   section is part of the configuration digest the agent compares at
-   `IDENTIFY`.
+   `^[a-z][a-z0-9_.-]{0,14}$`, never of the agent's TAP name shape). An
+   access VLAN must also be allowed on its bridge, by the helper's own
+   configuration, whatever the agent asks:
+
+   ```json
+   { "network": { "bridges": ["vrtgbr0"], "accessVLANs": { "vrtgbr0": [120] } } }
+   ```
+
+   `accessVLANs` maps a bridge of `bridges` to one to 256 distinct VLANs
+   (1 to 4094); a bridge it does not name takes no VLAN. The section is part
+   of the configuration digest the agent compares at `IDENTIFY`.
 3. Name the physical network and its bridge in the storage configuration's
    `cloudHypervisor` section:
 
@@ -3143,9 +3234,18 @@ bridges must be isolated development networks.
    { "cloudHypervisor": { "firmware": "...", "network": { "physnet": "dev", "bridge": "vrtgbr0" } } }
    ```
 
-   The agent then identifies the `net` role at start (only then: a host
-   without a `network` section never asks it) and refuses to start when the
-   helper configuration does not name the bridge too.
+   With an access VLAN and an MTU (both optional):
+
+   ```json
+   { "cloudHypervisor": { "firmware": "...", "network": { "physnet": "lab", "bridge": "vrtgbr0", "accessVLAN": 120, "mtu": 9000 } } }
+   ```
+
+   `accessVLAN` is 1 to 4094 (absent: none, and the bridge must not filter
+   VLANs); `mtu` is 1280 to 9216 (absent: the bridge's MTU, unchecked). The
+   agent then identifies the `net` role at start (only then: a host without
+   a `network` section never asks it) and refuses to start when the helper
+   configuration does not name the bridge too, or does not allow the access
+   VLAN on it.
 
 **What a Create asks for.** The Create request's `networks_json` (the
 manager's list of `spec.networks`) is decoded strictly: an array of objects
@@ -3179,6 +3279,42 @@ address), its MTU the bridge's, and it has no IPv6 address: `addrgenmode
 none` is set before the TAP is enslaved or ever up (a host without IPv6
 refuses it; the helper logs that), and every TAP answer reports the mode.
 
+**Access VLAN and MTU.** With an access VLAN, the TAP is made exactly an
+access port of it after it is enslaved and while it is down: the VLAN is
+added as its PVID, egress untagged, and every other bridge VLAN of the TAP
+(the bridge's default PVID, VLAN 1 unless changed, which the kernel gives
+every new port) is removed; the TAP's VLANs are read back and must be
+exactly that one, and the agent checks the answer again. Only differences
+are written, so a running VM's TAP is not disturbed when it is re-asserted.
+The helper refuses, before any write: a VLAN its configuration does not
+allow on the bridge; a VLAN on a bridge that does not filter VLANs with
+802.1Q (the TAP would carry every VLAN); no VLAN on a bridge that does
+filter them (the TAP would land on whatever default PVID the bridge has);
+an MTU that is not the bridge's, or that a port of the bridge has less of.
+A TAP's MTU is always the bridge's: a smaller one would lower the MTU of a
+bridge whose MTU follows its ports. When the VLANs cannot be made or read
+back exactly, the TAP is left down, or set down when it was up. The VMM is
+given no MTU, so the guest's MTU is whatever the guest sets (1500 by
+default): with an MTU other than 1500, set the guest's through DHCP or its
+cloud-init network configuration, or frames larger than the physical
+network's are dropped at the bridge.
+
+The VLAN and the MTU are recorded with the NIC when the Create first makes
+it. A recorded NIC is never moved: when the host's physical network is
+reconfigured with another VLAN or MTU, a power-on of an existing VM is not
+performed (the backend refuses the recorded segment) and the reconcile
+reports the TAP as drift and leaves it as it is; a new Create of the VM
+releases the earlier TAP and makes it on the new VLAN and MTU.
+
+A VLAN change, or the removal of a VLAN from the helper's
+`network.accessVLANs`, therefore takes effect for a VM only after it stops:
+a running VM keeps forwarding on its old (or revoked) VLAN until then. Once
+it stops, the helper refuses to set its TAP up again (`TAP_SET_STATE`
+re-reads the TAP's VLANs and the bridge's filtering, and refuses unless the
+TAP is exactly an access port of a VLAN still allowed), so the VM needs a
+new Create on the new VLAN. To cut a running VM off a revoked VLAN at once,
+stop it.
+
 **How the VMM gets it.** Cloud Hypervisor takes a network descriptor only
 with `vm.add-net` by `SCM_RIGHTS` (descriptors named in a `vm.create` body are
 dropped, and `--net fd=` on the command line needs a command-line VM). So,
@@ -3205,8 +3341,8 @@ and the guest uses 1500.
 
 | Step | When | Effect |
 |------|------|--------|
-| Intent | the Create's launch step, before anything is made | first the NICs an earlier launch recorded and this one does not ask for are released (a failure fails the launch in doubt and keeps them recorded); then the NIC (name, MAC, physical network, launch op) in the VM record |
-| Prepare and Attach | after `vm.create`, at every (re)launch | the stamped TAP on the bridge, down (`TAP_ENSURE`) |
+| Intent | the Create's launch step, before anything is made | first the NICs an earlier launch recorded and this one does not ask for are released (a failure fails the launch in doubt and keeps them recorded); then the NIC (name, MAC, physical network, access VLAN and MTU, launch op) in the VM record |
+| Prepare and Attach | after `vm.create`, at every (re)launch | the stamped TAP on the bridge, an access port of its recorded VLAN with its recorded MTU, down (`TAP_ENSURE`) |
 | Endpoint | right after | one queue opened (`TAP_OPEN`) and passed with `vm.add-net` |
 | Activate | right before `vm.boot` | the TAP up (`TAP_SET_STATE`) |
 | Deactivate | after a power-off, a graceful shutdown, a kill or a discarded launch | the TAP down |
@@ -3222,8 +3358,9 @@ it owns exists.
 
 **Recovery.** At start, after the storage recovery and before the operation
 store's, the agent reconciles the network from its VM records: a recorded
-TAP that exists with its stamp and owner is adopted and set up or down to
-match its VM; a missing one (after a host reboot) is made again, down, and a
+TAP that exists with its stamp and owner is adopted, has its VLAN and MTU
+re-asserted, and is set up or down to match its VM; a missing one (after a
+host reboot) is made again on its recorded VLAN and MTU, down, and a
 running VM's missing TAP is reported as drift (its VMM holds no queue of the
 new one until the VM restarts); a begun release is finished. A TAP with the
 agent's name shape that no record names, or that is stamped for another
@@ -3241,16 +3378,22 @@ to an existing device, `TUNSETOWNER` root, `TUNSETPERSIST`). Its verbs refuse:
 | Status / reason | When |
 |-----------------|------|
 | `NOT_YET` / `network` | the helper configuration has no `network` section |
-| `BAD_REQUEST` / `invalid` | a stamp outside its grammar, a name that is not the one derived from the stamp, a stamp naming another VM uid than `TAP_ENSURE`'s, a guest MAC that is not locally administered unicast |
+| `BAD_REQUEST` / `invalid` | a stamp outside its grammar, a name that is not the one derived from the stamp, a stamp naming another VM uid than `TAP_ENSURE`'s, a guest MAC that is not locally administered unicast, an access VLAN above 4094 or an MTU outside 68 to 65535 |
 | `OUT_OF_RANGE` / `range` | an owner uid outside the VM uid range |
-| `UNSUPPORTED_HOST` / `bridge` | a bridge the configuration does not name, or that the host does not have as a bridge |
+| `OUT_OF_RANGE` / `vlan` | an access VLAN the configuration does not allow on the bridge (`network.accessVLANs`) |
+| `UNSUPPORTED_HOST` / `bridge` | a bridge the configuration does not name, or that the host does not have as a bridge; at `TAP_SET_STATE` up, a TAP whose master is not a Linux bridge (a bond, a VRF, an Open vSwitch port) |
+| `UNSUPPORTED_HOST` / `vlan` | an access VLAN on a bridge that does not filter VLANs with 802.1Q, or no access VLAN on a bridge that filters VLANs or that has access VLANs configured; at `TAP_SET_STATE` up, a TAP that is not exactly an access port of a VLAN the configuration allows on its filtering bridge, or that carries VLANs (other than the bridge's default PVID) on a bridge that does not filter VLANs, or whose bridge has access VLANs configured and does not filter them |
+| `TARGET_MISMATCH` / `bridge` | `TAP_ENSURE` of an existing TAP enslaved to another bridge (it is never moved; one on no bridge is set down before it is enslaved) |
+| `UNSUPPORTED_HOST` / `mtu` | an MTU that is not the bridge's, or larger than a port of the bridge has |
+| `INTERNAL` / `internal` | among others: the TAP's VLANs could not be made or read back exactly (the TAP is then down) |
 | `TARGET_MISMATCH` / `stamp` | the TAP exists and is not a TAP of the shape the helper makes (tun owner root, no tun group, persistent, one queue, no packet information, a virtio-net header; every verb checks it), or its stamp names another VM, NIC, binding or VM uid (an unstamped TAP of the helper's shape is accepted only by `TAP_ENSURE`, which stamps it, and by `TAP_DELETE`, so a TAP the helper made but did not stamp can always be released) |
 | `LEAF_UNKNOWN` / `tap_missing` | `TAP_OPEN` or `TAP_SET_STATE` of a TAP that does not exist |
 | `LEAF_BUSY` / `tap_busy` | `TAP_OPEN` while the TAP's queue is held |
 
 `TAP_LIST` answers every tun device in TAP mode with the agent's name shape
 (at most 256; more is an overflow, and a TAP missing from an overflowed list
-is unknown).
+is unknown), with its MTU and bridge VLANs; it fails when the VLANs cannot
+be read.
 
 **Mutation guards.** `net-mac-local-unicast`, `net-stamp-match`,
 `net-orphan-report-only`, `net-owner-checked`, `net-tap-fd-checked`,
@@ -3258,11 +3401,19 @@ is unknown).
 `helper-net-bridge-configured`, `helper-net-owner-range`,
 `helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
 `ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-add-net-verified`,
-`ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid` and
-`ch-net-deactivate-on-stop`; each makes a test fail when it is switched off
+`ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid`,
+`ch-net-deactivate-on-stop`, `helper-net-vlan-allowed`, `helper-net-vlan-enforceable`,
+`helper-net-access-port-exact`, `helper-net-segment-fail-closed`, `helper-net-mtu-checked`,
+`helper-net-no-reenslave`, `helper-net-up-rechecks-vlan`, `net-segment-match`,
+`net-segment-read-back` and `ch-net-segment-recorded`; each makes a test
+fail when it is switched off
 (`hack/agent-mutation.sh`).
 
-**Not implemented yet.** VLAN segmentation (access and trunk), more than one
+**Not implemented yet.** Trunk segmentation, a VLAN or a physical network
+chosen per VM (every NIC of a host is on the host's one physical network and
+its one access VLAN), per-namespace network grants, telling the guest its MTU
+(through the virtio-net device or the cloud-init network configuration), a
+drift monitor that repairs a TAP's VLANs between operations, more than one
 NIC, multi-queue TAPs, a manager-supplied or tenant MAC (and reporting the
 MAC in the VM's status), MAC and IP authorisation and anti-spoofing (the
 backend refuses any allow-set at activation rather than claim one), per-NIC

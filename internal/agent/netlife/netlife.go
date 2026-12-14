@@ -41,9 +41,16 @@ limitations under the License.
 // The lifecycle is driven by VM operations only (the executor's steps), and
 // Reconcile and List are the only calls made without one.
 //
-// Not here yet (seams only): VLAN segmentation, more than one NIC, MAC and IP
-// authorisation (AllowSet is accepted and must be empty) and anti-spoofing,
-// multi-queue endpoints, and migration (PrepareIncoming).
+// Segmentation is access-only: an attachment's Segment names the one VLAN
+// its endpoint is an untagged port of (or none) and the physical network's
+// MTU. The administrator sets both per physical network on the host; a
+// backend realises an attachment only on its physical network's configured
+// segment and refuses another (ErrSegment), so a recorded attachment is
+// never silently moved to another VLAN.
+//
+// Not here yet (seams only): trunk segmentation, more than one NIC, MAC and
+// IP authorisation (AllowSet is accepted and must be empty) and
+// anti-spoofing, multi-queue endpoints, and migration (PrepareIncoming).
 package netlife
 
 import (
@@ -77,6 +84,10 @@ type Endpoint struct {
 	// Queues is the number of queue pairs (1: no multi-queue).
 	Queues int
 }
+
+// SegmentationAccess is the access segmentation mode: an endpoint is an
+// untagged port of one VLAN.
+const SegmentationAccess = "access"
 
 // Capabilities are what a backend can realise: the generic set every backend
 // reports, and backend-specific extensions.
@@ -137,6 +148,11 @@ type Observed struct {
 	Up bool
 	// MAC is its host-side MAC.
 	MAC net.HardwareAddr
+	// AccessVLAN is the VLAN it is exactly an access port of (0: none, or
+	// not exactly one).
+	AccessVLAN uint16
+	// MTU is its MTU.
+	MTU uint32
 }
 
 // Desired is one attachment the agent's records name, for Reconcile.
@@ -230,4 +246,8 @@ var (
 	ErrNotSupported = errors.New("netlife: not supported by this backend")
 	// ErrInvalid refuses an attachment outside its grammar.
 	ErrInvalid = errors.New("netlife: invalid attachment")
+	// ErrSegment refuses an attachment whose recorded segment (VLAN, MTU)
+	// is not its physical network's configured one: its endpoint is never
+	// moved to another VLAN or MTU.
+	ErrSegment = errors.New("netlife: the attachment's VLAN or MTU is not its physical network's")
 )

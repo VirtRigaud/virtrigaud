@@ -123,10 +123,23 @@ type Config struct {
 type Network struct {
 	// Bridges are the names of the preconfigured bridges.
 	Bridges []string `json:"bridges"`
+	// AccessVLANs lists, per bridge, the VLANs a TAP may be made an access
+	// port of (1 to 4094). It is the host's own allow-list, checked again at
+	// every TAP_ENSURE whatever the agent asks for: a bridge it does not
+	// name takes no VLAN, and a TAP is put on it only untagged (and then
+	// only while the bridge does not filter VLANs). Every key must be one of
+	// Bridges.
+	AccessVLANs map[string][]uint16 `json:"accessVLANs,omitempty"`
 }
 
 // MaxBridges bounds network.bridges.
 const MaxBridges = 8
+
+// MaxAccessVLANs bounds the VLANs network.accessVLANs names for one bridge.
+const MaxAccessVLANs = 256
+
+// MaxVLAN is the largest 802.1Q VLAN ID (4095 is reserved).
+const MaxVLAN = 4094
 
 // bridgeNameRe is an interface name the net role accepts for a bridge: at
 // most 15 bytes of a conservative character set, never the agent's TAP
@@ -140,6 +153,12 @@ var tapShapeRe = regexp.MustCompile(`^vr[a-z2-7]{13}$`)
 // HasBridge reports whether the configuration names bridge.
 func (n *Network) HasBridge(bridge string) bool {
 	return n != nil && slices.Contains(n.Bridges, bridge)
+}
+
+// AllowsVLAN reports whether the configuration allows vlan as an access
+// VLAN on bridge.
+func (n *Network) AllowsVLAN(bridge string, vlan uint16) bool {
+	return n != nil && vlan >= 1 && vlan <= MaxVLAN && slices.Contains(n.AccessVLANs[bridge], vlan)
 }
 
 // validate checks the network section.
@@ -156,6 +175,21 @@ func (n *Network) validate() error {
 			return invalid("network.bridges: %q is not an interface name, has the shape of an agent TAP name, or is repeated", b)
 		}
 		seen[b] = true
+	}
+	for b, vlans := range n.AccessVLANs {
+		if !seen[b] {
+			return invalid("network.accessVLANs: %q is not one of network.bridges", b)
+		}
+		if len(vlans) == 0 || len(vlans) > MaxAccessVLANs {
+			return invalid("network.accessVLANs[%q] must name between 1 and %d VLANs", b, MaxAccessVLANs)
+		}
+		ids := map[uint16]bool{}
+		for _, v := range vlans {
+			if v < 1 || v > MaxVLAN || ids[v] {
+				return invalid("network.accessVLANs[%q]: VLAN %d is outside 1 to %d or repeated", b, v, MaxVLAN)
+			}
+			ids[v] = true
+		}
 	}
 	return nil
 }

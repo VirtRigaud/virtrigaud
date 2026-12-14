@@ -56,6 +56,44 @@ const iflaInfoKindBridge = "bridge"
 // tunTypeTap is IFLA_TUN_TYPE of a tap device (IFF_TAP).
 const tunTypeTap = unix.IFF_TAP
 
+// The bridge VLAN netlink constants (linux/if_bridge.h, linux/rtnetlink.h)
+// x/sys/unix does not name.
+const (
+	// iflaBridgeVLANInfo is IFLA_BRIDGE_VLAN_INFO: a struct bridge_vlan_info
+	// (u16 flags, u16 vid) in a bridge family IFLA_AF_SPEC.
+	iflaBridgeVLANInfo = 2
+	// bridgeVLANInfoPVID is BRIDGE_VLAN_INFO_PVID.
+	bridgeVLANInfoPVID = 1 << 1
+	// bridgeVLANInfoUntagged is BRIDGE_VLAN_INFO_UNTAGGED.
+	bridgeVLANInfoUntagged = 1 << 2
+	// bridgeVLANInfoRange are BRIDGE_VLAN_INFO_RANGE_BEGIN and _END: the
+	// uncompressed dump the helper asks for never carries them.
+	bridgeVLANInfoRange = 1<<3 | 1<<4
+	// rtextFilterBrVLAN is RTEXT_FILTER_BRVLAN: a bridge family dump with
+	// each port's VLANs, one entry per VLAN.
+	rtextFilterBrVLAN = 1 << 1
+)
+
+// bridgeVLAN is one bridge VLAN of a bridge port.
+type bridgeVLAN struct {
+	// VID is the VLAN ID.
+	VID uint16
+	// PVID: untagged ingress frames are classified into VID.
+	PVID bool
+	// Untagged: egress frames of VID leave the port untagged.
+	Untagged bool
+}
+
+// bridgeInfo is what the net role reads of a bridge's IFLA_INFO_DATA.
+type bridgeInfo struct {
+	// VLANFiltering reports a bridge that filters VLANs.
+	VLANFiltering bool
+	// VLANProtocol is its VLAN protocol (ETH_P_8021Q or ETH_P_8021AD).
+	VLANProtocol uint16
+	// DefaultPVID is the PVID the bridge gives every new port (0: none).
+	DefaultPVID uint16
+}
+
 // link is what the net role reads of one network interface.
 type link struct {
 	// Index is the interface index.
@@ -79,6 +117,10 @@ type link struct {
 	// AddrGenMode is the link's IPv6 address generation mode plus one
 	// (IN6_ADDR_GEN_MODE_NONE is 2); 0 when the link reports no IPv6.
 	AddrGenMode uint32
+	// Bridge is the bridge data (Kind "bridge" only).
+	Bridge bridgeInfo
+	// VLANs are the port's bridge VLANs (a bridge family message only).
+	VLANs []bridgeVLAN
 }
 
 // tunInfo is IFLA_INFO_DATA of a tun or tap device.
@@ -124,8 +166,13 @@ func u32(v uint32) []byte {
 
 // ifinfo encodes an ifinfomsg.
 func ifinfo(index int32, flags, change uint32) []byte {
+	return ifinfoFamily(unix.AF_UNSPEC, index, flags, change)
+}
+
+// ifinfoFamily encodes an ifinfomsg of an address family.
+func ifinfoFamily(family uint8, index int32, flags, change uint32) []byte {
 	b := make([]byte, unix.SizeofIfInfomsg)
-	b[0] = unix.AF_UNSPEC
+	b[0] = family
 	binary.NativeEndian.PutUint32(b[4:8], uint32(index)) // #nosec G115 -- an interface index
 	binary.NativeEndian.PutUint32(b[8:12], flags)
 	binary.NativeEndian.PutUint32(b[12:16], change)
@@ -167,16 +214,68 @@ func parseMsgs(b []byte) ([]rawMsg, error) {
 // parseAttrs splits attributes by type (the last of a type wins).
 func parseAttrs(b []byte) (map[uint16][]byte, error) {
 	out := map[uint16][]byte{}
+	if err := eachAttr(b, func(typ uint16, data []byte) error { out[typ] = data; return nil }); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// eachAttr calls fn with every attribute of b in order (attributes of one
+// type may repeat).
+func eachAttr(b []byte, fn func(typ uint16, data []byte) error) error {
 	for len(b) >= unix.SizeofRtAttr {
 		l := int(binary.NativeEndian.Uint16(b[0:2]))
 		typ := binary.NativeEndian.Uint16(b[2:4]) &^ unix.NLA_F_NESTED
 		if l < unix.SizeofRtAttr || l > len(b) {
-			return nil, errors.New("rtnetlink: malformed attribute")
+			return errors.New("rtnetlink: malformed attribute")
 		}
-		out[typ] = b[unix.SizeofRtAttr:l]
+		if err := fn(typ, b[unix.SizeofRtAttr:l]); err != nil {
+			return err
+		}
 		b = b[min(align4(l), len(b)):]
 	}
-	return out, nil
+	return nil
+}
+
+// parseBridgeVLANs decodes a bridge family IFLA_AF_SPEC: its
+// IFLA_BRIDGE_VLAN_INFO entries.
+func parseBridgeVLANs(spec []byte) ([]bridgeVLAN, error) {
+	var out []bridgeVLAN
+	err := eachAttr(spec, func(typ uint16, data []byte) error {
+		if typ != iflaBridgeVLANInfo {
+			return nil
+		}
+		if len(data) < 4 {
+			return errors.New("rtnetlink: short bridge VLAN entry")
+		}
+		flags := binary.NativeEndian.Uint16(data[0:2])
+		if flags&bridgeVLANInfoRange != 0 {
+			return errors.New("rtnetlink: a compressed bridge VLAN range")
+		}
+		out = append(out, bridgeVLAN{VID: binary.NativeEndian.Uint16(data[2:4]), PVID: flags&bridgeVLANInfoPVID != 0,
+			Untagged: flags&bridgeVLANInfoUntagged != 0})
+		return nil
+	})
+	return out, err
+}
+
+// parseBridge decodes a bridge's IFLA_INFO_DATA.
+func parseBridge(b []byte) (bridgeInfo, error) {
+	as, err := parseAttrs(b)
+	if err != nil {
+		return bridgeInfo{}, err
+	}
+	var bi bridgeInfo
+	if v := as[unix.IFLA_BR_VLAN_FILTERING]; len(v) == 1 {
+		bi.VLANFiltering = v[0] != 0
+	}
+	if v := as[unix.IFLA_BR_VLAN_PROTOCOL]; len(v) == 2 {
+		bi.VLANProtocol = binary.BigEndian.Uint16(v)
+	}
+	if v := as[unix.IFLA_BR_VLAN_DEFAULT_PVID]; len(v) == 2 {
+		bi.DefaultPVID = binary.NativeEndian.Uint16(v)
+	}
+	return bi, nil
 }
 
 // cstring decodes a NUL-terminated (or not) attribute string.
@@ -213,7 +312,11 @@ func parseLink(body []byte) (link, error) {
 	if a := as[unix.IFLA_MASTER]; len(a) == 4 {
 		l.Master = int32(binary.NativeEndian.Uint32(a)) // #nosec G115 -- an interface index
 	}
-	if spec, ok := as[unix.IFLA_AF_SPEC]; ok {
+	if spec, ok := as[unix.IFLA_AF_SPEC]; ok && body[0] == unix.AF_BRIDGE {
+		if l.VLANs, err = parseBridgeVLANs(spec); err != nil {
+			return link{}, err
+		}
+	} else if ok {
 		fam, err := parseAttrs(spec)
 		if err != nil {
 			return link{}, err
@@ -234,8 +337,13 @@ func parseLink(body []byte) (link, error) {
 			return link{}, err
 		}
 		l.Kind = cstring(info[unix.IFLA_INFO_KIND])
-		if l.Kind == iflaInfoKindTun {
+		switch l.Kind {
+		case iflaInfoKindTun:
 			if l.Tun, err = parseTun(info[unix.IFLA_INFO_DATA]); err != nil {
+				return link{}, err
+			}
+		case iflaInfoKindBridge:
+			if l.Bridge, err = parseBridge(info[unix.IFLA_INFO_DATA]); err != nil {
 				return link{}, err
 			}
 		}
@@ -374,6 +482,52 @@ func (r *rtnl) change(index int32, flags, change uint32, attrs ...[]byte) error 
 	}
 	_, err := r.do(unix.RTM_NEWLINK, unix.NLM_F_ACK, body)
 	return err
+}
+
+// portVLANs reads the bridge VLANs of every bridge port, by interface
+// index: one bridge family dump with the VLANs (the kernel answers no
+// single-link get in that family). A link that is no bridge port has none.
+func (r *rtnl) portVLANs() (map[int32][]bridgeVLAN, error) {
+	body := append(ifinfoFamily(unix.AF_BRIDGE, 0, 0, 0), attr(unix.IFLA_EXT_MASK, u32(rtextFilterBrVLAN))...)
+	ls, err := r.do(unix.RTM_GETLINK, unix.NLM_F_DUMP, body)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int32][]bridgeVLAN, len(ls))
+	for _, l := range ls {
+		out[l.Index] = l.VLANs
+	}
+	return out, nil
+}
+
+// portVLAN adds (RTM_SETLINK) or deletes (RTM_DELLINK) one bridge VLAN of
+// port index, on its master bridge.
+func (r *rtnl) portVLAN(index int32, add bool, v bridgeVLAN) error {
+	typ, body := portVLANMsg(index, add, v)
+	_, err := r.do(typ, unix.NLM_F_ACK, body)
+	return err
+}
+
+// portVLANMsg is portVLAN's request: its message type and body. The body is
+// of the bridge family (AF_BRIDGE): an RTM_DELLINK of family AF_UNSPEC would
+// delete the link itself, not one of its VLANs.
+func portVLANMsg(index int32, add bool, v bridgeVLAN) (uint16, []byte) {
+	info := make([]byte, 4)
+	var flags uint16
+	if v.PVID {
+		flags |= bridgeVLANInfoPVID
+	}
+	if v.Untagged {
+		flags |= bridgeVLANInfoUntagged
+	}
+	binary.NativeEndian.PutUint16(info[0:2], flags)
+	binary.NativeEndian.PutUint16(info[2:4], v.VID)
+	body := append(ifinfoFamily(unix.AF_BRIDGE, index, 0, 0), attr(unix.IFLA_AF_SPEC, attr(iflaBridgeVLANInfo, info))...)
+	typ := uint16(unix.RTM_DELLINK)
+	if add {
+		typ = unix.RTM_SETLINK
+	}
+	return typ, body
 }
 
 // del deletes a link.

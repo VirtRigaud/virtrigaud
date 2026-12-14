@@ -47,6 +47,8 @@ type fakeTap struct {
 	owner  uint32
 	up     bool
 	opened int
+	// seg is the segment it was last prepared on.
+	seg netlife.Segment
 }
 
 // fakeNetwork is a network backend over in-memory TAPs with the lifecycle's
@@ -59,6 +61,10 @@ type fakeNetwork struct {
 	activeErr  error
 	// onRelease runs at every successful release, with the TAP's name.
 	onRelease func(name string)
+	// seg, when set, is the physical network's configured segment: an
+	// attachment recorded with another is refused, as the Linux bridge
+	// backend refuses it.
+	seg *netlife.Segment
 }
 
 func newFakeNetwork() *fakeNetwork { return &fakeNetwork{taps: map[string]*fakeTap{}} }
@@ -84,11 +90,20 @@ func (n *fakeNetwork) owned(id netlife.AttachmentID, binding []byte) (*fakeTap, 
 }
 
 func (n *fakeNetwork) Prepare(_ context.Context, a netlife.Attachment) (netlife.Endpoint, error) {
+	return n.ensure(a, true)
+}
+
+// ensure makes or re-asserts a's TAP; down sets it not forwarding (Prepare),
+// else its state is kept (Attach).
+func (n *fakeNetwork) ensure(a netlife.Attachment, down bool) (netlife.Endpoint, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.call("prepare")
 	if err := a.Validate(); err != nil {
 		return netlife.Endpoint{}, err
+	}
+	if n.seg != nil && a.Segment != *n.seg {
+		return netlife.Endpoint{}, netlife.ErrSegment
 	}
 	t, name, err := n.owned(a.ID, a.BindingID)
 	if err != nil {
@@ -98,12 +113,15 @@ func (n *fakeNetwork) Prepare(_ context.Context, a netlife.Attachment) (netlife.
 		t = &fakeTap{stamp: a.Stamp(), owner: a.OwnerUID}
 		n.taps[name] = t
 	}
-	t.up = false
+	t.seg = a.Segment
+	if down {
+		t.up = false
+	}
 	return netlife.Endpoint{Kind: netlife.EndpointTapFD, TapName: name, Queues: 1}, nil
 }
 
-func (n *fakeNetwork) Attach(ctx context.Context, a netlife.Attachment) error {
-	_, err := n.Prepare(ctx, a)
+func (n *fakeNetwork) Attach(_ context.Context, a netlife.Attachment) error {
+	_, err := n.ensure(a, false)
 	return err
 }
 
@@ -222,7 +240,7 @@ const oneNetwork = `[{"Name":"dev","StaticIP":"10.0.0.5","Prefix":24,"Gateway":"
 func newNetHx(t *testing.T) (*hx, *fakeNetwork) {
 	x := newHx(t)
 	n := newFakeNetwork()
-	require.NoError(t, x.exec.AttachNetwork(n, "dev"))
+	require.NoError(t, x.exec.AttachNetwork(n, "dev", netlife.Segment{}))
 	return x, n
 }
 
@@ -432,7 +450,7 @@ func TestNetworkReconcileAfterRestart(t *testing.T) {
 	})
 
 	x.restart()
-	require.NoError(t, x.exec.AttachNetwork(n, "dev"))
+	require.NoError(t, x.exec.AttachNetwork(n, "dev", netlife.Segment{}))
 	rep, err := x.exec.ReconcileNetwork(context.Background())
 	require.NoError(t, err)
 	assert.True(t, n.tap(running).up)
@@ -473,9 +491,11 @@ func TestNetworkReconcileFinishesRelease(t *testing.T) {
 func TestAttachNetworkChecked(t *testing.T) {
 	e, err := ch.New(testOptions(t))
 	require.NoError(t, err)
-	assert.Error(t, e.AttachNetwork(nil, "dev"))
-	assert.Error(t, e.AttachNetwork(newFakeNetwork(), "Dev Net"))
-	assert.NoError(t, e.AttachNetwork(newFakeNetwork(), "dev"))
+	assert.Error(t, e.AttachNetwork(nil, "dev", netlife.Segment{}))
+	assert.Error(t, e.AttachNetwork(newFakeNetwork(), "Dev Net", netlife.Segment{}))
+	assert.Error(t, e.AttachNetwork(newFakeNetwork(), "dev", netlife.Segment{AccessVLAN: 4095}))
+	assert.Error(t, e.AttachNetwork(newFakeNetwork(), "dev", netlife.Segment{MTU: 576}))
+	assert.NoError(t, e.AttachNetwork(newFakeNetwork(), "dev", netlife.Segment{}))
 	rep, err := e.ReconcileNetwork(context.Background())
 	assert.Error(t, err, "no VMM attached")
 	assert.Empty(t, rep.Adopted)

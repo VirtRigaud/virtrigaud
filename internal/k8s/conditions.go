@@ -126,6 +126,25 @@ const (
 // the VM itself is fine.
 const ConditionDisksApplied = "DisksApplied"
 
+// ReasonNetworkNotSupported is Ready=False on a VirtualMachine whose network
+// attachment asks its Provider for a security control it does not enforce
+// (a cloudhypervisor Provider: a network type other than bridged, a VLAN,
+// trunk or private VLAN, port security, a filter, isolation, a firewall or
+// encryption). A VM not yet created is not created (Provisioning=False too,
+// nothing sent); one that exists is powered off and kept off.
+const ReasonNetworkNotSupported = "NetworkNotSupported"
+
+// ConditionNetworkSettingsApplied is False (reason ReasonIgnoredByProvider)
+// on a VirtualMachine whose network attachments carry configuration hints
+// its Provider ignores (a cloudhypervisor Provider: an MTU other than the
+// default, QoS, a rate limit, traffic shaping). It is removed when they are
+// removed, is never set True, and never changes Ready.
+const ConditionNetworkSettingsApplied = "NetworkSettingsApplied"
+
+// ReasonIgnoredByProvider is NetworkSettingsApplied=False, and the reason of
+// the Warning event recorded once per generation of such a VM.
+const ReasonIgnoredByProvider = "IgnoredByProvider"
+
 // ReasonNotSupportedByProvider is DisksApplied=False: the VM's Provider does
 // not attach spec.disks. It is also the reason of the Warning event recorded
 // once per generation of such a VM.

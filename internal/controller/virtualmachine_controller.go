@@ -637,6 +637,9 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// spec.disks on a Provider that does not attach them (V4): said on
 	// DisksApplied and a Warning event; nothing is refused.
 	r.noteUnattachedDisks(vm, provider)
+	// Network settings its Provider ignores (cloudhypervisor: MTU, QoS):
+	// said on NetworkSettingsApplied and a Warning event; nothing is refused.
+	r.noteIgnoredNetworkHints(vm, provider, networks)
 
 	// Bind the VM to the Provider it resolved to, or refuse it. A VM bound
 	// before status.boundProvider existed is backfilled from its current
@@ -697,7 +700,7 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// until it is over before anything else is sent. Every other Provider
 	// skips this entirely.
 	if identityRequired(provider) {
-		if res, handled, err := r.reconcileIdentityGate(ctx, vm, provider, providerInstance, vmClass); handled {
+		if res, handled, err := r.reconcileIdentityGate(ctx, vm, provider, providerInstance, vmClass, networks); handled {
 			return res, err
 		}
 	}
@@ -858,6 +861,11 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		if res, held := r.refuseCreateOverDiskSizeLimit(ctx, vm, persisted, provider, vmClass); held {
 			return res, nil
 		}
+		// Nor a NIC whose attachment asks for a VLAN, an MTU or an isolation
+		// the Provider does not apply (network_attachment_refusal.go).
+		if res, held := r.refuseCreateUnsupportedNetworks(ctx, vm, persisted, provider, networks); held {
+			return res, nil
+		}
 		// A Create the provider refused as invalid is sent again only after
 		// its backoff, or at once when anything the answer depends on
 		// changed (holdRefusedCreate) — nor is an image prepare or a
@@ -950,6 +958,11 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		if res, held := r.refuseCreateOverDiskSizeLimit(ctx, vm, persisted, provider, vmClass); held {
 			return res, nil
 		}
+		// Nor a NIC whose attachment asks for a VLAN, an MTU or an isolation
+		// the Provider does not apply (network_attachment_refusal.go).
+		if res, held := r.refuseCreateUnsupportedNetworks(ctx, vm, persisted, provider, networks); held {
+			return res, nil
+		}
 		logger.Info("VM no longer exists, recreating")
 		priorID := vm.Status.ID
 		r.forgetUnsavedCreate(vm.UID)
@@ -1016,6 +1029,13 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	desiredPowerState := vm.Spec.PowerState
 	if desiredPowerState == "" {
 		desiredPowerState = infravirtrigaudiov1beta1.PowerStateOn
+	}
+
+	// A VM whose network attachments ask for a security control its
+	// Provider does not enforce is powered off and kept off, before any
+	// power-on, reboot or reconfigure (network_attachment_refusal.go).
+	if res, handled, err := r.holdExistingUnsupportedNetworks(ctx, vm, persisted, provider, providerInstance, ref, desc, networks); handled {
+		return res, err
 	}
 
 	// A reboot spec.rebootRequestedAt asks for is decided now, before the

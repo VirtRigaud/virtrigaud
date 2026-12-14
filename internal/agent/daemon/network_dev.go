@@ -45,37 +45,41 @@ var _ netHelper = (*client.Client)(nil)
 // networkExecutor is an executor with VM networking (the cloudhypervisor
 // executor).
 type networkExecutor interface {
-	AttachNetwork(b chexec.Network, physnet string) error
+	AttachNetwork(b chexec.Network, physnet string, seg netlife.Segment) error
 	ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 }
 
 // newNetBackend returns the Linux bridge backend of the storage
 // configuration's network section over the net helper, after it identified
 // (the net role is identified only by an agent configured with a network),
-// or nil when the section is absent. The helper configuration (the agent's
-// own reading of it) must name the bridge too.
-func (h *hostHelpers) newNetBackend(ctx context.Context, sc *config.StorageConfig) (*linuxbridge.Backend, string, error) {
+// with the physical network's name and segment, or nil when the section is
+// absent. The helper configuration (the agent's own reading of it) must
+// name the bridge too, and allow the access VLAN on it.
+func (h *hostHelpers) newNetBackend(ctx context.Context, sc *config.StorageConfig) (*linuxbridge.Backend, string, netlife.Segment, error) {
 	if sc == nil || sc.CloudHypervisor == nil || sc.CloudHypervisor.Network == nil {
-		return nil, "", nil
+		return nil, "", netlife.Segment{}, nil
 	}
 	n := sc.CloudHypervisor.Network
+	seg := netlife.Segment{AccessVLAN: n.AccessVLAN, MTU: n.MTU}
 	switch {
 	case h == nil || h.net == nil:
-		return nil, "", errors.New("the VM network needs the host helpers")
+		return nil, "", seg, errors.New("the VM network needs the host helpers")
 	case !h.cfg.Network.HasBridge(n.Bridge):
-		return nil, "", fmt.Errorf("the helper configuration does not name bridge %q in network.bridges", n.Bridge)
+		return nil, "", seg, fmt.Errorf("the helper configuration does not name bridge %q in network.bridges", n.Bridge)
+	case seg.AccessVLAN != 0 && !h.cfg.Network.AllowsVLAN(n.Bridge, seg.AccessVLAN):
+		return nil, "", seg, fmt.Errorf("the helper configuration does not allow VLAN %d on bridge %q in network.accessVLANs", seg.AccessVLAN, n.Bridge)
 	}
 	id, err := h.net.Identify(ctx, role.Net)
 	if err != nil {
-		return nil, "", fmt.Errorf("%s: host helper %s: %w", client.Reason(err), role.Net, err)
+		return nil, "", seg, fmt.Errorf("%s: host helper %s: %w", client.Reason(err), role.Net, err)
 	}
 	h.log.Info("host helper identified", "role", id.Role, "version", id.HelperVersion, "protocol", id.ProtocolVersion,
 		"seccomp_filters", id.SeccompFilters)
-	b, err := linuxbridge.New(h.net, map[string]string{n.Physnet: n.Bridge})
+	b, err := linuxbridge.New(h.net, map[string]linuxbridge.Physnet{n.Physnet: {Bridge: n.Bridge, Segment: seg}})
 	if err != nil {
-		return nil, "", err
+		return nil, "", seg, err
 	}
-	return b, n.Physnet, nil
+	return b, n.Physnet, seg, nil
 }
 
 // attachNetwork gives a network executor its backend (none without a network
@@ -85,11 +89,11 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 	if !ok {
 		return nil
 	}
-	b, physnet, err := s.helpers.newNetBackend(ctx, s.sc)
+	b, physnet, seg, err := s.helpers.newNetBackend(ctx, s.sc)
 	if err != nil || b == nil {
 		return err
 	}
-	if err := nx.AttachNetwork(b, physnet); err != nil {
+	if err := nx.AttachNetwork(b, physnet, seg); err != nil {
 		return err
 	}
 	s.netAttached = true

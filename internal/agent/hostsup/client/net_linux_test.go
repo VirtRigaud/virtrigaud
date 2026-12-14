@@ -64,14 +64,14 @@ func TestClientNetVerbs(t *testing.T) {
 	}}
 	c := vmClient(t, rc)
 	ctx := context.Background()
-	ti, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC)
+	ti, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, TapSegment{})
 	if err != nil || ti.Name != name || ti.Master != "vrtgbr0" {
 		t.Fatalf("ensure: %+v %v", ti, err)
 	}
 	if got := rc.last(role.Net).GetTapEnsure(); got.GetBridge() != "vrtgbr0" || !bytes.Equal(got.GetGuestMac(), a.MAC) || got.GetOwnerUid() != a.OwnerUID {
 		t.Errorf("request %+v", got)
 	}
-	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "br-other", a.MAC); !errors.Is(err, ErrProtocol) {
+	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "br-other", a.MAC, TapSegment{}); !errors.Is(err, ErrProtocol) {
 		t.Errorf("another bridge read back: %v", err)
 	}
 	if ti, err := c.SetTapState(ctx, name, stamp, true); err != nil || !ti.Up {
@@ -88,6 +88,48 @@ func TestClientNetVerbs(t *testing.T) {
 	amu.Unlock()
 	if _, err := c.SetTapState(ctx, name, stamp, true); !errors.Is(err, ErrProtocol) {
 		t.Errorf("an answer stamped for another binding: %v", err)
+	}
+}
+
+// TestClientEnsureTapSegment: EnsureTap sends the access VLAN and the MTU,
+// and refuses an answer whose TAP is not exactly an access port of that
+// VLAN, or has another MTU.
+func TestClientEnsureTapSegment(t *testing.T) {
+	a := netAttachment(1)
+	name, _ := a.TapName()
+	stamp := a.Stamp().String()
+	var mu sync.Mutex
+	vlans, mtu := []*pb.TapVlan{{Vid: 120, Pvid: true, Untagged: true}}, uint32(9000)
+	rc := &recorder{resp: func(_ role.Role, _ *pb.Request) *pb.Response {
+		mu.Lock()
+		defer mu.Unlock()
+		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Tap{Tap: &pb.TapInfo{Name: name, Stamp: stamp,
+			OwnerUid: netlife.TapOwnerUID, Master: "vrtgbr0", Mtu: mtu, Vlans: vlans}}}
+	}}
+	c := vmClient(t, rc)
+	ctx := context.Background()
+	seg := TapSegment{AccessVLAN: 120, MTU: 9000}
+	ti, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, seg)
+	if err != nil || ti.AccessVLAN() != 120 || ti.MTU != 9000 {
+		t.Fatalf("ensure: %+v %v", ti, err)
+	}
+	if got := rc.last(role.Net).GetTapEnsure(); got.GetAccessVlan() != 120 || got.GetMtu() != 9000 {
+		t.Errorf("request %+v", got)
+	}
+	for what, answer := range map[string]func(){
+		"another VLAN":  func() { vlans = []*pb.TapVlan{{Vid: 130, Pvid: true, Untagged: true}} },
+		"a second VLAN": func() { vlans = []*pb.TapVlan{{Vid: 120, Pvid: true, Untagged: true}, {Vid: 1}} },
+		"tagged egress": func() { vlans = []*pb.TapVlan{{Vid: 120, Pvid: true}} },
+		"no VLAN":       func() { vlans = nil },
+		"another MTU":   func() { mtu = 1500 },
+	} {
+		mu.Lock()
+		vlans, mtu = []*pb.TapVlan{{Vid: 120, Pvid: true, Untagged: true}}, 9000
+		answer()
+		mu.Unlock()
+		if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, seg); !errors.Is(err, ErrProtocol) {
+			t.Errorf("%s read back: %v", what, err)
+		}
 	}
 }
 

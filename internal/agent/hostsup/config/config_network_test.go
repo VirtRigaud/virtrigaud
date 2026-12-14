@@ -67,3 +67,50 @@ func TestConfigNetwork(t *testing.T) {
 		t.Error("LabelFor(net)")
 	}
 }
+
+// TestConfigNetworkAccessVLANs: network.accessVLANs names, per configured
+// bridge, between one and MaxAccessVLANs distinct VLANs of 1 to 4094;
+// AllowsVLAN answers only those.
+func TestConfigNetworkAccessVLANs(t *testing.T) {
+	withVLANs := func(vlans map[string]any) []byte {
+		return edited(t, func(m map[string]any) {
+			m["network"] = map[string]any{"bridges": []any{"vrtgbr0", "br-dev"}, "accessVLANs": vlans}
+		})
+	}
+	c, err := Parse(withVLANs(map[string]any{"vrtgbr0": []any{120, 4094}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		bridge string
+		vlan   uint16
+		want   bool
+	}{
+		{"vrtgbr0", 120, true}, {"vrtgbr0", 4094, true}, {"vrtgbr0", 121, false}, {"vrtgbr0", 0, false},
+		{"br-dev", 120, false}, {"eth0", 120, false},
+	} {
+		if got := c.Network.AllowsVLAN(tc.bridge, tc.vlan); got != tc.want {
+			t.Errorf("AllowsVLAN(%s, %d) = %v", tc.bridge, tc.vlan, got)
+		}
+	}
+	var none *Network
+	if none.AllowsVLAN("vrtgbr0", 120) {
+		t.Error("an absent network section allows a VLAN")
+	}
+	many := make([]any, MaxAccessVLANs+1)
+	for i := range many {
+		many[i] = i + 1
+	}
+	for name, b := range map[string][]byte{
+		"unknown bridge": withVLANs(map[string]any{"eth0": []any{120}}),
+		"empty":          withVLANs(map[string]any{"vrtgbr0": []any{}}),
+		"zero":           withVLANs(map[string]any{"vrtgbr0": []any{0}}),
+		"reserved":       withVLANs(map[string]any{"vrtgbr0": []any{4095}}),
+		"repeated":       withVLANs(map[string]any{"vrtgbr0": []any{120, 120}}),
+		"too many":       withVLANs(map[string]any{"vrtgbr0": many}),
+	} {
+		if _, err := Parse(b); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: Parse = %v", name, err)
+		}
+	}
+}

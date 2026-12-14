@@ -115,7 +115,24 @@ type CloudHypervisorNetwork struct {
 	// Bridge is its preconfigured Linux bridge; the helper configuration
 	// (network.bridges) must name it too.
 	Bridge string `json:"bridge"`
+	// AccessVLAN is the one VLAN (1 to 4094) every VM NIC on the physical
+	// network is an untagged access port of; the bridge must filter VLANs
+	// (802.1Q) and the helper configuration must allow the VLAN on it
+	// (network.accessVLANs). 0 or absent: none, and the bridge must not
+	// filter VLANs.
+	AccessVLAN uint16 `json:"accessVLAN,omitempty"`
+	// MTU is the physical network's MTU (1280 to 9216): the bridge's MTU
+	// must be exactly this and no port of the bridge may have a smaller
+	// one. 0 or absent: the bridge's MTU, unchecked.
+	MTU uint32 `json:"mtu,omitempty"`
 }
+
+// The bounds of CloudHypervisorNetwork's VLAN and MTU (netlife's).
+const (
+	maxAccessVLAN = 4094
+	minNetMTU     = 1280
+	maxNetMTU     = 9216
+)
 
 // physnetRE is a physical network's name; bridgeRE an interface name the
 // net helper accepts for a bridge (its own rule, checked again there).
@@ -210,6 +227,10 @@ func ParseStorageConfig(data []byte) (*StorageConfig, error) {
 			return nil, fmt.Errorf("storage configuration: cloudHypervisor.serialMaxBytes must be between 0 and %d", maxSerialMaxBytes)
 		case chc.Network != nil && (!physnetRE.MatchString(chc.Network.Physnet) || !bridgeRE.MatchString(chc.Network.Bridge)):
 			return nil, errors.New("storage configuration: cloudHypervisor.network needs a physnet name and a bridge interface name")
+		case chc.Network != nil && chc.Network.AccessVLAN > maxAccessVLAN:
+			return nil, fmt.Errorf("storage configuration: cloudHypervisor.network.accessVLAN must be between 1 and %d", maxAccessVLAN)
+		case chc.Network != nil && chc.Network.MTU != 0 && (chc.Network.MTU < minNetMTU || chc.Network.MTU > maxNetMTU):
+			return nil, fmt.Errorf("storage configuration: cloudHypervisor.network.mtu must be between %d and %d", minNetMTU, maxNetMTU)
 		}
 	}
 	return &sc, nil

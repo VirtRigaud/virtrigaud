@@ -294,6 +294,13 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 	pre := predecessor || poll.predecessor()
 	switch st := poll.state(); st {
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING:
+		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) && networkRefusedCreate(ia, a) {
+			// Adopting it would resume a Create the VM's network
+			// attachments now refuse: it is not delivered again.
+			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(
+				"%s attempt %d is held on its host from an earlier manager term and is not adopted (delivered again); %s",
+				a.Kind, a.Attempt, operationHoldRecovery), operationHoldRecheckInterval), nil
+		}
 		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) {
 			// An operation the host holds from an earlier manager term:
 			// delivered again, same op_id, under the term's epoch, so the
@@ -365,6 +372,21 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			if d, done := r.retireUnknown(ctx, vm, ia, a, prepared, poll); done {
 				return d.step, d.res, d.err
 			}
+		}
+		if networkRefusedCreate(ia, a) {
+			// The VM's network attachments now ask for a security control
+			// the Provider does not enforce: the attempt is never delivered
+			// again. A bare NO_RECORD does not prove a Create will not run
+			// (a delivery may be in transit under its grant): it is held,
+			// and closes only on the host's signed retirement (above, on a
+			// host the ledger drives). A PowerOn or Reboot of a VM that
+			// exists is closed: if a delivery in transit runs it anyway,
+			// the next Describe sees it and the VM is powered off.
+			if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate {
+				return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonNetworkNotSupported,
+					fmt.Sprintf(msgNetworkCreateHeld, a.Attempt)+ia.networkRefusal, operationHoldRecheckInterval), nil
+			}
+			return r.closeAttempt(ctx, vm, ia, a, infravirtrigaudiov1beta1.OperationAttemptOutcomeCancelled, networkRefusalNotResent, "")
 		}
 		// The host signed that it has no record under its current
 		// enrolment: a delivery may be lost, so the same op_id is

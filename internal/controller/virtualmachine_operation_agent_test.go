@@ -262,6 +262,8 @@ type lyingAuthority struct {
 	dropMarks atomic.Bool
 	// marks counts the ledger marks the agent applied.
 	marks atomic.Int32
+	// dropRetires loses every retirement before it reaches the agent.
+	dropRetires atomic.Bool
 }
 
 func (l *lyingAuthority) Challenge(ctx context.Context, req *providerv1.ChallengeRequest) (*providerv1.ChallengeResponse, error) {
@@ -284,6 +286,9 @@ func (l *lyingAuthority) LedgerMark(ctx context.Context, req *providerv1.LedgerM
 }
 
 func (l *lyingAuthority) RetireIfUnknown(ctx context.Context, req *providerv1.RetireIfUnknownRequest) (*providerv1.AuthorityResponse, error) {
+	if l.dropRetires.Load() {
+		return nil, status.Error(codes.Unavailable, "the retirement was lost")
+	}
 	return l.inner.RetireIfUnknown(ctx, req)
 }
 

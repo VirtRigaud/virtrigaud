@@ -56,11 +56,47 @@ type TapInfo struct {
 	// AddrGenMode is its IPv6 address generation mode plus one (2: none);
 	// 0 when it reports no IPv6.
 	AddrGenMode uint32
+	// VLANs are its bridge VLANs as the kernel reports them (they act only
+	// while the bridge filters VLANs).
+	VLANs []TapVLAN
+}
+
+// TapVLAN is one bridge VLAN of a TAP.
+type TapVLAN struct {
+	// VID is the VLAN ID.
+	VID uint32
+	// PVID: untagged ingress frames are classified into VID.
+	PVID bool
+	// Untagged: egress frames of VID leave the TAP untagged.
+	Untagged bool
+}
+
+// AccessVLAN returns the TAP's VLAN when it is exactly an access port of one
+// VLAN (that VLAN only, its PVID, egress untagged), else 0.
+func (t TapInfo) AccessVLAN() uint32 {
+	if len(t.VLANs) == 1 && t.VLANs[0].PVID && t.VLANs[0].Untagged {
+		return t.VLANs[0].VID
+	}
+	return 0
+}
+
+// TapSegment is the segment TAP_ENSURE puts a TAP on.
+type TapSegment struct {
+	// AccessVLAN is the one VLAN the TAP is an access port of (0: none, on
+	// a bridge that does not filter VLANs).
+	AccessVLAN uint16
+	// MTU is the physical network's MTU, which must be the bridge's (0: the
+	// bridge's, whatever it is).
+	MTU uint32
 }
 
 func tapInfo(ti *pb.TapInfo) TapInfo {
-	return TapInfo{Name: ti.GetName(), Stamp: ti.GetStamp(), OwnerUID: ti.GetOwnerUid(), Master: ti.GetMaster(), Up: ti.GetUp(),
+	out := TapInfo{Name: ti.GetName(), Stamp: ti.GetStamp(), OwnerUID: ti.GetOwnerUid(), Master: ti.GetMaster(), Up: ti.GetUp(),
 		MAC: append(net.HardwareAddr(nil), ti.GetMac()...), MTU: ti.GetMtu(), Index: ti.GetIfindex(), AddrGenMode: ti.GetAddrGenMode()}
+	for _, v := range ti.GetVlans() {
+		out.VLANs = append(out.VLANs, TapVLAN{VID: v.GetVid(), PVID: v.GetPvid(), Untagged: v.GetUntagged()})
+	}
+	return out
 }
 
 // checkTap refuses an answer about another TAP than name, or one whose stamp
@@ -83,10 +119,12 @@ func checkTap(ti *pb.TapInfo, name, stamp string) error {
 // EnsureTap asks the net role to make or re-assert the attachment's TAP:
 // persistent, owned by root (netlife.TapOwnerUID), stamped with stamp (which
 // names owner, the VM's uid), the host side of guestMAC,
-// enslaved to bridge. A new TAP is down; an existing one keeps its state.
-func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr) (TapInfo, error) {
+// enslaved to bridge, on seg (an access port of seg.AccessVLAN, the MTU
+// seg.MTU, both checked in the answer). A new TAP is down; an existing one
+// keeps its state.
+func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr, seg TapSegment) (TapInfo, error) {
 	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapEnsure{TapEnsure: &pb.TapEnsure{
-		Name: name, Stamp: stamp, OwnerUid: owner, Bridge: bridge, GuestMac: guestMAC,
+		Name: name, Stamp: stamp, OwnerUid: owner, Bridge: bridge, GuestMac: guestMAC, AccessVlan: uint32(seg.AccessVLAN), Mtu: seg.MTU,
 	}}})
 	if err != nil {
 		return TapInfo{}, err
@@ -99,7 +137,14 @@ func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32
 	if ti.GetOwnerUid() != netlife.TapOwnerUID || have.OwnerUID != owner || ti.GetMaster() != bridge {
 		return TapInfo{}, fmt.Errorf("host helper net: the TAP's owner, stamped uid or bridge read back are not the requested: %w", ErrProtocol)
 	}
-	return tapInfo(ti), nil
+	out := tapInfo(ti)
+	// The segment read back must be the requested one: a TAP on another
+	// VLAN, or with another MTU, is never used.
+	if !guard.Off(guard.NetSegmentReadBack) &&
+		((seg.AccessVLAN != 0 && out.AccessVLAN() != uint32(seg.AccessVLAN)) || (seg.MTU != 0 && out.MTU != seg.MTU)) {
+		return TapInfo{}, fmt.Errorf("host helper net: the TAP's VLAN or MTU read back are not the requested: %w", ErrProtocol)
+	}
+	return out, nil
 }
 
 // tunMajor and tunMinor are the tun clone device's numbers (misc 10, 200).

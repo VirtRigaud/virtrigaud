@@ -490,6 +490,10 @@ type identityAttempt struct {
 	// result is what this reconcile learned about the attempt it drove
 	// (shared by the copies of the identityAttempt).
 	result *attemptResult
+	// networkRefusal is why the VM's network attachments ask for a security
+	// control the Provider does not enforce ("" when they do not): an
+	// in-flight Create is then never sent again (networkRefusedCreate).
+	networkRefusal string
 }
 
 // attemptResult is what one reconcile learned about the attempt it drove: the
@@ -543,21 +547,34 @@ func (r *VirtualMachineReconciler) identityAttemptFor(ctx context.Context, vm *i
 // client and advertised capabilities, holds a VM whose markers were lost, and
 // drives an attempt in flight until it is over. handled is false when the
 // reconcile goes on as usual (it then reaches startIdentityAttempt for a
-// Create).
+// Create). networks are the VM's network attachments: when they ask for a
+// security control the Provider does not enforce, an in-flight Create is
+// never sent again (network_attachment_refusal.go).
 func (r *VirtualMachineReconciler) reconcileIdentityGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, instance contracts.Provider,
-	vmClass *infravirtrigaudiov1beta1.VMClass) (ctrl.Result, bool, error) {
+	vmClass *infravirtrigaudiov1beta1.VMClass, networks []*infravirtrigaudiov1beta1.VMNetworkAttachment) (ctrl.Result, bool, error) {
 	ia, res, ok := r.identityAttemptFor(ctx, vm, providerCR, instance)
 	if !ok {
 		return res, true, nil
 	}
 	ia.vmClass = vmClass
+	ia.networkRefusal = unsupportedNetworkRefusal(providerCR, networks)
 	if stateLost(vm) {
 		return r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgOperationStateLost, operationHoldRecheckInterval), true, nil
 	}
 	r.cleanupTerminalIntents(ctx, vm, providerCR)
 	if a := inFlightAttempt(vm); a != nil {
 		step, res, err := r.driveAttempt(ctx, vm, ia, a)
+		if err == nil && ia.networkRefusal != "" {
+			switch {
+			case step == stepNotPerformed && a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate:
+				// Nothing ran: the normal refusal applies at once.
+				r.setNetworkRefusal(ctx, vm, nil, networkRefusalCreatePrefix+ia.networkRefusal+networkRefusalCreateTail, true)
+				return ctrl.Result{RequeueAfter: unsupportedNetworkRetryInterval}, true, nil
+			case step == stepHeld:
+				r.noteNetworkRefusalOnHold(ctx, vm, ia.networkRefusal)
+			}
+		}
 		res, err = r.gateDriveStep(ctx, vm, ia, a, step, res, err)
 		return res, true, err
 	}
@@ -1350,6 +1367,10 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 		return res, nil
 	}
 	ia.deleteRef = &ref
+	// An in-flight Create of a VM whose network attachments ask for a
+	// security control the Provider does not enforce is never delivered
+	// again for its Delete either.
+	ia.networkRefusal = r.networkRefusalOf(ctx, vm, providerCR)
 	if stateLost(vm) {
 		if force {
 			return r.releaseLeavingHypervisorVM(ctx, vm, vmLeftOperationHeld)

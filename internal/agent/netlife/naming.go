@@ -162,6 +162,46 @@ type Attachment struct {
 	// OwnerUID is the VM's unix uid, recorded in the TAP's stamp (the
 	// TAP's tun owner is TapOwnerUID, never this uid).
 	OwnerUID uint32
+	// Segment is the attachment's segmentation and MTU on its physical
+	// network, as recorded when it was first prepared.
+	Segment Segment
+}
+
+// The bounds of a Segment.
+const (
+	// MaxVLAN is the largest 802.1Q VLAN ID (4095 is reserved).
+	MaxVLAN = 4094
+	// MinMTU is the smallest MTU of a physical network: the IPv6 minimum
+	// link MTU, so that a guest's IPv6 works on every one.
+	MinMTU = 1280
+	// MaxMTU is the largest MTU of a physical network: the largest frame
+	// the future anti-spoofing filters bound a packet's length by.
+	MaxMTU = 9216
+)
+
+// Segment is an attachment's place on its physical network: the access VLAN
+// it is an untagged port of and the MTU. The administrator sets both per
+// physical network on the host; no tenant field selects either.
+type Segment struct {
+	// AccessVLAN is the one VLAN (1 to MaxVLAN) the endpoint is an access
+	// port of: untagged frames from the VM enter that VLAN, and frames of
+	// that VLAN leave to the VM untagged. 0: none (the physical network is
+	// an untagged bridge that does not filter VLANs).
+	AccessVLAN uint16 `json:"accessVLAN,omitempty"`
+	// MTU is the physical network's MTU (MinMTU to MaxMTU), which the
+	// endpoint gets; 0: the bridge's own, unchecked.
+	MTU uint32 `json:"mtu,omitempty"`
+}
+
+// Validate refuses a segment outside its bounds.
+func (s Segment) Validate() error {
+	switch {
+	case s.AccessVLAN > MaxVLAN:
+		return fmt.Errorf("%w: VLAN %d is outside 1 to %d", ErrInvalid, s.AccessVLAN, MaxVLAN)
+	case s.MTU != 0 && (s.MTU < MinMTU || s.MTU > MaxMTU):
+		return fmt.Errorf("%w: MTU %d is outside %d to %d", ErrInvalid, s.MTU, MinMTU, MaxMTU)
+	}
+	return nil
 }
 
 // Validate refuses an attachment outside its grammar.
@@ -178,7 +218,7 @@ func (a Attachment) Validate() error {
 	case a.OwnerUID == 0:
 		return fmt.Errorf("%w: owner uid", ErrInvalid)
 	}
-	return nil
+	return a.Segment.Validate()
 }
 
 // TapName is TapName of a's identifier.

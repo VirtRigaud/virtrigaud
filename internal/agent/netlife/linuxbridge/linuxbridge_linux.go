@@ -27,10 +27,22 @@ limitations under the License.
 // opens the TAP's one queue through the helper (OpenEndpoint) and passes it
 // to the VMM, which needs no network privilege.
 //
-// This backend enforces no VLAN, no MAC or IP filtering and no anti-spoofing
-// yet: a TAP forwards whatever the guest sends once it is up. Activate
-// therefore refuses any allow-set (netlife.ErrNotSupported) rather than
-// accept one it would not enforce.
+// Segmentation: a physical network is a bridge, optionally with one access
+// VLAN and an MTU. With a VLAN the helper makes each TAP exactly an access
+// port of it on a VLAN-filtering bridge (its PVID, egress untagged, and no
+// other VLAN: the bridge's default PVID is removed) and refuses a bridge
+// that does not filter VLANs; without one it refuses a bridge that does.
+// A TAP's MTU is always the bridge's; a configured MTU must be the bridge's
+// and no smaller than any of its ports'. An attachment recorded with another
+// segment than its physical network's is refused (netlife.ErrSegment), never
+// moved.
+//
+// This backend enforces no MAC or IP filtering and no anti-spoofing yet: a
+// TAP forwards whatever the guest sends once it is up, on its VLAN.
+// Activate therefore refuses any allow-set (netlife.ErrNotSupported) rather
+// than accept one it would not enforce. VLAN membership isolates guests of
+// different VLANs from one another at layer 2 only; it does not stop a
+// guest of a VLAN from spoofing another guest of that VLAN.
 package linuxbridge
 
 import (
@@ -54,18 +66,27 @@ const Name = "linuxbridge"
 
 // Helper is the net host helper's TAP verbs (client.Client).
 type Helper interface {
-	EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr) (client.TapInfo, error)
+	EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr, seg client.TapSegment) (client.TapInfo, error)
 	OpenTap(ctx context.Context, name, stamp string) (*os.File, error)
 	SetTapState(ctx context.Context, name, stamp string, up bool) (client.TapInfo, error)
 	DeleteTap(ctx context.Context, name, stamp string) error
 	ListTaps(ctx context.Context) ([]client.TapInfo, error)
 }
 
+// Physnet is one physical network of the host: a preconfigured bridge and
+// the segment every attachment on it gets.
+type Physnet struct {
+	// Bridge is the bridge's name.
+	Bridge string
+	// Segment is the access VLAN (or none) and the MTU (or the bridge's).
+	Segment netlife.Segment
+}
+
 // Backend is the Linux bridge backend.
 type Backend struct {
 	h Helper
-	// physnets maps each physical network to its bridge.
-	physnets map[string]string
+	// physnets maps each physical network to its bridge and segment.
+	physnets map[string]Physnet
 }
 
 var (
@@ -74,17 +95,20 @@ var (
 )
 
 // New returns the backend over helper h; physnets maps each physical network
-// the host realises to its preconfigured bridge.
-func New(h Helper, physnets map[string]string) (*Backend, error) {
+// the host realises to its preconfigured bridge and segment.
+func New(h Helper, physnets map[string]Physnet) (*Backend, error) {
 	if h == nil || len(physnets) == 0 {
 		return nil, errors.New("linuxbridge: a helper and at least one physical network are required")
 	}
-	m := map[string]string{}
-	for p, br := range physnets {
-		if !netlife.ValidPhysnet(p) || br == "" || netlife.ValidTapName(br) {
+	m := map[string]Physnet{}
+	for p, pn := range physnets {
+		if !netlife.ValidPhysnet(p) || pn.Bridge == "" || netlife.ValidTapName(pn.Bridge) {
 			return nil, fmt.Errorf("linuxbridge: physical network %q or its bridge is invalid", p)
 		}
-		m[p] = br
+		if err := pn.Segment.Validate(); err != nil {
+			return nil, fmt.Errorf("linuxbridge: physical network %q: %w", p, err)
+		}
+		m[p] = pn
 	}
 	return &Backend{h: h, physnets: m}, nil
 }
@@ -92,10 +116,24 @@ func New(h Helper, physnets map[string]string) (*Backend, error) {
 // Name implements netlife.Backend.
 func (b *Backend) Name() string { return Name }
 
-// Capabilities implements netlife.Backend: untagged access, one queue, tap-fd
-// endpoints, no anti-spoofing.
+// Capabilities implements netlife.Backend: access segmentation when a
+// physical network has a VLAN (else untagged only), the largest configured
+// MTU, one queue, tap-fd endpoints, no anti-spoofing.
 func (b *Backend) Capabilities() netlife.Capabilities {
-	return netlife.Capabilities{EndpointKinds: []netlife.EndpointKind{netlife.EndpointTapFD}}
+	c := netlife.Capabilities{EndpointKinds: []netlife.EndpointKind{netlife.EndpointTapFD}}
+	for _, pn := range b.physnets {
+		if pn.Segment.AccessVLAN != 0 && len(c.Segmentation) == 0 {
+			c.Segmentation = []string{netlife.SegmentationAccess}
+		}
+		c.MTUMax = max(c.MTUMax, pn.Segment.MTU)
+	}
+	return c
+}
+
+// Segment returns the configured segment of physical network physnet.
+func (b *Backend) Segment(physnet string) (netlife.Segment, bool) {
+	pn, ok := b.physnets[physnet]
+	return pn.Segment, ok
 }
 
 // CheckReadiness implements netlife.Backend: every physical network is ready
@@ -146,15 +184,24 @@ func (b *Backend) ensure(ctx context.Context, a netlife.Attachment) (client.TapI
 	if err := a.Validate(); err != nil {
 		return client.TapInfo{}, err
 	}
-	bridge, ok := b.physnets[a.Physnet]
+	pn, ok := b.physnets[a.Physnet]
 	if !ok {
 		return client.TapInfo{}, fmt.Errorf("%w: physical network %q is not configured on this host", netlife.ErrInvalid, a.Physnet)
+	}
+	seg := pn.Segment
+	if a.Segment != seg {
+		if !guard.Off(guard.NetSegmentMatch) {
+			return client.TapInfo{}, fmt.Errorf("%w: recorded VLAN %d MTU %d, configured VLAN %d MTU %d", netlife.ErrSegment,
+				a.Segment.AccessVLAN, a.Segment.MTU, seg.AccessVLAN, seg.MTU)
+		}
+		seg = a.Segment
 	}
 	name, err := a.TapName()
 	if err != nil {
 		return client.TapInfo{}, err
 	}
-	ti, err := b.h.EnsureTap(ctx, name, a.Stamp().String(), a.OwnerUID, bridge, a.MAC)
+	ti, err := b.h.EnsureTap(ctx, name, a.Stamp().String(), a.OwnerUID, pn.Bridge, a.MAC,
+		client.TapSegment{AccessVLAN: seg.AccessVLAN, MTU: seg.MTU})
 	return ti, mapErr(err)
 }
 
@@ -236,7 +283,8 @@ func (b *Backend) List(ctx context.Context) ([]netlife.Observed, error) {
 	}
 	out := make([]netlife.Observed, 0, len(taps))
 	for _, t := range taps {
-		out = append(out, netlife.Observed{TapName: t.Name, Stamp: t.Stamp, OwnerUID: t.OwnerUID, Master: t.Master, Up: t.Up, MAC: t.MAC})
+		out = append(out, netlife.Observed{TapName: t.Name, Stamp: t.Stamp, OwnerUID: t.OwnerUID, Master: t.Master, Up: t.Up, MAC: t.MAC,
+			AccessVLAN: uint16(min(t.AccessVLAN(), netlife.MaxVLAN)), MTU: t.MTU}) // #nosec G115 -- bounded by netlife.MaxVLAN
 	}
 	return out, nil
 }
@@ -253,8 +301,15 @@ func (b *Backend) Reconcile(ctx context.Context, desired []netlife.Desired) (net
 // String names the backend and its physical networks for logs.
 func (b *Backend) String() string {
 	var ps []string
-	for p, br := range b.physnets {
-		ps = append(ps, p+"="+br)
+	for p, pn := range b.physnets {
+		s := p + "=" + pn.Bridge
+		if pn.Segment.AccessVLAN != 0 {
+			s += fmt.Sprintf(" vlan %d", pn.Segment.AccessVLAN)
+		}
+		if pn.Segment.MTU != 0 {
+			s += fmt.Sprintf(" mtu %d", pn.Segment.MTU)
+		}
+		ps = append(ps, s)
 	}
 	sort.Strings(ps)
 	return Name + "(" + strings.Join(ps, ",") + ")"
