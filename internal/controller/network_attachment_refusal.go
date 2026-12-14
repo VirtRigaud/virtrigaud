@@ -273,13 +273,22 @@ func (r *VirtualMachineReconciler) holdExistingUnsupportedNetworks(ctx context.C
 	return ctrl.Result{RequeueAfter: unsupportedNetworkRetryInterval}, true, nil
 }
 
-// networkRefusedCreate reports whether the in-flight Create attempt a, which
-// its host signed it has no record of, must be closed as not performed
-// instead of being sent again: ia.networkRefusal is set (the VM's network
-// attachments ask for a security control the Provider does not enforce).
+// networkRefusedCreate reports whether the in-flight attempt a, which its
+// host signed it has no record of, must be closed as not performed instead
+// of being sent again: ia.networkRefusal is set (the VM's network
+// attachments ask for a security control the Provider does not enforce) and
+// a would start the VM's guest on its network (a Create, a PowerOn or a
+// Reboot). Other kinds (a power-off, a Delete) are delivered again as usual.
 func networkRefusedCreate(ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) bool {
-	return ia.networkRefusal != "" && a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate &&
-		!mutationOff(guardCHNetworkNoResend)
+	if ia.networkRefusal == "" || mutationOff(guardCHNetworkNoResend) {
+		return false
+	}
+	switch a.Kind {
+	case infravirtrigaudiov1beta1.OperationAttemptKindCreate, infravirtrigaudiov1beta1.OperationAttemptKindPowerOn,
+		infravirtrigaudiov1beta1.OperationAttemptKindReboot:
+		return true
+	}
+	return false
 }
 
 // noteNetworkRefusalOnHold adds, to the Ready condition of a VM whose

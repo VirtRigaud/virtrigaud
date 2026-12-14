@@ -3120,7 +3120,9 @@ filter (`libvirt.filterRef`), a firewall (`proxmox.firewall: true`,
     refused fields too.
 - **A VM that exists** (or whose attachment is edited later to ask for such a
   control) is powered off and kept off: no power-on, reboot or reconfigure is
-  sent while the field is set. Remove the field, or delete the VM.
+  sent while the field is set, and an in-flight power-on or reboot the host
+  has no record of is closed as `Cancelled`, never delivered again. Remove
+  the field, or delete the VM.
 
 **Configuration hints** the Provider ignores are said, not refused: an MTU
 other than the default 1500 (`network.mtu`, `proxmox.mtu`; the MTU is the

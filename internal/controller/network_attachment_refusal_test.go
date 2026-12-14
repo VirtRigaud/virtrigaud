@@ -117,8 +117,14 @@ func TestUnsupportedNetworkRefusal(t *testing.T) {
 	assert.Empty(t, unsupportedNetworkRefusal(ch, []*infravirtrigaudiov1beta1.VMNetworkAttachment{hint, nil}))
 	assert.True(t, networkRefusedCreate(identityAttempt{networkRefusal: msg},
 		&infravirtrigaudiov1beta1.OperationAttempt{Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate}))
+	assert.True(t, networkRefusedCreate(identityAttempt{networkRefusal: msg},
+		&infravirtrigaudiov1beta1.OperationAttempt{Kind: infravirtrigaudiov1beta1.OperationAttemptKindPowerOn}))
+	assert.True(t, networkRefusedCreate(identityAttempt{networkRefusal: msg},
+		&infravirtrigaudiov1beta1.OperationAttempt{Kind: infravirtrigaudiov1beta1.OperationAttemptKindReboot}))
 	assert.False(t, networkRefusedCreate(identityAttempt{networkRefusal: msg},
 		&infravirtrigaudiov1beta1.OperationAttempt{Kind: infravirtrigaudiov1beta1.OperationAttemptKindPowerOff}))
+	assert.False(t, networkRefusedCreate(identityAttempt{networkRefusal: msg},
+		&infravirtrigaudiov1beta1.OperationAttempt{Kind: infravirtrigaudiov1beta1.OperationAttemptKindDelete}))
 	assert.False(t, networkRefusedCreate(identityAttempt{},
 		&infravirtrigaudiov1beta1.OperationAttempt{Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate}))
 }

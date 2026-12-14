@@ -375,8 +375,8 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		}
 		if networkRefusedCreate(ia, a) {
 			// Nothing ran, and the VM's network attachments now ask for a
-			// security control the Provider does not enforce: the Create is
-			// closed as not performed, never delivered again.
+			// security control the Provider does not enforce: the Create (or
+			// power-on) is closed as not performed, never delivered again.
 			return r.closeAttempt(ctx, vm, ia, a, infravirtrigaudiov1beta1.OperationAttemptOutcomeCancelled, networkRefusalNotResent, "")
 		}
 		// The host signed that it has no record under its current
