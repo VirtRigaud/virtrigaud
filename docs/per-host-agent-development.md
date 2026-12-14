@@ -3092,8 +3092,16 @@ and isolated bridges.
 
 **What the access VLAN isolates, and what it does not.** The access VLAN is
 the host administrator's choice, per host, for every VM NIC on that host;
-no field of a VirtualMachine or a VMNetworkAttachment selects it (a
-network entry naming a VLAN is refused). It keeps the VMs' frames on that
+no field of a VirtualMachine or a VMNetworkAttachment selects it. The
+manager does not create a VM on a `cloudhypervisor` Provider whose
+VMNetworkAttachment sets a VLAN or trunk (`vsphere.vlan`, `proxmox.vlanTag`),
+an MTU other than the default 1500 (`network.mtu`, `proxmox.mtu`), or an
+isolation, firewall, encryption, port-security or filter setting: the VM's
+Ready and Provisioning conditions are False with reason
+`NetworkNotSupported`, naming the fields, a Warning event is recorded, and
+nothing is sent (checked at every Create and re-create; an attachment edited
+after the VM was created changes nothing on the host). The agent also refuses
+a Create request whose network entry names a VLAN. It keeps the VMs' frames on that
 VLAN, apart from the other VLANs of the same bridge (for example the host's
 own management VLAN): the bridge drops a guest's frame tagged with any
 other VLAN, and frames of other VLANs never reach the guest. It does **not**
@@ -3251,6 +3259,15 @@ performed (the backend refuses the recorded segment) and the reconcile
 reports the TAP as drift and leaves it as it is; a new Create of the VM
 releases the earlier TAP and makes it on the new VLAN and MTU.
 
+A VLAN change, or the removal of a VLAN from the helper's
+`network.accessVLANs`, therefore takes effect for a VM only after it stops:
+a running VM keeps forwarding on its old (or revoked) VLAN until then. Once
+it stops, the helper refuses to set its TAP up again (`TAP_SET_STATE`
+re-reads the TAP's VLANs and the bridge's filtering, and refuses unless the
+TAP is exactly an access port of a VLAN still allowed), so the VM needs a
+new Create on the new VLAN. To cut a running VM off a revoked VLAN at once,
+stop it.
+
 **How the VMM gets it.** Cloud Hypervisor takes a network descriptor only
 with `vm.add-net` by `SCM_RIGHTS` (descriptors named in a `vm.create` body are
 dropped, and `--net fd=` on the command line needs a command-line VM). So,
@@ -3318,7 +3335,8 @@ to an existing device, `TUNSETOWNER` root, `TUNSETPERSIST`). Its verbs refuse:
 | `OUT_OF_RANGE` / `range` | an owner uid outside the VM uid range |
 | `OUT_OF_RANGE` / `vlan` | an access VLAN the configuration does not allow on the bridge (`network.accessVLANs`) |
 | `UNSUPPORTED_HOST` / `bridge` | a bridge the configuration does not name, or that the host does not have as a bridge |
-| `UNSUPPORTED_HOST` / `vlan` | an access VLAN on a bridge that does not filter VLANs with 802.1Q, or no access VLAN on a bridge that filters VLANs |
+| `UNSUPPORTED_HOST` / `vlan` | an access VLAN on a bridge that does not filter VLANs with 802.1Q, or no access VLAN on a bridge that filters VLANs; at `TAP_SET_STATE` up, a TAP that is not exactly an access port of a VLAN the configuration allows on its filtering bridge, or that carries VLANs (other than the bridge's default PVID) on a bridge that does not filter VLANs, or whose bridge has access VLANs configured and does not filter them |
+| `TARGET_MISMATCH` / `bridge` | `TAP_ENSURE` of an existing TAP enslaved to another bridge (it is never moved; one on no bridge is set down before it is enslaved) |
 | `UNSUPPORTED_HOST` / `mtu` | an MTU that is not the bridge's, or larger than a port of the bridge has |
 | `INTERNAL` / `internal` | among others: the TAP's VLANs could not be made or read back exactly (the TAP is then down) |
 | `TARGET_MISMATCH` / `stamp` | the TAP exists and is not a TAP of the shape the helper makes (tun owner root, no tun group, persistent, one queue, no packet information, a virtio-net header; every verb checks it), or its stamp names another VM, NIC, binding or VM uid (an unstamped TAP of the helper's shape is accepted only by `TAP_ENSURE`, which stamps it, and by `TAP_DELETE`, so a TAP the helper made but did not stamp can always be released) |
@@ -3327,7 +3345,8 @@ to an existing device, `TUNSETOWNER` root, `TUNSETPERSIST`). Its verbs refuse:
 
 `TAP_LIST` answers every tun device in TAP mode with the agent's name shape
 (at most 256; more is an overflow, and a TAP missing from an overflowed list
-is unknown), with its MTU and bridge VLANs.
+is unknown), with its MTU and bridge VLANs; it fails when the VLANs cannot
+be read.
 
 **Mutation guards.** `net-mac-local-unicast`, `net-stamp-match`,
 `net-orphan-report-only`, `net-owner-checked`, `net-tap-fd-checked`,
@@ -3338,7 +3357,8 @@ is unknown), with its MTU and bridge VLANs.
 `ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid`,
 `ch-net-deactivate-on-stop`, `helper-net-vlan-allowed`, `helper-net-vlan-enforceable`,
 `helper-net-access-port-exact`, `helper-net-segment-fail-closed`, `helper-net-mtu-checked`,
-`net-segment-match`, `net-segment-read-back` and `ch-net-segment-recorded`; each makes a test
+`helper-net-no-reenslave`, `helper-net-up-rechecks-vlan`, `net-segment-match`,
+`net-segment-read-back` and `ch-net-segment-recorded`; each makes a test
 fail when it is switched off
 (`hack/agent-mutation.sh`).
 
