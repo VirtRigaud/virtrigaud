@@ -269,13 +269,23 @@ agent cannot realise exactly: an access VLAN, `MACOnly` or `Strict`, a MAC or
 addresses. The manager then reports `HostCannotEnforce` naming the agent's
 refusal and does not deliver the same authorisation to that host again for
 10 minutes (or until it changes); the refusal is unsigned, so it is only ever
-a reason not to send. When it runs, the agent checks that every NIC is on
+a reason not to send. A Create the agent refused this way is held (never
+closed on that refusal) and delivered again at most once every 10 minutes
+per VM and host, and once more after a manager restart (the refusal is
+remembered in memory only), until the VM is deleted or the cause is fixed.
+When it runs, the agent checks that every NIC is on
 its configured physical network, which must be reported ready, not
 VLAN-filtering and at exactly the authorised MTU, and that a power-on's NICs
 are the ones the VM was created with. Each NIC records the authorisation it
-was realised under, so a power-on or restart resumed without its request
-after an agent restart (the request is kept in memory only) is checked
-against the recorded values instead of skipping the check. In this release,
+was realised under (at its Create, or at the first authorised start of a VM
+created without one), and a power-on or restart that carries no
+authorisation is refused for a VM whose NICs have one. A power-on or restart
+resumed without its request after an agent restart (the request is kept in
+memory only) is never started unchecked: a NIC with a recorded authorisation
+is checked against it, and a NIC without one against the host's current
+physical network (the NIC's, reported ready, and untagged, or
+VLAN-filtering for a NIC on an access VLAN of the host's own
+configuration). In this release,
 therefore, only `Untagged` entries with `antiSpoof: None` in the Provider's
 own namespace can be realised, and `None` provides **no isolation**.
 
@@ -287,7 +297,13 @@ sent: a power-on is superseded (a later power-on is a new, newly authorised
 attempt), a restart is closed as cancelled, and a Create is held with the
 gate's reason (`EntryChanged` when only the stored authorisation differs);
 as for every held Create, it ends only on the host's signed retirement, a
-Delete or a force-delete.
+Delete or a force-delete. The same decision is made before an operation the
+host accepted under an earlier manager term is adopted (delivered again
+under the new term, which lets its next steps run): when it does not hold,
+the operation is not adopted and not closed (what it already did is
+unknown); it is held with `OperationOutcomeUnknown` naming the network
+reason, never delivered again, and a Delete supersedes a held power-on or
+restart.
 
 **Lab check** (two namespaces). In this release only an `Untagged`/`None`
 entry can get an entry label (no agent reports the anti-spoofing
