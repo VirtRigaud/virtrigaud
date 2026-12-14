@@ -292,11 +292,17 @@ func (l *vmLocks) acquire(ctx context.Context, vm string, try bool) (release fun
 			return nil, false
 		}
 	} else {
+		// A free lock is taken even after ctx ended (a step past its
+		// deadline still cleans up); only the wait ends with ctx.
 		select {
 		case x.ch <- struct{}{}:
-		case <-ctx.Done():
-			drop()
-			return nil, false
+		default:
+			select {
+			case x.ch <- struct{}{}:
+			case <-ctx.Done():
+				drop()
+				return nil, false
+			}
 		}
 	}
 	return func() { <-x.ch; l.steps.Add(1); drop() }, true
