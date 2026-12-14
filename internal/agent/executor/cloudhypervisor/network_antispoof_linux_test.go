@@ -316,3 +316,24 @@ func TestNetworkVMNetworkStateUnrecordedTap(t *testing.T) {
 	_, err = y.exec.VMNetworkState(ctx, vm2, b2)
 	assert.Error(t, err, "a TAP of the placement its record does not name")
 }
+
+// Once StopAll began (its power buttons pressed, the VMs not yet killed),
+// the network reconcile activates no TAP again: a concurrent reconcile
+// would otherwise bring up the TAP of a VM being killed.
+func TestNetworkReconcileStopsWithStopAll(t *testing.T) {
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted,
+		x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, modeAuth(strictMode, addr4(192, 0, 2, 10, 24)))).State)
+	n.set(func(n *fakeNetwork) {
+		for _, tp := range n.taps {
+			tp.up = false
+		}
+	})
+	x.exec.BeginStopForTest()
+	rep, err := x.exec.ReconcileNetwork(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, rep.Activated)
+	assert.False(t, n.tap(vm).up, "the TAP of a VM being stopped was activated again")
+}

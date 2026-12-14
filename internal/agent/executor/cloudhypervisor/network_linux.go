@@ -617,6 +617,10 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 			errs = append(errs, ctx.Err())
 			break
 		}
+		if e.stopping.Load() && !guard.Off(guard.CHNetReconcileStopsWithVMs) {
+			rep.Drift = append(rep.Drift, netlife.Finding{Detail: "the VMs are being stopped: the network is not reconciled"})
+			break
+		}
 		release, ok := e.vmLocks.acquire(ctx, vm, true)
 		if !ok {
 			rep.Drift = append(rep.Drift, netlife.Finding{Detail: "VM " + vm + " has a step running: its NICs are left to its operation"})
@@ -630,6 +634,10 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 				break
 			}
 			seq = now
+		}
+		if e.stopping.Load() && !guard.Off(guard.CHNetReconcileStopsWithVMs) {
+			release()
+			break
 		}
 		r, err := e.reconcileVM(ctx, b, v, vm, obs)
 		release()

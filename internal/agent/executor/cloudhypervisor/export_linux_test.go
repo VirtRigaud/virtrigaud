@@ -26,3 +26,6 @@ func (e *Executor) HoldVMForTest(vm string) func() {
 	release, _ := e.vmLocks.acquire(context.Background(), vm, false)
 	return release
 }
+
+// BeginStopForTest marks StopAll begun, as its first step does.
+func (e *Executor) BeginStopForTest() { e.stopping.Store(true) }

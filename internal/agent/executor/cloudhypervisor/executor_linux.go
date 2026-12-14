@@ -241,6 +241,8 @@ type Executor struct {
 	// vmLocks are the VMs' locks: every step holds its VM's, and the
 	// network reconcile takes the ones that are free.
 	vmLocks vmLocks
+	// stopping: StopAll began; the network reconcile does nothing more.
+	stopping atomic.Bool
 }
 
 // vmLocks are per-VM locks, each dropped once nobody holds or waits for it.
@@ -1638,6 +1640,9 @@ func (e *Executor) Describe(ctx context.Context, vm string) (executor.VMState, e
 // button, then, once ShutdownWait passed (or ctx ended), every VMM still
 // found is killed.
 func (e *Executor) StopAll(ctx context.Context) error {
+	// The network reconcile stops first: it never activates again a TAP
+	// of a VM being stopped.
+	e.stopping.Store(true)
 	v, err := e.vmmOnly()
 	if err != nil {
 		return err
@@ -1675,7 +1680,21 @@ func (e *Executor) StopAll(ctx context.Context) error {
 	// slow one never keeps the others from being asked.
 	kctx := context.WithoutCancel(ctx)
 	left := map[string]error{}
+	// Each VM is handled under its lock when it can be had within one
+	// PowerOffWait for all of them (a reconcile in progress ends first); the
+	// locks are held until the kills are done, and the kills run regardless.
+	lctx, lcancel := context.WithTimeout(kctx, e.o.PowerOffWait)
+	defer lcancel()
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
 	for vm := range all {
+		if release, locked := e.vmLocks.acquire(lctx, vm, false); locked {
+			releases = append(releases, release)
+		}
 		fctx, cancel := context.WithTimeout(kctx, e.o.PowerOffWait)
 		_, found, err := e.find(fctx, v, vm)
 		cancel()

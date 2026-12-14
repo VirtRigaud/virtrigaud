@@ -1881,6 +1881,8 @@ const (
 	HelperNetFilterEcho Name = "helper-net-filter-echo"
 	// NetFilterPeriodicReconcile: the agent reconciles the VM network at every network report, not only at its start.
 	NetFilterPeriodicReconcile Name = "net-filter-periodic-reconcile"
+	// CHNetReconcileStopsWithVMs: once the executor stops every VM (StopAll), the network reconcile acts on no VM any more.
+	CHNetReconcileStopsWithVMs Name = "ch-net-reconcile-stops-with-vms"
 	// CHNetNICActiveUnlessDenied: a NIC is reported not active only when its TAP is down or its filter is an intact deny-all.
 	CHNetNICActiveUnlessDenied Name = "ch-net-nic-active-unless-denied"
 	// CHNetNICStateUnrecorded: a VM's NIC state is no answer while the host has a TAP of the placement that its record does not name.
@@ -2184,6 +2186,6 @@ func All() []Name {
 		HelperNetFilterReadBack, HelperNetFilterMACOfTap, HelperNetFilterLostSetsDown, HelperNetFilterFailClosed, HelperNetFilterRequired,
 		NetFilterActivated, NetFilterDriftReactivates, CHNetAntiSpoofCapability, CHNetNICStateEnforced, CHNetResumedPowerOnStrict,
 		HelperNetFilterMark, HelperNetFilterDownWhenNotReady, HelperNetFilterModeMatch, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
-		NetFilterPeriodicReconcile, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
+		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 	}
 }
