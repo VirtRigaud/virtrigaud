@@ -1,0 +1,55 @@
+# The manager's grants on NetworkAddressClaim (development builds only).
+# Keep in step with charts/virtrigaud/templates/network-claims.yaml
+# (internal/netclaim/chart_test.go compares them). The ServiceAccount is the
+# one config/default creates (namePrefix virtrigaud-, namespace
+# virtrigaud-system); change both subjects and the policy's user name
+# together if yours differs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: virtrigaud-network-claims
+  labels:
+    app.kubernetes.io/name: virtrigaud
+    app.kubernetes.io/component: network-claims
+rules:
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["networkaddressclaims"]
+  verbs: ["get", "list", "watch", "create", "update", "delete"]
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["networkaddressclaims/status"]
+  verbs: ["update", "patch"]
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["networkaddressclaims/finalizers"]
+  verbs: ["update"]
+- apiGroups: ["admissionregistration.k8s.io"]
+  resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+  verbs: ["get"]
+  resourceNames: ["virtrigaud-network-claims"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: virtrigaud-network-claims
+  labels:
+    app.kubernetes.io/name: virtrigaud
+    app.kubernetes.io/component: network-claims
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: virtrigaud-network-claims
+subjects:
+- kind: ServiceAccount
+  name: virtrigaud-controller-manager
+  namespace: virtrigaud-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: virtrigaud-network-claims-viewer
+  labels:
+    app.kubernetes.io/name: virtrigaud
+    app.kubernetes.io/component: network-claims
+rules:
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["networkaddressclaims"]
+  verbs: ["get", "list", "watch"]

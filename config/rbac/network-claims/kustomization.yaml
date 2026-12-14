@@ -1,0 +1,8 @@
+# Network address claims (development builds only). Not referenced by
+# config/default: apply it on purpose, with a development manager started
+# with --dev-network-claims (see README.md). It holds the manager's claim
+# grants and, alongside them, the admission policy that lets only the
+# manager write claims; never apply one without the other.
+resources:
+- role.yaml
+- policy.yaml

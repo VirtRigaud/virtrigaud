@@ -17,6 +17,7 @@ limitations under the License.
 package netclaim
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -152,4 +153,65 @@ func TestChart_NetworkClaims(t *testing.T) {
 	out, err = renderChart(t, append(slices.Clone(on), "--kube-version", "1.29.0")...)
 	require.Error(t, err)
 	assert.Contains(t, out, "Kubernetes 1.30")
+}
+
+// kustomizeManager is the manager identity of a config/default install.
+const kustomizeManager = "system:serviceaccount:virtrigaud-system:virtrigaud-controller-manager"
+
+// The default manager role grants nothing on claims (a release install
+// cannot write them); the opt-in overlay config/rbac/network-claims grants
+// what the chart grants, with the policy exactly as Policy builds it, and
+// nothing in config/ references the overlay.
+func TestKustomize_NetworkClaims(t *testing.T) {
+	root := filepath.Join("..", "..", "config")
+	def, err := os.ReadFile(filepath.Join(root, "rbac", "role.yaml"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(def), ClaimResource, "the default manager role grants nothing on claims")
+	for _, k := range []string{filepath.Join(root, "rbac", "kustomization.yaml"), filepath.Join(root, "default", "kustomization.yaml")} {
+		raw, err := os.ReadFile(k)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "network-claims", k)
+	}
+
+	dir := filepath.Join(root, "rbac", "network-claims")
+	read := func(name string) map[string][]string {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		return chartDocs(t, string(raw))
+	}
+	policy := read("policy.yaml")
+	require.Len(t, policy["ValidatingAdmissionPolicy"], 1)
+	require.Len(t, policy["ValidatingAdmissionPolicyBinding"], 1)
+	var p admissionregistrationv1.ValidatingAdmissionPolicy
+	require.NoError(t, yaml.UnmarshalStrict([]byte(policy["ValidatingAdmissionPolicy"][0]), &p))
+	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	require.NoError(t, yaml.UnmarshalStrict([]byte(policy["ValidatingAdmissionPolicyBinding"][0]), &b))
+	want, wantBinding := Policy(kustomizeManager)
+	assert.Equal(t, PolicyName, p.Name)
+	assert.Equal(t, want.Spec, p.Spec)
+	assert.Equal(t, wantBinding.Spec, b.Spec)
+
+	roles := read("role.yaml")
+	raw, err := renderChart(t, "--set", "experimental.networkClaims.enabled=true", "--set", "experimental.networkClaims.developmentBuild=true")
+	require.NoError(t, err, raw)
+	chartRoles := map[string]rbacv1.ClusterRole{}
+	for _, d := range chartDocs(t, raw)["ClusterRole"] {
+		var r rbacv1.ClusterRole
+		require.NoError(t, yaml.Unmarshal([]byte(d), &r))
+		chartRoles[r.Name] = r
+	}
+	got := map[string]rbacv1.ClusterRole{}
+	for _, d := range roles["ClusterRole"] {
+		var r rbacv1.ClusterRole
+		require.NoError(t, yaml.UnmarshalStrict([]byte(d), &r))
+		got[r.Name] = r
+	}
+	assert.Equal(t, chartRoles["rel-virtrigaud-network-claims"].Rules, got["virtrigaud-network-claims"].Rules)
+	assert.Equal(t, chartRoles["virtrigaud-network-claims-viewer"].Rules, got["virtrigaud-network-claims-viewer"].Rules)
+	require.Len(t, roles["ClusterRoleBinding"], 1)
+	var rb rbacv1.ClusterRoleBinding
+	require.NoError(t, yaml.UnmarshalStrict([]byte(roles["ClusterRoleBinding"][0]), &rb))
+	assert.Equal(t, "virtrigaud-network-claims", rb.RoleRef.Name)
+	assert.Equal(t, []rbacv1.Subject{{Kind: "ServiceAccount", Name: "virtrigaud-controller-manager", Namespace: "virtrigaud-system"}},
+		rb.Subjects)
 }
