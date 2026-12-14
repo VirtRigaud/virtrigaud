@@ -851,3 +851,60 @@ const (
 	// locally: nothing is sent, signed or unsigned.
 	ReasonOperationIdentityUnsupported = "OperationIdentityUnsupported"
 )
+
+// ConditionNetworkAuthorized is set on a VirtualMachine of a cloudhypervisor
+// Provider whose HostPool has a network catalogue (and on one that names a
+// catalogue entry when there is none): True (reason NetworkAuthorized) when
+// every NIC resolves to a catalogue entry the VM's namespace is granted and
+// that the NIC may use as configured, False with one of the
+// ReasonNetwork* reasons otherwise. While it is False the VM is not created,
+// started or restarted; a running VM is never stopped by it. Its message
+// never names another namespace, VM or address owner.
+const ConditionNetworkAuthorized = "NetworkAuthorized"
+
+// Reasons of ConditionNetworkAuthorized.
+const (
+	// ReasonNetworkAuthorized: every NIC is authorised.
+	ReasonNetworkAuthorized = "Authorized"
+	// ReasonNetworkCatalogEntryRequired: the HostPool has a network
+	// catalogue and a NIC's VMNetworkAttachment names no catalogue entry
+	// (spec.network.cloudHypervisor), or the NIC has no networkRef.
+	ReasonNetworkCatalogEntryRequired = "CatalogEntryRequired"
+	// ReasonNetworkEntryNotFound: the named catalogue entry does not exist
+	// (or the HostPool has no catalogue).
+	ReasonNetworkEntryNotFound = "EntryNotFound"
+	// ReasonNetworkEntryInvalid: the named catalogue entry fails validation.
+	ReasonNetworkEntryInvalid = "EntryInvalid"
+	// ReasonNetworkEntryChanged: the catalogue entry the NIC was placed on
+	// now has another physical network, segmentation, MTU or anti-spoofing
+	// mode (removed and re-added under the same name).
+	ReasonNetworkEntryChanged = "EntryChanged"
+	// ReasonNetworkNotGranted: the VM's namespace is not granted the entry,
+	// and the VM was never placed on it.
+	ReasonNetworkNotGranted = "NotGranted"
+	// ReasonNetworkGrantRevoked: the VM's namespace is no longer granted
+	// the entry it was placed on. The VM keeps running; it is not started
+	// again until the grant is restored.
+	ReasonNetworkGrantRevoked = "GrantRevoked"
+	// ReasonNetworkAddressOutsidePolicy: a configured address does not
+	// parse, or is not permitted by the entry's address policy, or the
+	// guest MTU exceeds the entry's.
+	ReasonNetworkAddressOutsidePolicy = "AddressOutsidePolicy"
+	// ReasonNetworkMACNotPermitted: the NIC sets macAddress and the entry
+	// does not allow tenant MACs, or the MAC is not a locally administered
+	// unicast address.
+	ReasonNetworkMACNotPermitted = "MACNotPermitted"
+	// ReasonNetworkClaimStoreUnavailable: an address that must be claimed
+	// before use cannot be claimed.
+	ReasonNetworkClaimStoreUnavailable = "ClaimStoreUnavailable"
+	// ReasonNetworkChangeNeedsRecreate: the NICs of a placed VM changed
+	// (their set, order or catalogue entry); a NIC is never moved.
+	ReasonNetworkChangeNeedsRecreate = "NetworkChangeNeedsRecreate"
+	// ReasonNetworkHostCannotEnforce: the VM's host cannot carry what the
+	// entry asks for (its agent does not take network authorisations, or
+	// does not enforce the entry's anti-spoofing mode).
+	ReasonNetworkHostCannotEnforce = "HostCannotEnforce"
+	// ReasonNetworkDevelopmentOnly: this build does not act on network
+	// catalogue entries (they are acted on only by development builds).
+	ReasonNetworkDevelopmentOnly = "DevelopmentBuildRequired"
+)

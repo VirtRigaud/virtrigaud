@@ -32,6 +32,7 @@ import (
 	ch "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // labSegment is the segment of the tests' VLAN physical network.
@@ -44,6 +45,11 @@ func newSegHx(t *testing.T, seg netlife.Segment) (*hx, *fakeNetwork) {
 	n := newFakeNetwork()
 	n.seg = &seg
 	require.NoError(t, x.exec.AttachNetwork(n, "dev", seg))
+	// The agent's network report of dev: ready, filtering VLANs when seg
+	// has an access VLAN.
+	x.exec.SetPhysnetState(func() *providerv1.PhysnetState {
+		return &providerv1.PhysnetState{Name: "dev", Ready: true, Mtu: seg.MTU, Untagged: seg.AccessVLAN == 0}
+	})
 	return x, n
 }
 

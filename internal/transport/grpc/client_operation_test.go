@@ -268,3 +268,58 @@ func TestPreparedOperation_StringRedacts(t *testing.T) {
 		assert.Contains(t, s, "redacted")
 	}
 }
+
+// TestBuildOperation_NetworkAuthorization: a Create's and a PowerOn's or
+// Reboot's network authorisation is in the signed request bytes; the
+// unsigned Create never sends one; any other kind carrying one is refused
+// before anything is sent; and a Reconfigure's desired configuration never
+// carries the Create's.
+func TestBuildOperation_NetworkAuthorization(t *testing.T) {
+	srv := &opRecorderServer{}
+	cli := newTestClientForVMOps(t, srv, "cloudhypervisor", "identity")
+	ctx := context.Background()
+	auth := &providerv1.NetworkAuthorization{Version: 1, Nics: []*providerv1.NICAuthorization{{Name: "eth0",
+		CatalogEntry: "prod", PhysicalNetwork: "lab", Mtu: 1500, GuestMtu: 1500, AntiSpoof: providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE}}}
+
+	create := opTestRequest(contracts.OperationKindCreate)
+	create.Spec.NetworkAuthorization = auth
+	p, err := cli.BuildOperation(ctx, opTestIdentity(), create)
+	require.NoError(t, err)
+	var cr providerv1.CreateRequest
+	require.NoError(t, proto.Unmarshal(p.RequestBytes, &cr))
+	assert.True(t, proto.Equal(auth, cr.GetNetworkAuthorization()), "Create: %v", cr.GetNetworkAuthorization())
+
+	for _, kind := range []contracts.OperationKind{contracts.OperationKindPowerOn, contracts.OperationKindReboot} {
+		req := opTestRequest(kind)
+		req.NetworkAuthorization = auth
+		p, err := cli.BuildOperation(ctx, opTestIdentity(), req)
+		require.NoError(t, err)
+		var pr providerv1.PowerRequest
+		require.NoError(t, proto.Unmarshal(p.RequestBytes, &pr))
+		assert.True(t, proto.Equal(auth, pr.GetNetworkAuthorization()), "%s: %v", kind, pr.GetNetworkAuthorization())
+	}
+	for _, kind := range []contracts.OperationKind{contracts.OperationKindCreate, contracts.OperationKindDelete,
+		contracts.OperationKindPowerOff, contracts.OperationKindShutdownGraceful, contracts.OperationKindReconfigure} {
+		req := opTestRequest(kind)
+		req.NetworkAuthorization = auth
+		_, err := cli.BuildOperation(ctx, opTestIdentity(), req)
+		assert.Error(t, err, kind)
+	}
+
+	reconf := opTestRequest(contracts.OperationKindReconfigure)
+	reconf.Spec.NetworkAuthorization = auth
+	p, err = cli.BuildOperation(ctx, opTestIdentity(), reconf)
+	require.NoError(t, err)
+	var rr providerv1.ReconfigureRequest
+	require.NoError(t, proto.Unmarshal(p.RequestBytes, &rr))
+	assert.NotContains(t, rr.GetDesiredJson(), "NetworkAuthorization")
+	assert.NotContains(t, rr.GetDesiredJson(), "prod")
+	assert.Empty(t, srv.all())
+
+	plain := newTestClientForVMOps(t, srv, "libvirt", "plain")
+	_, err = plain.Create(ctx, create.Spec)
+	require.NoError(t, err)
+	sent, ok := srv.last(t, providerv1.Provider_Create_FullMethodName).(*providerv1.CreateRequest)
+	require.True(t, ok)
+	assert.Nil(t, sent.GetNetworkAuthorization(), "the unsigned Create sent a network authorisation")
+}

@@ -102,12 +102,13 @@ func (s *identityStub) BuildOperation(_ context.Context, id contracts.OperationA
 	switch req.Kind {
 	case contracts.OperationKindCreate:
 		msg = &providerv1.CreateRequest{Name: req.Spec.Name, TargetHostId: id.HostID,
-			Owner: &providerv1.ObjectIdentity{Uid: id.VMUID}, UserData: s.userData}
+			Owner: &providerv1.ObjectIdentity{Uid: id.VMUID}, UserData: s.userData,
+			NetworkAuthorization: req.Spec.NetworkAuthorization}
 	case contracts.OperationKindPowerOn, contracts.OperationKindPowerOff, contracts.OperationKindReboot,
 		contracts.OperationKindShutdownGraceful:
 		row, _ := operation.RowFor(wireKinds[req.Kind])
 		msg = &providerv1.PowerRequest{Id: req.VM.ID, Op: row.FixedPowerOp, TargetHostId: req.VM.HostID,
-			Owner: &providerv1.ObjectIdentity{Uid: req.VM.Owner.UID}}
+			Owner: &providerv1.ObjectIdentity{Uid: req.VM.Owner.UID}, NetworkAuthorization: req.NetworkAuthorization}
 	case contracts.OperationKindReconfigure:
 		desired, err := json.Marshal(req.Spec)
 		if err != nil {

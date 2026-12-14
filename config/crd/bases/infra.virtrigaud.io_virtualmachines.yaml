@@ -929,6 +929,50 @@ spec:
                 description: Message provides additional details about the current
                   state
                 type: string
+              networks:
+                description: |-
+                  Networks is the state of each NIC, by spec.networks[].name. Written
+                  for VMs of a cloudhypervisor Provider whose HostPool has a network
+                  catalogue (development builds) only, when the VM is first placed, and
+                  only when it changes; it carries no timestamps or counters.
+                items:
+                  description: |-
+                    VMNetworkInterfaceStatus is the state of one NIC of a VirtualMachine of a
+                    cloudhypervisor Provider.
+                  properties:
+                    catalogEntry:
+                      description: CatalogEntry is the network catalogue entry the
+                        NIC was placed on.
+                      maxLength: 63
+                      type: string
+                    entryIdentity:
+                      description: |-
+                        EntryIdentity records what the catalogue entry was when the NIC was
+                        placed on it: a version tag ("v1:") and a truncated, unkeyed SHA-256
+                        of the entry's physical network, segmentation, MTU and anti-spoofing
+                        mode. It detects a change of the entry; it is NOT confidential (anyone
+                        who can read this status can test guesses of those values against it).
+                        It is stable across managers and across a re-created Provider. The
+                        operator compares it with the entry's current definition before every
+                        create attempt, start and restart of the VM: an entry that was removed
+                        and re-added under the same name with another definition is refused
+                        (NetworkAuthorized=False/EntryChanged), never silently applied to the
+                        NIC. Written only by the operator.
+                      maxLength: 64
+                      type: string
+                    name:
+                      description: Name is spec.networks[].name.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               observedGeneration:
                 description: ObservedGeneration reflects the generation observed by
                   the controller

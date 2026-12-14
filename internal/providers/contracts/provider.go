@@ -18,6 +18,8 @@ package contracts
 
 import (
 	"context"
+
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // PowerOp represents a power operation type
@@ -75,6 +77,12 @@ type CreateRequest struct {
 	// manager) never authorizes a bind. Providers that do not key by a shared
 	// name ignore it.
 	Owner ObjectIdentity
+	// NetworkAuthorization is the NIC authorisation of a VM of a
+	// cloudhypervisor Provider whose HostPool has a network catalogue
+	// (CreateRequest.network_authorization). It is sent only inside a signed
+	// operation; nil for every other VM. Never part of a Reconfigure's
+	// desired configuration.
+	NetworkAuthorization *providerv1.NetworkAuthorization `json:"-"`
 }
 
 // ObjectIdentity names a Kubernetes object: the authoritative UID plus the

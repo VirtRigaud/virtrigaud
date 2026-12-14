@@ -105,6 +105,14 @@ var releaseSites = map[releaseSite]int{
 	// run it, the next Describe sees the power state and the one the spec
 	// asks for follows.
 	{"virtualmachine_operation_answers.go", "driveSigned", "supersedeForPowerChange"}: 1, // signed NO_RECORD, power intent withdrawn
+	// A Reboot whose host signed NO_RECORD and whose network gate, decided
+	// again before it would be delivered again, no longer gives the
+	// authorisation its stored request carries (a grant revoked, an entry
+	// changed, a host that cannot carry it): closed Cancelled, never
+	// delivered again. The VM exists and keeps running; should a delivery
+	// in transit still reboot it, the guest restarts on the NICs it already
+	// had (redeliveryNetworkGate).
+	{"virtualmachine_network_auth.go", "redeliveryNetworkGate", "closeAttempt"}: 1, // signed NO_RECORD of a Reboot, network gate
 	// Host ledger (development builds): a host-signed retirement answer of
 	// the attempt's op_id in the ledger's adopted session, covered by the
 	// ledger, or a signed NO_RECORD under a frozen enrolment continuous with
@@ -154,7 +162,7 @@ var releaseSites = map[releaseSite]int{
 }
 
 // releaseSiteTotal is the number of calls releaseSites enumerates.
-const releaseSiteTotal = 41
+const releaseSiteTotal = 42
 
 // lastArgName returns the identifier or selector name of the last argument
 // of call, or "" when it is neither.

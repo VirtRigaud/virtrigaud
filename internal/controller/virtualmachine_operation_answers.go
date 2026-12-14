@@ -307,6 +307,13 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 				a.Kind, a.Attempt, operationHoldRecovery), operationHoldRecheckInterval), nil
 		}
 		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) {
+			// Adoption is the go-ahead of the operation's next steps: a
+			// Create, PowerOn or Reboot whose stored authorisation the
+			// network gate no longer gives is held, not adopted
+			// (adoptionNetworkGate).
+			if step, res, done, err := r.adoptionNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+				return step, res, err
+			}
 			// An operation the host holds from an earlier manager term:
 			// delivered again, same op_id, under the term's epoch, so the
 			// host adopts it and it resumes at its next step.
@@ -368,6 +375,11 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			return r.holdPredecessor(ctx, vm, a, "NO_RECORD")
 		}
 		if sent {
+			// A delivery its host's agent refused for its network
+			// authorisation is decided now, not delivered again later.
+			if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+				return step, res, err
+			}
 			return r.noSignedAnswer(ctx, vm, a, "the host has no record of it after it was delivered; it is delivered again later")
 		}
 		if poll.ledger {
@@ -377,6 +389,13 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			if d, done := r.retireUnknown(ctx, vm, ia, a, prepared, poll); done {
 				return d.step, d.res, d.err
 			}
+		}
+		// The stored request was authorised when the attempt was made: a
+		// Create, PowerOn or Reboot of a Cloud Hypervisor VM is delivered
+		// again only if its network gate still holds, with the same
+		// authorisation, on the same host (redeliveryNetworkGate).
+		if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+			return step, res, err
 		}
 		if networkRefusedCreate(ia, a) {
 			// The VM's network attachments now ask for a security control

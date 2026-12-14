@@ -69,6 +69,71 @@ message CreateRequest {
   // OperationEnvelope). When the manager sets it, it sets no other field. A
   // Provider that does not report supports_operation_identity ignores it.
   OperationEnvelope operation_envelope = 12;
+  // network_authorization is the manager's authorisation of the VM's NICs
+  // (see NetworkAuthorization), set only for a VM of a cloudhypervisor
+  // Provider whose HostPool has a network catalogue, and only inside the
+  // signed request bytes sent to an agent of API version 8 or later.
+  // Additive.
+  NetworkAuthorization network_authorization = 13;
+}
+
+// NetworkAuthorization is the manager's authorisation of a VM's NICs for one
+// realisation (Create, or a power-on or reboot). The agent derives every
+// NIC's segment, MTU, MAC and anti-spoofing mode from it and from nothing
+// else, refuses what it cannot enforce exactly, and never widens it. It is
+// only ever read from the signed request bytes of an operation envelope.
+message NetworkAuthorization {
+  // version is 1.
+  uint32 version = 1;
+  // nics are the VM's NICs in order: nics[i] is the agent's NIC i. At most
+  // 10.
+  repeated NICAuthorization nics = 2;
+}
+
+// NICAuthorization authorises one NIC.
+message NICAuthorization {
+  // name is spec.networks[].name; the Create's networks_json entry i has the
+  // same name.
+  string name = 1;
+  // catalog_entry is the catalogue entry's name (audit only).
+  string catalog_entry = 2;
+  // physical_network is the entry's physical network; the agent maps it to
+  // its own bridge and refuses one it does not have.
+  string physical_network = 3;
+  // access_vlan is the entry's access VLAN (1 to 4094), 0 for Untagged.
+  uint32 access_vlan = 4;
+  // mtu is the entry's MTU: the bridge's and the TAP's. It must equal the
+  // host's.
+  uint32 mtu = 5;
+  // guest_mtu is the MTU to configure in the guest, at most mtu.
+  uint32 guest_mtu = 6;
+  // mac is the NIC's MAC (6 bytes); empty: the agent's derived MAC.
+  bytes mac = 7;
+  // anti_spoof is what the host must enforce on the NIC.
+  AntiSpoofMode anti_spoof = 8;
+  // addresses are the NIC's claimed static addresses (not set in this
+  // release).
+  repeated AuthorizedAddress addresses = 9;
+}
+
+// AuthorizedAddress is one claimed static address of a NIC.
+message AuthorizedAddress {
+  // ip is 4 or 16 bytes.
+  bytes ip = 1;
+  // prefix_len is the guest's on-link prefix length (configuration only).
+  uint32 prefix_len = 2;
+}
+
+// AntiSpoofMode is a catalogue entry's anti-spoofing mode.
+enum AntiSpoofMode {
+  // ANTI_SPOOF_MODE_UNSPECIFIED is refused.
+  ANTI_SPOOF_MODE_UNSPECIFIED = 0;
+  // ANTI_SPOOF_MODE_NONE: no anti-spoofing and no isolation.
+  ANTI_SPOOF_MODE_NONE = 1;
+  // ANTI_SPOOF_MODE_MAC_ONLY: source MAC enforcement.
+  ANTI_SPOOF_MODE_MAC_ONLY = 2;
+  // ANTI_SPOOF_MODE_STRICT: source MAC and IP enforcement.
+  ANTI_SPOOF_MODE_STRICT = 3;
 }
 
 message CreateResponse {
@@ -147,6 +212,10 @@ message PowerRequest {
   // OperationEnvelope). When the manager sets it, it sets no other field. A
   // Provider that does not report supports_operation_identity ignores it.
   OperationEnvelope operation_envelope = 6;
+  // network_authorization is the NIC authorisation a power-on or reboot of
+  // a VM of a cloudhypervisor Provider with a network catalogue is made
+  // under (see NetworkAuthorization); never set for another op. Additive.
+  NetworkAuthorization network_authorization = 7;
 }
 
 // Reconfigure virtual machine resources

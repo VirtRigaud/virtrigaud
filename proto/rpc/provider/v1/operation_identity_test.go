@@ -374,7 +374,11 @@ func TestOperationIdentity_FieldNumbersPinned(t *testing.T) {
 		checkFields(t, md, []fieldSpec{
 			{envelopeFieldName, rq.number, protoreflect.MessageKind, envelopeMessageName, false},
 		}, false)
-		if highest := highestFieldNumber(md); highest != rq.number {
+		// Fields added after the envelope are pinned here by name: only
+		// network_authorization (Create, Power) follows it.
+		highest := highestFieldNumber(md)
+		if fd := md.Fields().ByNumber(highest); highest != rq.number &&
+			(fd == nil || fd.Name() != "network_authorization" || highest != rq.number+1) {
 			t.Errorf("%s: operation_envelope (%d) is not the highest field number (%d)", md.FullName(), rq.number, highest)
 		}
 	}

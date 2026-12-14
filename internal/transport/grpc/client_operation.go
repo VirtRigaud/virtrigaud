@@ -270,11 +270,21 @@ func (c *Client) SendOperation(ctx context.Context, p contracts.PreparedOperatio
 // single-host call).
 func (c *Client) operationRequestMessage(req contracts.OperationRequest) (proto.Message, string, error) {
 	vm := req.VM
+	// A power-on or reboot may carry a network authorisation; no other
+	// power op, Delete or Reconfigure does.
+	if req.NetworkAuthorization != nil && req.Kind != contracts.OperationKindPowerOn && req.Kind != contracts.OperationKindReboot {
+		return nil, "", fmt.Errorf("a %s operation carries no network authorisation", req.Kind)
+	}
 	switch req.Kind {
 	case contracts.OperationKindCreate:
 		m, err := c.convertCreateRequest(req.Spec)
 		if err != nil {
 			return nil, "", fmt.Errorf("convert create request: %w", err)
+		}
+		// Set only here, inside the signed request: the unsigned Create
+		// never carries a network authorisation.
+		if req.Spec.NetworkAuthorization != nil {
+			m.NetworkAuthorization = proto.CloneOf(req.Spec.NetworkAuthorization)
 		}
 		return m, m.GetTargetHostId(), nil
 	case contracts.OperationKindDelete:
@@ -295,6 +305,9 @@ func (c *Client) operationRequestMessage(req contracts.OperationRequest) (proto.
 	m := &providerv1.PowerRequest{Id: vm.ID, Op: row.FixedPowerOp, TargetHostId: vm.HostID, Owner: vmOwner(vm)}
 	if req.Kind == contracts.OperationKindShutdownGraceful {
 		m.GracefulTimeoutSeconds = gracefulShutdownTimeoutSeconds
+	}
+	if req.NetworkAuthorization != nil {
+		m.NetworkAuthorization = proto.CloneOf(req.NetworkAuthorization)
 	}
 	return m, vm.HostID, nil
 }

@@ -156,6 +156,9 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 			return rejNetworkVisibility, net, nil
 		}
 	}
+	if why := ReportedLabelsRejection(h, ec.req.ReportedLabelsPool, ec.req.RequiredReportedLabels); why != "" {
+		return rejNetworkVisibility, why, nil
+	}
 
 	// 7. Required CPU features (ResourceConstraints.RequiredFeatures) vs
 	//    Host.status.cpuFeatures.
@@ -343,4 +346,34 @@ func hostAntiAffinityCap(haa *v1beta1.HostAntiAffinityRule) int {
 		return int(*haa.MaxVMsPerHost)
 	}
 	return defaultMaxVMsPerHost
+}
+
+// ReportedLabelsRejection reports why host h cannot carry the network
+// catalogue entries whose labels are required (Host.status.reportedLabels
+// keys, value "true") of the HostPool pool, or "" when it can (or nothing is
+// required). The labels are trusted only on a Host of pool that is not being
+// deleted and whose labels come from a currently verified signed answer
+// (AgentAnswerVerified True); spec.labels are never read. The scheduler
+// places by it, and the VirtualMachine controller checks a placed VM's host
+// with it before a power-on or reboot is sent.
+func ReportedLabelsRejection(h *v1beta1.Host, pool string, required []string) string {
+	if len(required) == 0 {
+		return ""
+	}
+	switch {
+	case h == nil:
+		return "host does not exist"
+	case !h.DeletionTimestamp.IsZero():
+		return "host is being deleted"
+	case pool == "" || h.Spec.PoolRef.Name != pool:
+		return "host is not in the HostPool that defines the network catalogue entries"
+	case !meta.IsStatusConditionTrue(h.Status.Conditions, ConditionAgentAnswerVerified):
+		return "host's network report is not from a verified signed answer"
+	}
+	for _, l := range required {
+		if !hasLabelValue(h.Status.ReportedLabels, l, labelValueTrue) {
+			return l
+		}
+	}
+	return ""
 }

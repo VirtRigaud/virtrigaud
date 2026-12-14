@@ -96,3 +96,20 @@ func HasErrorInfoReason(err error, reason string) bool {
 	}
 	return false
 }
+
+// NetworkAuthorizationRefusal returns the message of a GrantMismatchReason
+// refusal in err whose cause is GrantMismatchCauseNetwork, and whether err
+// carries one.
+func NetworkAuthorizationRefusal(err error) (string, bool) {
+	st, ok := status.FromError(err)
+	if !ok {
+		return "", false
+	}
+	for _, d := range st.Details() {
+		if info, ok := d.(*errdetails.ErrorInfo); ok && info.GetReason() == GrantMismatchReason && info.GetDomain() == ErrorInfoDomain &&
+			info.GetMetadata()[GrantMismatchCauseKey] == GrantMismatchCauseNetwork {
+			return st.Message(), true
+		}
+	}
+	return "", false
+}
