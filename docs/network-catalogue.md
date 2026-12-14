@@ -138,9 +138,12 @@ gets it installed again, or is set down; a table that was deleted is made
 again; a table that cannot be read (after a second try) sets every filtered
 TAP down and the host reports no anti-spoofing capability until it can be
 read. The agent reconciles its NICs at the same report and brings a TAP
-that was set down back up with its filter. A filter deleted by another
-privileged actor while the helper runs can leave a TAP unfiltered until the
-next report (at most 30 seconds).
+that was set down back up with its filter. Root can change any nftables
+table: a TAP's chain deleted by another privileged actor while the helper
+runs leaves that TAP forwarding unfiltered until the helper's next read of
+its table, at the agent's next report (at most about 30 seconds; a lab run
+measured 20 seconds), when the filter is installed again or the TAP set
+down.
 
 When the helper starts (after a crash, an upgrade, or a restart during
 which the ruleset was flushed, for example by a firewall service loading
@@ -148,9 +151,16 @@ which the ruleset was flushed, for example by a firewall service loading
 filtered one even when the table no longer holds its filter, and sets any
 such TAP that is up without an intact active filter down before it answers
 anything; the agent's reconcile at the next report (within 30 seconds)
-activates it again. A helper whose start check fails (the table cannot be
-made or read) filters nothing, sets every marked TAP that is up down,
-refuses to set one up, and retries the check with a growing delay. A
+activates it again. The start check exercises what the helper does for a
+NIC: it makes a throwaway TAP (`vrfilterprobe22`, down, never on a bridge),
+installs a deny-all, an active `Strict` and an active `MACOnly` filter on it
+in turn, reads each back as it reads every NIC's filter, and deletes the
+TAP and its filter's objects. A helper whose start check fails (an
+expression nft cannot load, a probe filter that does not read back as
+installed, a table that cannot be made or read) filters nothing, sets every
+marked TAP that is up down, refuses to set one up, and retries the check
+with a growing delay; the host then reports no anti-spoofing capability, so
+no `MACOnly` or `Strict` NIC is placed on it. A
 filter counts only when it is of the TAP's marked mode (a `MACOnly` filter
 on a TAP marked `Strict` does not). A filter whose TAP is gone (a kernel that
 keeps a device's chain after the device is deleted) is deleted at the next
@@ -158,8 +168,16 @@ report, and a new TAP always starts deny-all. After a host reboot the TAPs
 are made again, deny-all, and activated when their VMs start. A helper
 without a working `nft` (the binary missing or not owned and writable by
 root only, a symbolic link or a writable directory on its path, or its
-start check of every expression failing) filters nothing and refuses a
-filtered TAP, and the agent reports no anti-spoofing capability.
+start check failing) filters nothing and refuses a filtered TAP, and the
+agent reports no anti-spoofing capability.
+
+The read-back takes each chain's device from `nft -j list table netdev
+vrtg`. nft 1.0.9 (the version Ubuntu 24.04 ships) leaves a netdev base
+chain's device out of that listing (nft 1.1.7 prints it); the helper then
+reads the device from the text listing (`nft -a list table netdev vrtg`),
+only when that listing holds the same table and a chain of the same name
+and handle with exactly one device. A device neither listing establishes
+makes the filter not intact; it is never assumed from the chain's name.
 
 A VM's signed answer reports a NIC as not forwarding only when its TAP is
 down or behind an intact deny-all filter (a TAP that is up with a filter
@@ -273,7 +291,14 @@ segment only. It reports `antispoof-mac`, `antispoof-ipv4` and
 `antispoof-ipv6` (all three, or none) only while its net helper enforces TAP
 filters ([What the host enforces](#what-the-host-enforces)), so only
 `Untagged` entries can be labelled, and `MACOnly` or `Strict` ones only on
-such a host. `None` provides no
+such a host. The capabilities in an answer are those of the net helper's
+latest `TAP_LIST` answer (the agent lists the TAPs at least every 30
+seconds; a list that fails counts as not filtering), not of the previous
+report: they are withdrawn, or given back, by the first list that says so,
+and the labels follow at the next heartbeat that verifies an answer (every
+60 seconds). Right after an agent restart the physical network is reported
+not ready until the agent has identified the net helper and attached the
+network, so the labels are absent until the first heartbeat after that. `None` provides no
 isolation (see [Anti-spoofing modes](#anti-spoofing-modes)). The scheduler
 reads the entry labels (see below). See
 [Network state](operation-grants-wire-shape.md#network-state) for the wire
