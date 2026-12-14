@@ -770,6 +770,11 @@ const (
 	// not performed (Retired, FailedClean, Cancelled or Rejected); a new
 	// attempt is sent after a backoff.
 	ReasonOperationRetryBackoff = "OperationRetryBackoff"
+	// ReasonOperationRepeatSpaced: an operation that Succeeded a short
+	// while ago is asked for again; repeats of one operation kind are
+	// spaced (the gap doubling over consecutive repeats), and the message
+	// says when the next attempt is sent.
+	ReasonOperationRepeatSpaced = "OperationRepeatSpaced"
 	// ReasonOperationHostAtCapacity: the last attempt of an operation
 	// failed clean because its host had no room for it (the host's answer
 	// carries the outcome reason host_capacity, for example its VM leaf

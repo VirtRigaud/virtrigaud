@@ -658,7 +658,14 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 			// of the kind within repeatWindow (repeatGapWait), so a guest
 			// that powers itself off, or a Provider whose Describe lags its
 			// task, cannot drive a fast loop of new attempts.
-			if wait := r.repeatGapWait(vm, prev, r.now()); wait > 0 {
+			now := r.now()
+			if wait := r.repeatGapWait(vm, prev, now); wait > 0 {
+				next := now.Add(wait)
+				logger.V(1).Info("A repeat of the operation is spaced", "kind", prev.Kind, "attempt", prev.Attempt+1,
+					"wait", wait.Round(time.Second).String(), "next", next.UTC().Format(time.RFC3339))
+				k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationRepeatSpaced,
+					repeatSpacedMessage(prev, next), vm.Generation)
+				r.updateStatus(ctx, vm)
 				return stepWaiting, ctrl.Result{RequeueAfter: wait}, nil
 			}
 		default:

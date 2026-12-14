@@ -123,6 +123,14 @@ func (r *VirtualMachineReconciler) repeatGapWait(vm *infravirtrigaudiov1beta1.Vi
 	return 0
 }
 
+// repeatSpacedMessage is the Ready message of a VM whose new attempt of the
+// kind of prev (which Succeeded) waits until next to be sent.
+func repeatSpacedMessage(prev *infravirtrigaudiov1beta1.OperationAttempt, next time.Time) string {
+	return fmt.Sprintf("%s attempt %d succeeded and the VM asks for it again; repeats of one operation within %s are spaced, "+
+		"so attempt %d is sent at %s", prev.Kind, prev.Attempt, repeatWindow, prev.Attempt+1,
+		next.UTC().Truncate(time.Second).Format(time.RFC3339))
+}
+
 // forgetIdentityRepeats drops vm's identityRepeat records.
 func (r *VirtualMachineReconciler) forgetIdentityRepeats(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 	for _, kind := range []infravirtrigaudiov1beta1.OperationAttemptKind{

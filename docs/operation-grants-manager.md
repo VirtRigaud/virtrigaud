@@ -276,7 +276,9 @@ waits not at all and starts the doubling again. The kinds are counted apart, so 
 another power state starts its own count. So a guest that powers itself off again, or a
 Provider whose Describe lags its task, cannot drive a fast loop of attempts. The count is
 kept in the manager's memory, like its other pacing records: a manager restart only
-shortens a wait. A `lastTransitionTime` in the future counts as now. A `Create` or a `Delete` that
+shortens a wait. A `lastTransitionTime` in the future counts as now. While a repeat waits,
+the VM reports `Ready=False/OperationRepeatSpaced`, whose message gives the time the next
+attempt is sent, and the manager logs it at verbosity 1. A `Create` or a `Delete` that
 `Succeeded` is never sent again.
 
 A power or Reconfigure send that meets an unavailable host, a VM missing on its host or not
