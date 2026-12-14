@@ -70,10 +70,12 @@ import (
 // no envelope, and its capabilities 31-34 are not read here.
 
 // operationCrashPoint names a point of the attempt lifecycle at which a test
-// can stop the reconcile as if the manager died there.
+// can stop the reconcile as if the manager died there, and a development
+// manager can exit (--dev-crash-at, dev_crash.go).
 type operationCrashPoint string
 
-// The crash points of the attempt lifecycle (tests only).
+// The crash points of the attempt lifecycle (tests, and --dev-crash-at in
+// development builds; their values are the flag's point names).
 const (
 	// crashAfterPrepared: the marker is Prepared, nothing sent.
 	crashAfterPrepared operationCrashPoint = "after-prepared"
@@ -436,7 +438,8 @@ func (r *VirtualMachineReconciler) markerNotStored(ctx context.Context, vm *infr
 }
 
 // operationCrashed reports whether a test stops the reconcile at point (as if
-// the manager died there). Production reconcilers have no hook.
+// the manager died there). Release managers have no hook; a development
+// manager has one only with --dev-crash-at (ArmDevCrash).
 func (r *VirtualMachineReconciler) operationCrashed(ctx context.Context, point operationCrashPoint) bool {
 	return r.operationCrashHook != nil && r.operationCrashHook(ctx, point)
 }

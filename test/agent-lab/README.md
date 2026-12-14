@@ -29,3 +29,8 @@ kernel is at the floor (`hostchecktest.HealthyKernel`, `6.8.0-55-generic`).
 
 Each area's README lists its prerequisites, how to run it and what PASS
 means.
+
+To crash a development manager at an exact point of an operation attempt (for
+example between writing an attempt's marker and sending it), start it with
+`--dev-crash-at=<point>[:<n>]`: see
+[Crash points for lab tests](../../docs/operation-grants-manager.md#crash-points-for-lab-tests).

@@ -423,7 +423,8 @@ type VirtualMachineReconciler struct {
 	// no intent is stored or loaded, and nothing is sent to a Provider that
 	// requires operation identity (OperationSignerUnavailable).
 	OperationIntentAuth operation.IntentAuthenticator
-	// operationCrashHook, set by tests only, stops a reconcile at an
+	// operationCrashHook, set by tests or, in a development manager, by
+	// ArmDevCrash (--dev-crash-at), stops a reconcile at an
 	// operation-identity crash point when it returns true, as if the
 	// manager died there (virtualmachine_operation_identity.go).
 	operationCrashHook func(ctx context.Context, point operationCrashPoint) bool

@@ -21,6 +21,7 @@ before, and writes none of the status fields or Secrets described below.
 | No sending | `internal/transport/grpc/client_operation.go` | `NewOperationIdentityClient` and `Client.SendOperation` return `operation.ErrNoSigner` and send nothing. |
 | Startup refusal | `cmd/manager/main.go` | `--dev-operation-enrolment-file` set: the manager logs `invalid --dev-operation-enrolment-file` and exits 1. |
 | No host answers | `cmd/manager/main.go`, `internal/controller/host_answers.go` | Signed host answers are verified only against per-host agent enrolment (`--dev-host-enrolment-*`), which a release build refuses: the VirtualMachine controller has no host-answer state, so nothing is sent to a Provider that requires operation identity. |
+| Startup refusal | `cmd/manager/main.go`, `internal/controller/dev_crash.go` | `--dev-crash-at` set: the manager logs `invalid --dev-crash-at` and exits 1; the crash hook is never armed. |
 | Type-gated path | `internal/runtime/remote/resolver.go`, `internal/controller/virtualmachine_operation_identity.go` | Only a Provider whose `spec.type` requires operation identity gets an operation-identity client and the attempt-marker code path. Without a signer (every release build) such a Provider is not resolved at all: its VMs report `Ready=False/OperationSignerUnavailable` and nothing is sent. Every other Provider keeps its behaviour: no `operation_envelope`, no marker, no intent Secret. |
 
 The tagged and untagged builds are both tested: `go test ./internal/operation/
@@ -871,6 +872,36 @@ Create the host failed clean for capacity (outcome reason `host_capacity`, for e
 per-host agent's VM leaf cap) reports `Ready=False/OperationHostAtCapacity` instead, with the
 host and the time of the next attempt, and is retried the same way; the reason is also on
 the attempt's `status.operationAttempts[].outcomeReason`.
+
+### Crash points for lab tests
+
+A development manager can be made to exit at an exact point of an attempt's lifecycle, so
+a lab can check what the next leader does with the attempt the dead one left there. Killing
+the process from outside cannot aim this precisely: the gap between writing an attempt's
+marker and sending it is tens of milliseconds.
+
+```sh
+manager --leader-elect ... --dev-crash-at=<point>[:<n>]
+```
+
+The manager exits with code `86` the `n`-th time (1 when omitted) any reconcile reaches
+`<point>`, once, after an `Info` log line `DEVELOPMENT: exiting at an armed crash point`
+naming the point. It logs `DEVELOPMENT: the manager exits at an operation crash point` at
+start when the flag is set. The count is per process, so a restarted manager is armed again
+only if it is started with the flag again: start the replacement leader without it.
+
+| Point | Where the manager stops |
+|---|---|
+| `after-prepared` | The attempt's marker is `Prepared` and its intent Secret stored; nothing is sent. |
+| `after-send` | The operation was delivered to the Provider; its answer is not recorded on the marker. |
+| `after-reply` | A signed outcome of the attempt was read and verified; the marker is not `Terminal` yet. |
+| `before-retire-cover` | An applied retirement answer was verified; the host ledger is not yet raised over it. |
+| `after-terminal` | The marker is `Terminal`; the attempt's intent Secret is not deleted yet. |
+
+An unknown point or a count that is not a whole number from 1 to 1000000 stops the manager
+at start (exit 1). A release build refuses the flag at start, whatever its value (see "How
+release builds are kept unchanged"). Use it on disposable lab clusters only: the exit is
+real, and every VM whose reconcile reaches the point in the meantime is affected.
 
 ## Known limits
 
