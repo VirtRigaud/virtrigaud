@@ -119,6 +119,14 @@ func TestPowerRedelivery_WithdrawnPowerOffNotSent(t *testing.T) {
 			assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal, a.Phase)
 			assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded, a.Outcome)
 			assert.Equal(t, 0, countKind(stub, contracts.OperationKindPowerOn), "the VM runs: nothing else is sent")
+
+			// Asked for again, it is a new attempt with a new op_id.
+			setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.PowerState = tc.spec })
+			reconcileN(t, r, req, 1)
+			require.Equal(t, 2, countKind(stub, tc.kind), "a new attempt")
+			sends := stub.sent()
+			assert.NotEqual(t, a.OpID, sends[len(sends)-1].Identity.OpID)
+			assert.Equal(t, int64(2), findAttempt(idVM(t, r), tc.kind).Attempt)
 		})
 		t.Run(string(tc.kind)+" still asked for", func(t *testing.T) {
 			r, stub, req := heldPowerOffRedelivery(t, tc.spec, tc.kind)

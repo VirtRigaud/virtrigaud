@@ -264,6 +264,12 @@ func (r *VirtualMachineReconciler) gateDriveStep(ctx context.Context, vm *infrav
 	return r.afterPowerSucceeded(ctx, vm, a), nil
 }
 
+// powerKind reports whether kind is a power operation (a repeatable kind
+// other than Reconfigure).
+func powerKind(kind contracts.OperationKind) bool {
+	return repeatableKind(kind) && kind != contracts.OperationKindReconfigure
+}
+
 // powerKindFor is the operation kind of the power state desired asks for.
 func powerKindFor(desired string) (contracts.OperationKind, bool) {
 	switch infravirtrigaudiov1beta1.PowerState(desired) {
