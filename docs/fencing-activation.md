@@ -29,6 +29,7 @@ hosts; reads and heartbeats continue.
 - [Clock floor corroboration](#clock-floor-corroboration)
 - [Answers of a host in fencing mode](#answers-of-a-host-in-fencing-mode)
 - [The Provider's lease gate](#the-providers-lease-gate)
+- [What holds at election and what holds after activation](#what-holds-at-election-and-what-holds-after-activation)
 - [Flags and Helm values](#flags-and-helm-values)
 - [How it is tested](#how-it-is-tested)
 - [Not implemented yet](#not-implemented-yet)
@@ -118,7 +119,10 @@ A held Provider gets no attestation (nothing is signed).
 ## Activation and inherited operations
 
 A host attested in the ledger's session whose activated epoch is not the term's (a new
-term, or a restarted manager) is sent an `ACTIVATE` grant: the term's epoch, the log
+term, or a restarted manager) is sent an `ACTIVATE` grant when the manager next handles
+a verified answer of that host (on demand, host by host; see
+[What holds at election and what holds after activation](#what-holds-at-election-and-what-holds-after-activation)):
+the term's epoch, the log
 position and the host's current attestation session. The answer, verified, carries the
 activated epoch, which the manager acknowledges in the host ledger as above, and one page
 of the operations the host holds that the new epoch has not adopted (the inherited
@@ -301,6 +305,103 @@ there), or the Provider's reads are refused and its gate stays unarmed. The Leas
 every fencing Provider's counter and the term nonce; neither is secret.
 The kustomize configuration renders no per-Provider grant (it has no list of
 Providers); use the chart.
+
+## What holds at election and what holds after activation
+
+A new term does not stop every host at once. There is no global activation barrier:
+the new leader commits epoch N+1 for the Provider on the election Lease, and each host
+moves from the deposed term's epoch N to N+1 only when it activates N+1. This section
+states which guarantees hold from the moment N+1 is committed, which hold at a host only
+once that host has activated N+1, and which do not hold.
+
+**When a host activates.** Activation is a step of the attestation driver, taken when
+the manager handles a verified answer of the host whose activated epoch (as this process
+last verified it) is not the term's. The manager asks a host for a signed answer at the
+Host's heartbeat (about once a minute) and when a VM operation needs the host. A host
+therefore activates at the first of these after the term holds an epoch for the
+Provider. A host the new leader cannot reach, or that answers nothing it can verify,
+does not activate. Nothing is sent to it at grant version 3 meanwhile.
+
+### The fence and the filters
+
+Only the agent fences. Two manager-side and Provider-side mechanisms make the window
+smaller, but neither is a fence:
+
+- **The agent (the fence).** Every grant is verified before anything else: its signature
+  and chain to the pinned grant anchors, its validity at the host's clock floor, the
+  installation, Provider, host and enrolment it names, and its grant version (version 3
+  only for a fencing-mode enrolment). Operation, ledger mark, retire-if-unknown and time
+  synchronisation grants must carry exactly the epoch the host has activated:
+  `STALE_EPOCH` below it, `EPOCH_NOT_ACTIVATED` above it, and a grant without an epoch is
+  stale. Approved administrative and reset grants are refused below it. The activated
+  epoch only rises. It rises only by a verified activation or version 3
+  attestation, under the store lock that admission and every step start also take, and
+  it is committed before the host answers.
+- **The term-local guard (a filter).** A manager mints a grant epoch only while it holds
+  its term by its own boot clock: less than the Lease duration (15 seconds) minus a
+  2-second margin since its last successful renewal started. A candidate can take the
+  Lease only after a full Lease duration without renewal, so a deposed leader normally
+  stops minting before the next term exists. A process pause or a clock-rate difference
+  can widen this.
+- **The Provider's lease gate (a filter).** Once armed at N+1, the Provider relays no
+  grant below N+1 to any host, activated or not (see
+  [The Provider's lease gate](#the-providers-lease-gate)). It is unarmed while it cannot
+  read the Lease, and it cannot stop a grant already relayed.
+
+### The guarantees
+
+N is the deposed term's epoch and N+1 the new term's. "Before activation" means the host
+still has N, or an earlier epoch, activated.
+
+| Case | Holds from the commit of N+1, at every host | Holds at a host only after it activates N+1 | Does not hold |
+|---|---|---|---|
+| A deposed leader's queued or in-flight operation, minted at N | The deposed manager mints nothing more once its term ends by the term-local guard: no grant, re-send, activation or attestation. A re-send is always minted afresh, so a queued re-send is never sent. The lease gate, once armed, stops relaying the grants already minted. Before a host has activated N+1, the new term sends it only the activation. It sends no operation, retirement or time synchronisation until the host has also read every inherited page. | A grant at N is refused `STALE_EPOCH`. An operation the host accepted at N starts no further step until a re-delivery of the same attempt at N+1 adopts it. | A host that has not activated N+1 accepts a valid grant at N and runs it to completion. A step already running when the host activates finishes its effect. Only the next step waits. |
+| A delayed grant at N | At a host that has activated N, the grant is accepted only if every check below passes, and only within its validity (the manager mints operation grants valid for five minutes; the agent accepts no grant valid for longer than an hour). A delayed grant at N+1 is refused `EPOCH_NOT_ACTIVATED` by a host that has not activated N+1. | Refused `STALE_EPOCH`, also as a re-delivery of an operation the host already holds. An attempt the new term retired as unknown is refused as retired. | The guarantee that a delayed grant at N cannot be admitted before activation: it can be, by design, within its validity. |
+| A partition that keeps the deposed leader and a host together | A deposed leader cut off from the API server cannot renew, so its term ends by its own clock and it mints nothing more. | Once the partition heals and the new term reaches the host, the host activates N+1. From then on, everything in the two rows above holds. | While the host is unreachable, grants at N that were already minted and are still valid can reach it and run. |
+| A partition that isolates a host from the new leader | The new term sends the host nothing. Operations for the host's VMs wait (`OperationHostAnswerUnavailable`). Each VM has at most one open attempt, and a new one is decided only after the last ended not performed, so no VM is moved to another host to get around the wait. | Activation happens at the first verified answer after the partition heals. The host lists its inherited operations then. | While the partition lasts, operations the host accepted at N keep running. The new term learns of them only at activation. |
+| A host the new term never drives (it gives no verified answer) | Nothing at grant version 3 is sent to it. No further grant at N can be minted. The lease gate stops relaying older grants while it is armed. | None of the post-activation guarantees ever holds at this host. | The host keeps N activated, and its host ledger keeps acknowledging N. Operations it accepted at N may run to completion. The host does not count in `virtrigaud_fencing_activation_incomplete_hosts`, which counts only hosts this process has tried to activate. Watch the Host's answer conditions instead. |
+| Held, or deposed, manager | A held Provider, or a manager without a current term, has no epoch: nothing is signed at grant version 3 for the Provider's hosts, nothing is activated or attested, and reads continue. | Not applicable: no host can activate an epoch that nobody holds. | |
+| Authority restore | While the restore ceremony runs, the Provider is held. Afterwards a host is attested at the new authority generation, with its Provider's ceremony record, before it is activated: it is never activated across the ceremony. | A grant below the host's new minimum generation is refused. An activation whose log position is behind the host's is refused `EAL_BEHIND`. | Before a host is attested at the new generation, the generation rule does not stop a valid grant of the old generation at the host's activated epoch. |
+| Quarantine and fence | A quarantined store refuses every operation and every activation. A quarantine host action is delivered at the next answer, whatever the session state. A host whose log position is beyond the verified head, without this manager's grant for it, is sent nothing at grant version 3. | A version 3 attestation carries the epoch the host ledger acknowledges for the enrolment. A store found below it, for example one restored from an old copy, is quarantined (`hw_regressed`). | |
+
+### What every stale operation still has to pass
+
+No path admits an operation, before or after activation, without these checks. A stale
+grant therefore never bypasses authenticated authority or operation identity:
+
+- **Authenticated authority.** The grant verifies against the pinned anchors, is
+  host-bound, and is valid at the host's clock floor (see the fence above). An activation
+  must also name the host's current attestation session.
+- **Operation identity of a new operation.** The grant must name the attestation session
+  the store is in. Its mint epoch must not be below the enrolment's start epoch. Its
+  attempt must be above the attempt the store recorded for the VM and kind. Its binding
+  must match the VM's, and the VM must not be busy with another operation.
+- **Operation identity of a known operation.** An `op_id` the store holds is answered
+  from its record only when every identity field (Provider, enrolment, `op_id`, VM,
+  binding, kind, attempt, intent digest and mint epoch) is equal. Otherwise it is
+  refused `OP_ID_CONFLICT`.
+- **Adoption.** Only a grant at the activated epoch adopts an inherited operation, and
+  only one whose identity is equal to the stored one. The manager re-sends only an
+  attempt whose open marker on the VM names the same `op_id`, kind, attempt and binding.
+  Every other inherited operation holds its VM (`OrphanOperation`). The manager writes
+  the marker before the attempt's first send, and a host accepts an operation at N only
+  before it activates N+1. So the marker of every operation the host lists already
+  exists when the activation run reads the markers.
+- **No replay across enrolments.** A grant whose enrolment is frozen, retired or unknown
+  to the store is never run.
+
+### What follows for operators
+
+- The new term's guarantees reach the hosts one at a time. A host that has activated
+  N+1 is fenced against the deposed term at once. Other hosts are not, until they
+  activate.
+- A stale grant is accepted only by a host that has not activated N+1, and only within
+  the grant's validity. Even then it must pass every authority and identity check
+  above, and an operation it starts is either adopted under N+1 or holds its VM when
+  the host activates.
+- A host that answers nothing verifiable is not activated and gets nothing from the new
+  term. Its VMs' operations wait. Restore reachability to the host, or follow the
+  recovery procedures, rather than moving its VMs.
 
 ## Flags and Helm values
 

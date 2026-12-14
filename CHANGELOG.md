@@ -5,6 +5,20 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 09:00] - Fencing activation: what holds at election and what holds after each host activates (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `docs/fencing-activation.md`: a new section, "What holds at election and what holds after activation". It covers when a host activates a new term's epoch (on demand, at the next verified answer the manager handles, with no global barrier), and separates the fence (the agent's epoch, authority and identity checks) from the filters (the term-local guard and the Provider's lease gate). Its table covers a deposed leader's queued operations, delayed grants, partitions on either side, a host that is never driven again, held and deposed managers, the authority restore, and quarantine. For each it states what holds from the commit of the new epoch, what holds at a host only after it activates, and what does not hold. It also lists the checks every stale operation must still pass. The "Activation and inherited operations" section now says when the activation is sent.
+
+### Why
+Per-host activation on demand leaves a window in which a host that has not activated the new term still accepts a deposed term's valid grants. Operators and reviewers need the exact boundary between the guarantees that hold at election and those that hold only after activation, verified against the code.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
 ## [2026-12-15 00:30] - Host shutdown stops Cloud Hypervisor VMs, operation recovery reaches the agent's store, and a Create refused for capacity is re-placed (development builds only)
 **Author:** @wrkode (William Rizzo)
 
