@@ -18,6 +18,7 @@ package netcatalog
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"net/netip"
@@ -396,7 +397,11 @@ func checkAddresses(e *infrav1beta1.PoolNetworkRef, id Identity, n NIC, i int, s
 			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
 				"spec.networks[%d] (%s): address %s is not permitted by catalogue entry %q", i, n.Ref.Name, a, e.Name)
 		}
-		if max := int32(a.BitLen()); ca.prefix < 1 || ca.prefix > max {
+		max := int32(32)
+		if a.Is6() {
+			max = 128
+		}
+		if ca.prefix < 1 || ca.prefix > max {
 			return refuse(true, k8s.ReasonNetworkAddressOutsidePolicy,
 				"spec.networks[%d] (%s): address %s needs a prefix length between 1 and %d", i, n.Ref.Name, a, max)
 		}
@@ -453,7 +458,12 @@ func permitted(policy *infrav1beta1.CatalogAddressPolicy, a netip.Addr) bool {
 func lastAddr(p netip.Prefix) netip.Addr {
 	b := p.Masked().Addr().As4()
 	host := 32 - p.Bits()
-	v := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
-	v |= (1 << host) - 1
-	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
+	if host < 0 || host > 32 {
+		return p.Addr()
+	}
+	v := binary.BigEndian.Uint32(b[:])
+	v |= uint32((uint64(1) << host) - 1)
+	var out [4]byte
+	binary.BigEndian.PutUint32(out[:], v)
+	return netip.AddrFrom4(out)
 }
