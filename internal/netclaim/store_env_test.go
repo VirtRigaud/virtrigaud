@@ -237,7 +237,11 @@ func (s staleReader) Get(_ context.Context, key client.ObjectKey, obj client.Obj
 	if !ok {
 		return apierrors.NewNotFound(infrav1beta1.GroupVersion.WithResource(ClaimResource).GroupResource(), key.Name)
 	}
-	c.DeepCopyInto(obj.(*infrav1beta1.NetworkAddressClaim))
+	out, ok := obj.(*infrav1beta1.NetworkAddressClaim)
+	if !ok {
+		return fmt.Errorf("staleReader reads claims only, not %T", obj)
+	}
+	c.DeepCopyInto(out)
 	return nil
 }
 
