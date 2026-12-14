@@ -508,6 +508,8 @@ func (s *Server) operationAdmin(ctx context.Context, g *grantverify.AdminGrant, 
 	}
 	adm, ok := s.opts.Authority.(OperationAdministrator)
 	if !ok {
+		s.opts.Log.Info("operation action refused: this agent's authority does not serve operation actions",
+			"request", g.RequestUID, "action", g.Action, "reason", answer.ReasonStoreBusy)
 		return refused(answer.ReasonStoreBusy)
 	}
 	res, err := adm.OperationAdmin(ctx, opstore.OperationAdminRequest{Admin: opstore.AdminRequest{EnrolmentID: bytes.Clone(b.GetEnrolmentId()),

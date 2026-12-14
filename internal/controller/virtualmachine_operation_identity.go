@@ -902,7 +902,20 @@ func (r *VirtualMachineReconciler) holdHostRevoked(ctx context.Context, vm *infr
 			"%s attempt %d is in flight on host %s, which is revoked; nothing is sent to it and its intent Secret %s is kept",
 			a.Kind, a.Attempt, a.HostID, intentSecretName(a.OpID)))
 	}
-	return r.holdOperation(ctx, vm, k8s.ReasonOperationHostRevoked, msgOperationHostRevoked, operationHoldRecheckInterval)
+	return r.holdOperation(ctx, vm, k8s.ReasonOperationHostRevoked, hostRevokedMessage(vm), operationHoldRecheckInterval)
+}
+
+// hostRevokedMessage is the Ready message of a VM held for a revoked host:
+// msgOperationHostRevoked and, when the VM has an observed power state, that
+// it is the last one known: a revoked host is never asked again, so nothing
+// confirms it (its VMM may have stopped, for example when the host's agent
+// was stopped in the middle of a power-off).
+func hostRevokedMessage(vm *infravirtrigaudiov1beta1.VirtualMachine) string {
+	if vm.Status.PowerState == "" {
+		return msgOperationHostRevoked
+	}
+	return fmt.Sprintf("%s. status.powerState %s is the last power state known before the host was revoked and is not confirmed since",
+		msgOperationHostRevoked, vm.Status.PowerState)
 }
 
 // checkIntent cross-checks an authenticated intent against the state the

@@ -74,6 +74,13 @@ func TestHostRevoked_InFlightAttemptNotTampered(t *testing.T) {
 				want = k8s.ReasonOperationHostRevoked
 			}
 			assert.Equal(t, want, readyReason(vm))
+			if revoked {
+				// The power state shown is the last known one, never presented
+				// as confirmed by a revoked host.
+				ready := k8s.GetCondition(vm.Status.Conditions, k8s.ConditionReady)
+				require.NotNil(t, ready)
+				assert.Contains(t, ready.Message, "status.powerState Off is the last power state known before the host was revoked")
+			}
 			assert.Equal(t, infravirtrigaudiov1beta1.VirtualMachinePhaseFailed, vm.Status.Phase)
 			assert.Len(t, stub.sent(), sends, "nothing is sent")
 			assert.NotEmpty(t, intentSecrets(t, r), "the intent Secret is kept as evidence")

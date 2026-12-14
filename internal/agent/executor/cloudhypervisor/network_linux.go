@@ -412,7 +412,14 @@ func (e *Executor) stopForwarding(ctx context.Context, vm string) error {
 	if guard.Off(guard.CHNetDeactivateOnStop) {
 		return nil
 	}
-	return e.setForwarding(ctx, vm, false)
+	err := e.setForwarding(ctx, vm, false)
+	if errors.Is(err, errNoNetwork) && e.shutdownOnly() && !guard.Off(guard.CHShutdownNoNetworkQuiet) {
+		// The host-shutdown stop has no network backend: the VM is stopped,
+		// and its TAPs go with the host.
+		e.log.V(1).Info("the stopped VM's NIC forwarding is left to the host shutdown", "vm", vm)
+		return nil
+	}
+	return err
 }
 
 // releaseNICs deletes every NIC of vm's record rec: each is first marked

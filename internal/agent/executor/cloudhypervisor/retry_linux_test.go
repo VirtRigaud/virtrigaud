@@ -187,6 +187,35 @@ func TestLeafCapIsACleanRetryableFailure(t *testing.T) {
 	x.nothingLeft(b)
 }
 
+// A prepare step run again (recovery after a host reboot) whose earlier run
+// claimed the VM's uid and prepared its binding, and that the leaf cap now
+// refuses, is not performed but never with the capacity reason: the claim
+// and the binding are kept on the host, so the manager must not place the
+// VM elsewhere.
+func TestLeafCapWithEarlierClaimIsNotCapacity(t *testing.T) {
+	x := newHx(t)
+	x.vmm.knobs(func(f *fakeVMM) { f.leafCap = 2 })
+	require.Equal(t, opstore.StateCompleted, x.run("vm-a", rid(), kCreate, payload(t, smallClass)).State)
+	vm := "vm-b"
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: rid(), Kind: kCreate, Attempt: 1, Payload: payload(t, smallClass)}
+	prepare := executor.Step{Name: ch.StepPrepareStorage}
+	require.NoError(t, x.exec.Run(context.Background(), op, prepare))
+	require.True(t, x.stor.has(vm), "the binding is prepared")
+
+	// The host reboots: the leaf is gone, and another VM took the last one.
+	x.vmm.knobs(func(f *fakeVMM) {
+		delete(f.leaves, vm)
+		f.leafCap = 1
+	})
+	err := x.exec.Run(context.Background(), op, prepare)
+	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	assert.NotErrorIs(t, err, executor.ErrNoCapacity, "the earlier claim is kept: not a capacity refusal")
+	assert.True(t, x.stor.has(vm), "the binding is kept")
+	entries, rerr := os.ReadDir(filepath.Join(x.opts.StateDir, "uids"))
+	require.NoError(t, rerr)
+	assert.Len(t, entries, 2, "vm-b's earlier claim is kept")
+}
+
 // The leaf is created at the prepare step, before the launch: a launch
 // re-limits it (one EnsureLeaf each), so a VM that holds its leaf is never
 // refused by the cap at its launch.

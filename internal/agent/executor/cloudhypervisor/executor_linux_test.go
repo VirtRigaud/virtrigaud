@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -1048,4 +1049,119 @@ func TestFindExpectsClaimedUID(t *testing.T) {
 	spawns, _, kills, _ := x.vmm.counts()
 	assert.Equal(t, 1, spawns)
 	assert.Zero(t, kills)
+}
+
+// leafFunc is a LeafReader over a function.
+type leafFunc func(ctx context.Context, vm string) (bool, error)
+
+func (f leafFunc) Absent(ctx context.Context, vm string) (bool, error) { return f(ctx, vm) }
+
+// The host-shutdown stop (vrtg-agent shutdown-vms) runs in another process
+// than the agent, with a fresh executor on the agent's directories and the
+// host-shutdown VMM: it presses every running VM's power button, and a guest
+// that ignores it is stopped with vmm.shutdown on its API socket. Without
+// that VMM, StopAll refuses (ErrNoVMM) and stops nothing.
+func TestStopAllHostShutdownVMM(t *testing.T) {
+	x := newHx(t)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-a", rid(), kCreate, payload(t, smallClass)).State)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-b", rid(), kCreate, payload(t, smallClass)).State)
+
+	bare, err := ch.New(x.opts)
+	require.NoError(t, err)
+	require.ErrorIs(t, bare.StopAll(context.Background()), ch.ErrNoVMM, "no VMM: the shutdown stop stops nothing")
+	assert.NotNil(t, x.vmm.proc("vm-a"))
+
+	shut, err := ch.New(x.opts)
+	require.NoError(t, err)
+	require.ErrorIs(t, shut.AttachShutdownVMM(nil, logr.Discard()), ch.ErrNoVMM)
+	require.NoError(t, shut.AttachShutdownVMM(leafFunc(func(_ context.Context, vm string) (bool, error) {
+		return !x.vmm.present(vm), nil
+	}), logr.Discard()))
+	// It starts nothing.
+	err = shut.Run(context.Background(), executor.Operation{OpID: rid(), VMUID: "vm-c", BindingID: rid(), Kind: kCreate},
+		executor.Step{Name: ch.StepLaunch})
+	assert.Error(t, err)
+
+	x.vmm.knobs(func(f *fakeVMM) { f.ignoreButton = true })
+	_, _, kills, _ := x.vmm.counts()
+	require.NoError(t, shut.StopAll(context.Background()))
+	assert.Nil(t, x.vmm.proc("vm-a"))
+	assert.Nil(t, x.vmm.proc("vm-b"))
+	_, _, after, _ := x.vmm.counts()
+	assert.Equal(t, kills, after, "no helper kill: vmm.shutdown on the API socket stopped them")
+}
+
+// shutdownExec is the host-shutdown executor on x's directories.
+func shutdownExec(t *testing.T, x *hx) *ch.Executor {
+	t.Helper()
+	shut, err := ch.New(x.opts)
+	require.NoError(t, err)
+	// Like the real fence's read, an ended context is unknown.
+	require.NoError(t, shut.AttachShutdownVMM(leafFunc(func(ctx context.Context, vm string) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		return !x.vmm.present(vm), nil
+	}), logr.Discard()))
+	return shut
+}
+
+// The host-shutdown stop has no network backend: a VM with a NIC that it
+// had to stop with vmm.shutdown is stopped, not failed for its NIC's
+// forwarding.
+func TestStopAllHostShutdownVMMWithNICs(t *testing.T) {
+	x, _ := newNetHx(t)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-a", rid(), kCreate, netPayload(t, oneNetwork)).State)
+	shut := shutdownExec(t, x)
+	x.vmm.knobs(func(f *fakeVMM) { f.ignoreButton = true })
+	require.NoError(t, shut.StopAll(context.Background()))
+	assert.Nil(t, x.vmm.proc("vm-a"))
+}
+
+// StopAll asks every VMM still running to exit before it waits for any: a
+// VMM that answers vmm.shutdown and does not exit never keeps the other VMs
+// from being stopped; it alone is reported (the VM scope's stop ends it).
+func TestStopAllSlowVMMDoesNotStarveOthers(t *testing.T) {
+	x := newHx(t)
+	vms := []string{"vm-a", "vm-b", "vm-c", "vm-d", "vm-e"}
+	for _, vm := range vms {
+		require.Equal(t, opstore.StateCompleted, x.run(vm, rid(), kCreate, payload(t, smallClass)).State)
+	}
+	shut := shutdownExec(t, x)
+	x.vmm.knobs(func(f *fakeVMM) {
+		f.ignoreButton = true
+		f.shutdownStuck = map[string]bool{"vm-c": true}
+	})
+	err := shut.StopAll(context.Background())
+	require.Error(t, err, "the stuck VMM is reported")
+	for _, vm := range vms {
+		if vm == "vm-c" {
+			assert.NotNil(t, x.vmm.proc(vm), "left to the VM scope's stop")
+			continue
+		}
+		assert.Nil(t, x.vmm.proc(vm), vm)
+	}
+}
+
+// Every VMM is asked to exit before StopAll waits for any: VMMs that each
+// take a while to exit after vmm.shutdown exit together, not one after the
+// other (five of them, each taking most of PowerOffWait).
+func TestStopAllShutsDownEveryVMMFirst(t *testing.T) {
+	x := newHx(t)
+	vms := []string{"vm-a", "vm-b", "vm-c", "vm-d", "vm-e"}
+	for _, vm := range vms {
+		require.Equal(t, opstore.StateCompleted, x.run(vm, rid(), kCreate, payload(t, smallClass)).State)
+	}
+	shut := shutdownExec(t, x)
+	x.vmm.knobs(func(f *fakeVMM) {
+		f.ignoreButton = true
+		f.shutdownDelay = 250 * time.Millisecond
+	})
+	start := time.Now()
+	require.NoError(t, shut.StopAll(context.Background()))
+	elapsed := time.Since(start) - x.opts.ShutdownWait
+	for _, vm := range vms {
+		assert.Nil(t, x.vmm.proc(vm), vm)
+	}
+	assert.Less(t, elapsed, 900*time.Millisecond, "the VMMs exited together, not one after the other")
 }

@@ -1083,7 +1083,7 @@ secret, a path or an address.
 | Reason | State | Means |
 |--------|-------|-------|
 | `not_performed` | `FAILED_CLEAN`, or `FAILED_DIRTY` after an irreversible step | The executor reported a step definitely not performed. A `FAILED_DIRTY` with this reason does not hold the VM. |
-| `host_capacity` | `FAILED_CLEAN` only | The executor reported a step definitely not performed because the host had no room for it now (`executor.ErrNoCapacity`; the Cloud Hypervisor executor: the vmm helper's VM leaf cap), before any once-only or irreversible step began. The manager shows `Ready=False/OperationHostAtCapacity` and sends a new attempt after its backoff. The same refusal after a once-only or irreversible step began is `not_performed` (guard `capacity-reason-clean-only`). |
+| `host_capacity` | `FAILED_CLEAN` only | The executor reported a step definitely not performed because the host had no room for it now (`executor.ErrNoCapacity`; the Cloud Hypervisor executor: the vmm helper's VM leaf cap), before any once-only or irreversible step began. The manager shows `Ready=False/OperationHostAtCapacity` and sends a new attempt after its backoff. The same refusal after a once-only or irreversible step began is `not_performed` (guard `capacity-reason-clean-only`), and so is a Cloud Hypervisor prepare step refused at the cap while a uid claim (and maybe a prepared binding) of an earlier run of the step is kept on the host, since the manager may place a VM refused for capacity on another host (guard `ch-capacity-only-own-claim`). |
 | `step_deadline` | `FAILED_CLEAN`, `FAILED_DIRTY` or `OUTCOME_UNKNOWN` | A step ran past its deadline; inspection found its effect absent (a failure) or could not decide (unknown). |
 | `effect_error` | as `step_deadline` | A step failed in a way that left its effect in doubt, and inspection decided as above. |
 | `witness_no_effect` | `OUTCOME_UNKNOWN` | A once-only step's witness exists and inspection did not find its effect: it is never run again. |
@@ -5773,6 +5773,24 @@ so starting it never starts an agent stopped for maintenance; it is not
 ordered against the agent's unit either (`After=` would only order the two,
 never pull the agent in). That ordering is decided when the agent runs real
 VMs.
+
+With the `cloudhypervisor` executor, `shutdown-vms` asks no host helper (the
+helpers serve the agent's unit only). It reads the VM leaves of the VM scope
+itself, presses the power button of every running VM on that VM's API
+socket, waits for the guests to stop, and then asks every VMM still running
+to exit (`vmm.shutdown`) on the same socket before it waits for any of them
+(each VM's wait is bounded by the executor's power-off wait). A VMM still
+running after that is ended by the stop of the VM scope, which is ordered
+after the shutdown unit. A VM stopped that way is not reported failed for its
+NICs' forwarding: `shutdown-vms` has no network backend, and the TAPs go with
+the host.
+
+Open question: the shutdown unit is not ordered against `vrtg-agent.service`,
+so at shutdown the two stop concurrently, and an agent that is still running
+can start a VM (a power-on in flight) after `shutdown-vms` read the VMs. In
+the worst case that VM is not stopped gracefully and the stop of the VM scope
+SIGKILLs it. Ordering the agent's stop before the shutdown unit's is not
+decided yet.
 
 `vrtg-agent-setup.service`: a `oneshot` unit (`RemainAfterExit=yes`, no
 default dependencies) that runs `systemd-sysusers virtrigaud-agent.conf`, an
