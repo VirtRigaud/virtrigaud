@@ -370,6 +370,13 @@ func (b *netBackend) startFilters() {
 		b.f.retryAt = b.f.now().Add(b.f.backoff)
 		b.log.Info(what+": TAPs are not filtered until the check passes", "role", role.Net.String(), "error", err.Error(),
 			"retry_in", b.f.backoff.String())
+		// Setting a TAP down needs netlink only: no filtered TAP stays
+		// up while the helper cannot vouch for its filter.
+		if ls, lerr := b.ops.links(); lerr == nil {
+			b.downFiltered(ls)
+		} else {
+			b.log.Info("cannot read the links to set filtered TAPs down", "role", role.Net.String(), "error", lerr.Error())
+		}
 	}
 	if err := b.f.nft.run(netfilter.Probe(), true); err != nil {
 		fail("nft cannot load the anti-spoofing filters", err)
@@ -711,6 +718,28 @@ func (b *netBackend) listTable() ([]byte, error) {
 	return b.f.nft.list()
 }
 
+// downFiltered sets down every agent TAP of ls that is up and filtered
+// (known to the helper or marked), for a helper that cannot read or check
+// its filters; it returns the TAPs it set down.
+func (b *netBackend) downFiltered(ls []link) map[string]bool {
+	downed := map[string]bool{}
+	if guard.Off(guard.HelperNetFilterDownWhenNotReady) {
+		return downed
+	}
+	for _, l := range ls {
+		if _, filtered := b.f.filtered[l.Name]; (!filtered && !marked(l)) || !l.Up || !isAgentTap(l) {
+			continue
+		}
+		if err := b.ops.setUp(l.Index, false); err != nil {
+			b.log.Info("cannot set down a filtered TAP while the helper does not filter", "role", role.Net.String(), "target", l.Name, "error", err.Error())
+			continue
+		}
+		b.log.Info("the helper does not filter: a filtered TAP was set down", "role", role.Net.String(), "target", l.Name)
+		downed[l.Name] = true
+	}
+	return downed
+}
+
 // echoFilter adds the TAP name's filter, read back now, to an OK answer
 // (none when the helper does not filter, the table cannot be read or the
 // TAP has no filter: the client then refuses the answer).
@@ -753,7 +782,10 @@ func stateOf(in netfilter.Installed) *pb.TapFilterState {
 // read or a filtered TAP that lost its filter could not be set down.
 func (b *netBackend) listFilters(ls []link) (states map[string]*pb.TapFilterState, filtering bool, downed map[string]bool) {
 	if !b.ready() {
-		return nil, false, nil
+		if b.f.nft == nil {
+			return nil, false, nil
+		}
+		return nil, false, b.downFiltered(ls)
 	}
 	in, orphans, err := b.readFilters()
 	if err != nil {

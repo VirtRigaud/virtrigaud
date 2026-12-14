@@ -1867,6 +1867,10 @@ const (
 	HelperNetFilterRequired Name = "helper-net-filter-required"
 	// HelperNetFilterMark: a filtered TAP carries a filter mark in its alias, written before its first filter, so a helper that restarts without its table still knows it and never leaves it up unfiltered.
 	HelperNetFilterMark Name = "helper-net-filter-mark"
+	// HelperNetFilterDownWhenNotReady: while the net helper does not filter (its start check failed), every filtered TAP that is up is set down.
+	HelperNetFilterDownWhenNotReady Name = "helper-net-filter-down-when-not-ready"
+	// HelperNetFilterModeMatch: a filtered TAP's filter counts only when it is of the TAP's mode (its mark's, or the one installed).
+	HelperNetFilterModeMatch Name = "helper-net-filter-mode-match"
 	// HelperNetFilterDigest: a filter whose rules' expression digest is not the one read when the helper installed it is not intact.
 	HelperNetFilterDigest Name = "helper-net-filter-digest"
 	// HelperNetFilterOrphanChain: a filter whose device is gone (a kernel that keeps the base chain) is no live endpoint's and is deleted.
@@ -2179,7 +2183,7 @@ func All() []Name {
 		NetSegmentMatch, NetSegmentReadBack, CHNetSegmentRecorded,
 		HelperNetFilterReadBack, HelperNetFilterMACOfTap, HelperNetFilterLostSetsDown, HelperNetFilterFailClosed, HelperNetFilterRequired,
 		NetFilterActivated, NetFilterDriftReactivates, CHNetAntiSpoofCapability, CHNetNICStateEnforced, CHNetResumedPowerOnStrict,
-		HelperNetFilterMark, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
+		HelperNetFilterMark, HelperNetFilterDownWhenNotReady, HelperNetFilterModeMatch, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
 		NetFilterPeriodicReconcile, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 	}
 }

@@ -270,3 +270,35 @@ func TestFilterMarkFailure(t *testing.T) {
 		t.Fatal("an unmarked filtered TAP was enslaved")
 	}
 }
+
+// TestFilterRestartCheckFailsSetsDown: the table is lost while the helper is
+// down and its start check then fails (the probe, or the table read): a
+// marked TAP that is up is set down at once (it stayed up unfiltered, and
+// the list answered nothing about it, before), and stays down while the
+// helper does not filter.
+func TestFilterRestartCheckFailsSetsDown(t *testing.T) {
+	for name, breakNft := range map[string]func(nft *fakeNft){
+		"probe fails": func(nft *fakeNft) { nft.nf.FailNext = errors.New("nft: unknown expression") },
+		"read fails":  func(nft *fakeNft) { nft.listFails = 2 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, f, nft := filterBackend(t)
+			_, tap := runningFiltered(t, b, 1)
+			nft.nf.Mutate(func(ts map[string]*nfttest.Table) { delete(ts, "netdev vrtg") })
+			breakNft(nft)
+			b2 := restarted(b, f, nft)
+			if b2.filtering() {
+				t.Fatal("the helper filters after a failed start check")
+			}
+			if tapUp(f, tap) {
+				t.Fatal("a marked TAP is up unfiltered after a failed start check")
+			}
+			f.mu.Lock()
+			f.ls[tap].Up = true // somebody sets it up by hand
+			f.mu.Unlock()
+			if ti, filtering := listed(t, b2, tap); ti.GetUp() || filtering || tapUp(f, tap) {
+				t.Fatalf("while the helper does not filter: listed %+v filtering=%v", ti, filtering)
+			}
+		})
+	}
+}
