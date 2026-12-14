@@ -24,7 +24,9 @@ const (
 	// role serves no TAP verb (NOT_YET).
 	ReasonNetwork = "network"
 	// ReasonBridge: the requested bridge is not one the configuration names,
-	// or the host has no bridge of that name (UNSUPPORTED_HOST).
+	// or the host has no bridge of that name (UNSUPPORTED_HOST); or the
+	// attachment's TAP is enslaved to another bridge (TARGET_MISMATCH), and
+	// is never moved.
 	ReasonBridge = "bridge"
 	// ReasonStamp: the TAP exists and its stamp does not name the request's
 	// VM, NIC and binding, or it is not a TAP of the agent's (TARGET_MISMATCH).
@@ -38,7 +40,8 @@ const (
 	// ReasonVLAN: the access VLAN is not one the configuration allows on the
 	// bridge (OUT_OF_RANGE), or the bridge cannot enforce the request's VLAN
 	// rule: a VLAN on a bridge that does not filter VLANs with 802.1Q, or
-	// no VLAN on a bridge that filters them (UNSUPPORTED_HOST).
+	// no VLAN on a bridge that filters them; or, at TAP_SET_STATE up, the
+	// TAP's VLANs are not ones the helper would make (UNSUPPORTED_HOST).
 	ReasonVLAN = "vlan"
 	// ReasonMTU: the bridge's MTU is not the request's, or a port of the
 	// bridge has a smaller one (UNSUPPORTED_HOST).
@@ -50,7 +53,7 @@ var netReasons = map[pb.Status][]string{
 	pb.Status_NOT_YET:          {ReasonNetwork},
 	pb.Status_UNSUPPORTED_HOST: {ReasonBridge, ReasonVLAN, ReasonMTU},
 	pb.Status_OUT_OF_RANGE:     {ReasonVLAN},
-	pb.Status_TARGET_MISMATCH:  {ReasonStamp},
+	pb.Status_TARGET_MISMATCH:  {ReasonStamp, ReasonBridge},
 	pb.Status_LEAF_UNKNOWN:     {ReasonTapMissing},
 	pb.Status_LEAF_BUSY:        {ReasonTapBusy},
 }

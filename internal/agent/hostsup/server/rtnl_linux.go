@@ -90,6 +90,8 @@ type bridgeInfo struct {
 	VLANFiltering bool
 	// VLANProtocol is its VLAN protocol (ETH_P_8021Q or ETH_P_8021AD).
 	VLANProtocol uint16
+	// DefaultPVID is the PVID the bridge gives every new port (0: none).
+	DefaultPVID uint16
 }
 
 // link is what the net role reads of one network interface.
@@ -269,6 +271,9 @@ func parseBridge(b []byte) (bridgeInfo, error) {
 	}
 	if v := as[unix.IFLA_BR_VLAN_PROTOCOL]; len(v) == 2 {
 		bi.VLANProtocol = binary.BigEndian.Uint16(v)
+	}
+	if v := as[unix.IFLA_BR_VLAN_DEFAULT_PVID]; len(v) == 2 {
+		bi.DefaultPVID = binary.NativeEndian.Uint16(v)
 	}
 	return bi, nil
 }
@@ -498,6 +503,15 @@ func (r *rtnl) portVLANs() (map[int32][]bridgeVLAN, error) {
 // portVLAN adds (RTM_SETLINK) or deletes (RTM_DELLINK) one bridge VLAN of
 // port index, on its master bridge.
 func (r *rtnl) portVLAN(index int32, add bool, v bridgeVLAN) error {
+	typ, body := portVLANMsg(index, add, v)
+	_, err := r.do(typ, unix.NLM_F_ACK, body)
+	return err
+}
+
+// portVLANMsg is portVLAN's request: its message type and body. The body is
+// of the bridge family (AF_BRIDGE): an RTM_DELLINK of family AF_UNSPEC would
+// delete the link itself, not one of its VLANs.
+func portVLANMsg(index int32, add bool, v bridgeVLAN) (uint16, []byte) {
 	info := make([]byte, 4)
 	var flags uint16
 	if v.PVID {
@@ -513,8 +527,7 @@ func (r *rtnl) portVLAN(index int32, add bool, v bridgeVLAN) error {
 	if add {
 		typ = unix.RTM_SETLINK
 	}
-	_, err := r.do(typ, unix.NLM_F_ACK, body)
-	return err
+	return typ, body
 }
 
 // del deletes a link.

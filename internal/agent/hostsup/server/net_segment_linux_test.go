@@ -230,10 +230,12 @@ func TestRtnlBridgeCodec(t *testing.T) {
 	proto := make([]byte, 2)
 	binary.BigEndian.PutUint16(proto, unix.ETH_P_8021Q)
 	data := append(attr(unix.IFLA_BR_VLAN_FILTERING, []byte{1}), attr(unix.IFLA_BR_VLAN_PROTOCOL, proto)...)
+	data = append(data, attr(unix.IFLA_BR_VLAN_DEFAULT_PVID, []byte{1, 0})...)
 	body := append(ifinfo(2, 0, 0), attr(unix.IFLA_IFNAME, []byte("vrtgbr0\x00"))...)
 	body = append(body, attr(unix.IFLA_LINKINFO, append(attr(unix.IFLA_INFO_KIND, []byte("bridge\x00")), attr(unix.IFLA_INFO_DATA, data)...))...)
 	l, err := parseLink(body)
-	if err != nil || l.Kind != iflaInfoKindBridge || !l.Bridge.VLANFiltering || l.Bridge.VLANProtocol != unix.ETH_P_8021Q {
+	if err != nil || l.Kind != iflaInfoKindBridge || !l.Bridge.VLANFiltering || l.Bridge.VLANProtocol != unix.ETH_P_8021Q ||
+		l.Bridge.DefaultPVID != 1 {
 		t.Fatalf("bridge: %+v %v", l, err)
 	}
 	entry := func(flags, vid uint16) []byte {
@@ -255,5 +257,172 @@ func TestRtnlBridgeCodec(t *testing.T) {
 	}
 	if sameVLANs(want, want[:1]) || !sameVLANs([]bridgeVLAN{want[1], want[0]}, want) {
 		t.Error("sameVLANs")
+	}
+}
+
+// upReq asks to set r's TAP up.
+func upReq(r *pb.TapEnsure) *pb.TapSetState {
+	return &pb.TapSetState{Name: r.Name, Stamp: r.Stamp, Up: true}
+}
+
+// TestNetUpRechecksVLAN: TAP_SET_STATE up reads the TAP's bridge VLANs again
+// and refuses (leaving the TAP down) one that is not exactly an allowed
+// access VLAN on a filtering bridge: a TAP enslaved by an ensure that
+// stopped before it was made an access port (default PVID 1), one that
+// kept VLAN 1 beside its VLAN, one whose VLAN was removed from the
+// configuration, a bridge whose filtering was switched off or uses 802.1ad,
+// and VLANs that cannot be read. A down request is never refused.
+func TestNetUpRechecksVLAN(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mod    func(c *config.Config, f *fakeNet, idx int32)
+		status pb.Status
+	}{
+		{name: "an access port", status: pb.Status_OK},
+		{name: "default PVID only", mod: func(_ *config.Config, f *fakeNet, i int32) {
+			f.vlans[i] = []bridgeVLAN{{VID: 1, PVID: true, Untagged: true}}
+		}, status: pb.Status_UNSUPPORTED_HOST},
+		{name: "VLAN 1 kept", mod: func(_ *config.Config, f *fakeNet, i int32) {
+			f.vlans[i] = append(f.vlans[i], bridgeVLAN{VID: 1})
+		}, status: pb.Status_UNSUPPORTED_HOST},
+		{name: "tagged egress", mod: func(_ *config.Config, f *fakeNet, i int32) {
+			f.vlans[i] = []bridgeVLAN{{VID: netTestVLAN, PVID: true}}
+		}, status: pb.Status_UNSUPPORTED_HOST},
+		{name: "VLAN revoked", mod: func(c *config.Config, _ *fakeNet, _ int32) {
+			c.Network.AccessVLANs = map[string][]uint16{netTestBridge: {130}}
+		}, status: pb.Status_UNSUPPORTED_HOST},
+		{name: "filtering off", mod: func(_ *config.Config, f *fakeNet, _ int32) {
+			f.ls[netTestBridge].Bridge.VLANFiltering = false
+		}, status: pb.Status_UNSUPPORTED_HOST},
+		{name: "802.1ad", mod: func(_ *config.Config, f *fakeNet, _ int32) {
+			f.ls[netTestBridge].Bridge.VLANProtocol = unix.ETH_P_8021AD
+		}, status: pb.Status_UNSUPPORTED_HOST},
+		{name: "VLANs unreadable", mod: func(_ *config.Config, f *fakeNet, _ int32) {
+			f.fail["portvlans"] = errors.New("dump failed")
+		}, status: pb.Status_INTERNAL},
+	} {
+		c, f := vlanCfg(t), filteringNet()
+		b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+		r := vlanReq(c)
+		if o := b.ensure(r); o.status != pb.Status_OK {
+			t.Fatal(o.err)
+		}
+		l := f.ls[r.Name]
+		if tc.mod != nil {
+			tc.mod(c, f, l.Index)
+		}
+		o := b.setState(upReq(r))
+		if o.status != tc.status || (tc.status != pb.Status_OK && l.Up) {
+			t.Errorf("%s: %v (%v), up=%v", tc.name, o.status, o.err, l.Up)
+		}
+		down := upReq(r)
+		down.Up = false
+		if o := b.setState(down); tc.status != pb.Status_INTERNAL && o.status != pb.Status_OK {
+			t.Errorf("%s: down refused: %v", tc.name, o.status)
+		}
+	}
+}
+
+// TestNetUpUntaggedBridge: on a bridge that does not filter VLANs, a TAP
+// that carries only the bridge's default PVID is set up; one that was made
+// an access port (the filtering was switched off since), or whose bridge has
+// access VLANs configured, is refused.
+func TestNetUpUntaggedBridge(t *testing.T) {
+	c, f := netCfg(t), newFakeNet()
+	b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	r := ensureReq(c, testAttachment(1))
+	if o := b.ensure(r); o.status != pb.Status_OK {
+		t.Fatal(o.err)
+	}
+	if o := b.setState(upReq(r)); o.status != pb.Status_OK {
+		t.Fatalf("an untagged TAP: %v %v", o.status, o.err)
+	}
+	f.ls[r.Name].Up = false
+	f.vlans[f.ls[r.Name].Index] = []bridgeVLAN{{VID: netTestVLAN, PVID: true, Untagged: true}}
+	if o := b.setState(upReq(r)); o.status != pb.Status_UNSUPPORTED_HOST || f.ls[r.Name].Up {
+		t.Fatalf("an access port on a non-filtering bridge: %v", o.status)
+	}
+	f.vlans[f.ls[r.Name].Index] = []bridgeVLAN{{VID: 1, PVID: true, Untagged: true}}
+	c.Network.AccessVLANs = map[string][]uint16{netTestBridge: {netTestVLAN}}
+	if o := b.setState(upReq(r)); o.status != pb.Status_UNSUPPORTED_HOST || f.ls[r.Name].Up {
+		t.Fatalf("a bridge with access VLANs that does not filter: %v", o.status)
+	}
+}
+
+// TestNetEnsureNeverReenslaves: an existing TAP on another bridge is refused
+// and left where it is; an up TAP on no bridge is set down before it is
+// enslaved.
+func TestNetEnsureNeverReenslaves(t *testing.T) {
+	c, f := netCfg(t), newFakeNet()
+	c.Network.Bridges = append(c.Network.Bridges, "br-b")
+	f.ls["br-b"] = &link{Index: 4, Name: "br-b", Kind: iflaInfoKindBridge, MTU: 1450, Up: true, Bridge: bridgeInfo{DefaultPVID: 1}}
+	b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	r := ensureReq(c, testAttachment(1))
+	if o := b.ensure(r); o.status != pb.Status_OK {
+		t.Fatal(o.err)
+	}
+	l := f.ls[r.Name]
+	l.Up = true
+	other := ensureReq(c, testAttachment(1))
+	other.Bridge = "br-b"
+	f.writes = nil
+	if o := b.ensure(other); o.status != pb.Status_TARGET_MISMATCH || o.reason != role.ReasonBridge || l.Master != 2 || !l.Up || len(f.writes) != 0 {
+		t.Fatalf("another bridge: %v/%s master=%d up=%v writes=%v", o.status, o.reason, l.Master, l.Up, f.writes)
+	}
+	l.Master = 0
+	f.writes = nil
+	if o := b.ensure(r); o.status != pb.Status_OK || l.Up || len(f.writes) < 1 || f.writes[0] != "up "+r.Name {
+		t.Fatalf("an up TAP on no bridge: %v up=%v writes=%v", o.status, l.Up, f.writes)
+	}
+}
+
+// TestNetListFailsOnUnreadableVLANs: TAP_LIST fails rather than answer TAPs
+// without their VLANs.
+func TestNetListFailsOnUnreadableVLANs(t *testing.T) {
+	c, f := vlanCfg(t), filteringNet()
+	b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	if o := b.ensure(vlanReq(c)); o.status != pb.Status_OK {
+		t.Fatal(o.err)
+	}
+	f.fail["portvlans"] = errors.New("dump failed")
+	if o := b.list(); o.status != pb.Status_INTERNAL || o.list != nil {
+		t.Fatalf("list: %v %+v", o.status, o.list)
+	}
+}
+
+// TestPortVLANMsg: adding a port VLAN is an RTM_SETLINK and removing one an
+// RTM_DELLINK, both of the bridge family (an AF_UNSPEC RTM_DELLINK would
+// delete the TAP itself) and naming the port, with one
+// IFLA_BRIDGE_VLAN_INFO of the flags and the VLAN ID in IFLA_AF_SPEC.
+func TestPortVLANMsg(t *testing.T) {
+	for _, tc := range []struct {
+		add   bool
+		v     bridgeVLAN
+		typ   uint16
+		flags uint16
+	}{
+		{true, bridgeVLAN{VID: 120, PVID: true, Untagged: true}, unix.RTM_SETLINK, bridgeVLANInfoPVID | bridgeVLANInfoUntagged},
+		{true, bridgeVLAN{VID: 7}, unix.RTM_SETLINK, 0},
+		{false, bridgeVLAN{VID: 1}, unix.RTM_DELLINK, 0},
+	} {
+		typ, body := portVLANMsg(11, tc.add, tc.v)
+		if typ != tc.typ {
+			t.Errorf("%+v: type %d, want %d", tc.v, typ, tc.typ)
+		}
+		if len(body) < unix.SizeofIfInfomsg || body[0] != unix.AF_BRIDGE || int32(binary.NativeEndian.Uint32(body[4:8])) != 11 {
+			t.Fatalf("%+v: ifinfomsg %x", tc.v, body)
+		}
+		as, err := parseAttrs(body[unix.SizeofIfInfomsg:])
+		if err != nil || len(as) != 1 {
+			t.Fatalf("%+v: attributes %v %v", tc.v, as, err)
+		}
+		spec, err := parseAttrs(as[unix.IFLA_AF_SPEC])
+		info := spec[iflaBridgeVLANInfo]
+		if err != nil || len(spec) != 1 || len(info) != 4 {
+			t.Fatalf("%+v: IFLA_AF_SPEC %v %v", tc.v, spec, err)
+		}
+		if f, vid := binary.NativeEndian.Uint16(info[0:2]), binary.NativeEndian.Uint16(info[2:4]); f != tc.flags || vid != tc.v.VID {
+			t.Errorf("%+v: flags %#x vid %d", tc.v, f, vid)
+		}
 	}
 }

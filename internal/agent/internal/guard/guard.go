@@ -1887,6 +1887,10 @@ const (
 	HelperNetAccessPortExact Name = "helper-net-access-port-exact"
 	// HelperNetSegmentFailClosed: a TAP whose VLANs cannot be made or read back exactly is left (or set) down.
 	HelperNetSegmentFailClosed Name = "helper-net-segment-fail-closed"
+	// HelperNetNoReenslave: TAP_ENSURE never moves an existing TAP to another bridge, and sets one on no bridge down before it enslaves it.
+	HelperNetNoReenslave Name = "helper-net-no-reenslave"
+	// HelperNetUpRechecksVLAN: TAP_SET_STATE sets a TAP up only when its bridge VLANs, read again, are exactly an allowed access VLAN on a filtering bridge, or untouched on a non-filtering bridge with no access VLAN configured.
+	HelperNetUpRechecksVLAN Name = "helper-net-up-rechecks-vlan"
 	// HelperNetMTUChecked: the net helper refuses an MTU that is not the bridge's, or that a port of the bridge cannot carry.
 	HelperNetMTUChecked Name = "helper-net-mtu-checked"
 	// NetSegmentMatch: the Linux bridge backend realises an attachment only with its physical network's configured VLAN and MTU, never another.
@@ -2128,6 +2132,7 @@ func All() []Name {
 		HelperNetTapNameDerived, HelperNetBridgeConfigured, HelperNetOwnerRange, HelperNetStampRequired, HelperNetTunOnly, HelperNetTapShape, HelperNetOpenRechecked, HelperNetNoIPv6First,
 		CHNetTenantFieldsRefused, CHNetAddNetVerified, CHNetLaunchReleases, CHNetReleaseBeforeUID, CHNetDeactivateOnStop, CHNetRelaunchReleasesEarlier, CHNetRequestStrict,
 		HelperNetVLANAllowed, HelperNetVLANEnforceable, HelperNetAccessPortExact, HelperNetSegmentFailClosed, HelperNetMTUChecked,
+		HelperNetNoReenslave, HelperNetUpRechecksVLAN,
 		NetSegmentMatch, NetSegmentReadBack, CHNetSegmentRecorded,
 	}
 }

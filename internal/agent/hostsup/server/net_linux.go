@@ -472,6 +472,19 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	if !hasAgentShape(l) || !isAgentTap(l) {
 		return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP's owner, group or flags are not the ones the helper sets"))
 	}
+	// An existing TAP is never moved to another bridge (it would carry that
+	// bridge's default PVID until made an access port again), and one on no
+	// bridge is set down before it is enslaved.
+	if !guard.Off(guard.HelperNetNoReenslave) {
+		switch {
+		case l.Master != 0 && l.Master != br.Index:
+			return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonBridge, errors.New("the TAP is enslaved to another bridge"))
+		case l.Master == 0 && l.Up:
+			if err := b.ops.setUp(l.Index, false); err != nil {
+				return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("set the TAP down before it is enslaved: %w", err))
+			}
+		}
+	}
 	alias := ""
 	if l.Alias == "" {
 		alias = s.String()
@@ -587,12 +600,69 @@ func (b *netBackend) setState(r *pb.TapSetState) netOutcome {
 	case missing:
 		return netRefuse(pb.Status_LEAF_UNKNOWN, role.ReasonTapMissing, errors.New("no such TAP"))
 	}
+	if r.GetUp() && !guard.Off(guard.HelperNetUpRechecksVLAN) {
+		if bad := b.checkForwarding(l); bad != nil {
+			return *bad
+		}
+	}
 	if l.Up != r.GetUp() {
 		if err := b.ops.setUp(l.Index, r.GetUp()); err != nil {
 			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 		}
 	}
 	return b.readBack(l.Name)
+}
+
+// checkForwarding refuses to set the TAP l up unless its bridge VLANs are
+// ones the helper would have made, read again now (TAP_ENSURE may have
+// stopped between enslaving it and making it an access port, a VLAN may
+// have been removed from the configuration, or the bridge's VLAN filtering
+// changed since):
+//
+//   - on a bridge that filters VLANs, the bridge filters with 802.1Q and
+//     the TAP is exactly an access port (PVID, egress untagged) of one VLAN
+//     the configuration allows on that bridge;
+//   - on a bridge that does not filter VLANs, the configuration allows no
+//     access VLAN on the bridge (it is meant to filter), and the TAP carries
+//     no VLAN or only the bridge's default PVID (it was never made an access
+//     port).
+//
+// A TAP on no bridge forwards nowhere and may be set up.
+func (b *netBackend) checkForwarding(l link) *netOutcome {
+	refuse := func(why string) *netOutcome {
+		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonVLAN, errors.New(why))
+		return &o
+	}
+	internal := func(err error) *netOutcome {
+		o := netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+		return &o
+	}
+	if l.Master == 0 {
+		return nil
+	}
+	br, err := b.ops.link("", l.Master)
+	if err != nil {
+		return internal(fmt.Errorf("read the TAP's bridge: %w", err))
+	}
+	all, err := b.ops.portVLANs()
+	if err != nil {
+		return internal(fmt.Errorf("read the TAP's VLANs: %w", err))
+	}
+	vs := all[l.Index]
+	if br.Bridge.VLANFiltering {
+		if br.Bridge.VLANProtocol != unix.ETH_P_8021Q || len(vs) != 1 || !vs[0].PVID || !vs[0].Untagged ||
+			!b.cfg.Network.AllowsVLAN(br.Name, vs[0].VID) {
+			return refuse("the TAP is not exactly an access port of a VLAN the configuration allows on its bridge")
+		}
+		return nil
+	}
+	if len(b.cfg.Network.AccessVLANs[br.Name]) != 0 {
+		return refuse("the TAP's bridge has access VLANs configured and does not filter VLANs")
+	}
+	if len(vs) > 1 || (len(vs) == 1 && (vs[0].VID != br.Bridge.DefaultPVID || !vs[0].PVID || !vs[0].Untagged)) {
+		return refuse("the TAP carries VLANs on a bridge that does not filter VLANs")
+	}
+	return nil
 }
 
 // remove serves TAP_DELETE: an absent TAP is deleted. An unstamped TAP of
@@ -625,9 +695,12 @@ func (b *netBackend) list() netOutcome {
 	for _, l := range ls {
 		names[l.Index] = l.Name
 	}
-	// The VLANs of every port, read once (a TAP is answered without them
-	// when they cannot be read).
-	vlans, _ := b.ops.portVLANs()
+	// The VLANs of every port, read once: a list whose VLANs cannot be read
+	// fails rather than answer TAPs without them.
+	vlans, err := b.ops.portVLANs()
+	if err != nil {
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("read the bridge VLANs: %w", err))
+	}
 	res := &pb.TapListResult{}
 	for _, l := range ls {
 		if !isAgentTap(l) {

@@ -57,7 +57,7 @@ type fakeNet struct {
 
 func newFakeNet() *fakeNet {
 	f := &fakeNet{ls: map[string]*link{}, next: 10, fail: map[string]error{}, vlans: map[int32][]bridgeVLAN{}}
-	f.ls[netTestBridge] = &link{Index: 2, Name: netTestBridge, Kind: iflaInfoKindBridge, MTU: 1450, Up: true}
+	f.ls[netTestBridge] = &link{Index: 2, Name: netTestBridge, Kind: iflaInfoKindBridge, MTU: 1450, Up: true, Bridge: bridgeInfo{DefaultPVID: 1}}
 	f.ls["eth0"] = &link{Index: 3, Name: "eth0", Kind: "", MTU: 1500, Master: 2, Up: true}
 	return f
 }
