@@ -307,6 +307,13 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 				a.Kind, a.Attempt, operationHoldRecovery), operationHoldRecheckInterval), nil
 		}
 		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) {
+			// Adoption is the go-ahead of the operation's next steps: a
+			// Create, PowerOn or Reboot whose stored authorisation the
+			// network gate no longer gives is held, not adopted
+			// (adoptionNetworkGate).
+			if step, res, done, err := r.adoptionNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+				return step, res, err
+			}
 			// An operation the host holds from an earlier manager term:
 			// delivered again, same op_id, under the term's epoch, so the
 			// host adopts it and it resumes at its next step.

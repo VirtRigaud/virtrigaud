@@ -489,31 +489,9 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
 	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
-	if providerType(ia.providerCR) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor || len(prepared.RequestBytes) == 0 {
-		// An empty request is never sent (sendAttempt holds it).
-		return stepWaiting, ctrl.Result{}, false, nil
-	}
-	switch a.Kind {
-	case infravirtrigaudiov1beta1.OperationAttemptKindCreate, infravirtrigaudiov1beta1.OperationAttemptKindPowerOn,
-		infravirtrigaudiov1beta1.OperationAttemptKindReboot:
-	default:
-		return stepWaiting, ctrl.Result{}, false, nil
-	}
-	networks, err := r.vmNetworkAttachments(ctx, vm)
-	if err != nil {
-		return stepWaiting, ctrl.Result{}, true, err
-	}
-	g, err := r.decideNetworkGate(ctx, vm, ia.providerCR, networks, a.HostID)
-	if err != nil {
-		return stepWaiting, ctrl.Result{}, true, err
-	}
-	reason, why := g.decision.Reason, g.decision.Message
-	if g.authorized() {
-		stored, derr := storedNetworkAuthorization(prepared)
-		if derr == nil && proto.Equal(stored, networkAuthorizationFor(g)) {
-			return stepWaiting, ctrl.Result{}, false, nil
-		}
-		reason, why = k8s.ReasonNetworkEntryChanged, msgNetworkStoredAuthorizationDiffers
+	g, reason, why, refused, err := r.storedNetworkRefusal(ctx, vm, ia, a, prepared)
+	if err != nil || !refused {
+		return stepWaiting, ctrl.Result{}, err != nil, err
 	}
 	log.FromContext(ctx).Info("Not delivering the attempt again: its network authorisation does not hold now",
 		"kind", a.Kind, "attempt", a.Attempt, "reason", reason)
@@ -541,6 +519,81 @@ func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm
 	}
 	return stepHeld, r.holdOperation(ctx, vm, reason, msg, operationHoldRecheckInterval), true, nil
 }
+
+// storedNetworkRefusal decides again the network gate of the in-flight
+// attempt a of vm (a Create, PowerOn or Reboot of a cloudhypervisor
+// Provider, its stored request prepared) on a's host (decideNetworkGate),
+// and whether the stored request's network_authorization is the one the gate
+// gives now (proto.Equal; nil for both in legacy mode). refused is true when
+// it is not: reason and why say why (the gate's refusal, or EntryChanged
+// when only the stored authorisation differs). Any other attempt is never
+// refused.
+func (r *VirtualMachineReconciler) storedNetworkRefusal(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
+	prepared contracts.PreparedOperation) (g networkGate, reason, why string, refused bool, err error) {
+	if providerType(ia.providerCR) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor || len(prepared.RequestBytes) == 0 {
+		// An empty request is never sent (sendAttempt holds it).
+		return networkGate{}, "", "", false, nil
+	}
+	switch a.Kind {
+	case infravirtrigaudiov1beta1.OperationAttemptKindCreate, infravirtrigaudiov1beta1.OperationAttemptKindPowerOn,
+		infravirtrigaudiov1beta1.OperationAttemptKindReboot:
+	default:
+		return networkGate{}, "", "", false, nil
+	}
+	networks, err := r.vmNetworkAttachments(ctx, vm)
+	if err != nil {
+		return networkGate{}, "", "", false, err
+	}
+	g, err = r.decideNetworkGate(ctx, vm, ia.providerCR, networks, a.HostID)
+	if err != nil {
+		return networkGate{}, "", "", false, err
+	}
+	if !g.authorized() {
+		return g, g.decision.Reason, g.decision.Message, true, nil
+	}
+	stored, derr := storedNetworkAuthorization(prepared)
+	if derr == nil && proto.Equal(stored, networkAuthorizationFor(g)) {
+		return g, "", "", false, nil
+	}
+	return g, k8s.ReasonNetworkEntryChanged, msgNetworkStoredAuthorizationDiffers, true, nil
+}
+
+// adoptionNetworkGate applies the network gate to the adoption of the
+// in-flight attempt a (its stored request prepared): an operation its host
+// holds, accepted under an earlier manager term, which a delivery under this
+// term's epoch would adopt, and which then resumes (under fencing a step runs
+// only once adopted). For a Create, PowerOn or Reboot whose stored
+// authorisation the gate no longer gives (storedNetworkRefusal), it is not
+// adopted and not closed: its outcome is unknown (it may have run part of
+// its steps), so it is held as OperationOutcomeUnknown with the gate's reason
+// in the message, never delivered again; a Delete supersedes it where the
+// rules for a held attempt allow (a PowerOn or Reboot), and force-delete
+// releases the VM. done is false when the adoption may go ahead.
+func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
+	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
+	g, reason, why, refused, err := r.storedNetworkRefusal(ctx, vm, ia, a, prepared)
+	if err != nil || !refused {
+		return stepWaiting, ctrl.Result{}, err != nil, err
+	}
+	log.FromContext(ctx).Info("Not adopting the attempt: its network authorisation does not hold now",
+		"kind", a.Kind, "attempt", a.Attempt, "reason", reason)
+	if !g.authorized() {
+		r.noteNetworkCondition(vm, g)
+	}
+	msg := fmt.Sprintf(msgNetworkAdoptionRefused, a.Kind, a.Attempt, reason, why, operationHoldRecovery)
+	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != k8s.ReasonOperationOutcomeUnknown ||
+		c.Message != msg {
+		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
+	}
+	return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msg, operationHoldRecheckInterval), true, nil
+}
+
+// msgNetworkAdoptionRefused is the Ready message of an attempt not adopted
+// by adoptionNetworkGate (kind, attempt, network reason, why, recovery).
+const msgNetworkAdoptionRefused = "%s attempt %d is held on its host from an earlier manager term and is not adopted " +
+	"(delivered again): the VM's networks are not authorised as they were when it was made (%s: %s); %s"
 
 // msgNetworkRedeliveryRefused is the message of an attempt not delivered
 // again by redeliveryNetworkGate (kind, attempt, why).
