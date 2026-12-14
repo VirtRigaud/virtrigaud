@@ -31,34 +31,51 @@ package server
 //
 // Fail closed, at every step:
 //
-//   - TAP_ENSURE installs the filter deny-all right after a new TAP is made
-//     and before it is enslaved (a netdev chain needs its device): a TAP
-//     whose filter cannot be installed is never enslaved, and an existing
-//     enslaved one is set down. An intact active filter of the same mode
-//     and MAC is kept (a reconcile does not cut a running VM).
+//   - TAP_ENSURE writes the TAP's filter mark (in its alias, after its
+//     stamp), then installs the filter deny-all right after a new TAP is
+//     made and before it is enslaved (a netdev chain needs its device): a
+//     TAP whose mark or filter cannot be written is never enslaved, and an
+//     existing enslaved one is set down. An intact active filter of the same
+//     mode and MAC is kept on an existing TAP (a reconcile does not cut a
+//     running VM); a TAP just made always gets deny-all.
 //   - TAP_SET_STATE up installs the active filter, reads the table back
 //     and sets the TAP up only when the filter read back is intact and is
-//     the one asked for; otherwise the TAP is set down. A filtered TAP is
-//     never set up without its filter.
+//     the one asked for; otherwise the TAP is set down. A filtered TAP (one
+//     the helper filtered, or one that carries the mark) is never set up
+//     without its filter.
 //   - TAP_SET_STATE down sets the TAP down, then its filter deny-all.
-//   - TAP_DELETE deletes the TAP, then its filter's objects (the kernel
-//     deletes the base chain with the TAP; the sets and the fragment chain
-//     stay until then).
-//   - TAP_LIST reads the table once and reports each TAP's filter as read
-//     back; a TAP the helper filtered that is up while its filter is gone or
-//     not the one it installed (an external nft delete, a flush of the
-//     ruleset) has that filter installed again at once, or, when that
-//     fails, is set down. The agent lists the TAPs at every network report
-//     (every 30 seconds), which bounds how long a TAP stays unfiltered after
-//     somebody else deletes its filter. The helper keeps the filter it last
-//     installed on each TAP in memory and rebuilds that from the table when
-//     it starts (a table flushed while the helper is down is not known: the
-//     agent's reconcile at its start activates every running NIC again).
+//   - TAP_DELETE deletes the TAP, then its filter's objects (an older
+//     kernel deletes the base chain with the TAP; a newer one may keep it,
+//     and attach it to a later device of the name).
+//   - TAP_LIST reads the table once (a read that fails is tried again after
+//     the table is made again: somebody may have deleted it) and reports
+//     each TAP's filter as read back; a filtered TAP that is up while its
+//     filter is not intact and active, or not the one the helper installed
+//     (an external nft delete, a flush of the ruleset, a rule changed with
+//     its comment kept), has that filter installed again at once, or, when
+//     the helper does not know it or that fails, is set down; a table that
+//     still cannot be read sets every filtered up TAP down. Objects of a
+//     device that is gone are deleted. The agent lists the TAPs at every
+//     network report (every 30 seconds) and reconciles its NICs then,
+//     bringing a TAP that was set down back up through TAP_ENSURE and
+//     TAP_SET_STATE with its filter: that bounds how long a TAP stays
+//     unfiltered after somebody else deletes its filter while the helper
+//     runs.
+//   - At start the helper checks nft and reads the table (a failure leaves
+//     it not filtering, retried with a growing delay), knows every TAP that
+//     carries the mark as filtered, installs every intact filter it reads
+//     again (so it knows its rules' digest) and repairs at once: a TAP that
+//     is up without its filter after the table was lost while the helper
+//     was down (a crash, an upgrade, nft flush ruleset) is set down before
+//     the helper answers anything. A filtered TAP made by a helper that
+//     wrote no mark is known only from the table.
 //
 // A helper without a configured nft binary, or whose nft failed the start
-// check (every expression a Strict filter uses, in check mode), filters
-// nothing: it refuses a filter (UNSUPPORTED_HOST filter) and TAP_LIST says
-// filtering is false, so the agent reports no anti-spoofing capability.
+// check (every expression a Strict filter uses, in check mode, and the
+// table read), filters nothing: it refuses a filter (UNSUPPORTED_HOST
+// filter) and TAP_LIST says filtering is false, so the agent reports no
+// anti-spoofing capability; TAP_LIST also says false while the table cannot
+// be read or a filtered TAP that lost its filter could not be set down.
 
 import (
 	"bytes"
@@ -251,50 +268,193 @@ func (n realNft) list() ([]byte, error) {
 type filters struct {
 	// nft runs nft; nil: no nft configured.
 	nft nftOps
-	// ok: the start check passed.
+	// ok: the start check passed and the table was read.
 	ok bool
 	// filtered are the TAPs the helper gave a filter (by name), with the
-	// last filter it installed.
+	// last filter it installed (after a restart, what the table holds, or
+	// only the mode of the TAP's filter mark when the table holds nothing).
 	filtered map[string]netfilter.Spec
+	// digests are the rules' expression digests read back when the helper
+	// installed each TAP's filter (netfilter.Installed.Digest).
+	digests map[string]string
+	// retryAt and backoff pace the start check's retries.
+	retryAt time.Time
+	backoff time.Duration
+	// now is the clock (time.Now; tests set their own).
+	now func() time.Time
 }
 
-// initFilters checks nft (every expression of a Strict filter in check
-// mode, then the table made) and rebuilds the filtered TAPs from the
-// table.
+// The start check's retry pacing.
+const (
+	filterRetryMin = 2 * time.Second
+	filterRetryMax = 2 * time.Minute
+)
+
+// A filtered TAP's alias is its stamp followed by its filter mark: the
+// helper writes the mark before it installs the TAP's first filter, and
+// keeps it while the TAP exists, so "this TAP is filtered" outlives the
+// helper and its nftables table (a crash, an upgrade, a flush of the
+// ruleset). A TAP that carries the mark is never set up without an intact
+// active filter. Every answer carries the stamp only.
+const (
+	// filterMarkSep separates the stamp from the mark.
+	filterMarkSep = "|f="
+	markMACOnly   = "maconly"
+	markStrict    = "strict"
+)
+
+// splitAlias splits a TAP's alias into its stamp and its filter mark's
+// mode (netfilter.ModeUnknown: no mark, or one the helper does not know,
+// which is not a stamp either).
+func splitAlias(alias string) (stamp string, mode netfilter.Mode) {
+	st, mark, found := strings.Cut(alias, filterMarkSep)
+	if !found {
+		return alias, netfilter.ModeUnknown
+	}
+	switch mark {
+	case markMACOnly:
+		return st, netfilter.ModeMACOnly
+	case markStrict:
+		return st, netfilter.ModeStrict
+	}
+	return alias, netfilter.ModeUnknown
+}
+
+// markedAlias is the alias of a TAP stamped stamp and filtered in mode m.
+func markedAlias(stamp string, m netfilter.Mode) string {
+	mark := markStrict
+	if m == netfilter.ModeMACOnly {
+		mark = markMACOnly
+	}
+	return stamp + filterMarkSep + mark
+}
+
+// marked reports a TAP whose alias carries a filter mark.
+func marked(l link) bool {
+	_, m := splitAlias(l.Alias)
+	return m != netfilter.ModeUnknown && !guard.Off(guard.HelperNetFilterMark)
+}
+
+// initFilters sets the filter state up and runs the start check.
 func (b *netBackend) initFilters(ops nftOps) {
-	b.f = filters{nft: ops, filtered: map[string]netfilter.Spec{}}
+	b.f = filters{nft: ops, filtered: map[string]netfilter.Spec{}, digests: map[string]string{}, now: b.f.now}
+	if b.f.now == nil {
+		b.f.now = time.Now
+	}
 	if ops == nil {
 		return
 	}
-	if err := ops.run(netfilter.Probe(), true); err != nil {
-		b.log.Info("nft cannot load the anti-spoofing filters: TAPs are not filtered", "role", role.Net.String(), "error", err.Error())
-		return
-	}
-	if err := ops.run(fmt.Sprintf("add table %s %s\n", netfilter.Family, netfilter.Table), false); err != nil {
-		b.log.Info("cannot make the filter table: TAPs are not filtered", "role", role.Net.String(), "error", err.Error())
-		return
-	}
-	b.f.ok = true
-	in, orphans, err := b.readFilters()
-	if err != nil {
-		b.log.Info("cannot read the filter table", "role", role.Net.String(), "error", err.Error())
-		return
-	}
-	for dev, i := range in {
-		b.f.filtered[dev] = i.Spec
-	}
-	for _, dev := range orphans {
-		b.f.filtered[dev] = netfilter.Spec{Device: dev}
-	}
+	b.startFilters()
 }
 
-// readFilters reads the table back.
+// ready runs the start check again (paced) while it has not passed; it
+// reports a helper that filters.
+func (b *netBackend) ready() bool {
+	if b.f.nft != nil && !b.f.ok && !b.f.now().Before(b.f.retryAt) {
+		b.startFilters()
+	}
+	return b.filtering()
+}
+
+// startFilters checks nft (every expression of a Strict filter in check
+// mode, then the table made and read), rebuilds the filtered TAPs from
+// their filter marks and the table, installs every intact filter again
+// (so that its rules are the ones the helper renders, whose digest it then
+// keeps), deletes the filters of devices that are gone, and repairs the
+// filtered TAPs at once (listFilters). Any failure leaves the helper not
+// filtering, and the check is retried with a growing delay.
+func (b *netBackend) startFilters() {
+	fail := func(what string, err error) {
+		b.f.ok = false
+		b.f.backoff = min(max(2*b.f.backoff, filterRetryMin), filterRetryMax)
+		b.f.retryAt = b.f.now().Add(b.f.backoff)
+		b.log.Info(what+": TAPs are not filtered until the check passes", "role", role.Net.String(), "error", err.Error(),
+			"retry_in", b.f.backoff.String())
+	}
+	if err := b.f.nft.run(netfilter.Probe(), true); err != nil {
+		fail("nft cannot load the anti-spoofing filters", err)
+		return
+	}
+	if err := b.f.nft.run(addTableScript, false); err != nil {
+		fail("cannot make the filter table", err)
+		return
+	}
+	in, orphans, err := b.readFilters()
+	if err != nil {
+		fail("cannot read the filter table", err)
+		return
+	}
+	ls, err := b.ops.links()
+	if err != nil {
+		fail("cannot read the links", err)
+		return
+	}
+	exists := map[string]bool{}
+	for _, l := range ls {
+		exists[l.Name] = true
+		if !isAgentTap(l) {
+			continue
+		}
+		if _, m := splitAlias(l.Alias); m != netfilter.ModeUnknown && !guard.Off(guard.HelperNetFilterMark) {
+			b.f.filtered[l.Name] = netfilter.Spec{Device: l.Name, Mode: m}
+		}
+	}
+	for _, dev := range orphans {
+		// A TAP whose base chain is gone while its other objects stay.
+		if _, ok := b.f.filtered[dev]; exists[dev] && !ok {
+			b.f.filtered[dev] = netfilter.Spec{Device: dev}
+		}
+	}
+	for dev, i := range in {
+		if !exists[dev] {
+			continue
+		}
+		if want, ok := b.f.filtered[dev]; ok && want.Mode != i.Spec.Mode {
+			// Not the mode the TAP was marked with: not its filter.
+			continue
+		}
+		b.f.filtered[dev] = i.Spec
+		if i.Intact {
+			if err := b.install(i.Spec); err != nil {
+				b.log.Info("cannot install a filter read back at start again", "role", role.Net.String(), "target", dev, "error", err.Error())
+			}
+		}
+	}
+	b.f.ok, b.f.backoff = true, 0
+	// The table may have been flushed while the helper was down: a
+	// filtered TAP that is up without its filter is repaired now, not at
+	// the agent's next list.
+	b.listFilters(ls)
+}
+
+// addTableScript makes the helper's table (idempotent).
+var addTableScript = fmt.Sprintf("add table %s %s\n", netfilter.Family, netfilter.Table)
+
+// readFilters reads the table back. A read that fails is tried once more
+// after the table is made again (somebody may have deleted it; making it is
+// idempotent). A filter whose rules' digest is not the one read when the
+// helper installed it is not intact.
 func (b *netBackend) readFilters() (map[string]netfilter.Installed, []string, error) {
 	l, err := b.f.nft.list()
 	if err != nil {
+		if aerr := b.f.nft.run(addTableScript, false); aerr != nil {
+			return nil, nil, errors.Join(err, aerr)
+		}
+		if l, err = b.f.nft.list(); err != nil {
+			return nil, nil, err
+		}
+	}
+	in, orphans, err := netfilter.ReadBack(l)
+	if err != nil {
 		return nil, nil, err
 	}
-	return netfilter.ReadBack(l)
+	for dev, i := range in {
+		if want, ok := b.f.digests[dev]; ok && i.Intact && i.Digest != want && !guard.Off(guard.HelperNetFilterDigest) {
+			i.Intact, i.Detail = false, "a rule changed since the helper installed it"
+			in[dev] = i
+		}
+	}
+	return in, orphans, nil
 }
 
 // filtering reports a helper that enforces filters.
@@ -352,6 +512,7 @@ func (b *netBackend) install(s netfilter.Spec) error {
 		return err
 	}
 	b.f.filtered[s.Device] = s
+	delete(b.f.digests, s.Device)
 	if err := b.f.nft.run(script, false); err != nil {
 		return fmt.Errorf("install the TAP's filter: %w", err)
 	}
@@ -362,8 +523,40 @@ func (b *netBackend) install(s netfilter.Spec) error {
 	if err != nil {
 		return fmt.Errorf("read the TAP's filter back: %w", err)
 	}
-	if got := in[s.Device]; !got.Intact || !got.Spec.Equal(s) {
+	got := in[s.Device]
+	if !got.Intact || !got.Spec.Equal(s) {
 		return errors.New("the TAP's filter read back is not the one installed")
+	}
+	b.f.digests[s.Device] = got.Digest
+	return nil
+}
+
+// markFiltered writes the filter mark of f's mode on the TAP l (stamped
+// stamp) before its filter is installed, unless the request is one
+// ensureFilter refuses anyway.
+func (b *netBackend) markFiltered(l link, stamp string, f *pb.TapFilter) *netOutcome {
+	if guard.Off(guard.HelperNetFilterMark) || !b.ready() {
+		return nil
+	}
+	var m netfilter.Mode
+	switch f.GetMode() {
+	case pb.FilterMode_FILTER_MODE_MAC_ONLY:
+		m = netfilter.ModeMACOnly
+	case pb.FilterMode_FILTER_MODE_STRICT:
+		m = netfilter.ModeStrict
+	default:
+		return nil
+	}
+	want := markedAlias(stamp, m)
+	if l.Alias == want {
+		return nil
+	}
+	if len(want) > netlife.MaxStamp {
+		return filterOutcome(pb.Status_BAD_REQUEST, errors.New("the stamp leaves no room for the TAP's filter mark"))
+	}
+	if err := b.ops.setAlias(l.Index, want); err != nil {
+		o := netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("mark the TAP filtered: %w", err))
+		return &o
 	}
 	return nil
 }
@@ -371,9 +564,11 @@ func (b *netBackend) install(s netfilter.Spec) error {
 // ensureFilter gives the TAP l (down or not yet enslaved, or a running
 // VM's being re-asserted) its filter for request f with guest MAC mac:
 // deny-all in f's mode, unless an intact active filter of that mode and MAC
-// is installed already.
-func (b *netBackend) ensureFilter(l link, f *pb.TapFilter, mac []byte) *netOutcome {
-	if !b.filtering() {
+// is installed already on a TAP that is not fresh (a TAP just made always
+// gets deny-all: a kernel that keeps a deleted device's chain would
+// otherwise hand it an earlier TAP's filter).
+func (b *netBackend) ensureFilter(l link, f *pb.TapFilter, mac []byte, fresh bool) *netOutcome {
+	if !b.ready() {
 		return filterOutcome(pb.Status_UNSUPPORTED_HOST, errors.New("the helper enforces no TAP filter (no working nft)"))
 	}
 	if !bytes.Equal(f.GetGuestMac(), mac) {
@@ -387,7 +582,7 @@ func (b *netBackend) ensureFilter(l link, f *pb.TapFilter, mac []byte) *netOutco
 	if err != nil {
 		return filterOutcome(pb.Status_UNSUPPORTED_HOST, fmt.Errorf("read the filter table: %w", err))
 	}
-	if cur, ok := in[l.Name]; ok && cur.Intact && cur.Spec.Active && cur.Spec.Mode == deny.Mode && slices.Equal(cur.Spec.MAC, deny.MAC) {
+	if cur, ok := in[l.Name]; ok && (!fresh || guard.Off(guard.HelperNetFilterFreshDeny)) && cur.Intact && cur.Spec.Active && cur.Spec.Mode == deny.Mode && slices.Equal(cur.Spec.MAC, deny.MAC) {
 		b.f.filtered[l.Name] = cur.Spec
 		return nil
 	}
@@ -402,7 +597,7 @@ func (b *netBackend) ensureFilter(l link, f *pb.TapFilter, mac []byte) *netOutco
 // (another guest MAC than the one its host-side MAC derives from) or when
 // the TAP has no filter (it was not ensured as a filtered one).
 func (b *netBackend) activateFilter(l link, f *pb.TapFilter) *netOutcome {
-	if !b.filtering() {
+	if !b.ready() {
 		return filterOutcome(pb.Status_UNSUPPORTED_HOST, errors.New("the helper enforces no TAP filter (no working nft)"))
 	}
 	s, bad := specOf(f, l.Name, true)
@@ -418,9 +613,14 @@ func (b *netBackend) activateFilter(l link, f *pb.TapFilter) *netOutcome {
 		return filterOutcome(pb.Status_UNSUPPORTED_HOST, fmt.Errorf("read the filter table: %w", err))
 	}
 	// The guest MAC is the one the TAP was made for: its host-side MAC
-	// derives from it, and its filter was made with it (TAP_ENSURE).
+	// derives from it, and its filter was made with it (TAP_ENSURE). A TAP
+	// known only by its filter mark (the table was lost) is checked by its
+	// host-side MAC alone.
 	if len(made.MAC) == 0 {
 		made.MAC = in[l.Name].Spec.MAC
+	}
+	if len(made.MAC) == 0 {
+		made.MAC = s.MAC
 	}
 	if !guard.Off(guard.HelperNetFilterMACOfTap) && (!bytes.Equal(netlife.HostMAC(s.MAC), l.MAC) || !bytes.Equal(made.MAC, s.MAC)) {
 		return filterOutcome(pb.Status_TARGET_MISMATCH, errors.New("the filter's guest MAC is not the one the TAP was made for"))
@@ -439,16 +639,13 @@ func (b *netBackend) activateFilter(l link, f *pb.TapFilter) *netOutcome {
 // filtered; with it, a table that cannot be read refuses (the TAP may be a
 // filtered one).
 func (b *netBackend) unfilteredUp(l link) *netOutcome {
-	if b.f.nft == nil {
-		return nil
-	}
-	if _, ok := b.f.filtered[l.Name]; ok {
+	if _, ok := b.f.filtered[l.Name]; ok || marked(l) {
 		return filterOutcome(pb.Status_TARGET_MISMATCH, errors.New("the TAP is filtered and is set up only with its filter"))
 	}
-	if !b.f.ok {
+	if b.f.nft == nil || !b.ready() {
 		return nil
 	}
-	l2, err := b.f.nft.list()
+	l2, err := b.listTable()
 	if err != nil {
 		return filterOutcome(pb.Status_UNSUPPORTED_HOST, fmt.Errorf("read the filter table: %w", err))
 	}
@@ -480,7 +677,7 @@ func (b *netBackend) removeFilter(name string) error {
 	if b.f.nft == nil {
 		return nil
 	}
-	l, err := b.f.nft.list()
+	l, err := b.listTable()
 	if err != nil {
 		if !b.f.ok {
 			return nil
@@ -497,7 +694,21 @@ func (b *netBackend) removeFilter(name string) error {
 		}
 	}
 	delete(b.f.filtered, name)
+	delete(b.f.digests, name)
 	return nil
+}
+
+// listTable lists the table, once more after making it again when the
+// first read fails.
+func (b *netBackend) listTable() ([]byte, error) {
+	l, err := b.f.nft.list()
+	if err == nil {
+		return l, nil
+	}
+	if aerr := b.f.nft.run(addTableScript, false); aerr != nil {
+		return nil, errors.Join(err, aerr)
+	}
+	return b.f.nft.list()
 }
 
 // stateOf is the TapFilterState of an installed filter.
@@ -516,27 +727,48 @@ func stateOf(in netfilter.Installed) *pb.TapFilterState {
 }
 
 // listFilters reads the table for TAP_LIST: each TAP's filter state,
-// whether filters are enforced now, and the TAPs it set down. A filtered TAP
-// that is up while its filter is not the one last installed has it
-// installed again, or is set down.
+// whether filters are enforced now, and the TAPs it set down. A filtered
+// TAP (in the helper's state or carrying a filter mark) that is up while
+// its filter is not intact and active, or not the one last installed, has
+// it installed again when the helper knows it, or is set down. A table
+// that cannot be read (after one more try, the table made again) sets
+// every filtered up TAP down. A filter whose device is gone (a kernel that
+// keeps it) is deleted. filtering is false when the table could not be
+// read or a filtered TAP that lost its filter could not be set down.
 func (b *netBackend) listFilters(ls []link) (states map[string]*pb.TapFilterState, filtering bool, downed map[string]bool) {
-	if !b.filtering() {
+	if !b.ready() {
 		return nil, false, nil
 	}
-	in, _, err := b.readFilters()
+	in, orphans, err := b.readFilters()
 	if err != nil {
-		b.log.Info("cannot read the filter table", "role", role.Net.String(), "error", err.Error())
-		in = nil
+		b.log.Info("cannot read the filter table: filtered TAPs are set down", "role", role.Net.String(), "error", err.Error())
+		in, orphans = nil, nil
+	}
+	exists := map[string]bool{}
+	for _, l := range ls {
+		exists[l.Name] = true
+	}
+	if err == nil && !guard.Off(guard.HelperNetFilterOrphanChain) {
+		orphans = netfilter.Live(in, orphans, func(d string) bool { return exists[d] })
+	}
+	for _, dev := range orphans {
+		if exists[dev] {
+			continue
+		}
+		if rerr := b.removeFilter(dev); rerr != nil {
+			b.log.Info("cannot delete the filter of a device that is gone", "role", role.Net.String(), "target", dev, "error", rerr.Error())
+		}
 	}
 	out, downed := map[string]*pb.TapFilterState{}, map[string]bool{}
 	for dev, i := range in {
 		out[dev] = stateOf(i)
 	}
+	lost := false
 	for _, l := range ls {
-		if _, filtered := b.f.filtered[l.Name]; !filtered || !l.Up || !isAgentTap(l) {
+		want, filtered := b.f.filtered[l.Name]
+		if (!filtered && !marked(l)) || !l.Up || !isAgentTap(l) {
 			continue
 		}
-		want := b.f.filtered[l.Name]
 		if cur, ok := in[l.Name]; ok && cur.Intact && cur.Spec.Active && (!want.Active || cur.Spec.Equal(want)) {
 			continue
 		}
@@ -553,11 +785,12 @@ func (b *netBackend) listFilters(ls []link) (states map[string]*pb.TapFilterStat
 			}
 		}
 		b.log.Info("a filtered TAP lost its filter: set down", "role", role.Net.String(), "target", l.Name)
-		if err := b.ops.setUp(l.Index, false); err != nil {
-			b.log.Info("cannot set down a TAP that lost its filter", "role", role.Net.String(), "target", l.Name, "error", err.Error())
+		if serr := b.ops.setUp(l.Index, false); serr != nil {
+			b.log.Info("cannot set down a TAP that lost its filter", "role", role.Net.String(), "target", l.Name, "error", serr.Error())
+			lost = true
 			continue
 		}
 		downed[l.Name] = true
 	}
-	return out, err == nil, downed
+	return out, err == nil && !lost, downed
 }

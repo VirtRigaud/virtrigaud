@@ -41,6 +41,8 @@ type fakeNft struct {
 	net *fakeNet
 	// noop makes runs succeed without applying anything (a broken nft).
 	noop bool
+	// listFails makes that many next lists fail.
+	listFails int
 }
 
 func (a *fakeNft) sync() {
@@ -53,7 +55,7 @@ func (a *fakeNft) sync() {
 	a.nf.Devices = devs
 	for _, t := range a.nf.Tables {
 		for _, c := range t.Chains {
-			if c.Base && !devs[c.Dev] {
+			if c.Base && !devs[c.Dev] && !a.nf.KeepBaseChains {
 				a.nf.DeleteDevice(c.Dev)
 				a.nf.Devices = devs
 			}
@@ -76,6 +78,10 @@ func (a *fakeNft) run(script string, check bool) error {
 
 func (a *fakeNft) list() ([]byte, error) {
 	a.sync()
+	if a.listFails > 0 {
+		a.listFails--
+		return nil, errors.New("nft: netlink timeout")
+	}
 	return a.nf.List(netfilter.Family, netfilter.Table)
 }
 

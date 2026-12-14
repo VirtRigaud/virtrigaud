@@ -1865,6 +1865,22 @@ const (
 	HelperNetFilterFailClosed Name = "helper-net-filter-fail-closed"
 	// HelperNetFilterRequired: a filtered TAP is never set up without its filter.
 	HelperNetFilterRequired Name = "helper-net-filter-required"
+	// HelperNetFilterMark: a filtered TAP carries a filter mark in its alias, written before its first filter, so a helper that restarts without its table still knows it and never leaves it up unfiltered.
+	HelperNetFilterMark Name = "helper-net-filter-mark"
+	// HelperNetFilterDigest: a filter whose rules' expression digest is not the one read when the helper installed it is not intact.
+	HelperNetFilterDigest Name = "helper-net-filter-digest"
+	// HelperNetFilterOrphanChain: a filter whose device is gone (a kernel that keeps the base chain) is no live endpoint's and is deleted.
+	HelperNetFilterOrphanChain Name = "helper-net-filter-orphan-chain"
+	// HelperNetFilterFreshDeny: a TAP just made always gets a deny-all filter, never one found in the table.
+	HelperNetFilterFreshDeny Name = "helper-net-filter-fresh-deny"
+	// HelperNetFilterEcho: a filtered TAP_ENSURE or TAP_SET_STATE answer carries the filter read back, and the client accepts only the one it asked for (an older helper that ignores the filter is refused and the TAP set down).
+	HelperNetFilterEcho Name = "helper-net-filter-echo"
+	// NetFilterPeriodicReconcile: the agent reconciles the VM network at every network report, not only at its start.
+	NetFilterPeriodicReconcile Name = "net-filter-periodic-reconcile"
+	// CHNetNICActiveUnlessDenied: a NIC is reported not active only when its TAP is down or its filter is an intact deny-all.
+	CHNetNICActiveUnlessDenied Name = "ch-net-nic-active-unless-denied"
+	// CHNetNICStateUnrecorded: a VM's NIC state is no answer while the host has a TAP of the placement that its record does not name.
+	CHNetNICStateUnrecorded Name = "ch-net-nic-state-unrecorded"
 	// NetFilterActivated: an anti-spoofing attachment is activated only with its allow-set enforced (never an empty one).
 	NetFilterActivated Name = "net-filter-activated"
 	// NetFilterDriftReactivates: a reconcile activates again an Active filtered attachment whose filter read back is not the desired one.
@@ -2163,5 +2179,7 @@ func All() []Name {
 		NetSegmentMatch, NetSegmentReadBack, CHNetSegmentRecorded,
 		HelperNetFilterReadBack, HelperNetFilterMACOfTap, HelperNetFilterLostSetsDown, HelperNetFilterFailClosed, HelperNetFilterRequired,
 		NetFilterActivated, NetFilterDriftReactivates, CHNetAntiSpoofCapability, CHNetNICStateEnforced, CHNetResumedPowerOnStrict,
+		HelperNetFilterMark, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
+		NetFilterPeriodicReconcile, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 	}
 }

@@ -75,6 +75,8 @@ type netOps interface {
 	// set changes an existing link: its alias (when not empty), address,
 	// MTU and master.
 	set(index int32, alias string, mac []byte, mtu uint32, master int32) error
+	// setAlias sets the link's alias alone.
+	setAlias(index int32, alias string) error
 	// setUp sets or clears IFF_UP.
 	setUp(index int32, up bool) error
 	// noIPv6 stops IPv6 address generation on the link.
@@ -129,6 +131,10 @@ func (o realNetOps) set(index int32, alias string, mac []byte, mtu uint32, maste
 		return r.change(index, 0, 0, attr(unix.IFLA_ADDRESS, mac), attr(unix.IFLA_MTU, u32(mtu)),
 			attr(unix.IFLA_MASTER, u32(uint32(master)))) // #nosec G115 -- an interface index
 	})
+}
+
+func (o realNetOps) setAlias(index int32, alias string) error {
+	return o.with(func(r *rtnl) error { return r.change(index, 0, 0, attr(unix.IFLA_IFALIAS, []byte(alias))) })
 }
 
 func (o realNetOps) setUp(index int32, up bool) error {
@@ -261,13 +267,14 @@ func owns(l link, s netlife.Stamp, adoptUnstamped bool) *netOutcome {
 	if guard.Off(guard.HelperNetStampRequired) {
 		return nil
 	}
-	if l.Alias == "" {
+	stamp, _ := splitAlias(l.Alias)
+	if stamp == "" {
 		if adoptUnstamped {
 			return nil
 		}
 		return mismatch("the TAP carries no stamp")
 	}
-	have, err := netlife.ParseStamp(l.Alias)
+	have, err := netlife.ParseStamp(stamp)
 	if err != nil || !have.Owns(s) {
 		return mismatch("the TAP is stamped for another VM, NIC or binding")
 	}
@@ -276,7 +283,8 @@ func owns(l link, s netlife.Stamp, adoptUnstamped bool) *netOutcome {
 
 // info reads a link back as a TapInfo.
 func (b *netBackend) info(l link) *pb.TapInfo {
-	ti := &pb.TapInfo{Name: l.Name, Stamp: l.Alias, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, AddrGenMode: l.AddrGenMode}
+	stamp, _ := splitAlias(l.Alias)
+	ti := &pb.TapInfo{Name: l.Name, Stamp: stamp, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, AddrGenMode: l.AddrGenMode}
 	if l.Tun.HasOwner {
 		ti.OwnerUid = l.Tun.Owner
 	}
@@ -455,8 +463,10 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	defer b.mu.Unlock()
 	name := r.GetName()
 	l, err := b.ops.link(name, 0)
+	fresh := false
 	switch {
 	case errors.Is(err, errNoLink):
+		fresh = true
 		if err := b.ops.createTap(name); err != nil {
 			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("create the TAP: %w", err))
 		}
@@ -470,18 +480,30 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 		if bad := owns(l, s, true); bad != nil {
 			return *bad
 		}
-		if have, err := netlife.ParseStamp(l.Alias); err == nil && have.OwnerUID != owner {
-			return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP is stamped for another VM uid"))
+		if st, _ := splitAlias(l.Alias); st != "" {
+			if have, err := netlife.ParseStamp(st); err == nil && have.OwnerUID != owner {
+				return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP is stamped for another VM uid"))
+			}
 		}
 	}
 	if !hasAgentShape(l) || !isAgentTap(l) {
 		return netRefuse(pb.Status_TARGET_MISMATCH, role.ReasonStamp, errors.New("the TAP's owner, group or flags are not the ones the helper sets"))
 	}
+	stamp, _ := splitAlias(l.Alias)
+	if stamp == "" {
+		stamp = s.String()
+	}
 	// A filtered TAP gets its filter (deny-all) before it is enslaved: a
 	// TAP whose filter cannot be installed never forwards (a new one is
-	// never enslaved, an existing one is set down).
+	// never enslaved, an existing one is set down). Its filter mark is
+	// written first, so the TAP is known as a filtered one even when the
+	// helper or its table is lost.
 	if f := r.GetFilter(); f != nil {
-		if bad := b.ensureFilter(l, f, r.GetGuestMac()); bad != nil {
+		bad := b.markFiltered(l, stamp, f)
+		if bad == nil {
+			bad = b.ensureFilter(l, f, r.GetGuestMac(), fresh)
+		}
+		if bad != nil {
 			if l.Up && !guard.Off(guard.HelperNetFilterFailClosed) {
 				if err := b.ops.setUp(l.Index, false); err != nil {
 					bad.err = errors.Join(bad.err, fmt.Errorf("set the TAP down: %w", err))
@@ -489,6 +511,15 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 			}
 			return *bad
 		}
+		if l, err = b.ops.link(name, 0); err != nil {
+			return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("read the TAP: %w", err))
+		}
+	}
+	// The stamp is written when the TAP has none (a mark written above
+	// carries it already).
+	alias := stamp
+	if marked(l) {
+		alias = l.Alias
 	}
 	// An existing TAP is never moved to another bridge (it would carry that
 	// bridge's default PVID until made an access port again), and one on no
@@ -503,9 +534,8 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 			}
 		}
 	}
-	alias := ""
-	if l.Alias == "" {
-		alias = s.String()
+	if alias == l.Alias {
+		alias = "" // already written
 	}
 	// No IPv6 address on the host side of a VM's TAP, set before the TAP is
 	// enslaved or ever up, so it never gets a link-local address. A host
@@ -763,7 +793,8 @@ func (b *netBackend) list() netOutcome {
 			res.Overflow = true
 			break
 		}
-		ti := &pb.TapInfo{Name: l.Name, Stamp: l.Alias, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, Master: names[l.Master],
+		stamp, _ := splitAlias(l.Alias)
+		ti := &pb.TapInfo{Name: l.Name, Stamp: stamp, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, Master: names[l.Master],
 			AddrGenMode: l.AddrGenMode}
 		if l.Master != 0 {
 			ti.Vlans = tapVlans(vlans[l.Index])

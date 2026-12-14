@@ -128,6 +128,18 @@ func (f *fakeNet) set(index int32, alias string, mac []byte, mtu uint32, master 
 	return nil
 }
 
+func (f *fakeNet) setAlias(index int32, alias string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l := f.byIndex(index)
+	f.writes = append(f.writes, "alias "+l.Name)
+	if err := f.fail["alias"]; err != nil {
+		return err
+	}
+	l.Alias = alias
+	return nil
+}
+
 func (f *fakeNet) portVLANs() (map[int32][]bridgeVLAN, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
