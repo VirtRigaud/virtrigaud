@@ -5,6 +5,35 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 21:00] - Network address claims wired into the VM lifecycle, and the agent realises claimed MACs and addresses (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/controller/virtualmachine_network_claims.go`: with `--dev-network-claims`, the VirtualMachine controller claims each catalogue NIC's MAC and configured addresses before a Create, power-on or reboot is recorded and sent: the claims admission policy is verified, the claims are acquired (a derived MAC held by another VM is retried with up to three alternate derivations on a Create), marked `InUse`, then the attempt is recorded and sent. The signed network authorisation carries each NIC's MAC and addresses from the held claims only.
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_types.go`: `status.placement.pendingBindingID`, the binding id drawn in the same checked write as the pending host; claims are bound to it, and the first Create attempt records it as `bindingID`.
+- `internal/k8s/conditions.go`: `NetworkAuthorized` reasons `AddressInUse`, `MACInUse`, `ClaimHeldByPreviousBinding` and `ClaimCollision`. Messages never name another VM.
+- `internal/agent/server/network_auth.go`, `internal/agent/executor/cloudhypervisor/network_auth_linux.go`, `network_linux.go`, `network_config_linux.go`, `executor_linux.go`: the agent admits a claimed MAC (locally administered unicast) and claimed addresses, uses the claimed MAC for the NIC, records both with the NIC's authorisation (a power-on or reboot must carry the same), accepts a `networks_json` static IP only when it is authorised, and renders the guest's cloud-init network-config (version 2: MAC match, guest MTU, addresses, IPv4 default route and DNS). `MACOnly` and `Strict` stay refused: anti-spoofing is not enforced yet, and `antiSpoof: None` provides no isolation.
+- `internal/controller/virtualmachine_network_claims_envtest_test.go`: envtests for the claims of a VM: claimed and sent, released on a signed deletion; a second VM on a held address is `AddressInUse` with nothing sent; the alternate derived MAC; an unreachable host keeps the claims and force-delete leaves them `Orphaned`; a manager restarted between the claims and the Create; claim store faults at create and at `InUse`; a configured address without the claim store; two managers racing for one address.
+
+### Changed
+- `internal/controller/virtualmachine_network_auth.go`: a stored request is delivered again or adopted only while the VM still holds its claims `InUse` for the attempt's binding, and only with exactly those MACs and addresses; a remembered agent refusal ignores the claimed MACs and addresses.
+- `internal/controller/virtualmachine_operation_identity.go`, `virtualmachine_controller.go`: claims are released only with proof (the host signs the placement of their binding deleted, or that no Create was performed); the finalizer waits for every claim to be released or `Orphaned`, and any other removal (force-delete, orphan-on-delete) leaves sent claims `Orphaned`.
+- `internal/netcatalog/resolve.go`: a configured address, like a tenant MAC, is refused `ClaimStoreUnavailable` without the claim store.
+- `cmd/manager/main.go`: the claim store and policy gate are shared by the VirtualMachine controller and the claim controller.
+- `docs/network-address-claims.md`, `docs/network-catalogue.md`: the claims of a VirtualMachine and the agent's handling of claimed MACs and addresses.
+
+### Fixed
+- `CHANGELOG.md`: the "Access VLAN and MTU" entry has its fourth Impact box.
+
+### Why
+Address and MAC ownership must be decided before a host is told to use an address, so that two VMs never get the same address on one segment and an address is never reused while the VM that held it may still run on an unreachable host.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 17:00] - Network address claims: the ownership record, its manager-only admission policy and the claim controller (development builds only)
 **Author:** @wrkode (William Rizzo)
 
@@ -128,6 +157,8 @@ VLAN access and MTU are part of the Cloud Hypervisor networking milestone. The V
 - [ ] Breaking change
 - [ ] Requires cluster rollout
 - [x] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 02:30] - Network catalogue API for Cloud Hypervisor: HostPool catalogue entries, cloudHypervisor attachment block, NIC addresses and the HostPool webhook (API only)
 **Author:** @wrkode (William Rizzo)
 
