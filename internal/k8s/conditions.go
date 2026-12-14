@@ -790,6 +790,12 @@ const (
 	// or target than the attempt it is read for. Nothing is sent and the
 	// Secret is kept as evidence. Held for an operator.
 	ReasonOperationIntentTampered = "OperationIntentTampered"
+	// ReasonOperationHostRevoked: the host of an attempt in flight is
+	// revoked (its Host's spec.revoked is true, or its AgentEnrolled
+	// condition says Revoked), so the enrolment the attempt's intent names is
+	// retired: nothing is sent to it, and the intent Secret is kept as
+	// evidence. Reported instead of OperationIntentTampered for that cause.
+	ReasonOperationHostRevoked = "OperationHostRevoked"
 	// ReasonOperationRequestTooLarge: the operation's request (for example
 	// with large cloud-init user data) is larger than an intent Secret may
 	// hold. Nothing is sent until the specification is made smaller.

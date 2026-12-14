@@ -27,6 +27,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -133,6 +134,9 @@ var (
 		operationHoldRecovery
 	msgOperationIntentTampered = "the stored intent of an attempt in flight failed its authenticity or consistency checks; " +
 		"nothing is sent and the Secret is kept as evidence; " + operationHoldRecovery
+	msgOperationHostRevoked = "the host of an attempt in flight is revoked (its Host's spec.revoked is true, or its agent enrolment " +
+		"is retired), so the enrolment the attempt's stored intent names is no longer current; nothing is sent to it and the intent " +
+		"Secret is kept as evidence; " + operationHoldRecovery
 	msgOperationRequestTooLarge = "the operation's request is larger than an operation-intent Secret may hold " +
 		"(reduce the cloud-init user data); nothing is sent"
 	msgOperationProviderMismatch = "the host refused the operation as coming from another Provider than the one it is enrolled with; " +
@@ -831,8 +835,45 @@ func (r *VirtualMachineReconciler) loadVerifiedIntent(ctx context.Context, vm *i
 		return prepared, true, stepWaiting, ctrl.Result{}, true
 	case errors.Is(err, errNoEnrolmentSource):
 		return prepared, false, stepHeld, r.holdNoEnrolmentSource(ctx, vm), false
+	case errors.Is(err, errIntentHostRevoked):
+		return prepared, false, stepHeld, r.holdHostRevoked(ctx, vm, a), false
 	}
 	return prepared, false, stepHeld, r.holdIntentTampered(ctx, vm, a, err), false
+}
+
+// errIntentHostRevoked is checkIntent's answer for an intent whose
+// enrolment is not the host's current one (nor a predecessor) while the
+// host is revoked: the enrolment was retired by the revocation, not
+// tampered with.
+var errIntentHostRevoked = errors.New("the intent's host is revoked")
+
+// hostRevoked reports whether the Host hostID of providerCR is revoked: its
+// spec.revoked is true, or its AgentEnrolled condition is False with reason
+// Revoked. A Host that cannot be read is not reported revoked.
+func (r *VirtualMachineReconciler) hostRevoked(ctx context.Context, providerCR *infravirtrigaudiov1beta1.Provider, hostID string) bool {
+	h, err := r.providerHost(ctx, providerCR, hostID)
+	if err != nil || h == nil {
+		return false
+	}
+	if h.Spec.Revoked {
+		return true
+	}
+	c := meta.FindStatusCondition(h.Status.Conditions, infravirtrigaudiov1beta1.HostConditionAgentEnrolled)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == infravirtrigaudiov1beta1.HostReasonAgentRevoked
+}
+
+// holdHostRevoked holds vm for an attempt a whose host is revoked, and
+// records a Warning event when the hold begins.
+func (r *VirtualMachineReconciler) holdHostRevoked(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	a *infravirtrigaudiov1beta1.OperationAttempt) ctrl.Result {
+	log.FromContext(ctx).Info("The host of an attempt in flight is revoked; nothing is sent and its intent is kept as evidence",
+		"kind", a.Kind, "attempt", a.Attempt, "opID", a.OpID, "host", a.HostID)
+	if c := k8s.GetCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != k8s.ReasonOperationHostRevoked {
+		r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonOperationHostRevoked, fmt.Sprintf(
+			"%s attempt %d is in flight on host %s, which is revoked; nothing is sent to it and its intent Secret %s is kept",
+			a.Kind, a.Attempt, a.HostID, intentSecretName(a.OpID)))
+	}
+	return r.holdOperation(ctx, vm, k8s.ReasonOperationHostRevoked, msgOperationHostRevoked, operationHoldRecheckInterval)
 }
 
 // checkIntent cross-checks an authenticated intent against the state the
@@ -878,7 +919,7 @@ func (r *VirtualMachineReconciler) checkIntentIdentity(ctx context.Context, vm *
 	trust, err := r.HostAnswers.Trust.HostTrust(ctx, ia.providerCR, a.HostID)
 	if err != nil {
 		if errors.Is(err, operation.ErrNoEnrolment) {
-			return fmt.Errorf("enrolment: %w", errIntentTampered)
+			return r.enrolmentNotCurrent(ctx, ia, a)
 		}
 		return errNoEnrolmentSource
 	}
@@ -895,9 +936,20 @@ func (r *VirtualMachineReconciler) checkIntentIdentity(ctx context.Context, vm *
 				return errIntentPredecessorDiscarded
 			}
 		}
-		return fmt.Errorf("enrolment: %w", errIntentTampered)
+		return r.enrolmentNotCurrent(ctx, ia, a)
 	}
 	return nil
+}
+
+// enrolmentNotCurrent is checkIntentIdentity's answer for an intent that
+// names no enrolment the host holds now: errIntentHostRevoked when the host
+// is revoked (its enrolment was retired), errIntentTampered otherwise.
+func (r *VirtualMachineReconciler) enrolmentNotCurrent(ctx context.Context, ia identityAttempt,
+	a *infravirtrigaudiov1beta1.OperationAttempt) error {
+	if r.hostRevoked(ctx, ia.providerCR, a.HostID) {
+		return fmt.Errorf("enrolment: %w", errIntentHostRevoked)
+	}
+	return fmt.Errorf("enrolment: %w", errIntentTampered)
 }
 
 // intentEnrolmentCurrent reports whether the stored identity id names the
@@ -1441,6 +1493,8 @@ func (r *VirtualMachineReconciler) confirmDeleteRelease(ctx context.Context, vm 
 	case cerr == nil, errors.Is(cerr, errIntentPredecessor):
 	case errors.Is(cerr, errNoEnrolmentSource):
 		return hold(r.holdNoEnrolmentSource(ctx, vm))
+	case errors.Is(cerr, errIntentHostRevoked):
+		return hold(r.holdHostRevoked(ctx, vm, d))
 	default:
 		return hold(r.holdIntentTampered(ctx, vm, d, cerr))
 	}
