@@ -90,6 +90,16 @@ func TestHostReportedLabels(t *testing.T) {
 	// An identical report keeps exactly the same labels.
 	f.clock.advance(time.Second)
 	assert.Equal(t, want, f.reconcile(t).Status.ReportedLabels)
+	// Two identical verified passes change nothing the network report
+	// drives. (The Host is still rewritten on every pass: the inventory's
+	// answer digest and the Verified condition's message change with every
+	// signed answer, independently of the network state.)
+	before := f.reconcile(t)
+	after := f.reconcile(t)
+	assert.Equal(t, want, after.Status.ReportedLabels)
+	b, a := before.Status.DeepCopy(), after.Status.DeepCopy()
+	b.AgentInventory, a.AgentInventory, b.Conditions, a.Conditions = nil, nil, nil, nil
+	assert.Equal(t, b, a, "an identical report changed the Host's status")
 
 	// The physical network goes down: every label goes.
 	ready = false
