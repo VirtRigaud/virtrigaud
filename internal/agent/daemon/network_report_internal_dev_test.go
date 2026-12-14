@@ -214,3 +214,35 @@ func TestNetReporter_Capabilities(t *testing.T) {
 		}
 	}
 }
+
+// TestNetReportReconcilesPeriodically: every refresh of the running report
+// is preceded by the network reconcile (before, it ran at the agent's start
+// only, so a TAP the net helper set down stayed down, and one it did not
+// know stayed up unfiltered, until the next start).
+func TestNetReportReconcilesPeriodically(t *testing.T) {
+	dir := t.TempDir()
+	fakeBridge(t, dir, "br0", "1500", "0")
+	r := newNetReporter(&config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}, dir, time.Now, nil)
+	r.every = time.Millisecond
+	repaired := make(chan struct{}, 8)
+	r.repair = func(context.Context) {
+		select {
+		case repaired <- struct{}{}:
+		default:
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); r.run(ctx) }()
+	for range 3 {
+		select {
+		case <-repaired:
+		case <-time.After(5 * time.Second):
+			cancel()
+			<-done
+			t.Fatal("the running report does not reconcile the network")
+		}
+	}
+	cancel()
+	<-done
+}

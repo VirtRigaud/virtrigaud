@@ -217,3 +217,39 @@ func TestNetworkAntiSpoofResumedPowerOn(t *testing.T) {
 	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
 	assert.False(t, n.tap(vm).up)
 }
+
+// The network reconcile runs at every network report, not only at the
+// agent's start: a running VM's filtered TAP that the net helper set down
+// (it restarted without its table, or could not read it) is attached and
+// activated again with its allow-set; a VM with a step running is left to
+// its operation, and its TAP is not reported as an orphan.
+func TestNetworkPeriodicReconcileRepairs(t *testing.T) {
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted,
+		x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, modeAuth(strictMode, addr4(192, 0, 2, 10, 24)))).State)
+	down := func() {
+		n.set(func(n *fakeNetwork) {
+			for _, tp := range n.taps {
+				tp.up, tp.allow = false, netlife.AllowSet{}
+			}
+		})
+	}
+	down()
+	release := x.exec.HoldVMForTest(vm)
+	rep, err := x.exec.ReconcileNetwork(context.Background())
+	require.NoError(t, err)
+	assert.False(t, n.tap(vm).up, "a VM with a step running is left to its operation")
+	assert.Empty(t, rep.Orphans, "the TAP of a VM left out is not an orphan")
+	assert.NotEmpty(t, rep.Drift)
+	release()
+	rep, err = x.exec.ReconcileNetwork(context.Background())
+	require.NoError(t, err)
+	tap := n.tap(vm)
+	require.True(t, tap.up, "the running VM's TAP is activated again")
+	assert.Equal(t, netlife.AntiSpoofStrict, tap.allow.Mode)
+	got, _ := tap.allow.Addrs()
+	assert.Equal(t, []netip.Addr{netip.MustParseAddr("192.0.2.10")}, got)
+	assert.Len(t, rep.Activated, 1)
+}

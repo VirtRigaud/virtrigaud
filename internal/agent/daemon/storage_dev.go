@@ -466,7 +466,7 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		defer close(s.reportDone)
 		rep.run(sctx)
 	}()
-	s.startNetReport(sctx)
+	s.startNetReport(sctx, log.WithName("network"))
 	socket := s.sc.AdminSocket
 	if socket == "" {
 		socket = pool.DefaultAdminSocket

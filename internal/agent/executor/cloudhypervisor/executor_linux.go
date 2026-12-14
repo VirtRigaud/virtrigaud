@@ -237,6 +237,53 @@ type Executor struct {
 	// physnetState reports the physical network's current state (nil:
 	// unknown, so no network authorisation is realised; SetPhysnetState).
 	physnetState func() *providerv1.PhysnetState
+	// vmLocks are the VMs' locks: every step holds its VM's, and the
+	// network reconcile takes the ones that are free.
+	vmLocks vmLocks
+}
+
+// vmLocks are per-VM locks, each dropped once nobody holds or waits for it.
+type vmLocks struct {
+	mu sync.Mutex
+	m  map[string]*vmLock
+}
+
+type vmLock struct {
+	sync.Mutex
+	refs int
+}
+
+// acquire takes vm's lock, waiting for it, or only when it is free (try);
+// ok is false when try found it held. release gives it back.
+func (l *vmLocks) acquire(vm string, try bool) (release func(), ok bool) {
+	l.mu.Lock()
+	if l.m == nil {
+		l.m = map[string]*vmLock{}
+	}
+	x := l.m[vm]
+	if x == nil {
+		x = &vmLock{}
+		l.m[vm] = x
+	}
+	x.refs++
+	l.mu.Unlock()
+	drop := func() {
+		l.mu.Lock()
+		x.refs--
+		if x.refs == 0 {
+			delete(l.m, vm)
+		}
+		l.mu.Unlock()
+	}
+	if try {
+		if !x.TryLock() {
+			drop()
+			return nil, false
+		}
+	} else {
+		x.Lock()
+	}
+	return func() { x.Unlock(); drop() }, true
 }
 
 var (
@@ -623,6 +670,10 @@ func (e *Executor) readSettled(ctx context.Context, v VMM, vm string) (state, er
 
 // Run implements executor.Executor.
 func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor.Step) error {
+	// A step holds its VM's lock: the network reconcile leaves its NICs
+	// to it.
+	release, _ := e.vmLocks.acquire(op.VMUID, false)
+	defer release()
 	switch step.Name {
 	case StepPrepareStorage:
 		return e.runPrepare(ctx, op, step)

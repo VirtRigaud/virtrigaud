@@ -29,9 +29,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-logr/logr"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -63,6 +65,11 @@ type netReporter struct {
 	// caps reports the anti-spoofing capabilities the net helper enforces
 	// now (nil: none).
 	caps func(context.Context) []string
+	// repair, when set, reconciles the VM network before each refresh of
+	// run (the network reconcile).
+	repair func(context.Context)
+	// every is run's period (netReportEvery; tests set their own).
+	every time.Duration
 }
 
 // netCapsTimeout bounds the net helper's answer about its filters.
@@ -77,7 +84,7 @@ type netSnapshot struct {
 // newNetReporter returns the reporter of the network section n; caps (nil:
 // none) reports the anti-spoofing capabilities the net helper enforces.
 func newNetReporter(n *config.CloudHypervisorNetwork, sysfs string, now func() time.Time, caps func(context.Context) []string) *netReporter {
-	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now, caps: caps}
+	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now, caps: caps, every: netReportEvery}
 }
 
 // refresh takes a new snapshot.
@@ -85,15 +92,19 @@ func (r *netReporter) refresh() {
 	r.snap.Store(&netSnapshot{at: r.now(), state: r.check()})
 }
 
-// run refreshes the snapshot every netReportEvery until ctx ends.
+// run refreshes the snapshot every r.every until ctx ends, after the
+// network reconcile (repair) when there is one.
 func (r *netReporter) run(ctx context.Context) {
-	t := time.NewTicker(netReportEvery)
+	t := time.NewTicker(r.every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if r.repair != nil && !guard.Off(guard.NetFilterPeriodicReconcile) {
+				r.repair(ctx)
+			}
 			r.refresh()
 		}
 	}
@@ -241,12 +252,17 @@ func (s *agentStorage) NetworkState(context.Context) []*providerv1.PhysnetState 
 }
 
 // startNetReport starts the network report once the network is attached;
-// it does nothing without one. The goroutine ends with ctx.
-func (s *agentStorage) startNetReport(ctx context.Context) {
+// it does nothing without one. The goroutine ends with ctx. Before each
+// refresh it reconciles the VM network (repairNetwork): a running VM's
+// filtered TAP that the net helper set down (its filter was lost, the
+// helper restarted without its table) or whose filter is not its desired
+// one is attached and activated again, within one report period.
+func (s *agentStorage) startNetReport(ctx context.Context, log logr.Logger) {
 	if !s.netAttached || s.netSource() == nil {
 		return
 	}
 	r := newNetReporter(s.sc.CloudHypervisor.Network, sysClassNet, time.Now, s.netCaps)
+	r.repair = func(ctx context.Context) { s.repairNetwork(ctx, log) }
 	r.refresh()
 	s.netReport.Store(r)
 	// The executor realises a network authorisation only against the

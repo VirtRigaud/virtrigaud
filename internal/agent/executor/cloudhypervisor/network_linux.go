@@ -42,11 +42,16 @@ package cloudhypervisor
 //   - Release: the forget step of a Delete deletes every TAP of the VM, and
 //     only then removes the VM's record and its uid claim, so a uid is never
 //     claimed again while a TAP it owns exists.
-//   - Recovery: at agent start ReconcileNetwork re-asserts every recorded
-//     NIC (a missing TAP is made again, down, with its recorded VLAN and
-//     MTU; an existing one has them re-asserted), sets each TAP's forwarding
-//     state to its VM's, finishes begun releases, and reports TAPs of other
-//     placements and orphans without touching them.
+//   - Recovery: at agent start, and again at every network report (every
+//     30 seconds), ReconcileNetwork re-asserts every recorded NIC (a missing
+//     TAP is made again, down, with its recorded VLAN and MTU; an existing
+//     one has them re-asserted), sets each TAP's forwarding state to its
+//     VM's (a running VM's filtered TAP that the net helper set down, or
+//     whose filter is not its desired one, is attached and activated again
+//     with its filter), finishes begun releases, and reports TAPs of other
+//     placements and orphans without touching them. It holds each VM's
+//     lock while it does, the lock every step of the VM's operations holds:
+//     a VM with a step running is left to its operation.
 //
 // The guest-visible MTU: the VMM is given no MTU (it would need a network
 // privilege to set it on the TAP), so the virtio-net device advertises
@@ -570,11 +575,15 @@ func (e *Executor) releaseLaunchNICs(ctx context.Context, vm string, cause error
 	return cause
 }
 
-// ReconcileNetwork is the network's recovery at agent start: every recorded
-// NIC is re-asserted (a missing TAP is made again, not forwarding), its
-// forwarding state set to its VM's, begun releases finished; TAPs of other
-// placements and TAPs no record names are reported and never touched. A VM
-// whose state cannot be read is left out (reported as drift).
+// ReconcileNetwork is the network's recovery, at agent start and at every
+// network report: every recorded NIC is re-asserted (a missing TAP is made
+// again, not forwarding), its forwarding state set to its VM's, begun
+// releases finished; TAPs of other placements and TAPs no record names are
+// reported and never touched. It runs only for the VMs whose lock it takes
+// at once (no step of theirs is running: a VM's operation sets its NICs
+// itself), with their records read again under the lock; the other VMs and
+// a VM whose state cannot be read are left out (reported as drift), and so
+// are their TAPs.
 func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error) {
 	b, _ := e.network()
 	if b == nil {
@@ -584,18 +593,43 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 	if err != nil {
 		return netlife.Report{}, err
 	}
-	all, err := e.rec.all()
+	listed, err := e.rec.all()
 	if err != nil {
 		return netlife.Report{}, err
 	}
-	var desired []netlife.Desired
 	var skipped []netlife.Finding
+	all := map[string]vmRecord{}
+	busy := map[string]bool{}
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	for vm := range listed {
+		release, ok := e.vmLocks.acquire(vm, true)
+		if !ok {
+			busy[vm] = true
+			skipped = append(skipped, netlife.Finding{Detail: "VM " + vm + " has a step running: its NICs are left to its operation"})
+			continue
+		}
+		releases = append(releases, release)
+		rec, found, err := e.rec.read(vm)
+		if err != nil {
+			return netlife.Report{}, err
+		}
+		if found {
+			all[vm] = rec
+		}
+	}
+	var desired []netlife.Desired
 	for vm, rec := range all {
 		if len(rec.NICs) == 0 {
 			continue
 		}
 		st, err := e.read(ctx, v, vm)
 		if err != nil {
+			busy[vm] = true
 			skipped = append(skipped, netlife.Finding{Detail: "the state of VM " + vm + " is unknown: its NICs were not reconciled"})
 			continue
 		}
@@ -609,7 +643,19 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 			desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing, Allow: n.allowSet(a.MAC)})
 		}
 	}
-	rep, err := b.Reconcile(ctx, desired)
+	obs, err := b.List(ctx)
+	if err != nil {
+		return netlife.Report{Drift: skipped}, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err)
+	}
+	// The TAPs of a VM left out are neither reconciled nor orphans.
+	kept := obs[:0]
+	for _, o := range obs {
+		if s, perr := netlife.ParseStamp(o.Stamp); perr == nil && busy[s.VMUID] {
+			continue
+		}
+		kept = append(kept, o)
+	}
+	rep, err := netlife.RunPlan(ctx, b, netlife.Plan(desired, kept))
 	rep.Drift = append(rep.Drift, skipped...)
 	// Finished releases leave the records.
 	done := map[netlife.AttachmentID]bool{}
