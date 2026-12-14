@@ -329,8 +329,15 @@ type VirtualMachineReconciler struct {
 	// waiters is the FIFO record of the clustered VMs waiting for capacity,
 	// per Provider (placement_wake.go).
 	waiters placementWaiters
+	// transientHolds paces the recheck of operation holds whose cause
+	// usually clears within seconds (virtualmachine_operation_hold_wake.go).
+	transientHolds transientHolds
+	// unconfirmedPower keeps the last known power state of a VM while its
+	// per-host agent briefly reports it Unknown (virtualmachine_power_observed.go).
+	unconfirmedPower unconfirmedPower
 	// placementWake is the channel through which a reconcile wakes a VM
-	// waiting for capacity (wakePlacementWaiter); nil without a manager.
+	// waiting for capacity (wakePlacementWaiter), or held for a host answer
+	// (wakeHostHolds); nil without a manager.
 	placementWake chan event.TypedGenericEvent[*infravirtrigaudiov1beta1.VirtualMachine]
 	// reconfigureRetry paces re-sending a failed Reconfigure, per VM: from
 	// providerErrorRetryInterval doubling to reconfigureRetryMaxInterval
@@ -416,7 +423,8 @@ type VirtualMachineReconciler struct {
 	// no intent is stored or loaded, and nothing is sent to a Provider that
 	// requires operation identity (OperationSignerUnavailable).
 	OperationIntentAuth operation.IntentAuthenticator
-	// operationCrashHook, set by tests only, stops a reconcile at an
+	// operationCrashHook, set by tests or, in a development manager, by
+	// ArmDevCrash (--dev-crash-at), stops a reconcile at an
 	// operation-identity crash point when it returns true, as if the
 	// manager died there (virtualmachine_operation_identity.go).
 	operationCrashHook func(ctx context.Context, point operationCrashPoint) bool
@@ -1000,8 +1008,12 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// vm.Status.IPs is persisted in etcd.
 	recordIPDiscoveryIfFirstSeen(vm.Status.IPs, desc.IPs, vm.CreationTimestamp, string(provider.Spec.Type))
 
-	// Update status with current state
-	vm.Status.PowerState = observedPowerState(desc.PowerState)
+	// Update status with current state. A per-host agent's Unknown keeps the
+	// last known power state for a short while (unconfirmedPower).
+	powerUnconfirmed := r.unconfirmedPower.keep(vm, agentHostGateApplies(provider), desc.PowerState, r.now())
+	if !powerUnconfirmed {
+		vm.Status.PowerState = observedPowerState(desc.PowerState)
+	}
 	vm.Status.IPs = desc.IPs
 	vm.Status.ConsoleURL = desc.ConsoleURL
 	vm.Status.Provider = desc.ProviderRaw
@@ -1056,6 +1068,14 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// a hard Off is required. An Unknown VM is left alone entirely: acting on a
 	// state nobody can classify is a guess.
 	if powerStateUnmanaged(desc.PowerState) {
+		if powerUnconfirmed {
+			logger.V(1).Info("The host's agent reports the VM's power state Unknown; keeping the last known one",
+				"powerState", vm.Status.PowerState)
+			k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonPowerStateUnconfirmed,
+				powerUnconfirmedMessage(vm), vm.Generation)
+			r.updateStatus(ctx, vm)
+			return ctrl.Result{RequeueAfter: powerUnconfirmedRecheck}, nil
+		}
 		suspended := vm.Status.PowerState == infravirtrigaudiov1beta1.ObservedPowerStateSuspended
 		if suspended && desiredPowerState == infravirtrigaudiov1beta1.PowerStateOff {
 			logger.Info("VM is suspended and its spec asks for Off; powering it off (hard)")
@@ -3764,11 +3784,15 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := indexHostReadyWaiters(mgr); err != nil {
 		return err
 	}
+	if err := indexOperationHostHolds(mgr); err != nil {
+		return err
+	}
 	r.placementIndex = placementVMIndexer(mgr)
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&infravirtrigaudiov1beta1.VirtualMachine{})
 	b = r.withCreateRefusalWatches(b)
 	b = r.withCapacityWakeWatches(b, mgr)
+	b = r.withOperationHoldWakes(b)
 	return withConsumerGrantWatches(b, r.vmsForGrantChange).
 		WithEventFilter(predicate.Funcs{
 			UpdateFunc: func(e event.UpdateEvent) bool {

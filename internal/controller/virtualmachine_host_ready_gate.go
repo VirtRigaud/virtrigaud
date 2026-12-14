@@ -173,15 +173,11 @@ func wantsPowerOn(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 // (NO_RECORD): a PowerOn or a Create, which that delivery would execute
 // anew, is not delivered while a's host is not Ready. done is false when the
 // redelivery may go ahead (another kind, the gate does not apply, or the host
-// is Ready). Otherwise:
-//   - a PowerOn of a VM that no longer asks to run (spec.powerState changed
-//     to Off or OffGraceful) is never delivered: it is superseded
-//     (supersedeForPowerChange), so the power-off the spec now asks for is
-//     not blocked behind it, and a later power-on is a new attempt;
-//   - any other held redelivery is held with stepHeld, a hold a Delete may
-//     supersede (a PowerOn, supersedableByDelete) and force-delete releases
-//     (a PowerOn or a Create); a Create a plain Delete waits for, as for any
-//     Create in flight.
+// is Ready). Otherwise it is held with stepHeld, a hold a Delete may
+// supersede (a PowerOn, supersedableByDelete) and force-delete releases (a
+// PowerOn or a Create); a Create a plain Delete waits for, as for any Create
+// in flight. A PowerOn the spec no longer asks for never reaches this gate:
+// it is superseded first (powerIntentWithdrawn, supersedeForPowerChange).
 func (r *VirtualMachineReconciler) holdRedeliveryUntilHostReady(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) (step attemptStep, res ctrl.Result, done bool, err error) {
 	var op string
@@ -199,10 +195,6 @@ func (r *VirtualMachineReconciler) holdRedeliveryUntilHostReady(ctx context.Cont
 	}
 	if cause == "" {
 		return stepWaiting, ctrl.Result{}, false, nil
-	}
-	if op == hostReadyOpPowerOn && vm.DeletionTimestamp.IsZero() && !wantsPowerOn(vm) {
-		res, err := r.supersedeForPowerChange(ctx, vm, a)
-		return stepWaiting, res, true, err
 	}
 	return stepHeld, r.holdForHost(ctx, vm, a.HostID, op, cause), true, nil
 }

@@ -56,7 +56,11 @@ First match wins:
 8. By `status.powerState`: `On` and `Suspended` are `Running`; `Off` is
    `Stopped`; `Unknown` is `Failed` (the current observation: it clears on the
    next reconcile that sees a state the provider can classify, so a VM that passes
-   through an odd libvirt state shows `Failed` only for that long). With no power
+   through an odd libvirt state shows `Failed` only for that long). On a Provider
+   whose type runs a per-host agent, an `Unknown` the agent reports (for example
+   while it restarts) is not recorded for up to 2 minutes: the last known `On` or
+   `Off`, and so the phase, are kept, with `Ready=False/PowerStateUnconfirmed`,
+   and nothing is changed on the VM. With no power
    state observed yet the VM is
    `Running` if `Ready=True`, else `Provisioning`.
 

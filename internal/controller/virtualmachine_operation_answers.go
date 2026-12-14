@@ -101,7 +101,7 @@ func (r *VirtualMachineReconciler) grantEnrolment(ctx context.Context, vm *infra
 		// deposed, or no fencing authority): nothing is minted.
 		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable, fmt.Sprintf(
 			"host %s is in fencing mode and the manager holds no epoch for its Provider (see the Provider's %s condition); "+
-				"nothing new is signed for it", host, ProviderConditionFencingAuthorityHeld), operationHoldRecheckInterval), false
+				"nothing new is signed for it", host, ProviderConditionFencingAuthorityHeld), r.transientHoldRecheck(vm)), false
 	}
 	if orphans := r.HostAnswers.orphanHold(ia.providerCR, host, string(vm.UID)); len(orphans) > 0 {
 		// The host holds an operation for this VM from an earlier epoch that
@@ -120,10 +120,15 @@ func (r *VirtualMachineReconciler) grantEnrolment(ctx context.Context, vm *infra
 		_, err = r.HostAnswers.grantReady(ia.providerCR, host, hr.trust.Enrolment.EnrolmentID)
 	}
 	if err != nil {
+		recheck := operationHoldRecheckInterval
+		if errors.Is(err, errLedgerNotAttested) {
+			recheck = r.transientHoldRecheck(vm)
+		}
 		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable,
 			fmt.Sprintf("host %s has no recent verified signed host answer (%s); nothing new is signed for it", host, err.Error()),
-			operationHoldRecheckInterval), false
+			recheck), false
 	}
+	r.transientHolds.clear(vm.UID)
 	return hr.trust.Enrolment, stepWaiting, ctrl.Result{}, true
 }
 
@@ -390,10 +395,15 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		}
 		// The host signed that it has no record under its current
 		// enrolment: a delivery may be lost, so the same op_id is
-		// delivered again under a fresh grant. For a PowerOn or a Create
-		// that delivery would execute it anew, so it waits, like a new
-		// one, until the host is Ready; a PowerOn the spec no longer asks
-		// for is superseded instead (holdRedeliveryUntilHostReady).
+		// delivered again under a fresh grant. A power operation the spec
+		// no longer asks for is superseded instead (powerIntentWithdrawn).
+		// For a PowerOn or a Create that delivery would execute it anew,
+		// so it waits, like a new one, until the host is Ready
+		// (holdRedeliveryUntilHostReady).
+		if powerIntentWithdrawn(vm, ia.networkRefusal, a) {
+			res, err := r.supersedeForPowerChange(ctx, vm, a)
+			return stepWaiting, res, err
+		}
 		if step, res, done, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); done || err != nil {
 			return step, res, err
 		}

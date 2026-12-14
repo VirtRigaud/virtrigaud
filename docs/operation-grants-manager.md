@@ -21,6 +21,7 @@ before, and writes none of the status fields or Secrets described below.
 | No sending | `internal/transport/grpc/client_operation.go` | `NewOperationIdentityClient` and `Client.SendOperation` return `operation.ErrNoSigner` and send nothing. |
 | Startup refusal | `cmd/manager/main.go` | `--dev-operation-enrolment-file` set: the manager logs `invalid --dev-operation-enrolment-file` and exits 1. |
 | No host answers | `cmd/manager/main.go`, `internal/controller/host_answers.go` | Signed host answers are verified only against per-host agent enrolment (`--dev-host-enrolment-*`), which a release build refuses: the VirtualMachine controller has no host-answer state, so nothing is sent to a Provider that requires operation identity. |
+| Startup refusal | `cmd/manager/main.go`, `internal/controller/dev_crash.go` | `--dev-crash-at` set: the manager logs `invalid --dev-crash-at` and exits 1; the crash hook is never armed. |
 | Type-gated path | `internal/runtime/remote/resolver.go`, `internal/controller/virtualmachine_operation_identity.go` | Only a Provider whose `spec.type` requires operation identity gets an operation-identity client and the attempt-marker code path. Without a signer (every release build) such a Provider is not resolved at all: its VMs report `Ready=False/OperationSignerUnavailable` and nothing is sent. Every other Provider keeps its behaviour: no `operation_envelope`, no marker, no intent Secret. |
 
 The tagged and untagged builds are both tested: `go test ./internal/operation/
@@ -276,7 +277,9 @@ waits not at all and starts the doubling again. The kinds are counted apart, so 
 another power state starts its own count. So a guest that powers itself off again, or a
 Provider whose Describe lags its task, cannot drive a fast loop of attempts. The count is
 kept in the manager's memory, like its other pacing records: a manager restart only
-shortens a wait. A `lastTransitionTime` in the future counts as now. A `Create` or a `Delete` that
+shortens a wait. A `lastTransitionTime` in the future counts as now. While a repeat waits,
+the VM reports `Ready=False/OperationRepeatSpaced`, whose message gives the time the next
+attempt is sent, and the manager logs it at verbosity 1. A `Create` or a `Delete` that
 `Succeeded` is never sent again.
 
 A power or Reconfigure send that meets an unavailable host, a VM missing on its host or not
@@ -329,6 +332,27 @@ VM. Nothing else supersedes a held attempt:
   held operation could still run on the host after the power-off and leave the VM on while
   the operator reports it off. The held attempt keeps blocking power changes; deleting the
   VM, or the acknowledgement below for a `FailedDirty` outcome, are the ways forward.
+
+**A withdrawn power operation is not delivered again.** When the host signs, under its
+current enrolment, that it has no record of a power attempt in flight (`NO_RECORD`, so the
+attempt is not running there and would be delivered again under the same op_id), and the
+VM's `spec.powerState` (defaulted to `On`) no longer asks for it, the attempt is written
+`Terminal`/`Superseded` instead, with the `OperationSuperseded` Warning event, its intent
+Secret kept as evidence while the VM exists. That is a `PowerOn` of a VM now asked to be
+`Off` or `OffGraceful`, or a `PowerOff` or `ShutdownGraceful` of a VM now asked to be `On`.
+A `Reboot` recorded as requested is carried out, and the power state the spec asks for
+follows it. A change between `Off` and `OffGraceful` does not withdraw a power-off, and a
+power-off the VM's refused network attachments ask for is never withdrawn. Should a delivery
+already in transit still run, the next Describe reports the VM's power state and the one
+the spec asks for follows as a new attempt.
+
+**Holds that clear within seconds are rechecked within seconds.** A VM held as
+`OperationHostAnswerUnavailable` because the manager holds no epoch for its fencing Provider,
+or because its host's agent is not attested in its host ledger, is woken when the Provider's
+`FencingAuthorityHeld` condition turns `False` (or its epoch changes) and when the host
+becomes ready to be sent operations again. Without a wake it is rechecked after 5 seconds,
+then after about the age of the hold, at most every 5 minutes. Every other hold is rechecked
+every 5 minutes.
 
 ### Signed host answers
 
@@ -772,6 +796,7 @@ attempt:
 | `OperationStateLost` | The VM records a binding, an id, a confirmed host or a `Bound` placement without a successful Create marker, or a Delete recorded `Succeeded` that its intent and the Provider do not confirm (its status was edited or restored). | Operator. |
 | `OperationIntentLost` | A marker in flight names an intent Secret that does not exist (for example after an etcd restore that did not restore it). | Operator, or restore the Secret. |
 | `OperationIntentTampered` | An intent Secret does not authenticate, or names another VM, Provider, host, binding, attempt or target than its marker (also after the anchor key was rotated). The Secret is kept. | Operator: investigate who wrote Secrets in the Provider's namespace (the Secret is the evidence), check the host by hand, release the VM as below, then delete the Secret by hand: `kubectl -n <provider namespace> delete secret vrtg-op-<opID>`. The sweeper also keeps, and announces once with an `OperationIntentKept` Warning event on the Provider, an intent Secret whose VM annotations disagree with its VM-UID label; delete it by hand the same way once investigated. |
+| `OperationHostRevoked` | The host of an attempt in flight is revoked (its Host's `spec.revoked` is `true`, or its `AgentEnrolled` condition is `False/Revoked`), so the enrolment the attempt's intent names is retired. Nothing is sent; the intent Secret is kept as evidence. Reported instead of `OperationIntentTampered` for this cause only. | Operator: check the VM on the host by hand, then release it as below (or re-enrol the host). |
 | `OperationRequestTooLarge` | The request (with its user data) is over 768 KiB. | Make the user data smaller. |
 | `OperationFailedDirty` | The Provider reported the operation failed after an irreversible step began. | For a power or Reconfigure attempt: check the VM on its host, then acknowledge that exact attempt with `kubectl annotate vm <name> virtrigaud.io/acknowledge-operation=<its opID>` (from `status.operationAttempts`). The manager removes the annotation, records an `OperationAcknowledged` event, and, after the next Describe, a new attempt of that kind may follow. The annotation does nothing for another op_id or for a Create or Delete. For a Create or Delete: operator. A Create on a per-host agent whose failing step the agent recorded definitely not performed (its `not_performed` reason, such as a VMM helper killed during the launch) does not hold the VM on its host: deleting the VirtualMachine sends a Delete that removes what the Create left. |
 | `OperationOutcomeUnknown` | The Provider cannot tell what the attempt did (an `Unknown` outcome, or a refusal of a re-delivery that proves nothing about an earlier one). The same attempt is asked about, or re-sent, every 5 minutes. | Resolves itself if the Provider later reports a terminal outcome; otherwise operator. |
@@ -848,6 +873,36 @@ Create the host failed clean for capacity (outcome reason `host_capacity`, for e
 per-host agent's VM leaf cap) reports `Ready=False/OperationHostAtCapacity` instead, with the
 host and the time of the next attempt, and is retried the same way; the reason is also on
 the attempt's `status.operationAttempts[].outcomeReason`.
+
+### Crash points for lab tests
+
+A development manager can be made to exit at an exact point of an attempt's lifecycle, so
+a lab can check what the next leader does with the attempt the dead one left there. Killing
+the process from outside cannot aim this precisely: the gap between writing an attempt's
+marker and sending it is tens of milliseconds.
+
+```sh
+manager --leader-elect ... --dev-crash-at=<point>[:<n>]
+```
+
+The manager exits with code `86` the `n`-th time (1 when omitted) any reconcile reaches
+`<point>`, once, after an `Info` log line `DEVELOPMENT: exiting at an armed crash point`
+naming the point. It logs `DEVELOPMENT: the manager exits at an operation crash point` at
+start when the flag is set. The count is per process, so a restarted manager is armed again
+only if it is started with the flag again: start the replacement leader without it.
+
+| Point | Where the manager stops |
+|---|---|
+| `after-prepared` | The attempt's marker is `Prepared` and its intent Secret stored; nothing is sent. |
+| `after-send` | The operation was delivered to the Provider; its answer is not recorded on the marker. |
+| `after-reply` | A signed outcome of the attempt was read and verified; the marker is not `Terminal` yet. |
+| `before-retire-cover` | An applied retirement answer was verified; the host ledger is not yet raised over it. |
+| `after-terminal` | The marker is `Terminal`; the attempt's intent Secret is not deleted yet. |
+
+An unknown point or a count that is not a whole number from 1 to 1000000 stops the manager
+at start (exit 1). A release build refuses the flag at start, whatever its value (see "How
+release builds are kept unchanged"). Use it on disposable lab clusters only: the exit is
+real, and every VM whose reconcile reaches the point in the meantime is affected.
 
 ## Known limits
 

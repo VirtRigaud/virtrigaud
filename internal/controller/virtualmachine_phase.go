@@ -64,6 +64,7 @@ var holdPhaseReasons = map[string]bool{
 	k8s.ReasonOperationStateLost:            true,
 	k8s.ReasonOperationIntentLost:           true,
 	k8s.ReasonOperationIntentTampered:       true,
+	k8s.ReasonOperationHostRevoked:          true,
 	k8s.ReasonOperationRequestTooLarge:      true,
 	k8s.ReasonOperationFailedDirty:          true,
 	k8s.ReasonOperationOutcomeUnknown:       true,
@@ -134,7 +135,8 @@ var createFailurePhaseReasons = map[string]bool{
 //     and the legacy OffGraceful are Stopped; Unknown (a state the provider
 //     cannot classify) is Failed for as long as the provider reports it (it
 //     is the current observation, not a sticky failure: the next reconcile
-//     that sees a classifiable state clears it). With no power state observed yet the VM is
+//     that sees a classifiable state clears it; a per-host agent's brief
+//     Unknown is not recorded at all, unconfirmedPower). With no power state observed yet the VM is
 //     Running if Ready, else Provisioning.
 //
 // The function reads vm only.

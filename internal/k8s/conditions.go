@@ -86,6 +86,13 @@ const (
 	// or Unknown. The manager neither powers it on or off nor reconfigures it
 	// until it is running or powered off.
 	ReasonPowerStateUnmanaged = "PowerStateUnmanaged"
+	// ReasonPowerStateUnconfirmed is Ready=False on a VirtualMachine of a
+	// Provider whose type runs a per-host agent while the agent reports its
+	// power state Unknown for a short while (for example while the agent
+	// restarts): the last known power state, and so the phase, are kept, and
+	// nothing is changed on the VM. A state that stays Unknown longer is
+	// reported as such (PowerStateUnmanaged).
+	ReasonPowerStateUnconfirmed = "PowerStateUnconfirmed"
 	// ReasonWaitingForHostReady is Ready=False on a VirtualMachine of a
 	// Provider whose type runs a per-host agent whose power-on (or first
 	// Create) is held because its Host is not Ready: its Ready condition is
@@ -763,6 +770,11 @@ const (
 	// not performed (Retired, FailedClean, Cancelled or Rejected); a new
 	// attempt is sent after a backoff.
 	ReasonOperationRetryBackoff = "OperationRetryBackoff"
+	// ReasonOperationRepeatSpaced: an operation that Succeeded a short
+	// while ago is asked for again; repeats of one operation kind are
+	// spaced (the gap doubling over consecutive repeats), and the message
+	// says when the next attempt is sent.
+	ReasonOperationRepeatSpaced = "OperationRepeatSpaced"
 	// ReasonOperationHostAtCapacity: the last attempt of an operation
 	// failed clean because its host had no room for it (the host's answer
 	// carries the outcome reason host_capacity, for example its VM leaf
@@ -783,6 +795,12 @@ const (
 	// or target than the attempt it is read for. Nothing is sent and the
 	// Secret is kept as evidence. Held for an operator.
 	ReasonOperationIntentTampered = "OperationIntentTampered"
+	// ReasonOperationHostRevoked: the host of an attempt in flight is
+	// revoked (its Host's spec.revoked is true, or its AgentEnrolled
+	// condition says Revoked), so the enrolment the attempt's intent names is
+	// retired: nothing is sent to it, and the intent Secret is kept as
+	// evidence. Reported instead of OperationIntentTampered for that cause.
+	ReasonOperationHostRevoked = "OperationHostRevoked"
 	// ReasonOperationRequestTooLarge: the operation's request (for example
 	// with large cloud-init user data) is larger than an intent Secret may
 	// hold. Nothing is sent until the specification is made smaller.

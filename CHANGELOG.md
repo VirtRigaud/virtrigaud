@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 13:20] - Operation holds woken promptly, withdrawn power operations not re-delivered, steadier VM status on agent restarts and revocations, and a development crash hook
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_operation_hold_wake.go`, `internal/controller/host_answers.go`, `internal/controller/virtualmachine_operation_answers.go`, `internal/controller/virtualmachine_operation_identity.go`, `internal/controller/virtualmachine_controller.go`: a VM held as `OperationHostAnswerUnavailable` because the manager held no epoch for its fencing Provider, or because its host was not attested in its host ledger, waited the full 5-minute recheck. It is now woken when the Provider's `FencingAuthorityHeld` turns `False` or its epoch changes (a Provider watch over a new field index of held VMs) and when the host becomes ready to be sent operations (`HostAnswers.OnSendReady`), and these two holds are rechecked after 5 s, then after about the hold's age, at most every 5 minutes.
+- `internal/controller/virtualmachine_operation_identity_kinds.go`, `internal/controller/virtualmachine_operation_answers.go`, `internal/controller/virtualmachine_host_ready_gate.go`, `internal/controller/virtualmachine_operation_identity.go`: a power attempt its host signed it has no record of (`NO_RECORD` under its current enrolment) is superseded instead of re-delivered when `spec.powerState` no longer asks for it: a `PowerOff` or `ShutdownGraceful` of a VM asked to run, a `PowerOn` of a VM asked to be off (`powerIntentWithdrawn`; a recorded `Reboot` is still carried out). Before, only a held `PowerOn` was, and a withdrawn power-off powered the guest off and on again. Its intent Secret is kept as evidence; a power-off asked for by refused network attachments is never withdrawn; a later request of the kind is a new attempt. `internal/controller/release_sites_test.go` registers the new attempt-closing call.
+- `internal/controller/virtualmachine_power_observed.go`, `internal/controller/virtualmachine_controller.go`, `internal/k8s/conditions.go`: on a Provider whose type runs a per-host agent, an `Unknown` power state from the agent (as while it restarts) keeps the VM's last known `On` or `Off`, and so its phase, for up to 2 minutes, with `Ready=False/PowerStateUnconfirmed` and nothing changed on the VM, instead of flipping the phase to `Failed`.
+- `internal/controller/virtualmachine_operation_identity.go`, `internal/controller/virtualmachine_phase.go`, `internal/k8s/conditions.go`: a VM with an attempt in flight on a revoked Host (`spec.revoked`, or `AgentEnrolled=False/Revoked`) whose intent names the retired enrolment is held as `OperationHostRevoked` instead of `OperationIntentTampered`; nothing is sent and the intent Secret is kept, as before.
+- `internal/controller/virtualmachine_operation_identity.go`, `internal/controller/virtualmachine_operation_identity_kinds.go`, `internal/k8s/conditions.go`: a repeat of a power operation or `Reconfigure` waiting out its spacing now reports `Ready=False/OperationRepeatSpaced` with the time the next attempt is sent, and logs it at verbosity 1. The spacing is unchanged.
+
+### Added
+- `internal/controller/dev_crash.go`, `cmd/manager/main.go`: `--dev-crash-at=<point>[:<n>]` (development builds only): the manager exits with code 86 the n-th time a reconcile reaches one of the attempt-lifecycle crash points (`after-prepared`, `after-send`, `after-reply`, `before-retire-cover`, `after-terminal`). A release build refuses the flag at start.
+- Tests: `internal/controller/virtualmachine_operation_hold_wake_test.go`, `internal/controller/virtualmachine_power_withdrawn_test.go`, `internal/controller/virtualmachine_power_unconfirmed_test.go`, `internal/controller/virtualmachine_host_revoked_test.go`, `internal/controller/virtualmachine_repeat_spaced_test.go`, `internal/controller/dev_crash_dev_test.go`, `internal/controller/dev_crash_release_test.go`, `cmd/manager/dev_crash_dev_test.go`, `cmd/manager/dev_crash_release_test.go`.
+- `docs/operation-grants-manager.md`, `docs/clustered-provider-inventory.md`, `docs/vm-status-phase.md`, `test/agent-lab/README.md`: the short rechecks, withdrawn power operations, `PowerStateUnconfirmed`, `OperationHostRevoked`, `OperationRepeatSpaced` and the crash points for lab tests.
+
+### Why
+A multi-host lab run in fencing mode with two manager replicas found operations stalled for 5 minutes after every leader change or Provider restart, a withdrawn power-off executed, a VM shown `Failed` during each agent restart, a misleading tampering message after a revocation, and power repeats spaced with no sign of it. The crash hook lets the lab crash a manager at exact points of an attempt instead of approximating them with external kills.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 09:30] - Host network report and Host.status.reportedLabels for Cloud Hypervisor hosts (development builds only)
 **Author:** @wrkode (William Rizzo)
 

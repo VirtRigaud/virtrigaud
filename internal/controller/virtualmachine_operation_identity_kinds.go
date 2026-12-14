@@ -123,6 +123,14 @@ func (r *VirtualMachineReconciler) repeatGapWait(vm *infravirtrigaudiov1beta1.Vi
 	return 0
 }
 
+// repeatSpacedMessage is the Ready message of a VM whose new attempt of the
+// kind of prev (which Succeeded) waits until next to be sent.
+func repeatSpacedMessage(prev *infravirtrigaudiov1beta1.OperationAttempt, next time.Time) string {
+	return fmt.Sprintf("%s attempt %d succeeded and the VM asks for it again; repeats of one operation within %s are spaced, "+
+		"so attempt %d is sent at %s", prev.Kind, prev.Attempt, repeatWindow, prev.Attempt+1,
+		next.UTC().Truncate(time.Second).Format(time.RFC3339))
+}
+
 // forgetIdentityRepeats drops vm's identityRepeat records.
 func (r *VirtualMachineReconciler) forgetIdentityRepeats(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 	for _, kind := range []infravirtrigaudiov1beta1.OperationAttemptKind{
@@ -262,6 +270,12 @@ func (r *VirtualMachineReconciler) gateDriveStep(ctx context.Context, vm *infrav
 		return ctrl.Result{Requeue: true}, nil
 	}
 	return r.afterPowerSucceeded(ctx, vm, a), nil
+}
+
+// powerKind reports whether kind is a power operation (a repeatable kind
+// other than Reconfigure).
+func powerKind(kind contracts.OperationKind) bool {
+	return repeatableKind(kind) && kind != contracts.OperationKindReconfigure
 }
 
 // powerKindFor is the operation kind of the power state desired asks for.
@@ -537,21 +551,45 @@ func (r *VirtualMachineReconciler) supersedeForDelete(ctx context.Context, vm *i
 		a.Kind, a.Attempt, a.OpID, intentSecretName(a.OpID)))
 }
 
-// supersedeForPowerChange ends the PowerOn attempt a of vm as
-// Terminal/Superseded when its host has signed it holds no record of it, the
-// host is not Ready (so its redelivery is held), and vm's spec no longer asks
-// to run. The manager never delivers its op_id again: the power state the
-// spec asks for now follows without waiting for the host, and a later
-// power-on is a new attempt (startAttempt). Its intent Secret is kept as
+// powerIntentWithdrawn reports whether a, a power attempt of vm (not being
+// deleted), asks for a power state the VM's spec.powerState (defaulted to On)
+// no longer asks for: a PowerOn of a VM asked to be off, or a PowerOff or
+// ShutdownGraceful of a VM asked to run. A power-off the VM's refused
+// network attachments ask for (networkRefusal) is never withdrawn, and a
+// change between Off and OffGraceful does not withdraw a power-off: both
+// leave the VM off. A Reboot is never withdrawn: a reboot recorded as
+// requested is carried out (virtualmachine_reboot.go), and the power state
+// the spec asks for follows it.
+func powerIntentWithdrawn(vm *infravirtrigaudiov1beta1.VirtualMachine, networkRefusal string,
+	a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	if !vm.DeletionTimestamp.IsZero() {
+		return false
+	}
+	switch a.Kind {
+	case infravirtrigaudiov1beta1.OperationAttemptKindPowerOn:
+		return !wantsPowerOn(vm)
+	case infravirtrigaudiov1beta1.OperationAttemptKindPowerOff, infravirtrigaudiov1beta1.OperationAttemptKindShutdownGraceful:
+		return wantsPowerOn(vm) && networkRefusal == ""
+	}
+	return false
+}
+
+// supersedeForPowerChange ends the power attempt a of vm as
+// Terminal/Superseded when its host has signed, under its current
+// enrolment, that it holds no record of it (so it is not running there) and
+// vm's spec.powerState no longer asks for it (powerIntentWithdrawn). The
+// manager never delivers its op_id again: the power state the spec asks for
+// now follows as a new attempt (startAttempt). Its intent Secret is kept as
 // evidence while the VM exists, and a Warning event records it. A delivery
 // of it already in transit when the host answered would still need its
 // grant, which the agent refuses once expired; if one ever ran, the next
-// Describe reports the VM on and the power-off the spec asks for follows.
+// Describe reports the VM's power state and the one the spec asks for
+// follows.
 func (r *VirtualMachineReconciler) supersedeForPowerChange(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	a *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, error) {
 	return r.supersedeAttempt(ctx, vm, a, "a change of spec.powerState", fmt.Sprintf(
-		"%s attempt %d (op_id %s) was not delivered again: its host signed it holds no record of it and is not Ready, and the VM's "+
-			"spec.powerState no longer asks for it to run. It is superseded and never delivered again; its intent Secret %s is kept in "+
+		"%s attempt %d (op_id %s) was not delivered again: its host signed it holds no record of it, and the VM's "+
+			"spec.powerState no longer asks for it. It is superseded and never delivered again; its intent Secret %s is kept in "+
 			"the Provider's namespace as evidence while the VM exists",
 		a.Kind, a.Attempt, a.OpID, intentSecretName(a.OpID)))
 }

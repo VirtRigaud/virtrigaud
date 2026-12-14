@@ -17,6 +17,12 @@ limitations under the License.
 package controller
 
 import (
+	"fmt"
+	"sync"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 )
 
@@ -85,4 +91,64 @@ func powerStateSatisfied(desired infravirtrigaudiov1beta1.PowerState, reported s
 	}
 	return desired == infravirtrigaudiov1beta1.PowerStateOffGraceful &&
 		reported == string(infravirtrigaudiov1beta1.PowerStateOff)
+}
+
+// Unconfirmed power states of VMs of a Provider whose type runs a per-host
+// agent. Such an agent reports Unknown when its executor cannot describe the
+// VM just now, which is what it answers for a few seconds while it restarts.
+// Recording Unknown at once would flip the VM's phase to Failed and back on
+// every agent restart; instead the last known On or Off is kept, with
+// Ready=False/PowerStateUnconfirmed, for up to powerUnconfirmedGrace.
+const (
+	// powerUnconfirmedGrace is how long an Unknown power state reported by
+	// a per-host agent keeps the VM's last known power state.
+	powerUnconfirmedGrace = 2 * time.Minute
+	// powerUnconfirmedRecheck is the requeue of a VM whose power state is
+	// unconfirmed.
+	powerUnconfirmedRecheck = 10 * time.Second
+)
+
+// msgPowerStateUnconfirmed is the Ready message of a VM whose power state is
+// unconfirmed: its kept power state and the grace.
+const msgPowerStateUnconfirmed = "the host's agent cannot report the VM's power state just now (for example while it restarts); " +
+	"the last known power state %s is kept for up to %s, and nothing is changed on the VM meanwhile"
+
+// unconfirmedPower records, per VM UID, when its agent started reporting its
+// power state Unknown. The zero value is ready and it is safe for concurrent
+// use. In-process state is correct: a new leader starts the grace over, at
+// most once per term.
+type unconfirmedPower struct {
+	mu    sync.Mutex
+	since map[types.UID]time.Time
+}
+
+// keep reports whether vm keeps its last known power state at now although
+// its provider reported reported: vm's Provider runs a per-host agent
+// (agentHost), reported is Unknown, the last known state is On or Off, and
+// the first Unknown in a row is less than powerUnconfirmedGrace ago. Any
+// other report ends the record.
+func (u *unconfirmedPower) keep(vm *infravirtrigaudiov1beta1.VirtualMachine, agentHost bool, reported string, now time.Time) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	last := vm.Status.PowerState
+	if !agentHost || observedPowerState(reported) != infravirtrigaudiov1beta1.ObservedPowerStateUnknown ||
+		(last != infravirtrigaudiov1beta1.ObservedPowerStateOn && last != infravirtrigaudiov1beta1.ObservedPowerStateOff) {
+		delete(u.since, vm.UID)
+		return false
+	}
+	if u.since == nil {
+		u.since = map[types.UID]time.Time{}
+	}
+	first, ok := u.since[vm.UID]
+	if !ok || now.Before(first) {
+		first = now
+		u.since[vm.UID] = first
+	}
+	return now.Sub(first) < powerUnconfirmedGrace
+}
+
+// powerUnconfirmedMessage is the Ready message of vm, whose power state is
+// unconfirmed (msgPowerStateUnconfirmed).
+func powerUnconfirmedMessage(vm *infravirtrigaudiov1beta1.VirtualMachine) string {
+	return fmt.Sprintf(msgPowerStateUnconfirmed, vm.Status.PowerState, powerUnconfirmedGrace)
 }

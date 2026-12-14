@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -245,6 +246,11 @@ func main() {
 	var hostEnrolmentFlags controller.HostEnrolmentFlags
 	devOnly := "DEVELOPMENT ONLY. Honoured only by a manager built with the " + devgate.BuildTag +
 		" build tag; a release build refuses to start when it is set. "
+	var devCrashAt string
+	flag.StringVar(&devCrashAt, controller.DevCrashAtFlagName, "",
+		devOnly+"Exit the manager with code "+strconv.Itoa(controller.DevCrashExitCode)+" the n-th time (1 when omitted) a "+
+			"reconcile reaches a point of an operation attempt's lifecycle, as <point>[:<n>], for crash tests in a lab. "+
+			"Points: "+strings.Join(controller.DevCrashPointNames(), ", ")+".")
 	flag.StringVar(&hostEnrolmentFlags.Namespace, controller.DevHostEnrolmentNamespaceFlagName, "",
 		devOnly+"Namespace of the per-host agent enrolment CertificateRequests (the host-agent issuer's namespace). "+
 			"Setting it enables per-host agent enrolment; it needs the development operation signer.")
@@ -334,6 +340,14 @@ func main() {
 
 	// Override the logger with flag-based options if provided
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	// The development crash hook: refused by a release build, and an
+	// invalid value stops the manager.
+	devCrash, err := controller.ParseDevCrash(devCrashAt)
+	if err != nil {
+		setupLog.Error(err, "invalid --"+controller.DevCrashAtFlagName)
+		os.Exit(1)
+	}
 
 	// The administrator's disk-size ceiling, checked before anything else
 	// starts: an invalid value stops the manager rather than running without
@@ -874,6 +888,11 @@ func main() {
 		// The authenticator of the intent Secrets, derived from the
 		// signer (nil without one: nothing is stored or sent).
 		OperationIntentAuth: operation.IntentAuthenticatorOf(devOperationSigner),
+	}
+	if devCrash != nil {
+		setupLog.Info("DEVELOPMENT: the manager exits at an operation crash point", "flag", "--"+controller.DevCrashAtFlagName,
+			"value", devCrash.String(), "exitCode", controller.DevCrashExitCode)
+		vmReconciler.ArmDevCrash(devCrash, os.Exit)
 	}
 	if err = vmReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VirtualMachine")
