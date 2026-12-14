@@ -554,6 +554,41 @@ type VirtualMachineStatus struct {
 	// +listMapKey=kind
 	// +kubebuilder:validation:MaxItems=18
 	OperationAttempts []OperationAttempt `json:"operationAttempts,omitempty"`
+
+	// Networks is the state of each NIC, by spec.networks[].name. Written
+	// for VMs of a cloudhypervisor Provider whose HostPool has a network
+	// catalogue (development builds) only, when the VM is first placed, and
+	// only when it changes; it carries no timestamps or counters.
+	// +optional
+	// +kubebuilder:validation:MaxItems=10
+	// +listType=map
+	// +listMapKey=name
+	Networks []VMNetworkInterfaceStatus `json:"networks,omitempty"`
+}
+
+// VMNetworkInterfaceStatus is the state of one NIC of a VirtualMachine of a
+// cloudhypervisor Provider.
+type VMNetworkInterfaceStatus struct {
+	// Name is spec.networks[].name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+
+	// CatalogEntry is the network catalogue entry the NIC was placed on.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	CatalogEntry string `json:"catalogEntry,omitempty"`
+
+	// EntryIdentity is an opaque digest of what the catalogue entry was
+	// when the NIC was placed on it: its physical network, segmentation, MTU
+	// and anti-spoofing mode. It reveals none of them. The operator compares
+	// it with the entry's current definition before every start of the VM:
+	// an entry that was removed and re-added under the same name with
+	// another definition is refused (NetworkAuthorized=False/EntryChanged),
+	// never silently applied to the NIC. Written only by the operator.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	EntryIdentity string `json:"entryIdentity,omitempty"`
 }
 
 // RebootInProgress is the operator's durable record of a reboot it issued
