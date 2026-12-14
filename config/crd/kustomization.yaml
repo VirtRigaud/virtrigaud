@@ -14,6 +14,7 @@ resources:
 - bases/infra.virtrigaud.io_vmmigrations.yaml
 - bases/infra.virtrigaud.io_hosts.yaml
 - bases/infra.virtrigaud.io_hostpools.yaml
+- bases/infra.virtrigaud.io_networkaddressclaims.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 # +kubebuilder:scaffold:crdkustomizewebhookpatch
