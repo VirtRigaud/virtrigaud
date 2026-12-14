@@ -650,8 +650,10 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded &&
 			powerKind(opReq.Kind) && vm.DeletionTimestamp.IsZero():
 			// A power attempt superseded by a change of spec.powerState
-			// (supersedeForPowerChange): its op_id is never delivered
-			// again, and a new one of its kind is a new attempt.
+			// (supersedeForPowerChange), or a PowerOn whose network
+			// authorisation no longer holds (redeliveryNetworkGate): its
+			// op_id is never delivered again, and a new one of its kind is
+			// a new attempt (gated again).
 		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded && opReq.Kind == contracts.OperationKindDelete:
 			return stepSucceeded, ctrl.Result{}, nil
 		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded && repeatableKind(opReq.Kind):
