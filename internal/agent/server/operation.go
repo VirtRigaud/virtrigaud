@@ -361,7 +361,10 @@ func (s *Server) checkNew(verified *grantverify.Verified, view opstore.HostView,
 	}
 	if err := checkNetworkAuthorization(verified.Kind, verified.Request); err != nil {
 		audit("refused", grantverify.ReasonGrantMismatch)
-		return refusal(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error())
+		// The cause tells the manager the request does not fit this host's
+		// network enforcement, so it stops delivering it again unchanged.
+		return refusalWith(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error(),
+			map[string]string{MetadataCause: CauseNetworkNotRealisable})
 	}
 	if !s.opts.Operations.Supports(verified.Kind) {
 		audit("refused", "unimplemented")

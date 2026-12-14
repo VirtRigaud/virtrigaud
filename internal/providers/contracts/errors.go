@@ -161,6 +161,16 @@ const (
 	// delivery of the same op_id, which may have run.
 	GrantMismatchReason = "GRANT_MISMATCH"
 
+	// GrantMismatchCauseKey is the ErrorInfo metadata key a host agent sets
+	// on a GrantMismatchReason refusal to name its cause.
+	GrantMismatchCauseKey = "cause"
+	// GrantMismatchCauseNetwork is the GrantMismatchCauseKey value of a
+	// Create, power-on or reboot whose network authorisation the host's
+	// agent cannot realise exactly. Like the reason it is unsigned (the
+	// Provider relays it): the manager acts on it only by not delivering
+	// the same authorisation again for a while, never as proof of what ran.
+	GrantMismatchCauseNetwork = "network_authorization_not_realisable"
+
 	// NonceConsumedReason: the grant's single-use nonce was already used, and this
 	// delivery was refused. Breaker-exempt. A definite not-performed of this
 	// delivery only; it says nothing about the earlier use of the nonce.

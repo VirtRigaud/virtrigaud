@@ -236,6 +236,11 @@ const (
 	// host certificate names; new operations are refused until the host is
 	// enrolled again.
 	CauseEnrolmentMismatch = "enrolment_mismatch"
+	// CauseNetworkNotRealisable: a GRANT_MISMATCH refusal of a Create,
+	// power-on or reboot whose network authorisation this agent cannot
+	// realise exactly (checkNetworkAuthorization). Unlike the UNATTESTED
+	// causes above, it rides on the GRANT_MISMATCH reason.
+	CauseNetworkNotRealisable = "network_authorization_not_realisable"
 	// CauseStoreNotReady: the agent's operation store has not established
 	// its continuity, its recovery has not run, or a re-enrolment freeze is
 	// incomplete; it answers no owner-filtered listing.

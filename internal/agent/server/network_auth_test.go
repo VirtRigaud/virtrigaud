@@ -22,7 +22,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -46,8 +48,14 @@ func TestOperation_NetworkAuthorizationAdmission(t *testing.T) {
 		req := createReq("vm-1", nil)
 		req.NetworkAuthorization = a
 		o := e.newOp(kCreate, "vm-1", randID(), 1, req)
-		if _, err := e.send(o); status.Code(err) != codes.FailedPrecondition || reasonOf(err) != grantverify.ReasonGrantMismatch {
+		_, err := e.send(o)
+		if status.Code(err) != codes.FailedPrecondition || reasonOf(err) != grantverify.ReasonGrantMismatch {
 			t.Fatalf("%s Create: %v", name, err)
+		}
+		// The manager reads the cause (contracts.NetworkAuthorizationRefusal)
+		// and stops delivering the same authorisation again.
+		if _, ok := contracts.NetworkAuthorizationRefusal(err); !ok {
+			t.Fatalf("%s Create: the refusal does not name its network cause: %v", name, err)
 		}
 	}
 	if n := e.exec.total(); n != 0 {
@@ -76,5 +84,14 @@ func TestOperation_NetworkAuthorizationAdmission(t *testing.T) {
 	if _, err := e.send(e.newOp(kOff, "vm-1", o.id.BindingID, 1, off)); status.Code(err) != codes.FailedPrecondition ||
 		reasonOf(err) != grantverify.ReasonGrantMismatch {
 		t.Fatalf("power-off with an authorisation: %v", err)
+	}
+}
+
+// TestNetworkRefusalCauseMirrored: the agent's network refusal cause is the
+// value the manager reads.
+func TestNetworkRefusalCauseMirrored(t *testing.T) {
+	if server.CauseNetworkNotRealisable != contracts.GrantMismatchCauseNetwork || server.MetadataCause != contracts.GrantMismatchCauseKey ||
+		server.ErrorInfoDomain != contracts.ErrorInfoDomain {
+		t.Fatal("the agent's network refusal cause, its key or its domain is not the manager's")
 	}
 }
