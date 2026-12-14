@@ -465,8 +465,14 @@ func TestFilterServerVerbs(t *testing.T) {
 	a := testAttachment(1)
 	er := ensureReq(c, a)
 	er.Filter = &pb.TapFilter{Mode: pb.FilterMode_FILTER_MODE_STRICT, GuestMac: a.MAC}
-	if resp, _ := h.netCall(t, &pb.Request{Verb: &pb.Request_TapEnsure{TapEnsure: er}}); resp.GetStatus() != pb.Status_OK {
-		t.Fatalf("ensure: %v %s", resp.GetStatus(), resp.GetReason())
+	// The net role says it understands TAP filters, and answers a filtered
+	// TAP_ENSURE and TAP_SET_STATE with the filter read back.
+	if resp, _ := h.netCall(t, &pb.Request{Verb: &pb.Request_Identify{Identify: &pb.Identify{}}}); !resp.GetIdentity().GetTapFilters() {
+		t.Fatalf("identify: %+v", resp.GetIdentity())
+	}
+	if resp, _ := h.netCall(t, &pb.Request{Verb: &pb.Request_TapEnsure{TapEnsure: er}}); resp.GetStatus() != pb.Status_OK ||
+		!resp.GetTap().GetFilter().GetIntact() || resp.GetTap().GetFilter().GetActive() {
+		t.Fatalf("ensure: %v %s %+v", resp.GetStatus(), resp.GetReason(), resp.GetTap().GetFilter())
 	}
 	bad := strictFilter(a)
 	bad.Addresses = [][]byte{{1, 2, 3}}
@@ -474,8 +480,9 @@ func TestFilterServerVerbs(t *testing.T) {
 	if resp.GetStatus() != pb.Status_BAD_REQUEST || resp.GetReason() != role.ReasonFilter {
 		t.Fatalf("malformed filter: %v %s", resp.GetStatus(), resp.GetReason())
 	}
-	if resp, _ := h.netCall(t, &pb.Request{Verb: &pb.Request_TapSetState{TapSetState: filterUpReq(a, strictFilter(a))}}); resp.GetStatus() != pb.Status_OK || !resp.GetTap().GetUp() {
-		t.Fatalf("activate: %v %s", resp.GetStatus(), resp.GetReason())
+	if resp, _ := h.netCall(t, &pb.Request{Verb: &pb.Request_TapSetState{TapSetState: filterUpReq(a, strictFilter(a))}}); resp.GetStatus() != pb.Status_OK ||
+		!resp.GetTap().GetUp() || !resp.GetTap().GetFilter().GetActive() || len(resp.GetTap().GetFilter().GetAddresses()) != 2 {
+		t.Fatalf("activate: %v %s %+v", resp.GetStatus(), resp.GetReason(), resp.GetTap().GetFilter())
 	}
 	resp, _ = h.netCall(t, &pb.Request{Verb: &pb.Request_TapList{TapList: &pb.TapList{}}})
 	if !resp.GetTaps().GetFiltering() || len(resp.GetTaps().GetTaps()) != 1 || !resp.GetTaps().GetTaps()[0].GetFilter().GetIntact() {

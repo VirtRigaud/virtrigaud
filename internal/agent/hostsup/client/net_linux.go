@@ -19,6 +19,7 @@ limitations under the License.
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -203,6 +204,11 @@ func checkTap(ti *pb.TapInfo, name, stamp string) error {
 // seg.MTU, both checked in the answer). A new TAP is down; an existing one
 // keeps its state.
 func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr, seg TapSegment) (TapInfo, error) {
+	if seg.Filter != nil {
+		if err := c.checkFilters(); err != nil {
+			return TapInfo{}, err
+		}
+	}
 	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapEnsure{TapEnsure: &pb.TapEnsure{
 		Name: name, Stamp: stamp, OwnerUid: owner, Bridge: bridge, GuestMac: guestMAC, AccessVlan: uint32(seg.AccessVLAN), Mtu: seg.MTU,
 		Filter: seg.Filter.wire(),
@@ -225,7 +231,66 @@ func (c *Client) EnsureTap(ctx context.Context, name, stamp string, owner uint32
 		((seg.AccessVLAN != 0 && out.AccessVLAN() != uint32(seg.AccessVLAN)) || (seg.MTU != 0 && out.MTU != seg.MTU)) {
 		return TapInfo{}, fmt.Errorf("host helper net: the TAP's VLAN or MTU read back are not the requested: %w", ErrProtocol)
 	}
+	if seg.Filter != nil && !seg.Filter.echoed(out.Filter, false) {
+		return TapInfo{}, c.unfiltered(ctx, name, stamp, out.Up)
+	}
 	return out, nil
+}
+
+// ErrNoTapFilters is returned for a filtered request to a net role that did
+// not identify as one that understands TAP filters.
+var ErrNoTapFilters = errors.New("host helper net: the helper does not say it filters TAPs")
+
+// checkFilters refuses a filtered request before the net role identified
+// as one that understands TAP filters: an older helper ignores the filter
+// and would set the TAP up unfiltered.
+func (c *Client) checkFilters() error {
+	if c.tapFilters.Load() || guard.Off(guard.HelperNetFilterEcho) {
+		return nil
+	}
+	return ErrNoTapFilters
+}
+
+// echoed reports the filter read back (have) as the one f asks for: intact,
+// of f's mode and guest MAC and, when active is set, active with exactly
+// f's addresses (otherwise deny-all, or an intact active filter that a
+// TAP_ENSURE keeps).
+func (f *TapFilter) echoed(have *FilterState, active bool) bool {
+	if guard.Off(guard.HelperNetFilterEcho) {
+		return true
+	}
+	if have == nil || !have.Intact || have.Mode != f.Mode || !bytes.Equal(have.GuestMAC, f.GuestMAC) {
+		return false
+	}
+	if !active {
+		return true
+	}
+	if !have.Active || len(have.Addresses) != len(f.Addresses) {
+		return false
+	}
+	want := map[netip.Addr]bool{}
+	for _, a := range f.Addresses {
+		want[a.Unmap()] = true
+	}
+	for _, a := range have.Addresses {
+		if !want[a.Unmap()] {
+			return false
+		}
+	}
+	return len(want) == len(f.Addresses)
+}
+
+// unfiltered answers a filtered request whose answer did not carry the
+// filter asked for: the TAP is set down when it was up (best effort), and
+// the answer is a protocol error.
+func (c *Client) unfiltered(ctx context.Context, name, stamp string, up bool) error {
+	err := fmt.Errorf("host helper net: the TAP's filter read back is not the one asked for: %w", ErrProtocol)
+	if up {
+		if _, derr := c.SetTapState(ctx, name, stamp, false); derr != nil {
+			err = errors.Join(err, fmt.Errorf("set the TAP down: %w", derr))
+		}
+	}
+	return err
 }
 
 // tunMajor and tunMinor are the tun clone device's numbers (misc 10, 200).
@@ -326,6 +391,9 @@ func (c *Client) SetTapState(ctx context.Context, name, stamp string, up bool) (
 // only when it is intact and the one asked for; on any failure the TAP is
 // left or set down.
 func (c *Client) ActivateTap(ctx context.Context, name, stamp string, f TapFilter) (TapInfo, error) {
+	if err := c.checkFilters(); err != nil {
+		return TapInfo{}, err
+	}
 	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapSetState{TapSetState: &pb.TapSetState{Name: name, Stamp: stamp,
 		Up: true, Filter: f.wire()}}})
 	if err != nil {
@@ -334,10 +402,14 @@ func (c *Client) ActivateTap(ctx context.Context, name, stamp string, f TapFilte
 	if err := checkTap(resp.GetTap(), name, stamp); err != nil {
 		return TapInfo{}, err
 	}
-	if !resp.GetTap().GetUp() {
+	out := tapInfo(resp.GetTap())
+	if !f.echoed(out.Filter, true) {
+		return TapInfo{}, c.unfiltered(ctx, name, stamp, out.Up)
+	}
+	if !out.Up {
 		return TapInfo{}, fmt.Errorf("host helper net: the TAP's state read back is not up: %w", ErrProtocol)
 	}
-	return tapInfo(resp.GetTap()), nil
+	return out, nil
 }
 
 // DeleteTap deletes the attachment's TAP; an absent TAP is deleted.

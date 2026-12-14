@@ -215,17 +215,29 @@ func TestClientTapFilter(t *testing.T) {
 	name, _ := a.TapName()
 	stamp := a.Stamp().String()
 	v4, v6 := netip.MustParseAddr("10.20.0.10"), netip.MustParseAddr("2001:db8::10")
-	rc := &recorder{resp: func(_ role.Role, req *pb.Request) *pb.Response {
+	rc := &recorder{resp: func(r role.Role, req *pb.Request) *pb.Response {
+		if req.GetIdentify() != nil {
+			return filteringHelper(r, req)
+		}
 		ti := &pb.TapInfo{Name: name, Stamp: stamp, OwnerUid: netlife.TapOwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp()}
-		if req.GetTapList() != nil {
-			ti.Filter = &pb.TapFilterState{Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, Intact: true, GuestMac: a.MAC,
-				Addresses: [][]byte{v4.AsSlice(), v6.AsSlice()}}
+		active := &pb.TapFilterState{Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, Intact: true, GuestMac: a.MAC,
+			Addresses: [][]byte{v4.AsSlice(), v6.AsSlice()}}
+		switch {
+		case req.GetTapList() != nil:
+			ti.Filter = active
 			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: &pb.TapListResult{Taps: []*pb.TapInfo{ti}, Filtering: true}}}
+		case req.GetTapEnsure() != nil:
+			ti.Filter = &pb.TapFilterState{Mode: pb.FilterMode_FILTER_MODE_STRICT, Intact: true, GuestMac: a.MAC}
+		case req.GetTapSetState().GetUp():
+			ti.Filter = active
 		}
 		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Tap{Tap: ti}}
 	}}
 	c := vmClient(t, rc)
 	ctx := context.Background()
+	if _, err := c.Identify(ctx, role.Net); err != nil {
+		t.Fatal(err)
+	}
 	f := &TapFilter{Mode: netfilter.ModeStrict, GuestMAC: a.MAC, Addresses: []netip.Addr{v4, v6}}
 	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, TapSegment{Filter: f}); err != nil {
 		t.Fatal(err)
@@ -244,5 +256,86 @@ func TestClientTapFilter(t *testing.T) {
 	if err != nil || !filtering || len(l) != 1 || l[0].Filter == nil || !l[0].Filter.Intact || l[0].Filter.Mode != netfilter.ModeStrict ||
 		len(l[0].Filter.Addresses) != 2 || l[0].Filter.Addresses[0] != v4 {
 		t.Errorf("list: %+v %v %v", l, filtering, err)
+	}
+}
+
+// filteringHelper answers IDENTIFY as a net role that filters TAPs.
+func filteringHelper(r role.Role, req *pb.Request) *pb.Response {
+	resp := honest(r, req)
+	resp.GetIdentity().TapFilters = true
+	return resp
+}
+
+// TestClientTapFilterOlderHelper: a filtered request is never sent to a net
+// role that did not identify as one that understands TAP filters (an older
+// helper ignores the filter fields and would set the TAP up unfiltered);
+// an answer without the filter asked for (an older helper swapped in after
+// the agent identified it, or a filter that is not the one asked for) is
+// refused and the TAP set down. Before, the client sent the filter to any
+// helper and accepted any answer that was up.
+func TestClientTapFilterOlderHelper(t *testing.T) {
+	a := netAttachment(1)
+	name, _ := a.TapName()
+	stamp := a.Stamp().String()
+	v4 := netip.MustParseAddr("10.20.0.10")
+	var echo *pb.TapFilterState
+	var says bool
+	rc := &recorder{resp: func(r role.Role, req *pb.Request) *pb.Response {
+		if req.GetIdentify() != nil {
+			if says {
+				return filteringHelper(r, req)
+			}
+			return honest(r, req)
+		}
+		ti := &pb.TapInfo{Name: name, Stamp: stamp, OwnerUid: netlife.TapOwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp(),
+			Filter: echo}
+		return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Tap{Tap: ti}}
+	}}
+	c := vmClient(t, rc)
+	ctx := context.Background()
+	f := TapFilter{Mode: netfilter.ModeStrict, GuestMAC: a.MAC, Addresses: []netip.Addr{v4}}
+	sent := func() int {
+		rc.mu.Lock()
+		defer rc.mu.Unlock()
+		return len(rc.reqs[role.Net])
+	}
+	// Not identified, then identified without the feature: nothing sent.
+	if _, err := c.ActivateTap(ctx, name, stamp, f); !errors.Is(err, ErrNoTapFilters) || sent() != 0 {
+		t.Fatalf("before Identify: %v, %d sent", err, sent())
+	}
+	if _, err := c.Identify(ctx, role.Net); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, TapSegment{Filter: &f}); !errors.Is(err, ErrNoTapFilters) || sent() != 1 {
+		t.Fatalf("an older helper: %v, %d sent", err, sent())
+	}
+	says = true
+	if _, err := c.Identify(ctx, role.Net); err != nil {
+		t.Fatal(err)
+	}
+	for what, st := range map[string]*pb.TapFilterState{
+		"no filter answered": nil,
+		"not intact":         {Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, GuestMac: a.MAC, Addresses: [][]byte{v4.AsSlice()}},
+		"deny-all":           {Mode: pb.FilterMode_FILTER_MODE_STRICT, Intact: true, GuestMac: a.MAC},
+		"another mode":       {Mode: pb.FilterMode_FILTER_MODE_MAC_ONLY, Active: true, Intact: true, GuestMac: a.MAC},
+		"another address": {Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, Intact: true, GuestMac: a.MAC,
+			Addresses: [][]byte{netip.MustParseAddr("10.20.0.11").AsSlice()}},
+	} {
+		echo = st
+		before := sent()
+		if _, err := c.ActivateTap(ctx, name, stamp, f); !errors.Is(err, ErrProtocol) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if sent() != before+2 || rc.last(role.Net).GetTapSetState().GetUp() || rc.last(role.Net).GetTapSetState() == nil {
+			t.Errorf("%s: the TAP was not set down after the answer", what)
+		}
+	}
+	echo = &pb.TapFilterState{Mode: pb.FilterMode_FILTER_MODE_STRICT, Active: true, Intact: true, GuestMac: a.MAC, Addresses: [][]byte{v4.AsSlice()}}
+	if _, err := c.ActivateTap(ctx, name, stamp, f); err != nil {
+		t.Fatal(err)
+	}
+	echo = nil
+	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, TapSegment{Filter: &f}); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("ensure without the filter answered: %v", err)
 	}
 }

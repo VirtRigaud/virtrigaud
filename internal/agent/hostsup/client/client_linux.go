@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
@@ -121,6 +122,8 @@ type Identity struct {
 	SeccompFilters uint32
 	// ConfigDigest is the digest of the helper's configuration.
 	ConfigDigest []byte
+	// TapFilters: the net role understands TAP filters and echoes them.
+	TapFilters bool
 }
 
 // Options configures a client.
@@ -142,6 +145,9 @@ type Options struct {
 // Client calls the host helpers.
 type Client struct {
 	o Options
+	// tapFilters: the net role identified as one that understands TAP
+	// filters (Identify); no filtered request is sent before.
+	tapFilters atomic.Bool
 }
 
 // New returns a client.
@@ -175,6 +181,7 @@ func (c *Client) Identify(ctx context.Context, r role.Role) (*Identity, error) {
 	out := &Identity{
 		ProtocolVersion: id.GetProtocolVersion(), Role: id.GetRole(), HelperVersion: id.GetHelperVersion(),
 		LauncherSHA256: id.GetLauncherSha256(), SeccompFilters: id.GetOwnSeccompFilters(), ConfigDigest: id.GetConfigDigest(),
+		TapFilters: id.GetTapFilters(),
 	}
 	switch {
 	case out.ProtocolVersion != uint32(wire.ProtocolVersion):
@@ -183,6 +190,9 @@ func (c *Client) Identify(ctx context.Context, r role.Role) (*Identity, error) {
 		return out, fmt.Errorf("identify %s: the helper is role %q: %w", r, out.Role, ErrVersion)
 	case len(c.o.ExpectedDigest) == 0 || !bytes.Equal(out.ConfigDigest, c.o.ExpectedDigest):
 		return out, fmt.Errorf("identify %s: %w", r, ErrConfig)
+	}
+	if r == role.Net {
+		c.tapFilters.Store(out.TapFilters)
 	}
 	return out, nil
 }

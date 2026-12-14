@@ -556,7 +556,11 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 			return b.failClosed(l, fmt.Errorf("make the TAP an access port: %w", err))
 		}
 	}
-	return b.readBack(name)
+	o := b.readBack(name)
+	if r.GetFilter() != nil {
+		b.echoFilter(&o, name)
+	}
+	return o
 }
 
 // failClosed answers a TAP whose VLANs could not be made right: it is set
@@ -680,7 +684,11 @@ func (b *netBackend) setState(r *pb.TapSetState) netOutcome {
 	if !r.GetUp() {
 		b.denyFilter(l.Name)
 	}
-	return b.readBack(l.Name)
+	o := b.readBack(l.Name)
+	if _, filtered := b.f.filtered[l.Name]; filtered || r.GetFilter() != nil || marked(l) {
+		b.echoFilter(&o, l.Name)
+	}
+	return o
 }
 
 // checkForwarding refuses to set the TAP l up unless its bridge VLANs are

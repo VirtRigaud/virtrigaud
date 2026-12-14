@@ -619,6 +619,8 @@ func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
 			OwnSeccompFilters: s.o.SeccompFilters,
 			ConfigDigest:      s.digest,
 		}
+		// The net role understands TAP filters and echoes them.
+		id.TapFilters = s.o.Role == role.Net
 		// The vmm role names the launcher digest it pins.
 		if s.vmm != nil {
 			id.LauncherSha256 = s.vmm.o.LauncherSHA256

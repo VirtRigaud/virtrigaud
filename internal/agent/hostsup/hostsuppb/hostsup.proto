@@ -412,6 +412,13 @@ message Identity {
   bytes launcher_sha256 = 4;
   uint32 own_seccomp_filters = 5;
   bytes config_digest = 6;
+  // tap_filters: the net role understands TAP filters (TapEnsure.filter,
+  // TapSetState.filter) and answers a filtered TAP_ENSURE or TAP_SET_STATE
+  // with the filter read back after the change (TapInfo.filter). The agent
+  // sends a filter only to a helper that says so, and accepts only the
+  // filter it asked for: a helper that ignores the filter fields would set
+  // the TAP up unfiltered.
+  bool tap_filters = 7;
 }
 
 // PropertyReadback is one property of the VM scope as read back.
@@ -516,7 +523,9 @@ message TapInfo {
   // its PVID, egress untagged.
   repeated TapVlan vlans = 10;
   // filter is the TAP's anti-spoofing filter as read back (absent: the TAP
-  // has none).
+  // has none). TAP_LIST answers it for every TAP; a TAP_ENSURE or a
+  // TAP_SET_STATE of a filtered TAP answers it as read back after the
+  // change (the client checks that it is the one it asked for).
   TapFilterState filter = 11;
 }
 

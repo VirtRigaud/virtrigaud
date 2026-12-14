@@ -711,6 +711,22 @@ func (b *netBackend) listTable() ([]byte, error) {
 	return b.f.nft.list()
 }
 
+// echoFilter adds the TAP name's filter, read back now, to an OK answer
+// (none when the helper does not filter, the table cannot be read or the
+// TAP has no filter: the client then refuses the answer).
+func (b *netBackend) echoFilter(o *netOutcome, name string) {
+	if o.status != pb.Status_OK || o.info == nil || !b.filtering() || guard.Off(guard.HelperNetFilterEcho) {
+		return
+	}
+	in, _, err := b.readFilters()
+	if err != nil {
+		return
+	}
+	if cur, ok := in[name]; ok {
+		o.info.Filter = stateOf(cur)
+	}
+}
+
 // stateOf is the TapFilterState of an installed filter.
 func stateOf(in netfilter.Installed) *pb.TapFilterState {
 	st := &pb.TapFilterState{Active: in.Spec.Active, Intact: in.Intact, GuestMac: bytes.Clone(in.Spec.MAC)}
