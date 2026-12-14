@@ -5,6 +5,33 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 00:30] - Host shutdown stops Cloud Hypervisor VMs, operation recovery reaches the agent's store, and a Create refused for capacity is re-placed (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/executor/cloudhypervisor/shutdown_linux.go`: `AttachShutdownVMM`, the VMM of the host-shutdown stop. It reads the VM leaves from a `LeafReader` (no host helper), stops a VM whose guest ignored the power button with `vmm.shutdown` on its API socket, and refuses every other VMM verb (`ErrShutdownOnly`).
+- `internal/agent/daemon/shutdown_dev.go`, `shutdown_other.go`: `NewShutdownStopper`, the executor of `vrtg-agent shutdown-vms`, with the host-shutdown VMM attached for the `cloudhypervisor` executor; its leaf reader reads the VM scope itself and refuses the helper kill verbs.
+- `internal/controller/virtualmachine_capacity_replace.go`: a clustered VM whose latest Create attempt its pending host signed `FAILED_CLEAN` with reason `host_capacity` releases its pending host (`Placed=False/OperationHostAtCapacity`), and the scheduler leaves that host out of its placement for 10 minutes from the refusal, while another schedulable Host of the Provider's pool is left. A VM with a provider id, a re-attach, a migration target pinned by its imported disk and a VM holding network address claims keep their pending host.
+- Tests: `internal/agent/executor/cloudhypervisor/executor_linux_test.go` (`TestStopAllHostShutdownVMM`), `internal/agent/daemon/shutdown_internal_dev_test.go`, `internal/agent/daemon/opadmin_internal_test.go`, `internal/controller/virtualmachine_capacity_replace_test.go`, `internal/controller/virtualmachine_capacity_replace_envtest_test.go`.
+
+### Changed
+- `internal/controller/virtualmachine_operation_identity.go`: a VM held as `OperationHostRevoked` says that its `status.powerState` is the last one known before the revoke and is not confirmed since.
+- `packaging/systemd/vrtg-vm-shutdown.service`, `docs/per-host-agent-development.md`, `docs/operation-grants-manager.md`: how `shutdown-vms` stops Cloud Hypervisor VMs without the host helpers, the capacity re-placement, and the revoked-host power state.
+
+### Fixed
+- `cmd/vrtg-agent/shutdown.go`: `vrtg-agent shutdown-vms` built the executor without a VMM, so with the `cloudhypervisor` executor it failed at once ("no VMM implementation is configured") and a graceful host reboot left every VM to the VM scope's SIGKILL after 90 seconds. It now uses `NewShutdownStopper`.
+- `internal/agent/daemon/daemon.go`: the agent's Authority (its attestation adapter) did not implement `OperationAdmin`, so the server refused every `operation_reinspect` and `operation_release` grant `store_busy`. It now delegates to the operation store, and a compile-time assertion ties the adapter to `server.OperationAdministrator`.
+- `internal/agent/server/fencing.go`: an operation action refused because the Authority does not serve operation actions is logged.
+
+### Why
+A planned host reboot must stop its guests gracefully, an operation held with its outcome unknown must be recoverable through the approved operator path, and a VM refused for capacity by one host should not wait on that host while others have room.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 21:00] - Network address claims wired into the VM lifecycle, and the agent realises claimed MACs and addresses (development builds only)
 **Author:** @wrkode (William Rizzo)
 
