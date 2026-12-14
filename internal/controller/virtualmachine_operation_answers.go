@@ -368,6 +368,11 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			return r.holdPredecessor(ctx, vm, a, "NO_RECORD")
 		}
 		if sent {
+			// A delivery its host's agent refused for its network
+			// authorisation is decided now, not delivered again later.
+			if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+				return step, res, err
+			}
 			return r.noSignedAnswer(ctx, vm, a, "the host has no record of it after it was delivered; it is delivered again later")
 		}
 		if poll.ledger {
@@ -377,6 +382,13 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			if d, done := r.retireUnknown(ctx, vm, ia, a, prepared, poll); done {
 				return d.step, d.res, d.err
 			}
+		}
+		// The stored request was authorised when the attempt was made: a
+		// Create, PowerOn or Reboot of a Cloud Hypervisor VM is delivered
+		// again only if its network gate still holds, with the same
+		// authorisation, on the same host (redeliveryNetworkGate).
+		if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+			return step, res, err
 		}
 		if networkRefusedCreate(ia, a) {
 			// The VM's network attachments now ask for a security control

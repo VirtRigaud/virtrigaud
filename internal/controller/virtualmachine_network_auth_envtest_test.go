@@ -20,9 +20,13 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +37,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/netcatalog"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 	"github.com/projectbeskar/virtrigaud/test/conformance/clustered/fake"
 )
@@ -69,8 +74,18 @@ func catalogueEntry(vlan int32) infravirtrigaudiov1beta1.PoolNetworkRef {
 const infrav1Access = infravirtrigaudiov1beta1.NetworkSegmentationAccess
 
 func newNetEnv(ctx context.Context, granted bool) *netEnv {
-	e := &netEnv{identityEnv: newIdentityEnv(ctx, fake.WithHostNetwork(&providerv1.PhysnetState{Name: netEnvPhysnet,
-		Ready: true, Mtu: 1500, AccessVlans: []*providerv1.VLANRange{{First: 100, Last: 200}}}))}
+	return newNetEnvWith(ctx, granted, true)
+}
+
+// newNetEnvWith is newNetEnv whose host's agent takes network authorisations
+// (API 8, with its network report) only when agentTakesNetwork.
+func newNetEnvWith(ctx context.Context, granted, agentTakesNetwork bool) *netEnv {
+	var opts []fake.Option
+	if agentTakesNetwork {
+		opts = append(opts, fake.WithHostNetwork(&providerv1.PhysnetState{Name: netEnvPhysnet,
+			Ready: true, Mtu: 1500, AccessVlans: []*providerv1.VLANRange{{First: 100, Last: 200}}}))
+	}
+	e := &netEnv{identityEnv: newIdentityEnv(ctx, opts...)}
 	labels := map[string]string{netEnvTenantLabel: "yes"}
 	if granted {
 		labels[netEnvGrantLabel] = "yes"
@@ -95,14 +110,7 @@ func newNetEnv(ctx context.Context, granted bool) *netEnv {
 	e.setCatalogue(ctx, catalogueEntry(120))
 	// What the Host controller derives from the host's verified network
 	// report and the catalogue.
-	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		h := &infravirtrigaudiov1beta1.Host{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "host-a"}, h)).To(Succeed())
-		h.Status.ReportedLabels = map[string]string{netcatalog.EntryLabel(netEnvEntry): netcatalog.LabelValueTrue}
-		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: HostConditionAgentAnswer,
-			Status: metav1.ConditionTrue, Reason: "Verified", Message: "verified"})
-		return k8sClient.Status().Update(ctx, h)
-	})).To(Succeed())
+	e.setReportedEntry(ctx, true)
 	DeferCleanup(func() {
 		var vms infravirtrigaudiov1beta1.VirtualMachineList
 		Expect(k8sClient.List(ctx, &vms, client.InNamespace(e.tenant))).To(Succeed())
@@ -120,6 +128,22 @@ func newNetEnv(ctx context.Context, granted bool) *netEnv {
 		}
 	})
 	return e
+}
+
+// setReportedEntry sets or removes the entry label in host-a's verified
+// reportedLabels, as the Host controller derives it.
+func (e *netEnv) setReportedEntry(ctx context.Context, reported bool) {
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		h := &infravirtrigaudiov1beta1.Host{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "host-a"}, h)).To(Succeed())
+		h.Status.ReportedLabels = map[string]string{}
+		if reported {
+			h.Status.ReportedLabels[netcatalog.EntryLabel(netEnvEntry)] = netcatalog.LabelValueTrue
+		}
+		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: HostConditionAgentAnswer,
+			Status: metav1.ConditionTrue, Reason: "Verified", Message: "verified"})
+		return k8sClient.Status().Update(ctx, h)
+	})).To(Succeed())
 }
 
 // setCatalogue replaces the HostPool's networks.
@@ -319,5 +343,161 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 		e.setCatalogue(ctx, catalogueEntry(120))
 		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOn)
 		expectNetworkReason(ctx, key, k8s.ReasonNetworkAuthorized)
+	})
+	// startedThenOff creates a granted VM, starts it once (recording its
+	// entries) and stops it.
+	startedThenOff := func(e *netEnv, name string) client.ObjectKey {
+		key := e.createTenantVM(ctx, name, infravirtrigaudiov1beta1.PowerStateOff)
+		e.waitCreated(ctx, key)
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
+		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOn)
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff
+		})
+		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOff)
+		return key
+	}
+
+	// lostPowerOn asks key's VM to run while every signed Power is lost
+	// before its host (which then signs NO_RECORD), until the PowerOn
+	// attempt is in flight.
+	lostPowerOn := func(e *netEnv, key client.ObjectKey) *infravirtrigaudiov1beta1.OperationAttempt {
+		lost := error(status.Error(codes.Unavailable, "lost in transit"))
+		e.failPower.Store(&lost)
+		before := e.delivered(providerv1.Provider_Power_FullMethodName)
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
+		var a *infravirtrigaudiov1beta1.OperationAttempt
+		Eventually(func(g Gomega) {
+			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName)).To(BeNumerically(">", before))
+			a = findAttempt(getIdentityVM(ctx, g, key), contracts.OperationKindPowerOn)
+			g.Expect(a).NotTo(BeNil())
+			g.Expect(a.Phase).NotTo(Equal(infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal))
+		}, "30s", "100ms").Should(Succeed())
+		return a
+	}
+
+	// expectNotRedelivered: the in-flight PowerOn a is superseded, never
+	// delivered again (the loss is lifted, so a delivery would run it), and
+	// the VM stays off with NetworkAuthorized reason.
+	expectNotRedelivered := func(e *netEnv, key client.ObjectKey, a *infravirtrigaudiov1beta1.OperationAttempt, reason string) {
+		Eventually(func(g Gomega) {
+			got := findAttempt(getIdentityVM(ctx, g, key), contracts.OperationKindPowerOn)
+			g.Expect(got.OpID).To(Equal(a.OpID))
+			g.Expect(got.Outcome).To(Equal(infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded))
+		}, "40s", "100ms").Should(Succeed())
+		e.failPower.Store(nil)
+		powerCalls := e.delivered(providerv1.Provider_Power_FullMethodName)
+		Consistently(func(g Gomega) {
+			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName)).To(Equal(powerCalls), "nothing is sent")
+			g.Expect(e.target.FinishTasks()).To(Succeed())
+			vm := getIdentityVM(ctx, g, key)
+			g.Expect(vm.Status.PowerState).To(Equal(infravirtrigaudiov1beta1.ObservedPowerStateOff))
+			c := networkCondition(ctx, g, key)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(reason))
+		}, "20s", "250ms").Should(Succeed())
+	}
+
+	It("does not deliver again a lost PowerOn whose entry was deleted and re-added with another VLAN", func() {
+		e := newNetEnv(ctx, true)
+		e.startManager(ctx, nil)
+		key := startedThenOff(e, "lost-changed")
+		a := lostPowerOn(e, key)
+
+		e.setCatalogue(ctx, infravirtrigaudiov1beta1.PoolNetworkRef{Name: "descriptive"})
+		e.setCatalogue(ctx, catalogueEntry(121))
+		expectNotRedelivered(e, key, a, k8s.ReasonNetworkEntryChanged)
+	})
+
+	It("does not deliver again a lost PowerOn whose namespace grant was revoked", func() {
+		e := newNetEnv(ctx, true)
+		e.startManager(ctx, nil)
+		key := startedThenOff(e, "lost-revoked")
+		a := lostPowerOn(e, key)
+
+		e.setGrantLabel(ctx, false)
+		expectNotRedelivered(e, key, a, k8s.ReasonNetworkGrantRevoked)
+	})
+
+	It("does not send a power-on to a host whose verified report lacks the VM's entry (HostCannotEnforce)", func() {
+		e := newNetEnv(ctx, true)
+		e.startManager(ctx, nil)
+		key := startedThenOff(e, "unreported")
+		e.setReportedEntry(ctx, false)
+		powerCalls := e.delivered(providerv1.Provider_Power_FullMethodName)
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
+		expectNetworkReason(ctx, key, k8s.ReasonNetworkHostCannotEnforce)
+		Consistently(func(g Gomega) {
+			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName)).To(Equal(powerCalls), "nothing is sent")
+		}, "3s", "200ms").Should(Succeed())
+		Expect(networkCondition(ctx, Default, key).Message).To(ContainSubstring(netcatalog.EntryLabel(netEnvEntry)))
+
+		// The report shows the entry again: the power-on is sent.
+		e.setReportedEntry(ctx, true)
+		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOn)
+		expectNetworkReason(ctx, key, k8s.ReasonNetworkAuthorized)
+	})
+
+	It("stops delivering a power-on whose network authorisation the host's agent refused", func() {
+		e := newNetEnv(ctx, true)
+		e.startManager(ctx, nil)
+		key := startedThenOff(e, "agent-refused")
+		st, err := status.New(codes.FailedPrecondition, "NIC 0 asks for what this agent does not realise").WithDetails(
+			&errdetails.ErrorInfo{Reason: contracts.GrantMismatchReason, Domain: contracts.ErrorInfoDomain,
+				Metadata: map[string]string{contracts.GrantMismatchCauseKey: contracts.GrantMismatchCauseNetwork}})
+		Expect(err).NotTo(HaveOccurred())
+		refused := st.Err()
+		e.failPower.Store(&refused)
+		before := e.delivered(providerv1.Provider_Power_FullMethodName)
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
+		expectNetworkReason(ctx, key, k8s.ReasonNetworkHostCannotEnforce)
+		Expect(networkCondition(ctx, Default, key).Message).To(ContainSubstring("refused the VM's network authorisation"))
+		// One delivery, then none: not every reconcile, not every backoff.
+		Consistently(func(g Gomega) {
+			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName) - before).To(BeNumerically("==", 1))
+		}, "20s", "250ms").Should(Succeed())
+		vm := getIdentityVM(ctx, Default, key)
+		Expect(findAttempt(vm, contracts.OperationKindPowerOn).Outcome).To(Equal(infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded))
+		Expect(e.eventsOf(k8s.ReasonNetworkHostCannotEnforce)).To(Equal(1), e.allEvents)
+	})
+
+	It("keeps a HostCannotEnforce hold without rewriting the VM or repeating its event", func() {
+		// The host's agent is of an API version that does not take network
+		// authorisations: the Create is placed, then held.
+		e := newNetEnvWith(ctx, true, false)
+		e.startManager(ctx, nil)
+		key := e.createTenantVM(ctx, "cannot-enforce", infravirtrigaudiov1beta1.PowerStateOff)
+		expectNetworkReason(ctx, key, k8s.ReasonNetworkHostCannotEnforce)
+		Eventually(func() int { return e.eventsOf(k8s.ReasonNetworkHostCannotEnforce) }, "10s", "100ms").Should(Equal(1), e.allEvents)
+		// Once the hold has settled (no write for a second), re-drive the VM
+		// several times (a HostPool spec change maps to every VM of its
+		// Provider).
+		var rv string
+		Eventually(func(g Gomega) {
+			now := getIdentityVM(ctx, g, key).ResourceVersion
+			g.Consistently(func(g Gomega) {
+				g.Expect(getIdentityVM(ctx, g, key).ResourceVersion).To(Equal(now))
+			}, "1s", "100ms").Should(Succeed())
+			rv = now
+		}, "20s", "100ms").Should(Succeed())
+		ltt := networkCondition(ctx, Default, key).LastTransitionTime
+		for i := range 5 {
+			e.setCatalogue(ctx, catalogueEntry(120), infravirtrigaudiov1beta1.PoolNetworkRef{Name: fmt.Sprintf("descriptive-%d", i)})
+		}
+		Consistently(func(g Gomega) {
+			vm := getIdentityVM(ctx, g, key)
+			g.Expect(vm.ResourceVersion).To(Equal(rv), "a repeated hold writes nothing")
+			g.Expect(networkCondition(ctx, g, key).LastTransitionTime).To(Equal(ltt))
+		}, "3s", "200ms").Should(Succeed())
+		Expect(e.eventsOf(k8s.ReasonNetworkHostCannotEnforce)).To(Equal(1), "one event for the one transition")
+		Expect(e.called(providerv1.Provider_Create_FullMethodName)).To(BeZero(), "nothing is sent")
 	})
 })

@@ -428,6 +428,10 @@ type VirtualMachineReconciler struct {
 	// operation-identity crash point when it returns true, as if the
 	// manager died there (virtualmachine_operation_identity.go).
 	operationCrashHook func(ctx context.Context, point operationCrashPoint) bool
+	// networkRefusals remembers, per VM and host, the network authorisation
+	// a host's agent refused (virtualmachine_network_auth.go): it is not
+	// delivered again unchanged for networkAgentRefusalHold.
+	networkRefusals hostNetworkRefusals
 }
 
 // now returns the reconciler's current time (clock, or time.Now).
@@ -823,12 +827,15 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// its HostPool's network catalogue on every reconcile
 	// (NetworkAuthorized, virtualmachine_network_auth.go). A refusal holds
 	// only the VM's creation (below) and its power-on (startIdentityPowerOp),
-	// never a VM that is running.
-	netGate, netErr := r.resolveNetworkGate(ctx, vm, provider, networks)
+	// never a VM that is running. A HostCannotEnforce hold is decided again
+	// here on its host (networkGateHost), so a reconcile never flips it to
+	// Authorized and back; a Warning event marks each new refusal once.
+	netGate, netErr := r.decideNetworkGate(ctx, vm, provider, networks,
+		networkGateHost(vm, networkConditionReason(persisted.Conditions)))
 	if netErr != nil {
 		return ctrl.Result{}, netErr
 	}
-	applyNetworkCondition(vm, netGate)
+	r.noteNetworkCondition(vm, netGate)
 
 	// Ensure VM exists.
 	//
@@ -2000,14 +2007,17 @@ func (r *VirtualMachineReconciler) createVMOn(
 	// catalogue (checked again here: nothing is placed or sent otherwise),
 	// and the authorisation rides in the signed Create; placement then
 	// requires hosts that report its entries.
-	netGate, err := r.resolveNetworkGate(ctx, vm, providerCR, networks)
+	// The same decision as the reconcile's (networkGateHost on the condition
+	// it applied), so it never flips here.
+	netGate, err := r.decideNetworkGate(ctx, vm, providerCR, networks,
+		networkGateHost(vm, networkConditionReason(vm.Status.Conditions)))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if !netGate.authorized() {
 		return r.holdNetworkUnauthorized(ctx, vm, netGate, false), nil
 	}
-	applyNetworkCondition(vm, netGate)
+	r.noteNetworkCondition(vm, netGate)
 	req.NetworkAuthorization = networkAuthorizationFor(netGate)
 
 	// ADR-0007 P1 (D4): a clustered provider's VMs are scheduled onto a specific
@@ -2105,11 +2115,15 @@ func (r *VirtualMachineReconciler) createVMOn(
 		if res, held, err := r.holdUntilHostReady(ctx, vm, providerCR, host, hostReadyOpCreate); held || err != nil {
 			return res, err
 		}
-		// A network authorisation goes only to an agent that takes it, and
-		// only once the VM's entries are recorded.
+		// A network authorisation goes only to a host that can carry it
+		// (networkHostRefusal), and only once the VM's entries are recorded.
 		if req.NetworkAuthorization != nil {
-			if !r.HostAnswers.hostTakesNetworkAuthorization(providerCR, host) {
-				return r.holdNetworkHost(ctx, vm, false), nil
+			why, err := r.networkHostRefusal(ctx, vm, providerCR, host, req.NetworkAuthorization)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if why != "" {
+				return r.holdNetworkHost(ctx, vm, false, why), nil
 			}
 			if err := r.persistNetworkRecord(ctx, vm, netGate); err != nil {
 				logger.Info("The VM's network entries were not recorded; the Create is not sent", "error", err.Error())
@@ -2148,7 +2162,7 @@ func (r *VirtualMachineReconciler) createVMOn(
 	// VM that has one is never created unsigned (its controls would be
 	// dropped).
 	if req.NetworkAuthorization != nil {
-		return r.holdNetworkHost(ctx, vm, false), nil
+		return r.holdNetworkHost(ctx, vm, false, msgNetworkHostCannotEnforce), nil
 	}
 
 	// Create VM

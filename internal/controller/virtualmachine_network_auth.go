@@ -19,8 +19,10 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,6 +32,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -39,6 +42,9 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/netcatalog"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	"github.com/projectbeskar/virtrigaud/internal/scheduler"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -135,7 +141,7 @@ func (r *VirtualMachineReconciler) resolveNetworkGate(ctx context.Context, vm *i
 		return networkGate{}, err
 	}
 	req := netcatalog.Request{
-		Grant:     netcatalog.Grant{PoolNamespace: providerCR.Namespace, Namespace: vm.Namespace},
+		Grant:    netcatalog.Grant{PoolNamespace: providerCR.Namespace, Namespace: vm.Namespace},
 		Placed:   vmPlaced(vm),
 		Recorded: vm.Status.Networks,
 	}
@@ -177,10 +183,130 @@ func applyNetworkCondition(vm *infravirtrigaudiov1beta1.VirtualMachine, g networ
 	if g.decision.Authorized() {
 		status = metav1.ConditionTrue
 	}
-	prev := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionNetworkAuthorized)
+	// A copy: SetCondition updates the condition in place.
+	var prev *metav1.Condition
+	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionNetworkAuthorized); c != nil {
+		prev = c.DeepCopy()
+	}
 	k8s.SetCondition(&vm.Status.Conditions, k8s.ConditionNetworkAuthorized, status, g.decision.Reason, g.decision.Message, vm.Generation)
 	return prev == nil || prev.Status != status || prev.Reason != g.decision.Reason || prev.Message != g.decision.Message
 }
+
+// noteNetworkCondition applies g to vm's NetworkAuthorized condition and
+// records a Warning event when that turns it into another refusal: one event
+// per transition, never one per reconcile.
+func (r *VirtualMachineReconciler) noteNetworkCondition(vm *infravirtrigaudiov1beta1.VirtualMachine, g networkGate) {
+	if applyNetworkCondition(vm, g) && g.applies && g.decision.Reason != "" && !g.decision.Authorized() {
+		r.recordEvent(vm, corev1.EventTypeWarning, g.decision.Reason, g.decision.Message)
+	}
+}
+
+// networkConditionReason is vm's NetworkAuthorized reason ("" when it has
+// none) in conditions.
+func networkConditionReason(conditions []metav1.Condition) string {
+	if c := meta.FindStatusCondition(conditions, k8s.ConditionNetworkAuthorized); c != nil {
+		return c.Reason
+	}
+	return ""
+}
+
+// networkGateHost is the host whose network enforcement a reconcile of vm
+// decides with its catalogue resolution (decideNetworkGate), or "" for none.
+// The host is decided on only while the VM's persisted NetworkAuthorized
+// reason (persistedReason) is HostCannotEnforce, so that hold is kept and
+// lifted by the same decision on every reconcile; the decision that first
+// sets it is made where a Create, power-on or reboot would be sent
+// (createVMOn, powerOnNetworkGate, the redelivery gate), never for a VM that
+// is only observed. A VM never flips between Authorized and HostCannotEnforce
+// within one reconcile.
+func networkGateHost(vm *infravirtrigaudiov1beta1.VirtualMachine, persistedReason string) string {
+	if persistedReason != k8s.ReasonNetworkHostCannotEnforce {
+		return ""
+	}
+	if h := boundHost(vm); h != "" {
+		return h
+	}
+	return pendingHost(vm)
+}
+
+// decideNetworkGate resolves vm's network gate (resolveNetworkGate) and,
+// when it authorises catalogue entries and hostID is set, whether that host
+// can carry the authorisation (networkHostRefusal): HostCannotEnforce when it
+// cannot. It is the one decision applied to the condition.
+func (r *VirtualMachineReconciler) decideNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	providerCR *infravirtrigaudiov1beta1.Provider, networks []*infravirtrigaudiov1beta1.VMNetworkAttachment,
+	hostID string) (networkGate, error) {
+	g, err := r.resolveNetworkGate(ctx, vm, providerCR, networks)
+	if err != nil || hostID == "" || !g.authorized() {
+		return g, err
+	}
+	auth := networkAuthorizationFor(g)
+	if auth == nil {
+		return g, nil
+	}
+	why, err := r.networkHostRefusal(ctx, vm, providerCR, hostID, auth)
+	if err != nil {
+		return networkGate{}, err
+	}
+	if why != "" {
+		return hostCannotEnforce(why), nil
+	}
+	return g, nil
+}
+
+// hostCannotEnforce is the gate of a VM whose host cannot carry its
+// authorisation, for why.
+func hostCannotEnforce(why string) networkGate {
+	return networkGate{applies: true, decision: netcatalog.Decision{Catalogue: true,
+		Reason: k8s.ReasonNetworkHostCannotEnforce, Message: why}}
+}
+
+// networkHostRefusal reports why host hostID cannot carry auth for vm ("":
+// it can): its agent has not shown it takes network authorisations (agent
+// API 8 or later in its last verified answer); or its Host is not one whose
+// verified report carries every entry label auth needs (the scheduler's
+// rules, scheduler.ReportedLabelsRejection: same HostPool, not being
+// deleted, AgentAnswerVerified True); or its agent refused this very
+// authorisation for vm recently (hostNetworkRefusals). Messages name only
+// the VM's host and its own entries.
+func (r *VirtualMachineReconciler) networkHostRefusal(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	providerCR *infravirtrigaudiov1beta1.Provider, hostID string, auth *providerv1.NetworkAuthorization) (string, error) {
+	if !r.HostAnswers.hostTakesNetworkAuthorization(providerCR, hostID) {
+		return msgNetworkHostCannotEnforce, nil
+	}
+	pool, err := r.providerHostPool(ctx, providerCR)
+	if err != nil {
+		return "", err
+	}
+	poolName := ""
+	if pool != nil {
+		poolName = pool.Name
+	}
+	host := &infravirtrigaudiov1beta1.Host{}
+	switch err := r.Get(ctx, types.NamespacedName{Namespace: providerCR.Namespace, Name: hostID}, host); {
+	case apierrors.IsNotFound(err):
+		host = nil
+	case err != nil:
+		return "", fmt.Errorf("get Host %s/%s: %w", providerCR.Namespace, hostID, err)
+	}
+	if why := scheduler.ReportedLabelsRejection(host, poolName, requiredEntryLabels(auth)); why != "" {
+		return fmt.Sprintf(msgNetworkHostNotReporting, hostID, why), nil
+	}
+	if why, ok := r.networkRefusals.refused(providerCR, hostID, vm, auth, r.now()); ok {
+		return fmt.Sprintf(msgNetworkAgentRefused, hostID, why), nil
+	}
+	return "", nil
+}
+
+// msgNetworkHostNotReporting is the HostCannotEnforce message of a host
+// whose verified report does not show it can realise the VM's entries.
+const msgNetworkHostNotReporting = "host %s has not shown in a verified report that it can realise the VM's network catalogue " +
+	"entries (%s); nothing is sent until it does"
+
+// msgNetworkAgentRefused is the HostCannotEnforce message of a host whose
+// agent refused the VM's network authorisation.
+const msgNetworkAgentRefused = "the agent of host %s refused the VM's network authorisation (%s); the same authorisation is " +
+	"not sent to it again for a while, nor until it changes"
 
 // holdNetworkUnauthorized holds vm, whose realisation g refuses: nothing is
 // sent. The refusal is on NetworkAuthorized and, for a VM not created yet,
@@ -188,9 +314,7 @@ func applyNetworkCondition(vm *infravirtrigaudiov1beta1.VirtualMachine, g networ
 // Warning event marks the transition. A running VM is not touched.
 func (r *VirtualMachineReconciler) holdNetworkUnauthorized(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	g networkGate, powerOn bool) ctrl.Result {
-	if applyNetworkCondition(vm, g) {
-		r.recordEvent(vm, corev1.EventTypeWarning, g.decision.Reason, g.decision.Message)
-	}
+	r.noteNetworkCondition(vm, g)
 	log.FromContext(ctx).Info("Not realising the VM: its networks are not authorised; nothing is sent",
 		"reason", g.decision.Reason)
 	msg := "Networks not authorised: " + g.decision.Message
@@ -204,18 +328,17 @@ func (r *VirtualMachineReconciler) holdNetworkUnauthorized(ctx context.Context, 
 		setCreateFailure(vm, g.decision.Reason, msg)
 	}
 	r.updateStatus(ctx, vm)
+	if g.decision.Reason == k8s.ReasonNetworkHostCannotEnforce {
+		return ctrl.Result{RequeueAfter: networkHostRetryInterval}
+	}
 	return ctrl.Result{RequeueAfter: networkRefusalRetryInterval}
 }
 
-// holdNetworkHost holds vm because its host's agent does not take network
-// authorisations: nothing is sent.
+// holdNetworkHost holds vm because its host cannot carry its network
+// authorisation (why): nothing is sent.
 func (r *VirtualMachineReconciler) holdNetworkHost(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	powerOn bool) ctrl.Result {
-	g := networkGate{applies: true, decision: netcatalog.Decision{Catalogue: true,
-		Reason: k8s.ReasonNetworkHostCannotEnforce, Message: msgNetworkHostCannotEnforce}}
-	res := r.holdNetworkUnauthorized(ctx, vm, g, powerOn)
-	res.RequeueAfter = networkHostRetryInterval
-	return res
+	powerOn bool, why string) ctrl.Result {
+	return r.holdNetworkUnauthorized(ctx, vm, hostCannotEnforce(why), powerOn)
 }
 
 // hostTakesNetworkAuthorization reports whether the last verified host
@@ -315,9 +438,11 @@ func (r *VirtualMachineReconciler) vmNetworkAttachments(ctx context.Context,
 	return networks, nil
 }
 
-// powerOnNetworkGate resolves the network gate of a power-on or reboot of
-// vm and, when it is authorised, persists its record: the authorisation to
-// send (nil in legacy mode) and, when the VM must be held, the result.
+// powerOnNetworkGate decides the network gate of a power-on or reboot of
+// vm on host hostID (decideNetworkGate: the catalogue, and whether the host
+// can carry the authorisation) and, when it is authorised, persists its
+// record: the authorisation to send (nil in legacy mode) and, when the VM
+// must be held, the result.
 func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, hostID string) (*providerv1.NetworkAuthorization, *ctrl.Result, error) {
 	if providerType(providerCR) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
@@ -327,7 +452,7 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 	if err != nil {
 		return nil, nil, err
 	}
-	g, err := r.resolveNetworkGate(ctx, vm, providerCR, networks)
+	g, err := r.decideNetworkGate(ctx, vm, providerCR, networks, hostID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -335,16 +460,199 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 		res := r.holdNetworkUnauthorized(ctx, vm, g, true)
 		return nil, &res, nil
 	}
-	applyNetworkCondition(vm, g)
-	auth := networkAuthorizationFor(g)
-	if auth != nil && !r.HostAnswers.hostTakesNetworkAuthorization(providerCR, hostID) {
-		res := r.holdNetworkHost(ctx, vm, true)
-		return nil, &res, nil
-	}
+	r.noteNetworkCondition(vm, g)
 	if err := r.persistNetworkRecord(ctx, vm, g); err != nil {
 		return nil, nil, err
 	}
-	return auth, nil, nil
+	return networkAuthorizationFor(g), nil, nil
+}
+
+// redeliveryNetworkGate applies the network gate to the redelivery of the
+// in-flight attempt a (its stored request prepared), which its host signed
+// it holds no record of: the stored bytes were authorised when the attempt
+// was made, and a grant revoked, an entry removed or re-added, or a host that
+// can no longer carry the authorisation since must not be realised by
+// delivering them again. For a Create, PowerOn or Reboot of a VM of a
+// cloudhypervisor Provider, the gate is decided again (decideNetworkGate,
+// on a's host) and the stored request's network_authorization must equal the
+// one the gate authorises now (proto.Equal; nil for both in legacy mode).
+// done is false when the redelivery may go ahead. Otherwise nothing is sent:
+//   - a PowerOn is superseded (never delivered again): the power-on the spec
+//     still asks for is a new attempt, gated as any new one;
+//   - a Reboot is closed Cancelled (the VM exists and keeps running; the
+//     reboot request is recorded as refused);
+//   - a Create is held with the gate's reason (EntryChanged when only the
+//     stored authorisation differs): a bare NO_RECORD never closes a Create
+//     (a delivery may be in transit); it closes on the host's signed
+//     retirement, and a Delete or force-delete of the VM ends it as for any
+//     held Create.
+func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
+	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
+	if providerType(ia.providerCR) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor || len(prepared.RequestBytes) == 0 {
+		// An empty request is never sent (sendAttempt holds it).
+		return stepWaiting, ctrl.Result{}, false, nil
+	}
+	switch a.Kind {
+	case infravirtrigaudiov1beta1.OperationAttemptKindCreate, infravirtrigaudiov1beta1.OperationAttemptKindPowerOn,
+		infravirtrigaudiov1beta1.OperationAttemptKindReboot:
+	default:
+		return stepWaiting, ctrl.Result{}, false, nil
+	}
+	networks, err := r.vmNetworkAttachments(ctx, vm)
+	if err != nil {
+		return stepWaiting, ctrl.Result{}, true, err
+	}
+	g, err := r.decideNetworkGate(ctx, vm, ia.providerCR, networks, a.HostID)
+	if err != nil {
+		return stepWaiting, ctrl.Result{}, true, err
+	}
+	reason, why := g.decision.Reason, g.decision.Message
+	if g.authorized() {
+		stored, derr := storedNetworkAuthorization(prepared)
+		if derr == nil && proto.Equal(stored, networkAuthorizationFor(g)) {
+			return stepWaiting, ctrl.Result{}, false, nil
+		}
+		reason, why = k8s.ReasonNetworkEntryChanged, msgNetworkStoredAuthorizationDiffers
+	}
+	log.FromContext(ctx).Info("Not delivering the attempt again: its network authorisation does not hold now",
+		"kind", a.Kind, "attempt", a.Attempt, "reason", reason)
+	msg := fmt.Sprintf(msgNetworkRedeliveryRefused, a.Kind, a.Attempt, why)
+	switch a.Kind {
+	case infravirtrigaudiov1beta1.OperationAttemptKindPowerOn:
+		res, err := r.supersedeAttempt(ctx, vm, a, "its network authorisation", msg+"; it is superseded and never delivered "+
+			"again, and a later power-on is a new attempt, authorised again")
+		return stepWaiting, res, true, err
+	case infravirtrigaudiov1beta1.OperationAttemptKindReboot:
+		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
+		step, res, err := r.closeAttempt(ctx, vm, ia, a, infravirtrigaudiov1beta1.OperationAttemptOutcomeCancelled,
+			networkAuthorizationNotResent, "")
+		return step, res, true, err
+	}
+	// A held Create: its status write (holdOperation) carries the gate's
+	// NetworkAuthorized condition too. A superseded PowerOn or a cancelled
+	// Reboot writes only its marker: the next reconcile's gate sets the
+	// condition (and its one event).
+	if !g.authorized() {
+		r.noteNetworkCondition(vm, g)
+	}
+	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != reason || c.Message != msg {
+		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
+	}
+	return stepHeld, r.holdOperation(ctx, vm, reason, msg, operationHoldRecheckInterval), true, nil
+}
+
+// msgNetworkRedeliveryRefused is the message of an attempt not delivered
+// again by redeliveryNetworkGate (kind, attempt, why).
+const msgNetworkRedeliveryRefused = "%s attempt %d is not delivered again: its host signed it holds no record of it, and the " +
+	"VM's networks are not authorised as they were when it was made (%s)"
+
+// msgNetworkStoredAuthorizationDiffers is why when the gate authorises the
+// VM, but not with the authorisation the stored request carries.
+const msgNetworkStoredAuthorizationDiffers = "the network authorisation stored with the attempt is not the one the VM's NICs " +
+	"resolve to now"
+
+// networkAuthorizationNotResent is the outcome reason of a Reboot closed by
+// redeliveryNetworkGate.
+const networkAuthorizationNotResent = "not sent again: the VM's network authorisation does not hold now"
+
+// storedNetworkAuthorization decodes the network_authorization of a stored
+// Create or power request (nil when it carries none).
+func storedNetworkAuthorization(p contracts.PreparedOperation) (*providerv1.NetworkAuthorization, error) {
+	wire, ok := wireKinds[p.Kind]
+	if !ok {
+		return nil, fmt.Errorf("kind %s has no wire kind", p.Kind)
+	}
+	m, err := operation.DecodeRequest(wire, p.RequestBytes)
+	if err != nil {
+		return nil, fmt.Errorf("decode the stored %s request: %w", p.Kind, err)
+	}
+	switch req := m.(type) {
+	case *providerv1.CreateRequest:
+		return req.GetNetworkAuthorization(), nil
+	case *providerv1.PowerRequest:
+		return req.GetNetworkAuthorization(), nil
+	}
+	return nil, fmt.Errorf("the stored %s request carries no network authorisation field", p.Kind)
+}
+
+// networkAgentRefusalHold is how long a network authorisation a host's
+// agent refused is not delivered to it again unchanged.
+const networkAgentRefusalHold = 10 * time.Minute
+
+// hostNetworkRefusals remembers, per Provider, host and VM, the network
+// authorisation the host's agent refused before admission (an unsigned
+// GRANT_MISMATCH with cause contracts.GrantMismatchCauseNetwork): the same
+// authorisation is then HostCannotEnforce on that host
+// (networkHostRefusal) until it changes or networkAgentRefusalHold passes,
+// instead of being delivered again on every reconcile. It is only ever a
+// reason not to send (a forged refusal can only delay), never evidence of
+// what ran. In memory: a manager that restarts delivers it once more. The
+// zero value is ready.
+type hostNetworkRefusals struct {
+	mu sync.Mutex
+	m  map[string]hostNetworkRefusal
+}
+
+// hostNetworkRefusal is one remembered refusal.
+type hostNetworkRefusal struct {
+	auth  *providerv1.NetworkAuthorization
+	why   string
+	until time.Time
+}
+
+func hostNetworkRefusalKey(provider *infravirtrigaudiov1beta1.Provider, hostID string, vm *infravirtrigaudiov1beta1.VirtualMachine) string {
+	return string(provider.UID) + "/" + hostID + "/" + string(vm.UID)
+}
+
+// remember records that host hostID's agent refused auth for vm (why: its
+// message, shortened).
+func (n *hostNetworkRefusals) remember(provider *infravirtrigaudiov1beta1.Provider, hostID string,
+	vm *infravirtrigaudiov1beta1.VirtualMachine, auth *providerv1.NetworkAuthorization, why string, now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.m == nil {
+		n.m = map[string]hostNetworkRefusal{}
+	}
+	for k, v := range n.m {
+		if !now.Before(v.until) {
+			delete(n.m, k)
+		}
+	}
+	n.m[hostNetworkRefusalKey(provider, hostID, vm)] = hostNetworkRefusal{auth: proto.CloneOf(auth),
+		why: truncateForLog(why, 200), until: now.Add(networkAgentRefusalHold)}
+}
+
+// refused reports whether host hostID's agent refused auth for vm within
+// networkAgentRefusalHold, and its message.
+func (n *hostNetworkRefusals) refused(provider *infravirtrigaudiov1beta1.Provider, hostID string,
+	vm *infravirtrigaudiov1beta1.VirtualMachine, auth *providerv1.NetworkAuthorization, now time.Time) (string, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	v, ok := n.m[hostNetworkRefusalKey(provider, hostID, vm)]
+	if !ok || !now.Before(v.until) || !proto.Equal(v.auth, auth) {
+		return "", false
+	}
+	return v.why, true
+}
+
+// noteAgentNetworkRefusal remembers the network authorisation of the
+// attempt a (its stored request prepared) when err, the answer to its
+// delivery, is its host agent's network refusal: the next redelivery gate
+// then holds it (HostCannotEnforce) instead of delivering it again.
+func (r *VirtualMachineReconciler) noteAgentNetworkRefusal(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt, prepared contracts.PreparedOperation, err error) {
+	why, ok := contracts.NetworkAuthorizationRefusal(err)
+	if !ok {
+		return
+	}
+	auth, derr := storedNetworkAuthorization(prepared)
+	if derr != nil || auth == nil {
+		return
+	}
+	log.FromContext(ctx).Info("The host's agent refused the VM's network authorisation; it is not delivered again unchanged",
+		"kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)
+	r.networkRefusals.remember(ia.providerCR, a.HostID, vm, auth, why, r.now())
 }
 
 // vmsForHostPoolChange maps a HostPool spec change to the VMs of its
@@ -368,9 +676,58 @@ func (r *VirtualMachineReconciler) vmsForHostPoolChange(ctx context.Context, obj
 	return out
 }
 
+// vmsForHostNetworkChange maps a change of a Host's verified network report
+// to the VMs of its Provider held HostCannotEnforce on it (bound or pending
+// there), so a host that reports their entries again releases them at once.
+func (r *VirtualMachineReconciler) vmsForHostNetworkChange(ctx context.Context, obj client.Object) []reconcile.Request {
+	h, ok := obj.(*infravirtrigaudiov1beta1.Host)
+	if !ok {
+		return nil
+	}
+	vms, err := listProviderVMs(ctx, r.Client, types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.ProviderRef.Name})
+	if err != nil {
+		log.FromContext(ctx).Error(err, "List the VirtualMachines of a Host's Provider")
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range vms {
+		vm := &vms[i]
+		if networkConditionReason(vm.Status.Conditions) != k8s.ReasonNetworkHostCannotEnforce ||
+			(boundHost(vm) != h.Name && pendingHost(vm) != h.Name) {
+			continue
+		}
+		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: vm.Namespace, Name: vm.Name}})
+	}
+	return out
+}
+
+// hostNetworkReportChanged passes a Host update whose reportedLabels or
+// AgentAnswerVerified condition status changed.
+func hostNetworkReportChanged() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			o, okOld := e.ObjectOld.(*infravirtrigaudiov1beta1.Host)
+			n, okNew := e.ObjectNew.(*infravirtrigaudiov1beta1.Host)
+			if !okOld || !okNew {
+				return false
+			}
+			return !equality.Semantic.DeepEqual(o.Status.ReportedLabels, n.Status.ReportedLabels) ||
+				meta.IsStatusConditionTrue(o.Status.Conditions, HostConditionAgentAnswer) !=
+					meta.IsStatusConditionTrue(n.Status.Conditions, HostConditionAgentAnswer)
+		},
+	}
+}
+
 // withNetworkCatalogWatches re-drives a Provider's VMs when its HostPool's
-// spec changes (generation): the catalogue entries and their grants.
+// spec changes (generation): the catalogue entries and their grants; and the
+// VMs held HostCannotEnforce on a Host when its verified network report
+// changes.
 func (r *VirtualMachineReconciler) withNetworkCatalogWatches(b *builder.Builder) *builder.Builder {
 	return b.Watches(&infravirtrigaudiov1beta1.HostPool{}, handler.EnqueueRequestsFromMapFunc(r.vmsForHostPoolChange),
-		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&infravirtrigaudiov1beta1.Host{}, handler.EnqueueRequestsFromMapFunc(r.vmsForHostNetworkChange),
+			builder.WithPredicates(hostNetworkReportChanged()))
 }

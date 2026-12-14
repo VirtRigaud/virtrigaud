@@ -29,6 +29,7 @@ import (
 	"encoding/hex"
 	"math/big"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -87,6 +88,43 @@ type identityEnv struct {
 	// netAuths records the network authorisation (nil: none) of every
 	// signed Create and Power delivered, per full method.
 	netAuths map[string][]*providerv1.NetworkAuthorization
+	// failPower, when set, is returned for every signed Power call, which
+	// then never reaches the host (it signs NO_RECORD for the op_id).
+	failPower atomic.Pointer[error]
+	// recorder is the latest manager's event recorder; events are the
+	// events drained from it (eventsOf).
+	recorder *record.FakeRecorder
+	eventsMu sync.Mutex
+	events   []string
+}
+
+// allEvents lists the events drained so far (a failure message).
+func (e *identityEnv) allEvents() string {
+	e.eventsOf("")
+	e.eventsMu.Lock()
+	defer e.eventsMu.Unlock()
+	return strings.Join(e.events, "\n")
+}
+
+// eventsOf is the number of events recorded so far whose reason is reason.
+func (e *identityEnv) eventsOf(reason string) int {
+	e.eventsMu.Lock()
+	defer e.eventsMu.Unlock()
+	for drained := false; !drained && e.recorder != nil; {
+		select {
+		case ev := <-e.recorder.Events:
+			e.events = append(e.events, ev)
+		default:
+			drained = true
+		}
+	}
+	n := 0
+	for _, ev := range e.events {
+		if strings.HasPrefix(ev, corev1.EventTypeWarning+" "+reason+" ") || strings.HasPrefix(ev, corev1.EventTypeNormal+" "+reason+" ") {
+			n++
+		}
+	}
+	return n
 }
 
 // netAuthsOf is the network authorisations delivered on method, in order.
@@ -173,6 +211,11 @@ func (e *identityEnv) countingInterceptor(ctx context.Context, req any, info *gr
 				e.netAuths[info.FullMethod] = append(e.netAuths[info.FullMethod], inner.GetNetworkAuthorization())
 			}
 			e.opIDsMu.Unlock()
+		}
+		if info.FullMethod == providerv1.Provider_Power_FullMethodName {
+			if err := e.failPower.Load(); err != nil {
+				return nil, *err
+			}
 		}
 	}
 	return h(ctx, req)
@@ -349,9 +392,12 @@ func (e *identityEnv) startManager(ctx context.Context, hook func(context.Contex
 		Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
 	})
 	Expect(err).NotTo(HaveOccurred())
+	e.eventsMu.Lock()
+	e.recorder = record.NewFakeRecorder(1000)
+	e.eventsMu.Unlock()
 	Expect((&VirtualMachineReconciler{
 		Client: mgr.GetClient(), Scheme: mgr.GetScheme(), APIReader: mgr.GetAPIReader(),
-		RemoteResolver: identityResolver{p: e.client}, Recorder: record.NewFakeRecorder(1000),
+		RemoteResolver: identityResolver{p: e.client}, Recorder: e.recorder,
 		HostAnswers: e.hostAnswers(ctx, e.trust), OperationIntentAuth: e.auth, operationCrashHook: hook,
 	}).SetupWithManager(mgr)).To(Succeed())
 	done := make(chan struct{})

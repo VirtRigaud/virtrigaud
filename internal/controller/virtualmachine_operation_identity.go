@@ -1163,6 +1163,7 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 	if err != nil {
 		log.FromContext(ctx).Info("The operation was not accepted; the host is asked about its op_id", "kind", a.Kind,
 			"attempt", a.Attempt, "first", first, "error", providerFailureDetail(err))
+		r.noteAgentNetworkRefusal(ctx, vm, ia, a, prepared, err)
 		if prepared.GrantVersion == grantverify.FencingGrantVersion {
 			// A refused re-send of an adoption request waits, and after
 			// adoptionMaxRefusals holds the VM as an orphan.
