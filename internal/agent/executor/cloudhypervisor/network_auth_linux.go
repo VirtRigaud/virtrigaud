@@ -103,14 +103,46 @@ func (e *Executor) checkAuthorizedNICs(auth *providerv1.NetworkAuthorization, ne
 	return e.checkSegment(auth, physnet)
 }
 
+// nicAuthorization is the part of a NIC's network authorisation the VM
+// record keeps: what a power-on or reboot resumed without its request is
+// checked against.
+type nicAuthorization struct {
+	// PhysicalNetwork is the authorised physical network.
+	PhysicalNetwork string `json:"physicalNetwork"`
+	// AccessVLAN is the authorised access VLAN (0: untagged).
+	AccessVLAN uint32 `json:"accessVLAN,omitempty"`
+	// MTU and GuestMTU are the authorised MTUs.
+	MTU      uint32 `json:"mtu"`
+	GuestMTU uint32 `json:"guestMTU"`
+	// AntiSpoof is the authorised anti-spoofing mode (wire enum number).
+	AntiSpoof int32 `json:"antiSpoof"`
+}
+
+// recordedAuthorization is the record of the authorisation of one NIC.
+func recordedAuthorization(n *providerv1.NICAuthorization) *nicAuthorization {
+	return &nicAuthorization{PhysicalNetwork: n.GetPhysicalNetwork(), AccessVLAN: n.GetAccessVlan(), MTU: n.GetMtu(),
+		GuestMTU: n.GetGuestMtu(), AntiSpoof: int32(n.GetAntiSpoof())}
+}
+
+// wire is the recorded authorisation as the wire NIC authorisation of NIC
+// name.
+func (a *nicAuthorization) wire(name string) *providerv1.NICAuthorization {
+	return &providerv1.NICAuthorization{Name: name, PhysicalNetwork: a.PhysicalNetwork, AccessVlan: a.AccessVLAN, Mtu: a.MTU,
+		GuestMtu: a.GuestMTU, AntiSpoof: providerv1.AntiSpoofMode(a.AntiSpoof)}
+}
+
 // checkPowerAuthorization checks the authorisation a power-on or reboot
 // carries (none: nothing to check) against the NICs the VM was created
-// with and this host. A step run without its request (resumed after a
-// restart) was checked when its operation was admitted.
+// with and this host, and records it on a NIC that has none yet. A step run
+// without its request (resumed after an agent restart, the request being
+// held in memory only) is checked against the authorisation recorded on the
+// VM's NICs (checkRecordedAuthorization): it never skips the check.
 func (e *Executor) checkPowerAuthorization(op executor.Operation) error {
-	if len(op.Payload) == 0 || (op.Kind != providerv1.OperationKind_OPERATION_KIND_POWER_ON &&
-		op.Kind != providerv1.OperationKind_OPERATION_KIND_REBOOT) {
+	if op.Kind != providerv1.OperationKind_OPERATION_KIND_POWER_ON && op.Kind != providerv1.OperationKind_OPERATION_KIND_REBOOT {
 		return nil
+	}
+	if len(op.Payload) == 0 {
+		return e.checkRecordedAuthorization(op)
 	}
 	var req providerv1.PowerRequest
 	if err := proto.Unmarshal(op.Payload, &req); err != nil {
@@ -129,13 +161,62 @@ func (e *Executor) checkPowerAuthorization(op executor.Operation) error {
 		return fmt.Errorf("%w: %w: the network authorisation names %d NICs, the VM has %d", executor.ErrNotPerformed, errRequest,
 			len(auth.GetNics()), len(rec.NICs))
 	}
+	recordNew := false
 	for i, n := range rec.NICs {
 		if n.Physnet != auth.GetNics()[i].GetPhysicalNetwork() {
 			return fmt.Errorf("%w: %w: NIC %d is on another physical network than authorised", executor.ErrNotPerformed, errRequest, i)
 		}
+		if n.Authorized == nil {
+			recordNew = true
+		}
 	}
 	if err := e.checkSegment(auth, physnet); err != nil {
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
+	if !recordNew {
+		return nil
+	}
+	// A VM created without an authorisation (before its catalogue) keeps
+	// the first one it is started under, so a later resumed start is
+	// checked too.
+	for i := range rec.NICs {
+		if rec.NICs[i].Authorized == nil {
+			rec.NICs[i].Authorized = recordedAuthorization(auth.GetNics()[i])
+		}
+	}
+	if err := e.rec.write(op.VMUID, rec); err != nil {
+		return fmt.Errorf("%w: record the NICs' network authorisation: %w", executor.ErrNotPerformed, err)
+	}
+	return nil
+}
+
+// checkRecordedAuthorization checks a power-on or reboot step run without
+// its request against the authorisation recorded on the VM's NICs: each
+// recorded one must still be realisable exactly on this host (its physical
+// network ready, untagged and at the recorded MTU). A NIC realised without
+// an authorisation (a VM that was never started under one) has nothing to
+// check.
+func (e *Executor) checkRecordedAuthorization(op executor.Operation) error {
+	rec, err := e.record(op)
+	if err != nil {
+		return err
+	}
+	auth := &providerv1.NetworkAuthorization{Version: 1}
+	for i, n := range rec.NICs {
+		if n.Authorized == nil {
+			continue
+		}
+		if n.Physnet != n.Authorized.PhysicalNetwork {
+			return fmt.Errorf("%w: %w: NIC %d is on another physical network than authorised", executor.ErrNotPerformed, errRequest, i)
+		}
+		auth.Nics = append(auth.Nics, n.Authorized.wire(n.Name))
+	}
+	if len(auth.GetNics()) == 0 {
+		return nil
+	}
+	_, physnet := e.network()
+	if err := e.checkSegment(auth, physnet); err != nil {
+		return fmt.Errorf("%w: %w (checked against the NICs' recorded authorisation: the request was not kept)", executor.ErrNotPerformed, err)
 	}
 	return nil
 }

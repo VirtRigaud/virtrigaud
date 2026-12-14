@@ -105,6 +105,11 @@ type nicRecord struct {
 	// Segment is the access VLAN and the MTU the NIC was recorded with (a
 	// record written before they existed has neither).
 	Segment netlife.Segment `json:"segment,omitzero"`
+	// Authorized is the network authorisation the NIC was realised under
+	// (nil: none, a NIC of a VM created without one). A power-on or reboot
+	// resumed without its request (after an agent restart) is checked
+	// against it.
+	Authorized *nicAuthorization `json:"authorized,omitempty"`
 }
 
 // AttachNetwork gives the executor its network backend, the physical network
@@ -275,6 +280,9 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	n := nicRecord{Name: id.NIC, MAC: netlife.DeriveMAC(id).String(), Physnet: physnet, Op: hex.EncodeToString(op.OpID)}
 	if !guard.Off(guard.CHNetSegmentRecorded) {
 		n.Segment = e.networkSegment()
+	}
+	if auth != nil {
+		n.Authorized = recordedAuthorization(auth.GetNics()[0])
 	}
 	return []nicRecord{n}, nil
 }

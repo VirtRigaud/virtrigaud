@@ -143,3 +143,58 @@ func TestNetworkAuthorizedPowerOnRefusals(t *testing.T) {
 		})
 	}
 }
+
+// A power-on run without its request (a step resumed after an agent
+// restart: the request is held in memory only) is checked against the
+// authorisation recorded on the VM's NIC at Create: refused when the host no
+// longer realises it exactly, performed when it does.
+func TestNetworkAuthorizedPowerOnWithoutRequest(t *testing.T) {
+	x, n := newNetHx(t)
+	state := devPhysnet()
+	x.exec.SetPhysnetState(func() *providerv1.PhysnetState { return proto.CloneOf(state) })
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, devAuth("eth0"))).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+
+	for name, edit := range map[string]func(*providerv1.PhysnetState){
+		"MTU changed":      func(s *providerv1.PhysnetState) { s.Mtu = 9000 },
+		"not ready":        func(s *providerv1.PhysnetState) { s.Ready = false },
+		"filters VLANs":    func(s *providerv1.PhysnetState) { s.Untagged = false },
+		"another physnet":  func(s *providerv1.PhysnetState) { s.Name = "prod" },
+		"no report at all": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			state = devPhysnet()
+			if edit != nil {
+				edit(state)
+			} else {
+				state = nil
+			}
+			v := x.run(vm, b, kPowerOn, nil)
+			assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+			assert.False(t, n.tap(vm).up, "the VM was not started")
+		})
+	}
+	state = devPhysnet()
+	v := x.run(vm, b, kPowerOn, nil)
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.True(t, n.tap(vm).up)
+}
+
+// A VM created without an authorisation keeps the first one it is started
+// under, and a later start without its request is checked against it.
+func TestNetworkAuthorizationRecordedAtFirstPowerOn(t *testing.T) {
+	x, n := newNetHx(t)
+	state := devPhysnet()
+	x.exec.SetPhysnetState(func() *providerv1.PhysnetState { return proto.CloneOf(state) })
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"dev"}]`, nil)).State)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	v := x.run(vm, b, kPowerOn, powerPayload(t, providerv1.PowerOp_POWER_OP_ON, devAuth("eth0")))
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	state.Mtu = 9000
+	v = x.run(vm, b, kPowerOn, nil)
+	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+	assert.False(t, n.tap(vm).up)
+}
