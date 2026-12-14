@@ -1894,6 +1894,30 @@ kubectl get hosts -A -o json | jq -r '.items[] | .metadata as $m
 kubectl get host <name> -n <namespace> -o jsonpath='{.status.agentStorage.pools}'
 ```
 
+### Network state on the Host (development builds)
+
+An agent of API version 8 or later reports the state of its configured physical
+network in every signed answer to a `GetHostInfo` that asks for it (see
+[Network state](operation-grants-wire-shape.md#network-state)); the manager asks on
+every heartbeat. The agent reads the bridge of the storage configuration's
+`cloudHypervisor.network` section from sysfs every 30 seconds, off the request path,
+and changes nothing: the physical network is ready when the bridge exists, is a Linux
+bridge, has an MTU from 1280 to 9216 and does not filter VLANs. It reports no
+anti-spoofing capability, because it enforces none yet. The report names the physical
+network only, never the bridge.
+
+From each verified report and the catalogue of the Host's `HostPool`, the manager sets
+`Host.status.reportedLabels` (see
+[network-catalogue.md](network-catalogue.md#hoststatusreportedlabels)). The labels are
+cleared on every heartbeat that does not verify a fresh answer (no answer, a refused
+answer, an unreachable Provider, a revoked or expired host, an agent older than API
+version 8), and recomputed when the `HostPool` changes. They are never copied from
+`Host.spec.labels`.
+
+```sh
+kubectl -n <provider-namespace> get host <host> -o jsonpath='{.status.reportedLabels}'
+```
+
 ### Binding codecs (development builds)
 
 Two pure packages hold the formats a pool's per-VM binding directory will be
