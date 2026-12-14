@@ -254,6 +254,10 @@ type signedHostStub struct {
 	// stripStorageRequest makes the host see every request without its
 	// storage_version (a relay that strips it).
 	stripStorageRequest bool
+	// network, when set, is the network state of a signed GetHostInfo that
+	// asks for one (an agent that reports it); unset, the host ignores the
+	// request's network version, as an older agent does.
+	network func() *providerv1.HostNetwork
 	// apiVersion overrides the host answers' agent API version (2).
 	apiVersion uint32
 	// rawSign signs host answers without the agent's own inventory checks,
@@ -447,6 +451,12 @@ func (s *signedHostStub) hostAnswer(q contracts.HostAnswerQuery) (contracts.Host
 		a.Storage = s.storage()
 		if a.Storage != nil {
 			a.Storage.RequestedVersion, a.Storage.Version = storageSeen, max(min(storageSeen, hostidentity.StorageVersion), 1)
+		}
+	}
+	if s.network != nil && q.NetworkVersion > 0 {
+		a.Network = s.network()
+		if a.Network != nil {
+			a.Network.RequestedVersion, a.Network.Version = q.NetworkVersion, min(q.NetworkVersion, hostidentity.NetworkVersion)
 		}
 	}
 	switch {

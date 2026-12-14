@@ -340,6 +340,9 @@ func (r *HostReconciler) syncHostStatus(ctx context.Context, host *infravirtriga
 	// spec is provably untouched (we only ever assign to host.Status below).
 	base := host.DeepCopy()
 	host.Status.ObservedGeneration = host.Generation
+	// The network labels hold only while this pass verifies a fresh signed
+	// answer (applyReportedLabels); every other path leaves none.
+	host.Status.ReportedLabels = nil
 
 	// 1. Resolve the Provider — always in the Host's own namespace (the
 	//    same-namespace model; providerRef is a LocalObjectReference).
@@ -747,7 +750,10 @@ func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&infravirtrigaudiov1beta1.Host{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		For(&infravirtrigaudiov1beta1.Host{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// A HostPool catalogue change recomputes its Hosts' entry labels.
+		Watches(&infravirtrigaudiov1beta1.HostPool{}, r.hostPoolWatch(),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	// A pins Secret change the poll must follow at once (a re-key that lifts
 	// an expired certificate, the first pin, a renewal step) re-evaluates
 	// its Host at once; no other pins Secret change enqueues it

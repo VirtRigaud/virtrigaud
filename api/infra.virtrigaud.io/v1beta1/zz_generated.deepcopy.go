@@ -1592,6 +1592,13 @@ func (in *HostStatus) DeepCopyInto(out *HostStatus) {
 		*out = new(HostAgentStorageStatus)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ReportedLabels != nil {
+		in, out := &in.ReportedLabels, &out.ReportedLabels
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.AgentLedger != nil {
 		in, out := &in.AgentLedger, &out.AgentLedger
 		*out = new(HostAgentLedgerStatus)

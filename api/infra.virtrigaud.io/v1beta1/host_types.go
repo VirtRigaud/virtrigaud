@@ -947,6 +947,25 @@ type HostStatus struct {
 	// +optional
 	AgentStorage *HostAgentStorageStatus `json:"agentStorage,omitempty"`
 
+	// ReportedLabels are scheduling labels derived only from the network
+	// state the host's agent reported in a signed answer the manager
+	// verified, and from the HostPool's network catalogue:
+	//   physnet.net.virtrigaud.io/<physicalNetwork>: "true" for a ready
+	//   physical network;
+	//   cap.net.virtrigaud.io/<physicalNetwork>.<capability>: "true" for a
+	//   protection the host enforces on it (antispoof-mac, antispoof-ipv4,
+	//   antispoof-ipv6);
+	//   entry.net.virtrigaud.io/<entry>: "true" when the host can realise the
+	//   catalogue entry exactly as defined (ready physical network, access
+	//   VLAN allowed or untagged segment, equal MTU, and every protection
+	//   the entry's antiSpoof mode needs).
+	// Replaced as a whole on each verified answer and removed when the
+	// host's answer is missing, stale or not verified. Never copied from
+	// spec.labels. An output of the manager; development builds only.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=256
+	ReportedLabels map[string]string `json:"reportedLabels,omitempty"`
+
 	// AgentLedger is a display mirror of the manager's ledger of the host's
 	// agent operation store, for operators. An output only: nothing reads it
 	// back to decide. Development builds only, with host ledger keys; not
