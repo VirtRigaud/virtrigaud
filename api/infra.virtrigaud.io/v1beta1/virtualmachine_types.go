@@ -961,6 +961,15 @@ type PlacementStatus struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
 	BindingID string `json:"bindingID,omitempty"`
+
+	// PendingBindingID is the binding id drawn, for a VM whose NICs need
+	// network address claims (development builds only), in the same
+	// checked write as its pending host, before any claim is made: the
+	// claims are bound to it, and the VM's first Create attempt records it
+	// as bindingID. Never written for any other VM.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
+	PendingBindingID string `json:"pendingBindingID,omitempty"`
 }
 
 // PlacementResources is a CPU/memory size recorded by the clustered scheduler
