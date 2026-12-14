@@ -466,6 +466,9 @@ func TestRecovery_RequiredApprovers(t *testing.T) {
 	assert.Equal(t, 2, RequiredApprovers(RecoveryProfileRegulated, infrav1alpha1.ActionAuthorityRestore))
 	assert.Equal(t, 2, RequiredApprovers(RecoveryProfileRegulated, infrav1alpha1.ActionClockFloorReset))
 	assert.Equal(t, 1, RequiredApprovers(RecoveryProfileRegulated, infrav1alpha1.ActionQuarantine))
+	assert.Equal(t, 2, RequiredApprovers(RecoveryProfileRegulated, infrav1alpha1.ActionOperationRelease))
+	assert.Equal(t, 1, RequiredApprovers(RecoveryProfileRegulated, infrav1alpha1.ActionOperationReinspect))
+	assert.Equal(t, 1, RequiredApprovers(RecoveryProfileStandard, infrav1alpha1.ActionOperationRelease))
 
 	f := newRecFixture(t)
 	f.r.Profile = RecoveryProfileRegulated

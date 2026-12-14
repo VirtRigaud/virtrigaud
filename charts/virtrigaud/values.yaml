@@ -414,8 +414,9 @@ experimental:
     # FencingRecoveryRequest and FencingRecoveryApproval CRDs (from
     # files/dev-crds/, never from crds/), the admission policy that seals
     # them to their creators, the manager's grants to evaluate them, and the
-    # opt-in ClusterRoles virtrigaud-fencing-requester and
-    # virtrigaud-fencing-approver (bound to nobody). The CRDs are kept
+    # opt-in ClusterRoles virtrigaud-fencing-requester,
+    # virtrigaud-fencing-operation-requester and virtrigaud-fencing-approver
+    # (bound to nobody). The CRDs are kept
     # (helm.sh/resource-policy: keep) when uninstalling or turning fencing
     # off, with every request and approval: delete them by hand to remove
     # them. These names are cluster-wide: one such release per cluster.

@@ -61,6 +61,11 @@ const (
 	// RecoveryRequesterRole names the opt-in ClusterRole that may file
 	// recovery requests (the chart binds it to nobody).
 	RecoveryRequesterRole = "virtrigaud-fencing-requester"
+	// RecoveryOperationRequesterRole names the opt-in ClusterRole that may
+	// file the VM operation actions (operation_reinspect, operation_release)
+	// and nothing else; it is separate so that a requester of the other
+	// actions does not gain them (the chart binds it to nobody).
+	RecoveryOperationRequesterRole = "virtrigaud-fencing-operation-requester"
 	// RecoveryApproverRole names the opt-in ClusterRole that may approve
 	// recovery requests (the chart binds it to nobody).
 	RecoveryApproverRole = "virtrigaud-fencing-approver"

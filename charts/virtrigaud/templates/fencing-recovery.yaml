@@ -26,7 +26,8 @@ It renders:
     recovery policy it records). With experimental.fencing.recoveryImpersonationCheck, also
     list RBAC roles and bindings, to warn when anyone besides
     system:masters can impersonate users.
-  - two opt-in ClusterRoles, bound to nobody: virtrigaud-fencing-requester
+  - three opt-in ClusterRoles, bound to nobody: virtrigaud-fencing-requester,
+    virtrigaud-fencing-operation-requester (the VM operation actions only)
     and virtrigaud-fencing-approver.
 
 Keep the CEL identical to fencing.RecoverySealPolicy in
@@ -169,7 +170,25 @@ rules:
   verbs: ["get", "list", "watch"]
 - apiGroups: ["infra.virtrigaud.io"]
   resources: ["providers/fencing"]
-  verbs: ["authority_restore", "clock_floor_reset", "wkey_rotate", "site_restore", "fence", "quarantine", "reenrol", "jump_approval", "operation_reinspect", "operation_release"]
+  verbs: ["authority_restore", "clock_floor_reset", "wkey_rotate", "site_restore", "fence", "quarantine", "reenrol", "jump_approval"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: virtrigaud-fencing-operation-requester
+  labels:
+    {{- include "virtrigaud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: fencing-recovery
+rules:
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["fencingrecoveryrequests"]
+  verbs: ["create", "get", "list", "watch"]
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["fencingrecoveryapprovals"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["infra.virtrigaud.io"]
+  resources: ["providers/fencing"]
+  verbs: ["operation_reinspect", "operation_release"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
