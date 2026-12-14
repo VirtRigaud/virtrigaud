@@ -189,7 +189,11 @@ return tasks.Status(providerv1.TaskOutcome_TASK_OUTCOME_FAILED_CLEAN, "", "disk 
 Set an outcome only when the provider can prove it. A provider that cannot type an
 answer leaves `outcome` unset (`UNSPECIFIED`) and fills `done` and `error` as before.
 `outcome_reason` and the error text must never contain a secret, an endpoint or a
-credential. The SDK client's `WaitForTask` reads the typed outcome first: `RETIRED`
+credential. As defence in depth the manager redacts a provider's task error text and
+gRPC status message before it copies them into a condition, an event or its log: URL
+userinfo, credential query parameters, `Authorization` and credential headers, bearer
+credentials, PEM blocks, cloud-init user-data bodies and `password=`/`token=`/`secret=`
+style values become `[REDACTED]`. The redaction is not a licence to send them. The SDK client's `WaitForTask` reads the typed outcome first: `RETIRED`
 and `CANCELLED` end the wait with an error, `RUNNING` and `UNKNOWN` keep it polling.
 
 ## Compatibility and upgrade

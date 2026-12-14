@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 00:45] - Secrets are redacted from step error texts and provider error texts
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `internal/redact/redact.go`: New deterministic, idempotent scrubber. `redact.Text` replaces with `[REDACTED]`: PEM blocks (to their END line, or to the end of a cut text), cloud-init user-data bodies (`#cloud-config`, a boothook, an include, a part handler or a script) to the end of the text, `Authorization`/`Proxy-Authorization` credentials (the scheme is kept), `Cookie` and credential `X-` header values, bearer credentials, URL userinfo, the values of sensitive `key=value`, JSON, YAML and `--flag value` pairs (password, secret, token, API and access keys, credential, signature, `sig`, auth, session, as in a presigned URL's query, an environment or a command line), JSON Web Tokens and AWS access key ids. Ordinary error texts (steps, paths, exit codes, signals, digests) are unchanged. `redact.SafeCut` keeps a later bound from splitting a marker.
+- `internal/agent/opstore/steps.go`: `StepErrorText` redacts a step's run error and its inspection's or goal check's error before it bounds them to 512 bytes, so a secret that crosses the bound is removed whole and the cut never ends inside a marker (guard `step-error-redacted`). This covers every sink of those texts: the journal's `Step.error` and `Step.inspect_error`, the step trace and the agent's WARN lines (`operation step failed`, `operation step inspection failed`). The texts still never reach the manager, whose attempt status keeps the closed-set `outcomeReason` only.
+- `internal/agent/executor/cloudhypervisor/api_linux.go`: An error answer of the VMM's API is redacted (from a bounded prefix of its body) before 256 bytes of it are kept in the error.
+- `internal/transport/grpc/client.go`: A provider's gRPC status message is redacted before it is mapped to an error (the code, the details, the typed category and the transport's markers are kept), and a task's error text is redacted before it reaches `TaskStatus.Error`; both reach VM conditions, events and the manager's log.
+- `internal/controller/image_prepare_detail.go`: The provider detail copied into `VMImage` status, events and VM conditions is redacted before it is bounded, in addition to the existing URL userinfo removal.
+- `internal/agent/internal/guard/guard.go`: Guard `step-error-redacted`.
+- `internal/redact/redact_test.go`, `internal/agent/opstore/steperror_test.go`, `internal/agent/daemon/steperror_internal_test.go`, `internal/agent/executor/cloudhypervisor/internal_linux_test.go`, `internal/transport/grpc/client_redact_test.go`, `internal/controller/image_prepare_detail_test.go`: Table and fuzz tests for the scrubber, and per-sink tests that a secret in an executor, VMM or provider error does not reach the recorded, traced, logged or mapped text.
+- `docs/per-host-agent-development.md`, `docs/task-status-outcomes.md`, `docs/image-preparation.md`: The redaction.
+
+### Why
+A step's error text comes from helpers, libraries and the VMM, and was recorded and logged whole up to its bound; a provider's error text was copied into conditions and events. Either could carry a credential, a token or user data quoted by a component VirtRigaud does not control. Regulated deployments must never log, persist or expose secrets.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 00:30] - Host `AgentAnswerVerified` turns `Unknown` when the last verified answer is stale
 **Author:** @wrkode (William Rizzo)
 
