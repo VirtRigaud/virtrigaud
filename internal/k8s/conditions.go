@@ -86,6 +86,13 @@ const (
 	// or Unknown. The manager neither powers it on or off nor reconfigures it
 	// until it is running or powered off.
 	ReasonPowerStateUnmanaged = "PowerStateUnmanaged"
+	// ReasonPowerStateUnconfirmed is Ready=False on a VirtualMachine of a
+	// Provider whose type runs a per-host agent while the agent reports its
+	// power state Unknown for a short while (for example while the agent
+	// restarts): the last known power state, and so the phase, are kept, and
+	// nothing is changed on the VM. A state that stays Unknown longer is
+	// reported as such (PowerStateUnmanaged).
+	ReasonPowerStateUnconfirmed = "PowerStateUnconfirmed"
 	// ReasonWaitingForHostReady is Ready=False on a VirtualMachine of a
 	// Provider whose type runs a per-host agent whose power-on (or first
 	// Create) is held because its Host is not Ready: its Ready condition is
