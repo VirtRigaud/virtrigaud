@@ -66,6 +66,7 @@ package cloudhypervisor
 // manager's NetworkAttachment does not have, or a member named twice.
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -681,22 +682,29 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 // VMNetworkState reports vm's NICs as the host enforces them now (for the
 // signed VM answer): every NIC of vm's record (whatever placement it is
 // of: more NICs only ever hold more claims), in record order, each with
-// whether its TAP forwards and the anti-spoofing its filter enforces, read
-// back from the host (List), never the record's: a NIC whose filter is
-// missing or not intact enforces nothing (NONE), and a Strict one's
-// authorised addresses are the ones its filter lets through. None when the
-// host has no record of vm. An error (the record or the TAPs cannot be
-// read) gives no answer.
-func (e *Executor) VMNetworkState(ctx context.Context, vm string, _ []byte) ([]*providerv1.NICState, error) {
+// whether its TAP may forward and the anti-spoofing its filter enforces,
+// read back from the host (List), never the record's. A NIC is not active
+// only when its TAP is missing or down, or its filter is an intact
+// deny-all: a TAP that is up with a filter that is not intact may forward.
+// A NIC whose filter is missing or not intact enforces nothing (NONE), and
+// a Strict one's authorised addresses are the ones its filter lets
+// through. None when the host has neither a record of vm's NICs nor a TAP
+// stamped for vm's placement binding (any placement when binding is
+// empty). An error (the record or the TAPs cannot be read, or the host has
+// a TAP of the placement that the record does not name) gives no answer.
+func (e *Executor) VMNetworkState(ctx context.Context, vm string, binding []byte) ([]*providerv1.NICState, error) {
 	rec, ok, err := e.rec.read(vm)
 	if err != nil {
 		return nil, err
 	}
-	if !ok || len(rec.NICs) == 0 {
-		return nil, nil
+	if !ok {
+		rec = vmRecord{}
 	}
 	b, _ := e.network()
 	if b == nil {
+		if len(rec.NICs) == 0 {
+			return nil, nil
+		}
 		return nil, errNoNetwork
 	}
 	obs, err := b.List(ctx)
@@ -706,6 +714,23 @@ func (e *Executor) VMNetworkState(ctx context.Context, vm string, _ []byte) ([]*
 	byName := map[string]netlife.Observed{}
 	for _, o := range obs {
 		byName[o.TapName] = o
+	}
+	recorded := map[string]bool{}
+	for _, n := range rec.NICs {
+		if name, err := netlife.TapName(netlife.AttachmentID{VMUID: vm, NIC: n.Name}); err == nil {
+			recorded[name] = true
+		}
+	}
+	// A TAP of the placement that the record does not name (the record was
+	// lost or is behind) may forward: no answer, never one without it.
+	if !guard.Off(guard.CHNetNICStateUnrecorded) {
+		for _, o := range obs {
+			s, perr := netlife.ParseStamp(o.Stamp)
+			if perr != nil || s.VMUID != vm || (len(binding) != 0 && !bytes.Equal(s.BindingID, binding)) || recorded[o.TapName] {
+				continue
+			}
+			return nil, fmt.Errorf("cloudhypervisor: the host has a TAP of VM %s that its record does not name", vm)
+		}
 	}
 	var out []*providerv1.NICState
 	for _, n := range rec.NICs {
@@ -732,9 +757,14 @@ func (e *Executor) VMNetworkState(ctx context.Context, vm string, _ []byte) ([]*
 			}
 		}
 		if found && f != nil {
-			// A filtered TAP forwards only while its filter is active and
-			// intact; it enforces its mode only while it is intact.
-			st.Active = st.Active && f.Active && f.Intact
+			// An up TAP forwards nothing only behind an intact deny-all
+			// filter; a filter that is not intact proves nothing. It
+			// enforces its mode only while it is intact.
+			if f.Intact && !f.Active {
+				st.Active = false
+			} else if guard.Off(guard.CHNetNICActiveUnlessDenied) {
+				st.Active = st.Active && f.Active && f.Intact
+			}
 			if f.Intact {
 				switch f.Mode {
 				case netlife.AntiSpoofMACOnly:

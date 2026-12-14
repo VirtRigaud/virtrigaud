@@ -53,6 +53,9 @@ type fakeTap struct {
 	// allow-set it was last activated with.
 	mode  netlife.AntiSpoof
 	allow netlife.AllowSet
+	// notIntact lists its filter as not intact (changed by somebody else);
+	// deny lists it as deny-all while the TAP is up.
+	notIntact, deny bool
 }
 
 // fakeNetwork is a network backend over in-memory TAPs with the lifecycle's
@@ -212,7 +215,7 @@ func (n *fakeNetwork) List(context.Context) ([]netlife.Observed, error) {
 	for name, t := range n.taps {
 		o := netlife.Observed{TapName: name, Stamp: t.stamp.String(), OwnerUID: t.owner, Up: t.up}
 		if t.mode != netlife.AntiSpoofNone {
-			o.Filter = &netlife.ObservedFilter{Mode: t.mode, Intact: true, Active: t.up}
+			o.Filter = &netlife.ObservedFilter{Mode: t.mode, Intact: !t.notIntact, Active: t.up && !t.deny}
 			if t.up && len(t.allow.MACs) == 1 {
 				o.Filter.MAC = t.allow.MACs[0]
 				o.Filter.Addresses, _ = t.allow.Addrs()

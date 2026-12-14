@@ -253,3 +253,66 @@ func TestNetworkPeriodicReconcileRepairs(t *testing.T) {
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr("192.0.2.10")}, got)
 	assert.Len(t, rep.Activated, 1)
 }
+
+// A NIC is reported not active only when its TAP is down or behind an
+// intact deny-all filter: an up TAP whose filter is not intact may forward
+// (reported active, enforcing nothing), so the manager never releases its
+// addresses on it (before, it was reported not active).
+func TestNetworkVMNetworkStateActiveUnlessDenied(t *testing.T) {
+	ctx := context.Background()
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted,
+		x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, modeAuth(strictMode, addr4(192, 0, 2, 10, 24)))).State)
+	for name, tc := range map[string]struct {
+		notIntact, deny, active bool
+		enforced                providerv1.EnforcedAntiSpoof
+	}{
+		"not intact, active":   {notIntact: true, active: true, enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_NONE},
+		"not intact, deny-all": {notIntact: true, deny: true, active: true, enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_NONE},
+		"intact deny-all":      {deny: true, active: false, enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT},
+		"intact active":        {active: true, enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT},
+	} {
+		n.set(func(n *fakeNetwork) {
+			for _, tp := range n.taps {
+				tp.notIntact, tp.deny = tc.notIntact, tc.deny
+			}
+		})
+		st, err := x.exec.VMNetworkState(ctx, vm, b)
+		require.NoError(t, err, name)
+		require.Len(t, st, 1, name)
+		assert.Equal(t, tc.active, st[0].GetActive(), name)
+		assert.Equal(t, tc.enforced, st[0].GetEnforced(), name)
+	}
+}
+
+// A VM's NIC state is no answer while the host has a TAP of the asked
+// placement that the VM's record does not name (the record was lost): that
+// TAP may forward (before, a VM without a record was answered with no NIC).
+// A TAP of another placement of the VM does not count.
+func TestNetworkVMNetworkStateUnrecordedTap(t *testing.T) {
+	ctx := context.Background()
+	x, n := newNetHx(t)
+	vm, b, other := "vm-x", rid(), rid()
+	stamp := netlife.Stamp{VMUID: vm, NIC: netlife.FirstNIC, BindingID: other, OpID: rid()}
+	name, _ := netlife.TapName(stamp.ID())
+	n.set(func(n *fakeNetwork) { n.taps[name] = &fakeTap{stamp: stamp, owner: 4242, up: true} })
+	st, err := x.exec.VMNetworkState(ctx, vm, b)
+	require.NoError(t, err, "a TAP of another placement")
+	assert.Empty(t, st)
+	stamp.BindingID = b
+	n.set(func(n *fakeNetwork) { n.taps[name].stamp = stamp })
+	_, err = x.exec.VMNetworkState(ctx, vm, b)
+	assert.Error(t, err, "a TAP of the placement and no record")
+
+	// A recorded VM with a TAP its record does not name.
+	y, m := newNetHx(t)
+	vm2, b2 := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, y.run(vm2, b2, kCreate, netPayload(t, oneNetwork)).State)
+	extra := netlife.Stamp{VMUID: vm2, NIC: "net1", BindingID: b2, OpID: rid()}
+	en, _ := netlife.TapName(extra.ID())
+	m.set(func(n *fakeNetwork) { n.taps[en] = &fakeTap{stamp: extra, owner: 4242} })
+	_, err = y.exec.VMNetworkState(ctx, vm2, b2)
+	assert.Error(t, err, "a TAP of the placement its record does not name")
+}
