@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -57,6 +58,14 @@ func TestCloudHypervisorUnsupportedNetworkFields(t *testing.T) {
 		{name: "vsphere VLAN type none", spec: spec{Network: nc{VSphere: &infravirtrigaudiov1beta1.VSphereNetworkConfig{
 			VLAN: &infravirtrigaudiov1beta1.VLANConfig{Type: "none"}}}}},
 		{name: "MTU", spec: spec{Network: nc{MTU: i32(9000)}}, want: []string{"spec.network.mtu"}},
+		{name: "type bridged", spec: spec{Network: nc{Type: infravirtrigaudiov1beta1.NetworkTypeBridged}}},
+		{name: "type isolated", spec: spec{Network: nc{Type: infravirtrigaudiov1beta1.NetworkTypeIsolated}}, want: []string{"spec.network.type"}},
+		{name: "type nat", spec: spec{Network: nc{Type: infravirtrigaudiov1beta1.NetworkTypeNAT}}, want: []string{"spec.network.type"}},
+		{name: "proxmox firewall", spec: spec{Network: nc{Proxmox: &infravirtrigaudiov1beta1.ProxmoxNetworkConfig{Firewall: boolp(true)}}},
+			want: []string{"spec.network.proxmox.firewall"}},
+		{name: "proxmox firewall off, rate limit, QoS (ignored)", spec: spec{
+			Network: nc{Proxmox: &infravirtrigaudiov1beta1.ProxmoxNetworkConfig{Firewall: boolp(false), RateLimit: i32(10)}},
+			QoS:     &infravirtrigaudiov1beta1.NetworkQoSConfig{EgressLimit: func() *int64 { v := int64(1); return &v }()}}},
 		{name: "vsphere VLAN", spec: spec{Network: nc{VSphere: &infravirtrigaudiov1beta1.VSphereNetworkConfig{
 			VLAN: &infravirtrigaudiov1beta1.VLANConfig{VlanID: i32(120)}}}}, want: []string{"spec.network.vsphere.vlan"}},
 		{name: "vsphere trunk", spec: spec{Network: nc{VSphere: &infravirtrigaudiov1beta1.VSphereNetworkConfig{
@@ -144,4 +153,61 @@ func TestRefuseCreateUnsupportedNetworks(t *testing.T) {
 	prov.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeLibvirt
 	_, held = r.refuseCreateUnsupportedNetworks(ctx, again, again.Status.DeepCopy(), prov, nets)
 	assert.False(t, held)
+}
+
+// TestRefuseCreateUnsupportedNetworksInFlight: a Create already in flight (a
+// clustered pendingHost, a create marker, a Create attempt not over) is not
+// held: the re-send goes on, the conditions are left alone, and one Warning
+// event (per generation and message) says the fields are ignored. A Create
+// attempt that is over does not count.
+func TestRefuseCreateUnsupportedNetworksInFlight(t *testing.T) {
+	ctx := context.Background()
+	nets := []*infravirtrigaudiov1beta1.VMNetworkAttachment{netAttachment("lan", infravirtrigaudiov1beta1.VMNetworkAttachmentSpec{
+		Network: infravirtrigaudiov1beta1.NetworkConfig{Type: infravirtrigaudiov1beta1.NetworkTypeIsolated}})}
+	for name, mark := range map[string]func(vm *infravirtrigaudiov1beta1.VirtualMachine){
+		"pendingHost": func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Status.Placement = &infravirtrigaudiov1beta1.PlacementStatus{PendingHost: "host-a"}
+		},
+		"create marker": func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Status.Conditions = []metav1.Condition{{Type: k8s.ConditionProvisioning, Status: metav1.ConditionTrue,
+				Reason: k8s.ReasonCreateRequested, Message: "create requested", LastTransitionTime: metav1.Now(), ObservedGeneration: vm.Generation}}
+		},
+		"create attempt": func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Status.OperationAttempts = []infravirtrigaudiov1beta1.OperationAttempt{{Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate,
+				Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseSent}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prov, class := providerAndClass("default")
+			prov.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor
+			vm := creatableVM("default")
+			vm.UID = types.UID("6f1c2d6e-0a57-4d0e-9d4b-6f3bb1f1a0" + map[string]string{"pendingHost": "11", "create marker": "12", "create attempt": "13"}[name])
+			r := newTestReconciler(coverageTestScheme(t), &stubResolver{provider: &routingProvider{}}, prov, class, vm)
+			rec := record.NewFakeRecorder(32)
+			r.Recorder = rec
+			stored, _ := storedVM(t, r)
+			mark(stored)
+			before := stored.Status.DeepCopy()
+			for range 3 {
+				_, held := r.refuseCreateUnsupportedNetworks(ctx, stored, stored.Status.DeepCopy(), prov, nets)
+				assert.False(t, held, "a Create in flight is not held")
+			}
+			assert.Equal(t, before.Conditions, stored.Status.Conditions, "the conditions are left alone")
+			events := diskLimitEvents(rec, k8s.ReasonNetworkNotSupported)
+			require.Len(t, events, 1, "one Warning event")
+			assert.Contains(t, events[0], "already in flight")
+			assert.Contains(t, events[0], "spec.network.type")
+		})
+	}
+	// A Create attempt that is over does not hold the hold back.
+	prov, class := providerAndClass("default")
+	prov.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor
+	vm := creatableVM("default")
+	r := newTestReconciler(coverageTestScheme(t), &stubResolver{provider: &routingProvider{}}, prov, class, vm)
+	r.Recorder = record.NewFakeRecorder(32)
+	stored, _ := storedVM(t, r)
+	stored.Status.OperationAttempts = []infravirtrigaudiov1beta1.OperationAttempt{{Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate,
+		Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal}}
+	_, held := r.refuseCreateUnsupportedNetworks(ctx, stored, stored.Status.DeepCopy(), prov, nets)
+	assert.True(t, held)
 }

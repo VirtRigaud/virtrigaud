@@ -214,6 +214,13 @@ const (
 	// request it journalled counts as applied only once the host activated
 	// at or above its target.
 	guardHostActionJumpUsed mutationGuard = "host-action-jump-used"
+	// guardCHNetworkRefused: a cloudhypervisor VM whose network attachment
+	// asks for a network type, VLAN, MTU or isolation the Provider does not
+	// apply is not created.
+	guardCHNetworkRefused mutationGuard = "ch-network-attachment-refused"
+	// guardCHNetworkInFlightNotHeld: that refusal never holds a Create
+	// already in flight (pendingHost, create marker, Create attempt).
+	guardCHNetworkInFlightNotHeld mutationGuard = "ch-network-inflight-not-held"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -231,5 +238,6 @@ func mutationGuards() []mutationGuard {
 		guardCeremonyRetiresEnrolments, guardGenerationRecordAttached, guardGenerationObserved, guardGenerationAttestFirst,
 		guardGenerationAgentUnsupported, guardHostActionActivatedScoped, guardHostActionJudgeAction, guardHostActionFencingOnly,
 		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported, guardHostActionJumpUsed,
-		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff}
+		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff,
+		guardCHNetworkRefused, guardCHNetworkInFlightNotHeld}
 }
