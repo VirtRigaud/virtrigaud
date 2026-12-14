@@ -238,6 +238,19 @@ func TestHostNetworkRefusals(t *testing.T) {
 			t.Errorf("%s: still held", name)
 		}
 	}
+	// A refusal of an authorisation carrying the claimed MAC and addresses
+	// is remembered for what was resolved: the gate asks with the resolved
+	// authorisation (no claims).
+	claimed := proto.CloneOf(auth)
+	claimed.Nics[0].Mac = []byte{2, 1, 2, 3, 4, 5}
+	claimed.Nics[0].Addresses = []*providerv1.AuthorizedAddress{{Ip: []byte{192, 0, 2, 10}, PrefixLen: 24}}
+	n.remember(prov, "h3", vm, claimed, "refused", now)
+	if _, ok := n.refused(prov, "h3", vm, auth, now); !ok {
+		t.Error("a refusal of the claimed authorisation is not found for the resolved one")
+	}
+	if len(claimed.Nics[0].Mac) == 0 {
+		t.Error("remember changed the caller's authorisation")
+	}
 }
 
 // TestApplyNetworkCondition_ReportsChange: a change of an existing

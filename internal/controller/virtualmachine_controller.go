@@ -50,6 +50,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/netclaim"
 	"github.com/projectbeskar/virtrigaud/internal/obs/logging"
 	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
@@ -432,6 +433,15 @@ type VirtualMachineReconciler struct {
 	// a host's agent refused (virtualmachine_network_auth.go): it is not
 	// delivered again unchanged for networkAgentRefusalHold.
 	networkRefusals hostNetworkRefusals
+	// NetworkClaims is the network address claim store (development builds
+	// started with the network claims flag; its Reader must be uncached).
+	// nil, or NetworkClaimPolicy nil: no address is claimed, and a VM whose
+	// NICs need a claim (a tenant MAC or a configured address) is refused
+	// ClaimStoreUnavailable with nothing sent.
+	NetworkClaims *netclaim.Store
+	// NetworkClaimPolicy verifies the claims admission policy before any
+	// claim is made, checked or released.
+	NetworkClaimPolicy *netclaim.PolicyGate
 }
 
 // now returns the reconciler's current time (clock, or time.Now).
@@ -835,7 +845,13 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	if netErr != nil {
 		return ctrl.Result{}, netErr
 	}
-	r.noteNetworkCondition(vm, netGate)
+	// A hold for the VM's address claims (AddressInUse, MACInUse, ...) is
+	// decided where the claims are acquired (createVMOn, the power-on
+	// gate): it is kept here, so a reconcile never flips it to Authorized
+	// and back.
+	if !(netGate.authorized() && claimHoldReason(networkConditionReason(persisted.Conditions))) {
+		r.noteNetworkCondition(vm, netGate)
+	}
 
 	// Ensure VM exists.
 	//
@@ -1712,6 +1728,16 @@ func clearStaleDeleteHold(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 // removeFinalizer removes the VirtualMachine finalizer, completing deletion.
 func (r *VirtualMachineReconciler) removeFinalizer(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
+	// The VM's network address claims are settled first: a claim not
+	// released with proof by now is Orphaned (never released while the old
+	// VM may still run), a never-sent one released. The finalizer waits
+	// until every claim is.
+	if done, err := r.settleNetworkClaims(ctx, vm, netclaim.ProofNone, nil); !done {
+		if err != nil {
+			logger.Info("The VM's network address claims are not settled; its finalizer is kept", "error", err.Error())
+		}
+		return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
+	}
 	if err := k8s.RemoveFinalizer(ctx, r.Client, vm, infravirtrigaudiov1beta1.VirtualMachineFinalizer); err != nil {
 		logger.Error(err, "Failed to remove finalizer")
 		metrics.RecordError(errReasonRemoveFinalizer, metrics.ComponentManager)
@@ -2017,7 +2043,10 @@ func (r *VirtualMachineReconciler) createVMOn(
 	if !netGate.authorized() {
 		return r.holdNetworkUnauthorized(ctx, vm, netGate, false), nil
 	}
-	r.noteNetworkCondition(vm, netGate)
+	// With address claims, Authorized is noted once the claims are held.
+	if !r.needsClaims(netGate) {
+		r.noteNetworkCondition(vm, netGate)
+	}
 	req.NetworkAuthorization = networkAuthorizationFor(netGate)
 
 	// ADR-0007 P1 (D4): a clustered provider's VMs are scheduled onto a specific
@@ -2070,6 +2099,20 @@ func (r *VirtualMachineReconciler) createVMOn(
 			// EntryChanged, never applied to the NIC.
 			if netGate.decision.Catalogue {
 				vm.Status.Networks = netGate.decision.Record
+			}
+			// The binding id the VM's address claims are bound to is drawn
+			// here, in the same checked write as the pending host, before
+			// any claim is made; the first Create attempt records it as
+			// the binding id.
+			if r.needsClaims(netGate) && identityRequired(providerCR) && claimBindingID(vm) == "" {
+				id, berr := newBindingID()
+				if berr != nil {
+					return ctrl.Result{}, berr
+				}
+				if vm.Status.Placement == nil {
+					vm.Status.Placement = &infravirtrigaudiov1beta1.PlacementStatus{}
+				}
+				vm.Status.Placement.PendingBindingID = id
 			}
 			// ADR-0007 Addendum A, A2: durably record the attempted host BEFORE
 			// Create, so a retry after a lost status write (or a Create that ran
@@ -2129,6 +2172,14 @@ func (r *VirtualMachineReconciler) createVMOn(
 				logger.Info("The VM's network entries were not recorded; the Create is not sent", "error", err.Error())
 				return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 			}
+			// The NICs' MACs and addresses are claimed and marked InUse
+			// before the attempt is recorded and sent; the authorisation
+			// carries them from the held claims only.
+			auth, res, held, cerr := r.claimForSend(ctx, vm, providerCR, netGate, host, true, false)
+			if held || cerr != nil {
+				return res, cerr
+			}
+			req.NetworkAuthorization = auth
 		}
 	} else {
 		// A single-host Create is sent only once its marker is recorded.

@@ -897,6 +897,21 @@ const (
 	// ReasonNetworkClaimStoreUnavailable: an address that must be claimed
 	// before use cannot be claimed.
 	ReasonNetworkClaimStoreUnavailable = "ClaimStoreUnavailable"
+	// ReasonNetworkAddressInUse: a configured address is already claimed on
+	// its network segment by another VM (the first claim wins; a holder is
+	// never pre-empted). The message never names the other VM.
+	ReasonNetworkAddressInUse = "AddressInUse"
+	// ReasonNetworkMACInUse: the NIC's MAC is already claimed on its
+	// physical network by another VM (for a derived MAC: every alternate
+	// derivation too).
+	ReasonNetworkMACInUse = "MACInUse"
+	// ReasonNetworkClaimCollision: an object under a claim's name does not
+	// match its address key (fail closed).
+	ReasonNetworkClaimCollision = "ClaimCollision"
+	// ReasonNetworkClaimPreviousBinding: an address the VM needs is still
+	// claimed by the VM for an earlier host binding, which is not proven
+	// gone.
+	ReasonNetworkClaimPreviousBinding = "ClaimHeldByPreviousBinding"
 	// ReasonNetworkChangeNeedsRecreate: the NICs of a placed VM changed
 	// (their set, order or catalogue entry); a NIC is never moved.
 	ReasonNetworkChangeNeedsRecreate = "NetworkChangeNeedsRecreate"
