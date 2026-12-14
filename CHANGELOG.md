@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/controller/virtualmachine_operation_answers.go`: The re-delivery of a signed PowerOn or Create the host has no record of waits the same way.
 - `internal/controller/placement_wake.go`: The Host watch that wakes VMs waiting for capacity also wakes the VMs held for a Host as soon as it becomes Ready (including a `Ready` condition catching up with a new generation), through a new cache index of the held VMs by Host.
 - `internal/k8s/conditions.go`: `ReasonWaitingForHostReady`.
-- `internal/controller/virtualmachine_host_ready_gate_test.go`, `internal/controller/virtualmachine_controller_placement_test.go`: tests for the hold, the wake, power-off and delete not held, other Providers unaffected, a pending Create and a PowerOn re-delivery held; the test Host fixture carries the `Ready` condition the Host controller writes.
+- `internal/controller/virtualmachine_host_ready_gate_test.go`, `internal/controller/virtualmachine_controller_placement_test.go`, `internal/controller/virtualmachine_operation_identity_envtest_test.go`: tests for the hold, the wake, power-off and delete not held, other Providers unaffected, a pending Create and a PowerOn re-delivery held; the test Host fixtures carry the `Ready` condition the Host controller writes.
 - `docs/clustered-provider-inventory.md`, `docs/per-host-agent-development.md`: the rule.
 
 ### Why

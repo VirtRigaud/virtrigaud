@@ -212,8 +212,11 @@ func newIdentityEnv(ctx context.Context, opts ...fake.Option) *identityEnv {
 	Expect(k8sClient.Create(ctx, host)).To(Succeed())
 	cpu, mem := int32(16), int64(1<<20)
 	heartbeat := metav1.Now()
+	// Ready, as the Host controller writes it: the power-on and Create of a
+	// Cloud Hypervisor VM wait for their Host's Ready condition (holdUntilHostReady).
 	host.Status = infravirtrigaudiov1beta1.HostStatus{Health: infravirtrigaudiov1beta1.HostHealthReady, AllocatableCPU: &cpu, AllocatableMemoryMiB: &mem,
-		LastHeartbeatTime: &heartbeat}
+		LastHeartbeatTime: &heartbeat, Conditions: []metav1.Condition{{Type: k8s.ConditionReady, Status: metav1.ConditionTrue,
+			Reason: reasonHostReady, Message: "host is reachable and schedulable", ObservedGeneration: host.Generation, LastTransitionTime: heartbeat}}}
 	Expect(k8sClient.Status().Update(ctx, host)).To(Succeed())
 	Expect(k8sClient.Create(ctx, envtestClass(ns.Name, "small", nil))).To(Succeed())
 	// A cloudhypervisor Provider creates VMs from a VMImage http source only.
