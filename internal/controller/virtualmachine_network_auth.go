@@ -511,11 +511,11 @@ func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm
 		return stepWaiting, ctrl.Result{}, err != nil, err
 	}
 	log.FromContext(ctx).Info("Not delivering the attempt again: its network authorisation does not hold now",
-		"kind", a.Kind, "attempt", a.Attempt, "reason", reason)
+		append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "reason", reason)...)
 	msg := fmt.Sprintf(msgNetworkRedeliveryRefused, a.Kind, a.Attempt, why)
 	switch a.Kind {
 	case infravirtrigaudiov1beta1.OperationAttemptKindPowerOn:
-		res, err := r.supersedeAttempt(ctx, vm, a, "its network authorisation", msg+"; it is superseded and never delivered "+
+		res, err := r.supersedeAttempt(ctx, vm, ia.providerCR, a, "its network authorisation", msg+"; it is superseded and never delivered "+
 			"again, and a later power-on is a new attempt, authorised again")
 		return stepWaiting, res, true, err
 	case infravirtrigaudiov1beta1.OperationAttemptKindReboot:

@@ -198,9 +198,9 @@ func bindsTo(a *providerv1.OperationAnswer, p intentRef) bool {
 // verified answer that does not bind to p is no answer (and logged).
 func (r *VirtualMachineReconciler) pollSigned(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
 	p intentRef) opPoll {
-	logger := log.FromContext(ctx)
 	host := p.Identity.HostID
 	opIDHex := hex.EncodeToString(p.Identity.OpID)
+	logger := log.FromContext(ctx).WithValues(r.opLogFields(ia.providerCR, opIDHex)...)
 	hr, err := r.HostAnswers.begin(ctx, ia.providerCR, host)
 	if errors.Is(err, errHostRegressed) {
 		return opPoll{verdict: answerRegressed}
@@ -420,7 +420,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		// so it waits, like a new one, until the host is Ready
 		// (holdRedeliveryUntilHostReady).
 		if powerIntentWithdrawn(vm, ia.networkRefusal, a) {
-			res, err := r.supersedeForPowerChange(ctx, vm, a)
+			res, err := r.supersedeForPowerChange(ctx, vm, ia.providerCR, a)
 			return stepWaiting, res, err
 		}
 		if step, res, done, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); done || err != nil {

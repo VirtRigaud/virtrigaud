@@ -600,7 +600,7 @@ func (h *HostAnswers) classifyInherited(ctx context.Context, provider *infravirt
 			})
 		case inheritedOrphan:
 			logger.Info("An operation the host holds from an earlier epoch is named by no matching open attempt; its VM is held",
-				"vmUID", op.GetVmUid(), "opID", opID, "irreversibleStarted", op.GetIrreversibleStarted())
+				logKeyOpID, opID, logKeyEpoch, termEpochCounter(h, provider), "vmUID", op.GetVmUid(), "irreversibleStarted", op.GetIrreversibleStarted())
 			h.updateFencing(provider, hostID, func(st *hostFencingState) {
 				if st.runOrphans == nil {
 					st.runOrphans = map[string][]string{}

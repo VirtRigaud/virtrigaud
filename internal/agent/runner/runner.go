@@ -57,6 +57,7 @@ package runner
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -212,13 +213,13 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 	}()
 	defer func() {
 		if r := recover(); r != nil {
-			p.log.Error(fmt.Errorf("panic: %v", r), "an operation run panicked; the operation is left to recovery", "op", ref.String())
+			p.log.Error(fmt.Errorf("panic: %v", r), "an operation run panicked; the operation is left to recovery", "op_id", hex.EncodeToString(ref.OpID))
 			// Counted durably before the agent stops: a run that always
 			// panics is given up after MaxPanics restarts.
 			if n, err := p.store.RecordPanic(context.WithoutCancel(p.ctx), ref); err != nil {
-				p.log.Error(err, "the panic could not be counted", "op", ref.String())
+				p.log.Error(err, "the panic could not be counted", "op_id", hex.EncodeToString(ref.OpID))
 			} else {
-				p.log.Info("panicked runs of the operation", "op", ref.String(), "count", n, "limit", p.opts.MaxPanics)
+				p.log.Info("panicked runs of the operation", "op_id", hex.EncodeToString(ref.OpID), "count", n, "limit", p.opts.MaxPanics)
 			}
 			if p.opts.OnPanic != nil {
 				p.opts.OnPanic(r)
@@ -228,11 +229,11 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 	if n, err := p.store.Panics(p.ctx, ref); err == nil && n >= p.opts.MaxPanics {
 		v, err := p.store.ResolveUnknown(p.ctx, ref, opstore.ReasonRunPanicked)
 		if err != nil {
-			p.log.Error(err, "an operation whose runs panicked could not be given up", "op", ref.String(), "panics", n)
+			p.log.Error(err, "an operation whose runs panicked could not be given up", "op_id", hex.EncodeToString(ref.OpID), "panics", n)
 			return
 		}
 		p.log.Error(nil, "the operation's runs panicked repeatedly; it is not run again and its outcome is recorded as unknown",
-			"op", ref.String(), "panics", n, "state", v.State.String())
+			"op_id", hex.EncodeToString(ref.OpID), "panics", n, "state", v.State.String())
 		return
 	}
 	backoff := p.opts.InitialBackoff
@@ -260,15 +261,15 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 			failures, backoff, firstFailure = -1, p.opts.InitialBackoff, time.Time{}
 			continue
 		case err == nil:
-			p.log.V(1).Info("operation run ended", "op", ref.String(), "state", v.State.String(), "reason", v.Reason)
+			p.log.V(1).Info("operation run ended", "op_id", hex.EncodeToString(ref.OpID), "state", v.State.String(), "reason", v.Reason)
 			return
 		case errors.Is(err, opstore.ErrRunning):
 			return
 		case p.ctx.Err() != nil:
-			p.log.Info("operation run stopped by the drain; the next start's recovery resumes it", "op", ref.String())
+			p.log.Info("operation run stopped by the drain; the next start's recovery resumes it", "op_id", hex.EncodeToString(ref.OpID))
 			return
 		case p.store.Lost():
-			p.log.Error(err, "operation run stopped: the store is quarantined", "op", ref.String())
+			p.log.Error(err, "operation run stopped: the store is quarantined", "op_id", hex.EncodeToString(ref.OpID))
 			return
 		}
 		if firstFailure.IsZero() {
@@ -278,7 +279,7 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 			p.giveUp(ref, err)
 			return
 		}
-		p.log.Error(err, "operation run failed; resuming it", "op", ref.String(), "failures", failures+1, "in", backoff.String())
+		p.log.Error(err, "operation run failed; resuming it", "op_id", hex.EncodeToString(ref.OpID), "failures", failures+1, "in", backoff.String())
 		t := time.NewTimer(backoff)
 		select {
 		case <-p.ctx.Done():
@@ -293,12 +294,12 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 // park waits, for the parked operation ref, until wake is closed or
 // ParkRecheck passes; it returns false when the pool's context ended.
 func (p *Pool) park(ref opstore.OpRef, wake <-chan struct{}, why error) bool {
-	p.log.V(1).Info("operation parked by the ledger gate", "op", ref.String(), "why", why.Error())
+	p.log.V(1).Info("operation parked by the ledger gate", "op_id", hex.EncodeToString(ref.OpID), "why", why.Error())
 	t := time.NewTimer(p.opts.ParkRecheck)
 	defer t.Stop()
 	select {
 	case <-p.ctx.Done():
-		p.log.Info("parked operation left to the next start by the drain", "op", ref.String())
+		p.log.Info("parked operation left to the next start by the drain", "op_id", hex.EncodeToString(ref.OpID))
 		return false
 	case <-wake:
 	case <-t.C:
@@ -311,10 +312,10 @@ func (p *Pool) park(ref opstore.OpRef, wake <-chan struct{}, why error) bool {
 func (p *Pool) giveUp(ref opstore.OpRef, last error) {
 	v, err := p.store.ResolveUnknown(p.ctx, ref, opstore.ReasonRunFailed)
 	if err != nil {
-		p.log.Error(errors.Join(last, err), "operation run failed and its outcome could not be recorded; the operation is left to recovery", "op", ref.String())
+		p.log.Error(errors.Join(last, err), "operation run failed and its outcome could not be recorded; the operation is left to recovery", "op_id", hex.EncodeToString(ref.OpID))
 		return
 	}
-	p.log.Error(last, "operation run failed repeatedly; its outcome is recorded as unknown", "op", ref.String(), "state", v.State.String())
+	p.log.Error(last, "operation run failed repeatedly; its outcome is recorded as unknown", "op_id", hex.EncodeToString(ref.OpID), "state", v.State.String())
 }
 
 // Drain refuses further runs and waits for the running ones until ctx ends.

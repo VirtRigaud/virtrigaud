@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 12:00] - Minimal metrics and op_id/epoch log attribution for clustered Providers (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/obs/metrics/clustered_min.go`: `virtrigaud_fencing_hosts_enrolled` and `virtrigaud_fencing_hosts_not_activated` (gauges by provider, read at scrape time: enrolled hosts in fencing mode that have not completed their activation at the manager term's epoch, including hosts the manager never drove, and every host while no epoch is held); `virtrigaud_vm_wake_events_total` and `virtrigaud_vm_wake_vms` (wake events and VMs woken per event, by provider and reason); `virtrigaud_operation_attempts_total`, `virtrigaud_operation_outcomes_total` (by provider, kind and outcome, with `OutcomeUnknown` counted at the entry into the hold) and `virtrigaud_operation_outcome_unknown_vms` (gauge of VMs currently held OutcomeUnknown). No label is an op_id, VM name or uid.
+- `internal/controller/host_fencing_metrics.go`, `operation_log_fields.go`: the host answers register each host whose enrolment is read in fencing mode and count the activated ones; `observeOutcomeUnknown`, `opLogFields` and `providerLabel` helpers.
+- `internal/controller/clustered_min_metrics_test.go`, `internal/obs/metrics/clustered_min_test.go`: tests of every metric and of the log fields.
+- `docs/clustered-observability.md`: every metric with type, labels and meaning, the wake reasons, the limits, and the `op_id` and `epoch` log fields of the manager, the Provider and the agent.
+
+### Changed
+- `internal/controller/placement_wake.go`, `virtualmachine_operation_hold_wake.go`: every wake of waiting VMs (capacity released, Host capacity or Ready, epoch committed, host ready to be sent operations) is counted with the number of VMs it reaches.
+- `internal/controller/virtualmachine_operation_identity.go`, `virtualmachine_operation_identity_kinds.go`, `virtualmachine_operation_answers.go`, `virtualmachine_network_auth.go`, `host_ledger_retire.go`, `host_fencing.go`: mutation send, answer, outcome, hold and supersede log lines carry `op_id` and `epoch` (the manager term's epoch counter); the former `opID` key is now `op_id`. A new line records that the Provider accepted an operation.
+- `internal/providers/cloudhypervisor/route.go`: the Provider logs each relayed mutation (and each one not relayed or not answered) with `method`, `host`, `op_id` and the grant's `epoch`; nothing else of the grant.
+- `internal/agent/server/operation.go`, `internal/agent/daemon/daemon.go`, `internal/agent/runner/runner.go`: the agent's operation lines use `op_id` (was `op`); its decision lines carry the grant's `epoch`.
+- `docs/fencing-activation.md`, `docs/README.md`: pointers to the new metrics.
+
+### Why
+Before qualifying a multi-host setup, every action taken against it has to be traceable by op_id and epoch across the manager, the Provider and the agent, and the numbers that say whether the setup is healthy (hosts not activated, VMs held unknown, wake fan-out) have to be readable from metrics. The existing activation gauge counted only hosts the manager had tried to drive.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 02:10] - Anti-spoofing refused before execution when the net helper does not filter now (development builds only)
 **Author:** @wrkode (William Rizzo)
 

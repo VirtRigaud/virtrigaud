@@ -680,6 +680,12 @@ type HostAnswers struct {
 	// (host_fencing.go).
 	fmu          sync.Mutex
 	fencingHosts map[string]*hostFencingState
+	// fencingEnrolled lists the hosts whose enrolment the manager read in
+	// fencing mode, by "namespace/host", whether or not it ever drove them
+	// (host_fencing_metrics.go); guarded by fmu. enrolledSource sets the
+	// scrape source of the fencing host gauges once.
+	fencingEnrolled map[string]fencingEnrolledHost
+	enrolledSource  sync.Once
 	// clockMetricsAt is when the clock corroboration gauge was last
 	// recomputed (host_fencing_time.go); guarded by fmu.
 	clockMetricsAt time.Time
@@ -888,8 +894,12 @@ var errHostRegressed = errors.New("the host's operation store regressed")
 func (h *HostAnswers) begin(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, hostID string) (hostRead, error) {
 	t, err := h.Trust.HostTrust(ctx, provider, hostID)
 	if err != nil {
+		if errors.Is(err, operation.ErrNoEnrolment) {
+			h.noteFencingEnrolment(provider, hostID, false)
+		}
 		return hostRead{}, fmt.Errorf("%w: %w", errHostTrust, err)
 	}
+	h.noteFencingEnrolment(provider, hostID, t.FencingMode)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s, err := h.state(ctx, provider, hostID)

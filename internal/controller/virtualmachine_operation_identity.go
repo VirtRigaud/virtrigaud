@@ -37,6 +37,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/netclaim"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
@@ -494,7 +495,14 @@ func (r *VirtualMachineReconciler) operationCrashed(ctx context.Context, point o
 // returns a requeue after.
 func (r *VirtualMachineReconciler) holdOperation(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	reason, msg string, after time.Duration) ctrl.Result {
-	log.FromContext(ctx).Info("Operation-identity hold", "reason", reason)
+	fields := []any{"reason", reason}
+	if a := inFlightAttempt(vm); a != nil {
+		// A hold of an attempt in flight names the operation (the caller
+		// holds no Provider, so the line carries no epoch: the lines that
+		// lead to the hold do).
+		fields = append(fields, logKeyOpID, a.OpID)
+	}
+	log.FromContext(ctx).Info("Operation-identity hold", fields...)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return ctrl.Result{RequeueAfter: after}
@@ -681,7 +689,7 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 			// (operation_release): the host admits a Delete of the VM and
 			// nothing else, so a new Delete attempt follows.
 		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty:
-			acked, err := r.consumeAcknowledgement(ctx, vm, prev)
+			acked, err := r.consumeAcknowledgement(ctx, vm, ia.providerCR, prev)
 			if err != nil {
 				return stepWaiting, ctrl.Result{}, err
 			}
@@ -757,6 +765,7 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 	if err != nil {
 		return stepWaiting, ctrl.Result{}, fmt.Errorf("draw an op_id: %w", err)
 	}
+	logger = logger.WithValues(r.opLogFields(ia.providerCR, hex.EncodeToString(opID))...)
 	identity := contracts.OperationAttemptIdentity{
 		ProviderUID: string(ia.providerCR.UID),
 		HostID:      host,
@@ -816,7 +825,8 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 		}
 		return stepWaiting, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
-	logger.Info("Operation attempt recorded", "kind", opReq.Kind, "attempt", attemptNo, "opID", opIDHex, "host", host)
+	metrics.RecordOperationAttempt(providerLabel(ia.providerCR), string(opReq.Kind))
+	logger.Info("Operation attempt recorded", "kind", opReq.Kind, "attempt", attemptNo, "host", host)
 	// The host's store position the manager holds now is persisted before the
 	// attempt is first sent: every answer about the attempt is checked
 	// against at least that position, also after a restart.
@@ -838,12 +848,12 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 		// reconcile asks about it and decides again (a predecessor's
 		// attempt is then never sent).
 		logger.Info("The host's enrolment could not be read again before the first send; the attempt is sent later",
-			"kind", opReq.Kind, "attempt", attemptNo, "opID", opIDHex, "host", host, "error", terr.Error())
+			"kind", opReq.Kind, "attempt", attemptNo, "host", host, "error", terr.Error())
 		return stepWaiting, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
 	if !bytes.Equal(now.Enrolment.EnrolmentID, enrol.EnrolmentID) {
 		logger.Info("The host's enrolment changed before the attempt was first sent; it is not sent", "kind", opReq.Kind,
-			"attempt", attemptNo, "opID", opIDHex, "host", host)
+			"attempt", attemptNo, "host", host)
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostRekeyed, msgOperationHostRekeyed, operationHoldRecheckInterval), nil
 	}
 	ia.noteResult(&prepared, nil)
@@ -885,7 +895,7 @@ func (r *VirtualMachineReconciler) loadVerifiedIntent(ctx context.Context, vm *i
 	case err != nil && errors.Is(err, operation.ErrNoIntentAuthenticator):
 		return prepared, false, stepHeld, r.holdOperationSignerUnavailable(ctx, vm), false
 	case err != nil && errors.Is(err, errIntentTampered):
-		return prepared, false, stepHeld, r.holdIntentTampered(ctx, vm, a, err), false
+		return prepared, false, stepHeld, r.holdIntentTampered(ctx, vm, ia.providerCR, a, err), false
 	case err != nil:
 		log.FromContext(ctx).Info("Cannot read the operation-intent Secret; retrying", "error", err.Error())
 		return prepared, false, stepWaiting, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, false
@@ -901,9 +911,9 @@ func (r *VirtualMachineReconciler) loadVerifiedIntent(ctx context.Context, vm *i
 	case errors.Is(err, errNoEnrolmentSource):
 		return prepared, false, stepHeld, r.holdNoEnrolmentSource(ctx, vm), false
 	case errors.Is(err, errIntentHostRevoked):
-		return prepared, false, stepHeld, r.holdHostRevoked(ctx, vm, a), false
+		return prepared, false, stepHeld, r.holdHostRevoked(ctx, vm, ia.providerCR, a), false
 	}
-	return prepared, false, stepHeld, r.holdIntentTampered(ctx, vm, a, err), false
+	return prepared, false, stepHeld, r.holdIntentTampered(ctx, vm, ia.providerCR, a, err), false
 }
 
 // errIntentHostRevoked is checkIntent's answer for an intent whose
@@ -934,9 +944,9 @@ func (r *VirtualMachineReconciler) hostRevoked(ctx context.Context, providerCR *
 // holdHostRevoked holds vm for an attempt a whose host is revoked, and
 // records a Warning event when the hold begins.
 func (r *VirtualMachineReconciler) holdHostRevoked(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	a *infravirtrigaudiov1beta1.OperationAttempt) ctrl.Result {
+	provider *infravirtrigaudiov1beta1.Provider, a *infravirtrigaudiov1beta1.OperationAttempt) ctrl.Result {
 	log.FromContext(ctx).Info("The host of an attempt in flight is revoked; nothing is sent and its intent is kept as evidence",
-		"kind", a.Kind, "attempt", a.Attempt, "opID", a.OpID, "host", a.HostID)
+		append(r.opLogFields(provider, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)...)
 	if c := k8s.GetCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != k8s.ReasonOperationHostRevoked {
 		r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonOperationHostRevoked, fmt.Sprintf(
 			"%s attempt %d is in flight on host %s, which is revoked; nothing is sent to it and its intent Secret %s is kept",
@@ -1189,9 +1199,9 @@ var wireKinds = map[contracts.OperationKind]providerv1.OperationKind{
 // and records a Warning event (without any of the Secret's content) when the
 // hold begins.
 func (r *VirtualMachineReconciler) holdIntentTampered(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	a *infravirtrigaudiov1beta1.OperationAttempt, cause error) ctrl.Result {
+	provider *infravirtrigaudiov1beta1.Provider, a *infravirtrigaudiov1beta1.OperationAttempt, cause error) ctrl.Result {
 	log.FromContext(ctx).Info("The operation-intent Secret failed its checks; nothing is sent and it is kept as evidence",
-		"kind", a.Kind, "attempt", a.Attempt, "opID", a.OpID, "check", cause.Error())
+		append(r.opLogFields(provider, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "check", cause.Error())...)
 	if c := k8s.GetCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != k8s.ReasonOperationIntentTampered {
 		r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonOperationIntentTampered, fmt.Sprintf(
 			"The stored intent of %s attempt %d (Secret %s in the Provider's namespace) failed its authenticity or consistency "+
@@ -1229,8 +1239,9 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 	var sentAnswer *contracts.OperationAnswer
 	var receipt *verifiedReceipt
 	if err != nil {
-		log.FromContext(ctx).Info("The operation was not accepted; the host is asked about its op_id", "kind", a.Kind,
-			"attempt", a.Attempt, "first", first, "error", providerFailureDetail(err))
+		log.FromContext(ctx).Info("The operation was not accepted; the host is asked about its op_id",
+			append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "first", first,
+				"error", providerFailureDetail(err))...)
 		r.noteAgentNetworkRefusal(ctx, vm, ia, a, prepared, err)
 		if prepared.GrantVersion == grantverify.FencingGrantVersion {
 			// A refused re-send of an adoption request waits, and after
@@ -1243,6 +1254,9 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 		}
 	} else {
 		ia.noteResult(nil, &answer)
+		log.FromContext(ctx).Info("The operation was accepted by the Provider",
+			append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "first", first,
+				"host", a.HostID, "grantVersion", prepared.GrantVersion)...)
 		sentAnswer = &answer
 		receipt = r.acceptReceipt(ctx, vm, ia, a, prepared, answer)
 		if prepared.GrantVersion == grantverify.FencingGrantVersion {
@@ -1254,7 +1268,8 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 	}
 	sent, werr := r.markSentWith(ctx, vm, a, sentAnswer, receipt)
 	if werr != nil {
-		log.FromContext(ctx).Info("The Sent marker was not written; the host is asked about the attempt again", "error", werr.Error())
+		log.FromContext(ctx).Info("The Sent marker was not written; the host is asked about the attempt again",
+			append(r.opLogFields(ia.providerCR, a.OpID), "error", werr.Error())...)
 		return stepWaiting, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
 	if receipt != nil {
@@ -1349,10 +1364,13 @@ func (r *VirtualMachineReconciler) closeAttempt(ctx context.Context, vm *infravi
 		w.resources = r.reconfiguredResources(vm, ia, isClusterTopology(ia.providerCR))
 	}
 	if err := r.writeIdentityStatus(ctx, vm, w); err != nil {
-		logger.Info("The Terminal marker was not written; the attempt is asked about again", "error", err.Error())
+		logger.Info("The Terminal marker was not written; the attempt is asked about again",
+			append(r.opLogFields(ia.providerCR, a.OpID), "error", err.Error())...)
 		return stepWaiting, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
-	logger.Info("Operation attempt is over", "kind", a.Kind, "attempt", a.Attempt, "outcome", outcome, "reason", done.OutcomeReason)
+	metrics.RecordOperationOutcome(providerLabel(ia.providerCR), string(a.Kind), string(outcome))
+	logger.Info("Operation attempt is over",
+		append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "outcome", outcome, "reason", done.OutcomeReason)...)
 	if r.operationCrashed(ctx, crashAfterTerminal) {
 		return stepWaiting, ctrl.Result{}, errOperationCrashed
 	}
@@ -1453,8 +1471,8 @@ func (r *VirtualMachineReconciler) ensureRedacted(ctx context.Context, provider 
 		r.redactions.Store(key, redactionState{opID: a.OpID, done: true})
 		return
 	}
-	log.FromContext(ctx).Info("Could not redact a not-performed Create's operation-intent Secret; retrying", "opID", a.OpID,
-		"error", err.Error())
+	log.FromContext(ctx).Info("Could not redact a not-performed Create's operation-intent Secret; retrying",
+		append(r.opLogFields(provider, a.OpID), "error", err.Error())...)
 	blocked := errors.Is(err, errIntentTampered) || errors.Is(err, errRedactionMismatch) || errors.Is(err, errIntentStuck)
 	if !blocked || st.warned {
 		r.redactions.Store(key, st)
@@ -1516,7 +1534,7 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 	if a := inFlightAttempt(vm); a != nil {
 		step, res, err := r.driveAttempt(ctx, vm, ia, a)
 		if err == nil && step == stepHeld && !force && supersedableByDelete(vm, a) {
-			return r.supersedeForDelete(ctx, vm, a)
+			return r.supersedeForDelete(ctx, vm, ia.providerCR, a)
 		}
 		return r.afterDeleteStep(ctx, vm, ia, a.Kind, step, res, err, force)
 	}
@@ -1575,7 +1593,7 @@ func (r *VirtualMachineReconciler) confirmDeleteRelease(ctx context.Context, vm 
 	case err == nil && !found:
 		return hold(r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgDeleteNotConfirmed, operationHoldRecheckInterval))
 	case err != nil && errors.Is(err, errIntentTampered):
-		return hold(r.holdIntentTampered(ctx, vm, d, err))
+		return hold(r.holdIntentTampered(ctx, vm, ia.providerCR, d, err))
 	case err != nil:
 		log.FromContext(ctx).Info("Cannot read the Delete's operation-intent Secret; retrying", "error", err.Error())
 		return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
@@ -1586,9 +1604,9 @@ func (r *VirtualMachineReconciler) confirmDeleteRelease(ctx context.Context, vm 
 	case errors.Is(cerr, errNoEnrolmentSource):
 		return hold(r.holdNoEnrolmentSource(ctx, vm))
 	case errors.Is(cerr, errIntentHostRevoked):
-		return hold(r.holdHostRevoked(ctx, vm, d))
+		return hold(r.holdHostRevoked(ctx, vm, ia.providerCR, d))
 	default:
-		return hold(r.holdIntentTampered(ctx, vm, d, cerr))
+		return hold(r.holdIntentTampered(ctx, vm, ia.providerCR, d, cerr))
 	}
 	if !r.signedDeleteConfirmed(ctx, vm, ia, d, refOf(prepared)) {
 		return hold(r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgDeleteNotConfirmed, operationHoldRecheckInterval))

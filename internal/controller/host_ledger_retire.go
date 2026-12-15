@@ -226,7 +226,7 @@ func held(res ctrl.Result) attemptDecision { return attemptDecision{step: stepHe
 // apply.
 func (r *VirtualMachineReconciler) retireUnknown(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
 	a *infravirtrigaudiov1beta1.OperationAttempt, p contracts.PreparedOperation, poll opPoll) (d attemptDecision, done bool) {
-	logger := log.FromContext(ctx).WithValues("host", a.HostID)
+	logger := log.FromContext(ctx).WithValues(append(r.opLogFields(ia.providerCR, a.OpID), "host", a.HostID)...)
 	// A marker older than the last restore ceremony may predate what the
 	// host's store holds: it is never retired as unknown, the re-send rules
 	// apply to it.
@@ -311,7 +311,7 @@ func (h *HostAnswers) sendRetire(ctx context.Context, auth contracts.HostAuthori
 // (prepared as p) in session.
 func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
 	a *infravirtrigaudiov1beta1.OperationAttempt, p contracts.PreparedOperation, read contracts.AuthorityRead, session [16]byte) attemptDecision {
-	logger := log.FromContext(ctx).WithValues("host", a.HostID)
+	logger := log.FromContext(ctx).WithValues(append(r.opLogFields(ia.providerCR, a.OpID), "host", a.HostID)...)
 	h := r.HostAnswers
 	hr, err := h.begin(ctx, ia.providerCR, a.HostID)
 	if err != nil {
@@ -468,7 +468,8 @@ func (r *VirtualMachineReconciler) frozenClosure(ctx context.Context, vm *infrav
 			operationHoldRecheckInterval)), true
 	}
 	if verdict != retireAllowed {
-		log.FromContext(ctx).V(1).Info("The frozen enrolment's answer does not close the attempt", "host", a.HostID, "why", why)
+		log.FromContext(ctx).V(1).Info("The frozen enrolment's answer does not close the attempt",
+			append(r.opLogFields(ia.providerCR, a.OpID), "host", a.HostID, "why", why)...)
 		return attemptDecision{}, false
 	}
 	return r.closeRetired(ctx, vm, ia, a, poll.read, poll.v, retiredUnknownToFrozenEnrolment,
