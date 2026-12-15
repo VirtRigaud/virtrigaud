@@ -406,6 +406,16 @@ func (e *Executor) Attach(s Storage, j *journal.Store) {
 	e.storage, e.j = s, j
 }
 
+// SweepTemps removes the temporary files a crash left in the executor's
+// state directory (a VM record's "<vm>.json.tmp", a uid claim's
+// ".claim-<vm>"); it never removes a VM record or a uid claim. The agent
+// calls it once, with its state directory locked (the operation store is
+// open), before the operation store's recovery: no step runs before, so no
+// write is in progress. It returns how many files it removed.
+func (e *Executor) SweepTemps() (int, error) {
+	return e.rec.sweepTemps()
+}
+
 // AttachStorage is Attach with the agent's bindings.
 func (e *Executor) AttachStorage(m *binding.Manager, j *journal.Store) error {
 	if m == nil || j == nil {

@@ -1285,6 +1285,10 @@ starts with no tombstones, and once the manager confirms the predecessor's
 freeze ([Freeze confirmation](#freeze-confirmation)), the store discards
 the predecessor's records, tombstones and attempt marks. VM tombstones stay.
 
+Everything else the clustered path keeps per operation or per VM, on the
+host and in the cluster, and its bound, is listed in
+[Retention and garbage collection](clustered-agent-provider-development.md#retention-and-garbage-collection).
+
 **VM tombstones bound the store per host, not per enrolment.** A deleted VM
 stays deleted across re-keys, so its tombstone is kept for as long as the
 store exists. At about 260 B each, the default threshold holds roughly 0.9 to
@@ -1395,8 +1399,8 @@ drops:
 - a storage tombstone, once its VM tombstone exists (see the table).
 
 It never drops a pool, a binding or a cache entry. Each decision is made again
-inside the transaction that acts on it. Nothing runs storage compaction in the
-agent yet.
+inside the transaction that acts on it. A development build runs it right
+after each compaction of the operation store (see [Store size](#store-size)).
 
 **For code that commits storage records.** `opstore.OpRunnableTx` answers, in
 the caller's own transaction, whether an operation is `Executing` in the
@@ -3047,9 +3051,17 @@ VMM's own log (its standard error) is another pipe the agent drains into
 
 **Files.** The VM records and uid claims live in
 `<state-dir>/cloudhypervisor-executor/`; the store's executor check refuses
-a switch between this executor and any other.
+a switch between this executor and any other. A record is written to
+`<vm-uid>.json.tmp` and renamed into place, and a claim is written to
+`uids/.claim-<vm-uid>`, linked onto its uid's name and then removed, so an
+agent that stops in between leaves a temporary file that nothing reads. At
+each start, once the operation store is open (the state directory locked)
+and before its recovery, the agent removes these temporary files and only
+these (regular files of exactly those names, with a well-formed VM UID):
+never a record or a claim. It logs how many it removed; a failure is logged
+and the rest are removed at the next start.
 
-**Mutation guards.** `ch-vmm-required`, `ch-socket-path-checked`,
+**Mutation guards.** `ch-temp-sweep-only-temps`, `ch-vmm-required`, `ch-socket-path-checked`,
 `ch-response-bounded`, `ch-launch-refuses-live`,
 `ch-relaunch-kill-confirmed`, `ch-serial-bounded`,
 `ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked`,
