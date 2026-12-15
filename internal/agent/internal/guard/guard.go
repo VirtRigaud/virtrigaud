@@ -1987,6 +1987,8 @@ const (
 	CHNetUnauthorizedOnePhysnet Name = "ch-net-unauthorized-one-physnet"
 	// CHNetPhysnetPerNIC: every authorised NIC is checked against its own physical network (configured, ready, untagged, MTU, anti-spoofing), never another NIC's.
 	CHNetPhysnetPerNIC Name = "ch-net-physnet-per-nic"
+	// CHNetBridgeOncePerPhysnet: the agent's storage configuration refuses two physical networks on one bridge (one wire, two address-uniqueness domains).
+	CHNetBridgeOncePerPhysnet Name = "ch-net-bridge-once-per-physnet"
 )
 
 // All lists every guard, in a fixed order.
@@ -2229,6 +2231,7 @@ func All() []Name {
 		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
 		CHNetFilterAskedNow, CHNetAdmitFreshOnly, CHNetMaxNICs, CHNetUnauthorizedOnePhysnet, CHNetPhysnetPerNIC,
+		CHNetBridgeOncePerPhysnet,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,

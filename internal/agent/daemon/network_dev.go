@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -51,41 +52,50 @@ var _ chexec.FilterProber = (*linuxbridge.Backend)(nil)
 // networkExecutor is an executor with VM networking (the cloudhypervisor
 // executor).
 type networkExecutor interface {
-	AttachNetwork(b chexec.Network, physnet string, seg netlife.Segment) error
+	AttachNetworks(b chexec.Network, physnets []chexec.Physnet) error
 	ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 }
 
 // newNetBackend returns the Linux bridge backend of the storage
-// configuration's network section over the net helper, after it identified
-// (the net role is identified only by an agent configured with a network),
-// with the physical network's name and segment, or nil when the section is
-// absent. The helper configuration (the agent's own reading of it) must
-// name the bridge too, and allow the access VLAN on it.
-func (h *hostHelpers) newNetBackend(ctx context.Context, sc *config.StorageConfig) (*linuxbridge.Backend, string, netlife.Segment, error) {
-	if sc == nil || sc.CloudHypervisor == nil || sc.CloudHypervisor.Network == nil {
-		return nil, "", netlife.Segment{}, nil
+// configuration's physical networks (its network or networks section) over
+// the net helper, after it identified (the net role is identified only by
+// an agent configured with a network), with each physical network's name
+// and segment, sorted by name, or nil when there is no section. The helper
+// configuration (the agent's own reading of it) must name every bridge
+// too, and allow each access VLAN on its bridge: one physical network that
+// does not fit refuses them all.
+func (h *hostHelpers) newNetBackend(ctx context.Context, sc *config.StorageConfig) (*linuxbridge.Backend, []chexec.Physnet, error) {
+	if sc == nil || sc.CloudHypervisor == nil || len(sc.CloudHypervisor.PhysicalNetworks()) == 0 {
+		return nil, nil, nil
 	}
-	n := sc.CloudHypervisor.Network
-	seg := netlife.Segment{AccessVLAN: n.AccessVLAN, MTU: n.MTU}
-	switch {
-	case h == nil || h.net == nil:
-		return nil, "", seg, errors.New("the VM network needs the host helpers")
-	case !h.cfg.Network.HasBridge(n.Bridge):
-		return nil, "", seg, fmt.Errorf("the helper configuration does not name bridge %q in network.bridges", n.Bridge)
-	case seg.AccessVLAN != 0 && !h.cfg.Network.AllowsVLAN(n.Bridge, seg.AccessVLAN):
-		return nil, "", seg, fmt.Errorf("the helper configuration does not allow VLAN %d on bridge %q in network.accessVLANs", seg.AccessVLAN, n.Bridge)
+	if h == nil || h.net == nil {
+		return nil, nil, errors.New("the VM network needs the host helpers")
 	}
+	m := map[string]linuxbridge.Physnet{}
+	var out []chexec.Physnet
+	for _, n := range sc.CloudHypervisor.PhysicalNetworks() {
+		seg := netlife.Segment{AccessVLAN: n.AccessVLAN, MTU: n.MTU}
+		switch {
+		case !h.cfg.Network.HasBridge(n.Bridge):
+			return nil, nil, fmt.Errorf("the helper configuration does not name bridge %q in network.bridges", n.Bridge)
+		case seg.AccessVLAN != 0 && !h.cfg.Network.AllowsVLAN(n.Bridge, seg.AccessVLAN):
+			return nil, nil, fmt.Errorf("the helper configuration does not allow VLAN %d on bridge %q in network.accessVLANs", seg.AccessVLAN, n.Bridge)
+		}
+		m[n.Physnet] = linuxbridge.Physnet{Bridge: n.Bridge, Segment: seg}
+		out = append(out, chexec.Physnet{Name: n.Physnet, Segment: seg})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	id, err := h.net.Identify(ctx, role.Net)
 	if err != nil {
-		return nil, "", seg, fmt.Errorf("%s: host helper %s: %w", client.Reason(err), role.Net, err)
+		return nil, nil, fmt.Errorf("%s: host helper %s: %w", client.Reason(err), role.Net, err)
 	}
 	h.log.Info("host helper identified", "role", id.Role, "version", id.HelperVersion, "protocol", id.ProtocolVersion,
 		"seccomp_filters", id.SeccompFilters)
-	b, err := linuxbridge.New(h.net, map[string]linuxbridge.Physnet{n.Physnet: {Bridge: n.Bridge, Segment: seg}})
+	b, err := linuxbridge.New(h.net, m)
 	if err != nil {
-		return nil, "", seg, err
+		return nil, nil, err
 	}
-	return b, n.Physnet, seg, nil
+	return b, out, nil
 }
 
 // attachNetwork gives a network executor its backend (none without a network
@@ -95,11 +105,11 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 	if !ok {
 		return nil
 	}
-	b, physnet, seg, err := s.helpers.newNetBackend(ctx, s.sc)
+	b, physnets, err := s.helpers.newNetBackend(ctx, s.sc)
 	if err != nil || b == nil {
 		return err
 	}
-	if err := nx.AttachNetwork(b, physnet, seg); err != nil {
+	if err := nx.AttachNetworks(b, physnets); err != nil {
 		return err
 	}
 	s.netAttached = true

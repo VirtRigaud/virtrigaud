@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/safefile"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
@@ -101,13 +102,36 @@ type CloudHypervisorConfig struct {
 	MaxMemoryMiB uint64 `json:"maxMemoryMiB,omitempty"`
 	// SerialMaxBytes bounds a VM's serial output; zero is 1 MiB.
 	SerialMaxBytes int64 `json:"serialMaxBytes,omitempty"`
-	// Network gives VMs one NIC on a preconfigured Linux bridge through
-	// the net host helper (absent: a Create that asks for a network is
-	// refused).
+	// Network is the host's one physical network for VM NICs, a
+	// preconfigured Linux bridge used through the net host helper. Absent,
+	// with Networks absent too: a Create that asks for a network is
+	// refused.
 	Network *CloudHypervisorNetwork `json:"network,omitempty"`
+	// Networks are the host's physical networks for VM NICs, in place of
+	// Network (never both): at most MaxPhysnets, each named once and each
+	// on a bridge of its own. A VM's NICs may be on different ones; which
+	// one each NIC is on is chosen by the manager's network authorisation
+	// only (a host with several realises no NIC without one).
+	Networks []CloudHypervisorNetwork `json:"networks,omitempty"`
 }
 
-// CloudHypervisorNetwork is the host's one physical network for VM NICs
+// MaxPhysnets bounds cloudHypervisor.networks: the net helper's bound on
+// its bridges (each physical network has a bridge of its own).
+const MaxPhysnets = 8
+
+// PhysicalNetworks returns the configured physical networks (Network or
+// Networks), in configuration order; none without a network section.
+func (c *CloudHypervisorConfig) PhysicalNetworks() []CloudHypervisorNetwork {
+	switch {
+	case c == nil:
+		return nil
+	case c.Network != nil:
+		return []CloudHypervisorNetwork{*c.Network}
+	}
+	return c.Networks
+}
+
+// CloudHypervisorNetwork is one physical network of the host for VM NICs
 // (development builds only).
 type CloudHypervisorNetwork struct {
 	// Physnet names the physical network.
@@ -225,13 +249,44 @@ func ParseStorageConfig(data []byte) (*StorageConfig, error) {
 			return nil, errors.New("storage configuration: cloudHypervisor.runtimeDir must be a clean absolute path")
 		case chc.SerialMaxBytes < 0 || chc.SerialMaxBytes > maxSerialMaxBytes:
 			return nil, fmt.Errorf("storage configuration: cloudHypervisor.serialMaxBytes must be between 0 and %d", maxSerialMaxBytes)
-		case chc.Network != nil && (!physnetRE.MatchString(chc.Network.Physnet) || !bridgeRE.MatchString(chc.Network.Bridge)):
-			return nil, errors.New("storage configuration: cloudHypervisor.network needs a physnet name and a bridge interface name")
-		case chc.Network != nil && chc.Network.AccessVLAN > maxAccessVLAN:
-			return nil, fmt.Errorf("storage configuration: cloudHypervisor.network.accessVLAN must be between 1 and %d", maxAccessVLAN)
-		case chc.Network != nil && chc.Network.MTU != 0 && (chc.Network.MTU < minNetMTU || chc.Network.MTU > maxNetMTU):
-			return nil, fmt.Errorf("storage configuration: cloudHypervisor.network.mtu must be between %d and %d", minNetMTU, maxNetMTU)
+		}
+		if err := checkPhysicalNetworks(chc); err != nil {
+			return nil, err
 		}
 	}
 	return &sc, nil
+}
+
+// checkPhysicalNetworks checks cloudHypervisor.network or .networks (never
+// both): each needs a physnet name and a bridge interface name, a VLAN and
+// an MTU within bounds; .networks holds 1 to MaxPhysnets entries, no physnet
+// named twice and no bridge named twice (two names for one bridge would be
+// one wire with two address-uniqueness domains).
+func checkPhysicalNetworks(chc *CloudHypervisorConfig) error {
+	field := "cloudHypervisor.network"
+	switch {
+	case chc.Network != nil && chc.Networks != nil:
+		return errors.New("storage configuration: cloudHypervisor.network and cloudHypervisor.networks are exclusive")
+	case chc.Networks != nil && (len(chc.Networks) == 0 || len(chc.Networks) > MaxPhysnets):
+		return fmt.Errorf("storage configuration: cloudHypervisor.networks must name 1 to %d physical networks", MaxPhysnets)
+	case chc.Networks != nil:
+		field = "cloudHypervisor.networks[]"
+	}
+	physnets, bridges := map[string]bool{}, map[string]bool{}
+	for _, n := range chc.PhysicalNetworks() {
+		switch {
+		case !physnetRE.MatchString(n.Physnet) || !bridgeRE.MatchString(n.Bridge):
+			return fmt.Errorf("storage configuration: %s needs a physnet name and a bridge interface name", field)
+		case n.AccessVLAN > maxAccessVLAN:
+			return fmt.Errorf("storage configuration: %s.accessVLAN must be between 1 and %d", field, maxAccessVLAN)
+		case n.MTU != 0 && (n.MTU < minNetMTU || n.MTU > maxNetMTU):
+			return fmt.Errorf("storage configuration: %s.mtu must be between %d and %d", field, minNetMTU, maxNetMTU)
+		case physnets[n.Physnet]:
+			return fmt.Errorf("storage configuration: %s names physnet %q twice", field, n.Physnet)
+		case bridges[n.Bridge] && !guard.Off(guard.CHNetBridgeOncePerPhysnet):
+			return fmt.Errorf("storage configuration: %s names bridge %q for two physnets", field, n.Bridge)
+		}
+		physnets[n.Physnet], bridges[n.Bridge] = true, true
+	}
+	return nil
 }
