@@ -115,7 +115,8 @@ func TestChart_FencingRecovery(t *testing.T) {
 		}
 		assert.NotContains(t, r.Resources, "clusterroles", "no RBAC listing by default")
 	}
-	operationVerbs := []string{string(infrav1alpha1.ActionOperationReinspect), string(infrav1alpha1.ActionOperationRelease)}
+	operationVerbs := []string{string(infrav1alpha1.ActionOperationReinspect), string(infrav1alpha1.ActionOperationRelease),
+		string(infrav1alpha1.ActionClaimRelease)}
 	for name, r := range roles {
 		for _, rule := range r.Rules {
 			if slices.Contains(rule.Resources, "providers/fencing") && name != RecoveryOperationRequesterRole {

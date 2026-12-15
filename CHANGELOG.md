@@ -5,6 +5,41 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 06:15] - Orphaned network address claims released by an approved claim_release recovery request on the host's signed proof (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`: recovery action `claim_release` and `parameters.claimRelease` (`ownerUID`, `bindingID`, `claims[]` by name and uid, 1 to 64); CEL rules: the parameters are required for the action and only for it, and it names exactly one host (the claims' binding host). Additive; CRD regenerated into `charts/virtrigaud/files/dev-crds/`.
+- `api/infra.virtrigaud.io/v1beta1/networkaddressclaim_types.go`: `spec.owner.hostRef` (`namespace`, `providerUID`): the binding Host's namespace and its Provider's uid, recorded by the manager when it creates a claim (a Host name is unique only per namespace). Optional and additive; immutable with the rest of the spec, and written only by the manager under the claims admission policy. CRD regenerated (`config/crd/bases/`).
+- `internal/controller/virtualmachine_network_claims.go` (`acquireNetworkClaims`): new claims record `hostRef` from the VM's Provider; without a known Provider nothing is claimed or sent (`ClaimStoreUnavailable`).
+- `proto/provider/v1/authority.proto`, `proto/rpc/provider/v1/authority.pb.go`: `HostAction.claim_release` (`HostActionClaimRelease`: VM uid, binding, claim names, proof kind, answer digest, and, on a completed release's finished record, the signing enrolment), the payload of a claim release's authority log records. Additive.
+- `internal/fencing/claimrelease_executor.go`: the claim release executor. Before consumption it reads every named claim uncached and requires: the host is a Host of the target Provider, whose uid is the request's; each claim exists with its uid, matches its key, names the request's owner uid and binding, records the request's namespace and Provider uid as its Host's (`hostRef`; a claim without one is refused), and is `Orphaned`; the owner VM is gone; the claims admission policy is verified; and a proof is had now. It then consumes the request (requester and approver identity digests in `request_consumed`), asks for a proof again, writes the `claim_release` record (host, signing enrolment, VM uid, binding, claims, proof kind, answer SHA-256) before any claim is touched, releases each claim, and writes the finished record, which names again the proof the claims were last released on (a release resumed after a restart releases on a new proof). The completion message counts claims released and already released. Every refusal names its reason (`ClaimProofMissing`, `ClaimNotReleasable`, `ClaimPolicyUnverified`). The only proof accepted is a verified answer of the claims' host, from a `READY` agent, that the VM's placement of the claims' binding is `DELETED`, made after the claims were read and at most 2 minutes old.
+- `internal/fencing/logrecord_hostaction.go`: the `claim_release` per-host record and its checks (no store, no other action's fields, claims distinct and ascending, a known proof kind, a 32-byte digest); a Provider-level record never carries one.
+- `internal/fencing/mutation_guard_claimrelease.go`: mutation guards `fencing-claim-release-host-of-provider`, `-host-identity`, `-orphaned-only`, `-owner-gone`, `-policy`, `-proof-before-consume`, `-audit-record`, and `fencing-claim-proof-host`, `-binding`, `-deleted`, `-after-read`, `-fresh`.
+- `internal/netclaim/orphaned.go`: `Store.InspectOrphaned` and `Store.ReleaseOrphaned`: an Orphaned claim matching the request's ref is released through the claim lifecycle (`Released` with the read's resourceVersion, delete with uid and resourceVersion preconditions, finalize); a claim of another uid, owner, binding or phase is never touched.
+- `internal/controller/network_claim_prover.go`: `ClaimPlacementProver`, which asks the claims' host for a signed placement answer (VM uid, binding, fresh nonce) and reports it only after the host attestation driver verified it (signer and its current enrolment, nonce, store continuity, the host ledger's session where it applies).
+- `cmd/manager/fencing.go`, `cmd/manager/main.go`: the executor is wired when the host action executor, `--dev-network-claims` and per-host agent enrolment are configured (the claim store is now built before the recovery reconciler).
+- `internal/fencing/recovery_claimrelease_test.go`, `claimrelease_proof_test.go`, `internal/netclaim/orphaned_env_test.go`, `internal/controller/network_claim_prover_test.go`: envtest and unit tests (a release with a fresh signed `DELETED` proof and its audit record; refusals without a proof, with a stale one, one older than the reading of the claims, one for another host, VM or binding, one not `DELETED`; unapproved and self-approved requests; preconditions, among them a same-named Host of another namespace or Provider and a claim without `hostRef`; the address refused to another VM until released; idempotent re-runs and restarts); each guard above makes one of them fail.
+- `examples/fencing-recovery-request.yaml`: a `claim_release` request (validated by `TestRecoveryExample`).
+
+### Changed
+- `internal/netclaim/store.go`, `internal/controller/networkaddressclaim_controller.go`: an Orphaned claim carries the condition `RecoveryRequired` (`True`, `OwnerGone`) and its `NetworkClaimOrphaned` event names the `claim_release` recovery action.
+- `charts/virtrigaud/templates/fencing-recovery.yaml`: the opt-in `virtrigaud-fencing-operation-requester` ClusterRole also grants the verb `claim_release` on `providers/fencing` (no other role does).
+- `docs/fencing-recovery-requests.md`, `docs/network-address-claims.md`, `docs/network-catalogue.md`, `docs/operation-grants-manager.md`: the action, the evidence it accepts and refuses, the order of the log and the claims, its audit trail, and that without a Delete of the placement completed on its host a claim stays `Orphaned` for good.
+
+### Security
+- Releasing an orphaned address is gated by the existing recovery authorisation (requester verb, seal policy, distinct approver) and by host-signed evidence that the previous VM's placement is deleted, and is recorded in the authority log before any claim changes. Host quarantine, revocation, retirement or fencing are not accepted as evidence: nothing proves that a host's running VMs left the network, so such claims stay `Orphaned` (documented as not available). `antiSpoof: None` is never taken as isolation.
+- A Host name is unique only per namespace: claims record their Host's namespace and Provider uid, and a request acts only on claims of its own namespace and Provider, so a same-named Host of another tenant or Provider can never sign a release of another tenant's addresses.
+
+### Why
+A VM removed without proof (force-delete, orphan-on-delete) left its addresses taken for good. Operators need a way to release them that never lets an address be reused while the previous VM may still run on its host.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 12:00] - vSphere concurrent-prepare test no longer trips the race detector on the govmomi simulator
 **Author:** @wrkode (William Rizzo)
 

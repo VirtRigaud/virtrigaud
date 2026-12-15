@@ -9,9 +9,9 @@ an address is to be authorised on a NIC only while its VM holds its claim.
 > **Status.** The kind, its admission policy, the claim store, the claim
 > controller and the VirtualMachine controller's claims (see
 > [Claims of a VirtualMachine](#claims-of-a-virtualmachine)) are
-> implemented. The recovery action that releases orphaned claims is not
-> implemented yet: an `Orphaned` claim stays (its address taken) until it
-> is.
+> implemented, and so is the `claim_release` recovery action that releases
+> `Orphaned` claims on their host's signed proof (see
+> [Releasing an orphaned claim](#releasing-an-orphaned-claim)).
 > Every install has the CRD; only a development manager (built with the
 > `virtrigaud_dev` tag and started with `--dev-network-claims`) acts on
 > claims. A release manager refuses that flag.
@@ -23,7 +23,7 @@ an address is to be authorised on a NIC only while its VM holds its claim.
 | `spec.type` | `IPv4`, `IPv6` or `MAC` |
 | `spec.segment.physicalNetwork`, `spec.segment.vlanID` | The uniqueness domain: an IP address is unique per physical network and access VLAN (absent: untagged), a MAC per physical network (never a `vlanID`). Uniqueness is cluster-wide, across entries and Providers. |
 | `spec.address` | The canonical address: dotted IPv4, RFC 5952 IPv6, or a lower-case colon-separated MAC |
-| `spec.owner` | The holder: the VM's `uid`, `namespace` and `name`, its host `binding` (`host` and the 32-hexadecimal binding `id`), and the NIC (`interface`, a `spec.networks[].name`) |
+| `spec.owner` | The holder: the VM's `uid`, `namespace` and `name`, its host `binding` (`host` and the 32-hexadecimal binding `id`), the NIC (`interface`, a `spec.networks[].name`), and `hostRef`: the binding Host's `namespace` and its Provider's uid (`providerUID`), recorded by the manager when it creates the claim (a Host name is unique only per namespace). Claims made by an earlier manager have no `hostRef` |
 | `status.phase` | `Reserved`, `InUse`, `Releasing`, `Orphaned` or `Released` (empty: `Reserved`) |
 | `status.holdReason` | Why a `Releasing` or `Orphaned` claim is held: `HostUnreachable`, `OperationInDoubt`, `StillAuthorised` or `OwnerGone` |
 
@@ -100,17 +100,17 @@ pass).
 | `Releasing` | signed proof from the claim's binding that the VM is deleted on its host, or that no active NIC there carries the address in its enforced allow-set (no attempt in flight, no pending host); or the VM was never placed | released |
 | `Releasing` | no such proof | held (`holdReason`) |
 | `InUse`, `Releasing` | its VM object is gone, or the name now holds another VM | `Orphaned` (`OwnerGone`), Warning event `NetworkClaimOrphaned`, metric `virtrigaud_network_claims_orphaned_total` |
-| `Orphaned` | anything but an approved recovery request | kept: never released, never reused |
+| `Orphaned` | an approved `claim_release` recovery request whose claims' host signs, fresh, that the VM's placement of the claims' binding is deleted | released |
+| `Orphaned` | anything else | kept: never released, never reused |
 | `Released` | any | deleted and finalized (a release resumed) |
 | any but `Released`, deleted | any | finalizer kept, Warning event, metric |
 | any | a delete by anyone but the manager | refused by the admission policy |
 
 An orphaned address is never released or reused automatically: a VM deleted
 with orphan-on-delete, or force-deleted, may still run on a host the manager
-cannot reach. Only an approved recovery request (see
-[fencing recovery requests](fencing-recovery-requests.md)), with fencing or
-quarantine evidence of the old host or a signed answer that the VM is gone,
-will release it; that action is not implemented yet.
+cannot reach. Only an approved `claim_release` recovery request releases it,
+with a signed answer of its host that the VM is gone (see
+[Releasing an orphaned claim](#releasing-an-orphaned-claim)).
 
 In this release the claim controller applies the rows for a gone owner and
 completes the releases the manager recorded; the rows that need the VM's signed
@@ -198,6 +198,36 @@ statement of what it enforces now, never of what it was asked for.
 Without `--dev-network-claims`, nothing is claimed: a VM whose NICs use only
 the derived MAC is created as before, and one with a tenant MAC or a
 configured address is refused `ClaimStoreUnavailable` with nothing sent.
+
+### Releasing an orphaned claim
+
+An `Orphaned` claim carries the condition `RecoveryRequired` (`True`, reason
+`OwnerGone`), whose message names the way out: a `claim_release`
+[fencing recovery request](fencing-recovery-requests.md#orphaned-network-address-claims)
+naming the claims (name and uid), their owner uid, their binding id and, as
+its one host, the binding's host, filed in the namespace of the claims'
+`hostRef` against the Provider of its `providerUID` (a claim without
+`hostRef` is never released this way). A requester and a distinct approver file
+and approve it; the manager releases the claims only when the claims' host
+signs, for a request made after the claims were read `Orphaned` and at most 2
+minutes before the release, that the VM's placement of that binding is
+`DELETED` (its VM tombstone). It writes the release to the Provider's
+authority log (the request, its approvers, the claims and the proof's
+digest) before it changes any claim, then releases each claim with
+`resourceVersion` and uid preconditions.
+
+Nothing else releases an orphaned claim: not a host that is unreachable,
+quarantined, revoked or retired (its VMs keep running on the network), not a
+placement the host still signs present (`PRESENT`, `CREATING`,
+`OTHER_BINDING`) or does not know (`NO_RECORD`), and not a NIC on an
+`antiSpoof: None` entry (which enforces nothing). A `DELETED` answer exists
+only if a Delete of that placement completed on the host; once the VM object
+is gone the manager sends no Delete, so without one the claim stays
+`Orphaned` for good (see
+[fencing-recovery-requests.md](fencing-recovery-requests.md#orphaned-network-address-claims)
+for what to do). The request needs a development manager with the fencing authority,
+an external authority log, per-host agent enrolment and
+`--dev-network-claims`.
 
 ## Who may write claims
 

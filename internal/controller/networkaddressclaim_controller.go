@@ -87,7 +87,8 @@ func CheckNetworkClaimsFlag(on bool) error {
 // msgNetworkClaimOrphaned is the Orphaned event message. It names no tenant
 // object: the claim itself carries its owner.
 const msgNetworkClaimOrphaned = "the owner VirtualMachine is gone without proof that no host still authorises this " +
-	"address; it is held (never reused) until an approved recovery request releases it"
+	"address; it is held (never reused) until an approved claim_release recovery request releases it on its host's signed " +
+	"proof that the VM's placement is deleted (see the claim's RecoveryRequired condition)"
 
 // NetworkAddressClaimReconciler handles claims whose owner VirtualMachine is
 // gone, and completes the manager's own releases. Every decision rests on

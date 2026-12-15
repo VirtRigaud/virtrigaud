@@ -899,6 +899,13 @@ sent) and its message says to delete it without `orphan-on-delete` or `force-del
   unreachable, which a host Delete could not do;
 - `force-delete` also sends nothing (the claims are orphaned by the claim controller).
 
+An `Orphaned` claim is released only by an approved `claim_release` recovery request, on
+the claims' host's fresh signed answer that the VM's placement of the claims' binding is
+`DELETED` (the proof a plain delete gets): see
+[Orphaned network address claims](fencing-recovery-requests.md#orphaned-network-address-claims).
+A VM left on its host by `orphan-on-delete` or `force-delete` keeps its addresses taken
+until it is removed on the host and the host signs its placement deleted.
+
 **A Create released by `operation_release`.** A Create its host ended on an approved
 `operation_release` recovery request (signed `FAILED_DIRTY` with the reason
 `operation_release`, for example a Create held `OUTCOME_UNKNOWN` because its launch could

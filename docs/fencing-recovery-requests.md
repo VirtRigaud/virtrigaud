@@ -31,7 +31,10 @@ the attestation of every host at the new generation
 `jump_approval` and `reenrol` requests ([Host actions](#host-actions)) and the
 `operation_reinspect` and `operation_release` requests that settle a VM operation held with
 its outcome unknown
-([Operations held with their outcome unknown](#operations-held-with-their-outcome-unknown)). Every other
+([Operations held with their outcome unknown](#operations-held-with-their-outcome-unknown)),
+and the **claim release executor**, which carries out approved `claim_release` requests
+that release `Orphaned` network address claims on their host's signed proof
+([Orphaned network address claims](#orphaned-network-address-claims)). Every other
 action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 [Not implemented yet](#not-implemented-yet).
 
@@ -50,6 +53,7 @@ action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 - [Site restore](#site-restore)
 - [Clock-floor reset batches](#clock-floor-reset-batches)
 - [Operations held with their outcome unknown](#operations-held-with-their-outcome-unknown)
+- [Orphaned network address claims](#orphaned-network-address-claims)
 - [Restore runbook](#restore-runbook)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
@@ -137,14 +141,14 @@ spec:
 | Field | Rule |
 |---|---|
 | `requester` | `username`, `uid`, `groups`, `extra`: the creating user, field by field (see [The seal policy](#the-seal-policy)). Fill it from `kubectl auth whoami -o yaml` (a `SelfSubjectReview`). |
-| `action` | One of `authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`, `operation_reinspect`, `operation_release`. The first four advance the installation's authority generation. |
+| `action` | One of `authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`, `operation_reinspect`, `operation_release`, `claim_release`. The first four advance the installation's authority generation. |
 | `providerRef`, `providerUID` | The target Provider, in the request's namespace; its uid must match, so a Provider deleted and re-created under the same name is not the target. |
 | `additionalProviders` | `{namespace, name, uid}` of other Providers an installation-wide action covers (generation-advancing actions only, at most 256). |
-| `hosts` | Hosts of a host action (Host names in the request's namespace, of the target Provider); required for `fence`, `quarantine` and `reenrol`; for `jump_approval` empty or exactly `parameters.jumpApproval.host`; for `operation_reinspect` and `operation_release` exactly one host, the held attempt's. |
+| `hosts` | Hosts of a host action (Host names in the request's namespace, of the target Provider); required for `fence`, `quarantine` and `reenrol`; for `jump_approval` empty or exactly `parameters.jumpApproval.host`; for `operation_reinspect` and `operation_release` exactly one host, the held attempt's; for `claim_release` exactly one host, the claims' binding host. |
 | `excludedHosts` | Hosts an installation-wide action does not wait for (generation-advancing actions only). |
 | `reason`, `ticket` | Free text, at most 1024 and 256 characters. **Never put a secret here.** |
 | `notAfter` | After the creation and at most 24 hours after it (checked on create and again by the manager). |
-| `parameters` | At most one member, the one matching `action`: `authorityRestore` (optional, for `authority_restore` and `site_restore`), `clockFloorReset` (required for it), `wkeyRotate` (optional), `jumpApproval` (required for it), `operation` (required for `operation_reinspect` and `operation_release`). |
+| `parameters` | At most one member, the one matching `action`: `authorityRestore` (optional, for `authority_restore` and `site_restore`), `clockFloorReset` (required for it), `wkeyRotate` (optional), `jumpApproval` (required for it), `operation` (required for `operation_reinspect` and `operation_release`), `claimRelease` (required for `claim_release`). |
 
 ```yaml
 apiVersion: infra.virtrigaud.io/v1alpha1
@@ -214,7 +218,7 @@ Provider namespace, to named people or groups.
 | Role | Grants |
 |---|---|
 | `virtrigaud-fencing-requester` | `create`, `get`, `list`, `watch` on requests; read approvals; the action verbs (`authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`) on `providers/fencing` |
-| `virtrigaud-fencing-operation-requester` | the same on requests and approvals, and only the VM operation verbs `operation_reinspect` and `operation_release` on `providers/fencing` (a separate role, so that binding the requester role grants neither) |
+| `virtrigaud-fencing-operation-requester` | the same on requests and approvals, and only the VM verbs `operation_reinspect`, `operation_release` and `claim_release` on `providers/fencing` (a separate role, so that binding the requester role grants none of them) |
 | `virtrigaud-fencing-approver` | `create`, `get`, `list`, `watch` on approvals; read requests; `approve` on `providers/fencing` |
 
 Neither grants `update` or `delete`, or any write of a request's status. **Whoever can
@@ -283,7 +287,8 @@ advances the authority generation and for `operation_release` (an administrative
 about a VM operation whose outcome nobody established), and a verified approver signature
 on each, which is not implemented: in that profile no approval counts yet.
 `operation_reinspect` needs one in both profiles: it records only an effect the host
-itself proved, as its own restart recovery would. Every consumed request record
+itself proved, as its own restart recovery would; so does `claim_release`, which releases
+only on the host's own signed proof that the placement is deleted. Every consumed request record
 names at least two distinct people (the requester and an approver).
 
 `Rejected` and `Expired` are final. An `Approved` request is evaluated again until its
@@ -1046,6 +1051,134 @@ host's consumed request journal and its audit event naming the request
 (`recovery-request/<uid>`), the agent's log of each step's proof, and the VM's
 `OperationSignedOutcome` event when the attempt closes.
 
+## Orphaned network address claims
+
+A `NetworkAddressClaim` is left `Orphaned` (hold reason `OwnerGone`) when its
+VirtualMachine is removed without the host's proof that the VM is gone: force-delete,
+or `virtrigaud.io/orphan-on-delete` after the claims were sent (see
+[network-address-claims.md](network-address-claims.md)). The address stays taken, because
+the previous VM may still run on its host. The claim carries the condition
+`RecoveryRequired` (`True`, reason `OwnerGone`) and the claim controller records the
+Warning event `NetworkClaimOrphaned`; both name this action.
+
+`claim_release` releases such claims **only on the claims' own host's fresh signed
+answer that the VM's placement of the claims' binding is `DELETED`**. That answer comes
+from the host's VM tombstone, which only a completed Delete of that placement writes and
+no store rollback re-creates; it is the same proof a plain Delete releases claims on. No
+other evidence is accepted:
+
+| Evidence | Accepted | Why |
+|---|---|---|
+| The claims' host signs the placement `DELETED` (fresh, verified, bound to the VM uid and binding) | yes | the VM's NICs (every TAP and its filter) were removed before the host forgot the VM |
+| The host signs the placement `PRESENT`, `CREATING`, `OTHER_BINDING` or `NO_RECORD` | no | the VM may still use the addresses; `NO_RECORD` is never "deleted" (a pruned tombstone, or a placement the host never had) |
+| The host is unreachable, its answer does not verify or comes from an agent that is not `READY`, or the answer is older than the reading of the claims or more than 2 minutes old | no | no evidence |
+| The host is quarantined, its enrolment revoked or retired, or the Provider fenced | no | nothing in this release proves that a host's running VMs left the network: a quarantined or revoked host keeps running its VMs, so this is never taken as isolation |
+| `antiSpoof: None` on the NIC | no | `None` enforces nothing and is never isolation |
+
+**When is there a `DELETED` answer?** Only when a Delete of that very placement (VM uid
+and binding) completed on the host: the host writes the tombstone when it completes the
+Delete. That is the case, for example, for a VM force-deleted while its Delete was already
+accepted by the host and completed later, or deleted with `orphan-on-delete` after a Delete
+of it completed. The manager sends a Delete only for a VirtualMachine that exists, so once
+the VM object is gone **nothing in this release can make the host delete that placement**:
+if no Delete of it ever completed on the host, the host answers `PRESENT` (or `NO_RECORD`
+once its records are gone) and the claims stay `Orphaned` for good, their addresses taken.
+That is deliberate (fail closed): the previous VM may still run there. What to do then:
+give the new VM other addresses; keep the old VM's host and its records until it can be
+cleaned up by hand; and prefer a plain delete (which waits for the host) over
+`force-delete` and `orphan-on-delete` whenever the host can be reached. A claim whose host's
+tombstone was pruned stays `Orphaned` too.
+
+**Which Host.** A Host name is unique only per namespace, and a VM may use a Provider of
+another namespace. Every claim therefore records, when the manager creates it, the
+namespace and the Provider uid of its binding's Host (`spec.owner.hostRef`, immutable,
+written only by the manager). A `claim_release` acts only on claims whose `hostRef` is the
+request's namespace and target Provider: a same-named Host of another namespace or
+Provider can never speak for them. A claim made before managers recorded `hostRef` has
+none and is never released by a request (`Rejected`, `ClaimNotReleasable`).
+
+```yaml
+apiVersion: infra.virtrigaud.io/v1alpha1
+kind: FencingRecoveryRequest
+metadata:
+  name: release-web-1-claims
+  namespace: tenant-a                      # the Provider's namespace
+spec:
+  requester: {username: alice@example.com, groups: [system:authenticated, sre]}
+  action: claim_release
+  providerRef: {name: ch}
+  providerUID: 3f0c6c0e-...
+  hosts: [host-a]                          # the claims' spec.owner.binding.host
+  parameters:
+    claimRelease:
+      ownerUID: 7d1e...                    # the claims' spec.owner.uid (the gone VM's uid)
+      bindingID: 9a4b...                   # the claims' spec.owner.binding.id, 32 hex characters
+      claims:                              # 1 to 64 claims of that owner and binding
+      - {name: ip4-..., uid: 0b2f...}      # each claim's metadata.name (ip4-, ip6- or mac-) and metadata.uid
+  reason: web-1 force-deleted during the host-a outage; host-a deleted it since
+  notAfter: "2026-12-14T18:00:00Z"
+```
+
+List the claims with `kubectl get nac -l network.virtrigaud.io/owner-uid=<uid>` (claims
+are cluster-scoped; only their viewer role can read them).
+
+It is evaluated and approved like every other request: the requester needs the verb
+`claim_release` on `providers/fencing` of the Provider (the
+`virtrigaud-fencing-operation-requester` role), and one approver other than the requester
+who is allowed `approve`, under the seal policy and the recovery policy in force. **Before
+anything is consumed** the manager reads every named claim from the API server and checks:
+
+- the request's host is a `Host` of the target Provider, and that Provider has the
+  request's `providerUID` (otherwise `Rejected`);
+- each claim exists with the named uid, matches its address key, names the request's
+  `ownerUID` and binding (`hosts[0]`, `bindingID`), records the request's namespace and
+  Provider uid as its Host's (`spec.owner.hostRef`), and is `Orphaned` and not being
+  deleted (otherwise `Rejected`, reason `ClaimNotReleasable`; a claim still `InUse` or
+  `Releasing` of the same owner and binding keeps the request `Approved` and is checked
+  again, as its owner may still be going away);
+- the claims' owner VirtualMachine is gone: no object of its namespace and name with its
+  uid (`Approved`, `ClaimNotReleasable`, otherwise);
+- the network claims admission policy is verified (`Approved`,
+  `ClaimPolicyUnverified`, otherwise);
+- the claims' host gives a proof now (`Approved`, `ClaimProofMissing` with the reason
+  otherwise, for example "the claims' host signs the placement PRESENT, not DELETED").
+
+Then the request is consumed (`request_consumed`, with the requester's and the
+approvers' identity digests) and `Executing`. The manager reads the claims again, asks the
+host again, and only with a proof writes the request's `host_action` record
+(`claim_release`: the host, the enrolment that signed the proof, the VM uid, the binding,
+every claim name, the proof kind `placement_deleted` and the SHA-256 of the signed answer)
+to the Provider's authority log **before** it changes any claim. Each claim is then
+released through the claim lifecycle: `Released` with the resourceVersion it was read at,
+deleted with uid and resourceVersion preconditions, its finalizer removed. The claim's name
+is the lock on the address: until the claim is gone, another VM's claim of the address is
+refused (`AddressInUse`, `MACInUse`); a claim created again under the name afterwards is a
+new owner's and is never touched. The finished record ends the request `Completed`; it
+names again the proof the claims were last released on (its answer digest and the
+enrolment that signed it), which differs from the `host_action` record's when the release
+was resumed after a restart on a new proof. If a release is interrupted twice after some
+claims were released, an intermediate pass's proof is named only in the manager log. The
+status message counts the claims released by the request and those already released.
+
+Without a proof after consumption (the host went away meanwhile) the request stays
+`Executing` (`ClaimProofMissing`) and the host is asked again; with no proof by `notAfter`
+it ends `Failed` and the claims stay `Orphaned`. A claim found not releasable after
+consumption ends it `Failed` too (the claims not yet released stay `Orphaned`). A manager
+that restarts reads the consumption, the record and the finished record from the log and
+the claims from the API server, and asks for a fresh proof before it releases any claim
+that is still `Orphaned`; a finished request is never acted on again, and a second request
+for claims already released is `Rejected`.
+
+The executor runs only on a development manager with the fencing authority, an external
+authority log, per-host agent enrolment and `--dev-network-claims`; without them an
+approved `claim_release` stays `Approved` until it expires.
+
+**Audit.** The request and its approvals (the API server and its audit log), the
+`request_consumed`, `host_action` (`claim_release`) and finished records in the Provider's
+authority log, and the manager's log lines `Signed decision` (the verified answer, encoded)
+and `Network address claims released by an approved recovery request` (request uid,
+claims, proof kind, answer digest, enrolment).
+
 ## Restore runbook
 
 1. Restore etcd with a revision bump: `etcdutl snapshot restore --bump-revision
@@ -1091,7 +1224,7 @@ possible; the regulated profile's approver signatures close this.
 
 | Field | Meaning |
 |---|---|
-| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)); for a host action also `Executing`, `Completed`, `Failed` (see [Host actions](#host-actions)); for a `clock_floor_reset` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Clock-floor reset batches](#clock-floor-reset-batches)) |
+| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)); for a host action also `Executing`, `Completed`, `Failed` (see [Host actions](#host-actions)); for a `clock_floor_reset` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Clock-floor reset batches](#clock-floor-reset-batches)); for a `claim_release` also `Executing`, `Completed`, `Failed` (see [Orphaned network address claims](#orphaned-network-address-claims)) |
 | `specDigest` | the digest approvals must name |
 | `observedProviderUIDs` | the covered Providers, as verified |
 | `approvals` | each approval: name, approver's user name, decision, whether it counts and why not |
@@ -1233,14 +1366,35 @@ Against envtest's API server (`internal/fencing`):
   requester role (`internal/fencing`); the judgement of the host's answers, a reinspected attempt closing
   `Succeeded` with nothing sent again, a released power operation never retried, and a
   released Delete followed by one new Delete (`internal/controller`);
+- claim releases: on envtest (`internal/fencing`), a release with a fresh signed `DELETED`
+  proof, consumed with the requester's and the approver's identity digests, its record
+  (host, signing enrolment, VM uid, binding, claims, proof kind, answer digest) written
+  before any claim is released, the address refused to another VM until the release and
+  claimed by it after, and a re-run, a restart and a second request changing nothing;
+  refusals, with nothing consumed, without an answer, with an unverified one, one from
+  another host, about another VM or binding, one that is not `DELETED`, one older than the
+  reading of the claims and a stale one; an unapproved and a self-approved request; a claim
+  not `Orphaned`, an owner VM still present, a host of another Provider, claims of another
+  binding or owner, a replaced claim, and an unverified claims policy; a proof asked again
+  after consumption (`Failed` at `notAfter`, the claims kept) and a release resumed after
+  its record; the judgement of a proof and the record's shape (unit tests); the host
+  side's verification of the signed answer (`internal/controller`) and the claim
+  lifecycle's release of an `Orphaned` claim (`internal/netclaim`);
 - mutation guards (`internal/fencing/mutation_guard.go`,
   `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`,
-  `internal/fencing/mutation_guard_batch.go`, `internal/controller/mutation_guard.go`,
+  `internal/fencing/mutation_guard_batch.go`, `internal/fencing/mutation_guard_claimrelease.go`,
+  `internal/controller/mutation_guard.go`,
   `internal/operation/grantverify/mutation_guard.go`,
   `internal/agent/internal/guard/guard.go`, `hack/agent-mutation.sh`): each switched off
   must make one of these tests fail.
 
 ## Not implemented yet
+
+- Releasing an `Orphaned` network address claim on evidence that its host is fenced or
+  isolated: no such evidence exists yet (quarantine, revocation and retirement leave the
+  host's running VMs on the network), so `claim_release` accepts only the host's signed
+  `DELETED` placement. A VM still present on an unreachable or lost host keeps its
+  addresses taken.
 
 - Settling an operation held `OutcomeUnknown` by resuming it: a reinspection that proves
   some steps but finds a later one never begun keeps the hold (`step_not_started`); only a

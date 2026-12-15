@@ -81,6 +81,9 @@ func canonicalSpec(spec infrav1alpha1.FencingRecoveryRequestSpec) infrav1alpha1.
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+	if p := out.Parameters; p != nil && p.ClaimRelease != nil {
+		slices.SortFunc(p.ClaimRelease.Claims, func(a, b infrav1alpha1.RecoveryClaimRef) int { return strings.Compare(a.Name, b.Name) })
+	}
 	return out
 }
 

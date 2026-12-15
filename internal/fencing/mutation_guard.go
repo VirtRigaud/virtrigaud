@@ -463,5 +463,6 @@ func mutationGuards() []mutationGuard {
 		guardProposedAboveCertified, guardProposedWithinMargin, guardRecoveryCRDShape, guardSpecDigestCanonical,
 		guardRecoverySAREvaluationErrorTransient, guardLogRecordTrustDomain, guardRecordIssuerDigestIsSigner,
 		guardIssuerCertExtensions, guardAdvanceIssuerCertified, guardRestoreIssuerCertified, guardRestoreRequestConsumed,
-		guardRestoreOldHeadIsPrevious, guardLogOldIncarnationTail, guardOpenIncarnationRecheck, guardIssuerConfigMapBinding}, append(append(restoreMutationGuards(), hostActionMutationGuards()...), batchMutationGuards()...)...)
+		guardRestoreOldHeadIsPrevious, guardLogOldIncarnationTail, guardOpenIncarnationRecheck, guardIssuerConfigMapBinding}, append(append(append(restoreMutationGuards(), hostActionMutationGuards()...), batchMutationGuards()...),
+		claimReleaseMutationGuards()...)...)
 }

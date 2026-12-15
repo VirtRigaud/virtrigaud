@@ -495,6 +495,12 @@ or address: `None` provides **no isolation**. The host reports, in its
 signed answer about a VM, the anti-spoofing it reads back from each NIC's
 filter, which the manager uses to release an address the VM no longer wants
 (see [network-address-claims.md](network-address-claims.md#releasing-an-address-a-running-vm-no-longer-wants)).
+The addresses of a VM removed without the host's proof that it is gone
+(force-delete, orphan-on-delete) stay claimed (`Orphaned`) until an approved
+`claim_release` recovery request releases them on the host's signed answer
+that the VM's placement is deleted
+([network-address-claims.md](network-address-claims.md#releasing-an-orphaned-claim));
+an `antiSpoof: None` NIC is never taken as evidence that an address is unused.
 
 **Redelivery.** A Create, power-on or restart whose delivery was lost (its
 host signs that it holds no record of the operation) is delivered again only

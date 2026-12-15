@@ -43,6 +43,7 @@ import (
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
+	"github.com/projectbeskar/virtrigaud/internal/netclaim"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 )
 
@@ -453,13 +454,30 @@ func newHostActionExecutor(c client.Client, authority *fencing.Authority, log *f
 	return &fencing.HostActionExecutor{Authority: authority, Records: log, Client: c}
 }
 
+// newClaimReleaseExecutor builds the claim_release executor when the host
+// action executor, the network claim store and its policy gate, and signed
+// host answers are all configured (nil otherwise: approved claim_release
+// requests then stay Approved until they expire, and Orphaned claims stay
+// Orphaned).
+func newClaimReleaseExecutor(hostActions *fencing.HostActionExecutor, store *netclaim.Store, policy *netclaim.PolicyGate,
+	answers *controller.HostAnswers, reader client.Reader, providers controller.ProviderResolver) *fencing.ClaimReleaseExecutor {
+	if hostActions == nil || store == nil || policy == nil || answers == nil {
+		setupLog.Info("Approved claim_release requests are not carried out: they need the host action executor, --" +
+			controller.DevNetworkClaimsFlagName + " and per-host agent enrolment")
+		return nil
+	}
+	return &fencing.ClaimReleaseExecutor{HostActions: hostActions, Claims: store, Reader: reader, Policy: policy,
+		Prover: &controller.ClaimPlacementProver{Answers: answers, Reader: reader, Providers: providers}}
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
 // CRDs are served, with the restore executor when there is one. Without
 // the CRDs it logs and registers nothing: no request can exist, so none is
 // acted on.
 func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte,
-	maxPending int, executor *fencing.RestoreExecutor, reset *fencing.ResetExecutor, hostActions *fencing.HostActionExecutor) error {
+	maxPending int, executor *fencing.RestoreExecutor, reset *fencing.ResetExecutor, hostActions *fencing.HostActionExecutor,
+	claimReleases *fencing.ClaimReleaseExecutor) error {
 	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
 	if _, err := mgr.GetRESTMapper().RESTMapping(gk, infrav1alpha1.GroupVersion.Version); err != nil {
 		if meta.IsNoMatchError(err) {
@@ -483,7 +501,8 @@ func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority 
 		Restore:   executor,
 		Reset:     reset,
 
-		HostActions: hostActions,
+		HostActions:   hostActions,
+		ClaimReleases: claimReleases,
 
 		MaxPendingPerNamespace: maxPending,
 	}).SetupWithManager(mgr)
