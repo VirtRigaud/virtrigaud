@@ -221,14 +221,14 @@ func (s *Server) operate(ctx context.Context, method string, req any) (any, erro
 	opHex := hex.EncodeToString(body.GetOpId())
 	audit := func(decision, reason string) {
 		s.opts.Log.Info("operation decision", "decision", decision, "reason", reason, "method", method,
-			"op", opHex, "enrolment", hex.EncodeToString(body.GetEnrolmentId()), "vm", body.GetVmUid(),
+			"op_id", opHex, "epoch", body.GetEpoch().GetCounter(), "enrolment", hex.EncodeToString(body.GetEnrolmentId()), "vm", body.GetVmUid(),
 			"kind", body.GetKind().String(), "attempt", body.GetAttempt(), "actor", actor)
 	}
 	ref := opstore.OpRef{EnrolmentID: body.GetEnrolmentId(), OpID: body.GetOpId()}
 	seen, err := s.opts.Operations.AnswerOp(ctx, ref, 0)
 	if err != nil {
 		audit("error", "store")
-		s.opts.Log.Error(err, "the operation store could not be read", "op", opHex)
+		s.opts.Log.Error(err, "the operation store could not be read", "op_id", opHex, "epoch", body.GetEpoch().GetCounter())
 		return nil, status.Error(codes.Unavailable, "the host's operation store could not decide; ask again with the same op_id")
 	}
 	if !seen.Found {
@@ -282,7 +282,7 @@ func (s *Server) operate(ctx context.Context, method string, req any) (any, erro
 	if err != nil {
 		// The store could not decide; nothing may be said about the op_id.
 		audit("error", "store")
-		s.opts.Log.Error(err, "the operation store could not decide", "op", opHex)
+		s.opts.Log.Error(err, "the operation store could not decide", "op_id", opHex, "epoch", body.GetEpoch().GetCounter())
 		return nil, status.Error(codes.Unavailable, "the host's operation store could not decide; ask again with the same op_id")
 	}
 	switch d.Outcome {

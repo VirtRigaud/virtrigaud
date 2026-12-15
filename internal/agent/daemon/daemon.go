@@ -1812,7 +1812,7 @@ func (d *daemon) auditEvent(ev opstore.AuditEvent) {
 		slog.New(logr.ToSlogHandler(d.log)).Warn("operation events not logged", "reason", ev.Reason, "topActor", ev.Actor)
 		return
 	}
-	d.log.Info("operation event", "seq", ev.Seq, "event", ev.Event, "op", hex.EncodeToString(ev.Ref.OpID),
+	d.log.Info("operation event", "seq", ev.Seq, "event", ev.Event, "op_id", hex.EncodeToString(ev.Ref.OpID),
 		"enrolment", hex.EncodeToString(ev.Ref.EnrolmentID), "vm", ev.VMUID, "kind", ev.Kind.String(),
 		"actor", ev.Actor, "reason", ev.Reason, "state", ev.State.String(), "replayed", ev.Replayed)
 }
@@ -1827,7 +1827,7 @@ func (d *daemon) stepEvent(ev opstore.StepEvent) {
 	op := hex.EncodeToString(ev.Ref.OpID)
 	if ev.Inspection {
 		if ev.Failed {
-			slog.New(logr.ToSlogHandler(d.log)).Warn("operation step inspection failed", "op", op, "vm", ev.VMUID,
+			slog.New(logr.ToSlogHandler(d.log)).Warn("operation step inspection failed", "op_id", op, "vm", ev.VMUID,
 				"kind", ev.Kind.String(), "step", ev.Step, "index", ev.Index, "error", ev.Err)
 		}
 		return
@@ -1836,10 +1836,10 @@ func (d *daemon) stepEvent(ev opstore.StepEvent) {
 	if ev.End {
 		phase = "end"
 	}
-	d.log.Info("operation step", "op", op, "vm", ev.VMUID, "kind", ev.Kind.String(),
+	d.log.Info("operation step", "op_id", op, "vm", ev.VMUID, "kind", ev.Kind.String(),
 		"step", ev.Step, "index", ev.Index, "phase", phase, "failed", ev.Failed)
 	if ev.End && ev.Failed {
-		slog.New(logr.ToSlogHandler(d.log)).Warn("operation step failed", "op", op, "vm", ev.VMUID,
+		slog.New(logr.ToSlogHandler(d.log)).Warn("operation step failed", "op_id", op, "vm", ev.VMUID,
 			"kind", ev.Kind.String(), "step", ev.Step, "index", ev.Index, "error", ev.Err)
 	}
 }

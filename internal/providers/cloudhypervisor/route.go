@@ -20,6 +20,7 @@ package cloudhypervisor
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -385,15 +386,20 @@ func (p *Provider) mutate(ctx context.Context, r route, raw []byte, decoded prot
 	if err != nil {
 		return nil, err
 	}
+	attrs := []any{"method", r.method, "host", logID(host)}
 	if env, err := grantverify.CheckOuter(decoded); err == nil {
+		attrs = append(attrs, grantAttribution(env.GetGrant())...)
 		if err := p.opts.LeaseGate.Allow(env.GetGrant()); err != nil {
+			p.log.Warn("mutation not relayed: the lease gate refused its grant", append(attrs, "code", status.Code(err).String())...)
 			return nil, err
 		}
 	}
 	out := &emptypb.Empty{}
 	if err := p.forward(ctx, host, r.method, rawFrame(raw), out, true, 0); err != nil {
+		p.log.Info("mutation not answered by the host's agent", append(attrs, "code", status.Code(err).String())...)
 		return nil, err
 	}
+	p.log.Info("mutation relayed; the host's agent answered", attrs...)
 	resp := r.newResponse()
 	if err := proto.Unmarshal(frameBytes(out), resp); err != nil {
 		// The agent performed, or accepted, the call: its answer must not
@@ -410,6 +416,27 @@ func (p *Provider) mutate(ctx context.Context, r route, raw []byte, decoded prot
 		t.GetTask().Id = ref
 	}
 	return resp, nil
+}
+
+// Log field names that attribute a mutation line to its operation and fencing
+// term. They are the same in the manager, the Provider and the host agent.
+const (
+	logKeyOpID  = "op_id"
+	logKeyEpoch = "epoch"
+)
+
+// grantAttribution returns the log fields op_id (hex) and epoch (the grant's
+// fencing epoch counter, 0 when the grant carries none) of grant, or none when
+// its body does not decode. Nothing else of the grant is logged.
+func grantAttribution(grant *providerv1.OperationGrant) []any {
+	if grant == nil {
+		return nil
+	}
+	var b providerv1.GrantBody
+	if err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(grant.GetBody(), &b); err != nil {
+		return nil
+	}
+	return []any{logKeyOpID, hex.EncodeToString(b.GetOpId()), logKeyEpoch, b.GetEpoch().GetCounter()}
 }
 
 // forward sends req on method to host's agent, after its Hello, under its
