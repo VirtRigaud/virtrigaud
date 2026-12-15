@@ -249,6 +249,10 @@ const (
 	// sent) only to a host whose verified answer shows an agent that
 	// realises several NICs.
 	guardMultiNICAgentLabel mutationGuard = "multi-nic-agent-label"
+	// guardNICSegmentVerified: a NIC whose host signs it active on another
+	// access VLAN than its catalogue entry's is shown Degraded, with no
+	// address Authorized.
+	guardNICSegmentVerified mutationGuard = "nic-segment-verified"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -269,5 +273,5 @@ func mutationGuards() []mutationGuard {
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff,
 		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff, guardDirtyCreateDeleteGuidance,
 		guardNICFreshAfterWrite, guardNICExpiryOnDeletion, guardNICExpiryKeepsImmediate,
-		guardMultiNICAgentLabel}
+		guardMultiNICAgentLabel, guardNICSegmentVerified}
 }

@@ -300,7 +300,8 @@ func (r *VirtualMachineReconciler) commitObservedNetworks(ctx context.Context, v
 	}
 	for _, name := range degraded {
 		r.recordEvent(vm, corev1.EventTypeWarning, eventReasonNICEnforcementDegraded, fmt.Sprintf(
-			"the host of NIC %s reports, in a verified answer, weaker anti-spoofing than its catalogue entry asks: "+
+			"the host of NIC %s reports, in a verified answer, weaker anti-spoofing than its catalogue entry asks, "+
+				"or the NIC on another VLAN than its entry's: "+
 				"treat the NIC as unprotected", name))
 	}
 }
@@ -425,6 +426,15 @@ func observedNetworks(spec []infravirtrigaudiov1beta1.VMNetworkRef, prev []infra
 		}
 		observeMAC(n, ns, o.claims)
 		observeEnforcement(n, res, ns, o.state != nil)
+		if offSegment(res, ns) {
+			// The host signs the NIC active on another access VLAN than
+			// its entry's (or not exactly an access port of it): whatever
+			// its filter enforces, the NIC is not where its entry puts it.
+			// It is treated as unprotected, and none of its addresses is
+			// shown Authorized.
+			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementDegraded
+			ns = nil
+		}
 		if o.claims != nil {
 			var ref *infravirtrigaudiov1beta1.VMNetworkRef
 			if i < len(spec) && spec[i].Name == n.Name {
@@ -492,6 +502,22 @@ func observeEnforcement(n *infravirtrigaudiov1beta1.VMNetworkInterfaceStatus, re
 			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementCurrent
 		}
 	}
+}
+
+// offSegment reports whether ns (a NIC's state in a fresh verified answer)
+// shows the NIC active on another access VLAN than its resolved entry res
+// puts it on: an Access entry's VLAN must be the one the host read the
+// NIC's endpoint back on; an Untagged entry's NIC reports none. Without an
+// entry that resolves, or a state, there is nothing to compare.
+func offSegment(res *netcatalog.ResolvedNIC, ns *providerv1.NICState) bool {
+	if res == nil || ns == nil || !ns.GetActive() || mutationOff(guardNICSegmentVerified) {
+		return false
+	}
+	want := uint32(0)
+	if res.Identity.Mode == infravirtrigaudiov1beta1.NetworkSegmentationAccess && res.Identity.VLANID > 0 {
+		want = uint32(res.Identity.VLANID)
+	}
+	return ns.GetAccessVlan() != want
 }
 
 // enforcedMode is the status name of a verified enforcement ("" for any

@@ -53,8 +53,9 @@ type statusNICs struct {
 
 func (s *statusNICs) report(uid string, running bool) []*providerv1.NICState {
 	s.answers.Add(1)
+	// On the entry's access VLAN (120), as the host reads it back.
 	n := &providerv1.NICState{Name: "net0", Mac: netmac.Derive(uid, "net0", 0), Active: running,
-		Enforced: providerv1.EnforcedAntiSpoof(s.enforced.Load())}
+		Enforced: providerv1.EnforcedAntiSpoof(s.enforced.Load()), AccessVlan: 120}
 	if s.broken.Load() {
 		n.Mac = n.Mac[:5]
 	}
