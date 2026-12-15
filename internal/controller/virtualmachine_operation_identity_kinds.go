@@ -559,8 +559,8 @@ const eventReasonOperationSuperseded = "OperationSuperseded"
 // (names and numbers only), and requeues: the next reconcile sends the
 // signed Delete.
 func (r *VirtualMachineReconciler) supersedeForDelete(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	a *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, error) {
-	return r.supersedeAttempt(ctx, vm, a, "the VM's Delete", fmt.Sprintf(
+	provider *infravirtrigaudiov1beta1.Provider, a *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, error) {
+	return r.supersedeAttempt(ctx, vm, provider, a, "the VM's Delete", fmt.Sprintf(
 		"%s attempt %d (op_id %s) was held, and its outcome cannot be learned; it is superseded by the VM's Delete. What it did on the "+
 			"host is unknown; its intent Secret %s is kept in the Provider's namespace as evidence while the VM exists",
 		a.Kind, a.Attempt, a.OpID, intentSecretName(a.OpID)))
@@ -601,8 +601,8 @@ func powerIntentWithdrawn(vm *infravirtrigaudiov1beta1.VirtualMachine, networkRe
 // Describe reports the VM's power state and the one the spec asks for
 // follows.
 func (r *VirtualMachineReconciler) supersedeForPowerChange(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	a *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, error) {
-	return r.supersedeAttempt(ctx, vm, a, "a change of spec.powerState", fmt.Sprintf(
+	provider *infravirtrigaudiov1beta1.Provider, a *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, error) {
+	return r.supersedeAttempt(ctx, vm, provider, a, "a change of spec.powerState", fmt.Sprintf(
 		"%s attempt %d (op_id %s) was not delivered again: its host signed it holds no record of it, and the VM's "+
 			"spec.powerState no longer asks for it. It is superseded and never delivered again; its intent Secret %s is kept in "+
 			"the Provider's namespace as evidence while the VM exists",
@@ -614,7 +614,7 @@ func (r *VirtualMachineReconciler) supersedeForPowerChange(ctx context.Context, 
 // numbers only), and requeues: the next reconcile goes on without it. by
 // names what superseded it, for the log.
 func (r *VirtualMachineReconciler) supersedeAttempt(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	a *infravirtrigaudiov1beta1.OperationAttempt, by, msg string) (ctrl.Result, error) {
+	provider *infravirtrigaudiov1beta1.Provider, a *infravirtrigaudiov1beta1.OperationAttempt, by, msg string) (ctrl.Result, error) {
 	done := *a
 	done.Phase, done.Outcome = infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded
 	done.OutcomeReason, done.LastTransitionTime = "", metav1.NewTime(r.now())
@@ -622,7 +622,8 @@ func (r *VirtualMachineReconciler) supersedeAttempt(ctx context.Context, vm *inf
 		log.FromContext(ctx).Info("The superseded marker was not written; retrying", "error", err.Error())
 		return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
-	log.FromContext(ctx).Info("A held attempt was superseded by "+by, "kind", a.Kind, "attempt", a.Attempt, "opID", a.OpID)
+	log.FromContext(ctx).Info("A held attempt was superseded by "+by,
+		append(r.opLogFields(provider, a.OpID), "kind", a.Kind, "attempt", a.Attempt)...)
 	r.recordEvent(vm, corev1.EventTypeWarning, eventReasonOperationSuperseded, msg)
 	return ctrl.Result{Requeue: true}, nil
 }
@@ -662,7 +663,7 @@ const eventReasonOperationAcknowledged = "OperationAcknowledged"
 // annotation names exactly) and, if so, removes the annotation and records an
 // event. A Create or Delete attempt is never acknowledged this way.
 func (r *VirtualMachineReconciler) consumeAcknowledgement(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	prev *infravirtrigaudiov1beta1.OperationAttempt) (bool, error) {
+	provider *infravirtrigaudiov1beta1.Provider, prev *infravirtrigaudiov1beta1.OperationAttempt) (bool, error) {
 	if !repeatableKind(contracts.OperationKind(prev.Kind)) || prev.OpID == "" ||
 		vm.Annotations[acknowledgeOperationAnnotation] != prev.OpID {
 		return false, nil
@@ -673,7 +674,8 @@ func (r *VirtualMachineReconciler) consumeAcknowledgement(ctx context.Context, v
 		return false, fmt.Errorf("remove the operation acknowledgement of VirtualMachine %s/%s: %w", vm.Namespace, vm.Name, err)
 	}
 	vm.Annotations, vm.ResourceVersion = patched.Annotations, patched.ResourceVersion
-	log.FromContext(ctx).Info("A FailedDirty attempt was acknowledged", "kind", prev.Kind, "attempt", prev.Attempt, "opID", prev.OpID)
+	log.FromContext(ctx).Info("A FailedDirty attempt was acknowledged",
+		append(r.opLogFields(provider, prev.OpID), "kind", prev.Kind, "attempt", prev.Attempt)...)
 	r.recordEvent(vm, corev1.EventTypeNormal, eventReasonOperationAcknowledged, fmt.Sprintf(
 		"The FailedDirty hold of %s attempt %d (op_id %s) was acknowledged with %s; a new attempt of that kind may follow",
 		prev.Kind, prev.Attempt, prev.OpID, acknowledgeOperationAnnotation))
