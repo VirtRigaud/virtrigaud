@@ -546,8 +546,10 @@ func (e *Executor) mayRun(ctx context.Context, vm string) bool {
 
 // checkRecordedAuthorization checks a power-on or reboot step run without
 // its request against the VM's NICs: a NIC with a recorded authorisation
-// must still be realisable exactly on this host (its physical network ready,
-// untagged and at the recorded MTU); a NIC realised without one (a VM
+// must still be realisable exactly on this host (its physical network ready
+// and at the recorded MTU; untagged for an untagged NIC, or filtering VLANs
+// with the NIC's recorded access VLAN permitted and listed, on the VLAN its
+// authorisation names); a NIC realised without one (a VM
 // created before authorisations, whose first authorised start was not
 // recorded before the agent restarted) is checked against the host's
 // current physical network: it must be the NIC's, reported ready, and

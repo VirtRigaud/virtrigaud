@@ -103,6 +103,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/redact"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -982,22 +983,23 @@ func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string,
 		}
 		name, _ := a.TapName()
 		names[name] = true
-		if e.offSegment(n) {
-			// Fail closed: an authorised NIC whose recorded VLAN is not its
-			// authorisation's, or that its physical network no longer
-			// permits, is never re-asserted (on any VLAN) and its TAP is
-			// set down; a power-on or reboot refuses it.
+		if why := e.offSegment(n); why != "" {
+			// Fail closed: a NIC whose recorded segment its physical
+			// network no longer permits (or not its recorded
+			// authorisation's), or whose access VLAN the bridge does not
+			// enforce now, is never re-asserted (on any VLAN) and its TAP
+			// is set down; a power-on or reboot refuses it. A NIC whose
+			// bridge filters again is re-asserted on its recorded VLAN by
+			// a later reconcile.
 			off[name] = true
 			if err := b.Deactivate(ctx, a.ID, a.BindingID); err != nil {
 				offErrs = append(offErrs, fmt.Errorf("cloudhypervisor: set NIC %s of VM %s down: %w", n.Name, vm, err))
-				skipped = append(skipped, netlife.Finding{TapName: name, Detail: "the NIC's recorded access VLAN is not its " +
-					"authorisation's or no longer permitted on its physical network, and its TAP could not be set down: " +
+				skipped = append(skipped, netlife.Finding{TapName: name, Detail: why + ", and its TAP could not be set down: " +
 					redact.Bound(err.Error(), maxErrorText, "...")})
 				continue
 			}
 			setDown = append(setDown, a.ID)
-			skipped = append(skipped, netlife.Finding{TapName: name, Detail: "the NIC's recorded access VLAN is not its " +
-				"authorisation's or no longer permitted on its physical network: its TAP is set down and not re-asserted"})
+			skipped = append(skipped, netlife.Finding{TapName: name, Detail: why + ": its TAP is set down and not re-asserted"})
 			continue
 		}
 		desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing, Allow: n.allowSet(a.MAC)})
@@ -1034,17 +1036,51 @@ func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string,
 	return rep, err
 }
 
-// offSegment reports whether authorised NIC n (not being released) is
-// recorded on another access VLAN than its recorded authorisation's, or on a
-// segment its physical network no longer permits (another MTU, a VLAN
-// withdrawn from the agent's configuration, the physical network gone):
-// such a NIC is failed closed by the network reconcile.
-func (e *Executor) offSegment(n nicRecord) bool {
-	if n.Authorized == nil || n.Releasing || guard.Off(guard.CHNetVLANRecoveryFailClosed) {
-		return false
+// offSegment says why NIC n (not being released) is failed closed by the
+// network reconcile, or "": an authorised NIC recorded on another access
+// VLAN than its recorded authorisation's, or on a segment its physical
+// network no longer permits (another MTU, a VLAN withdrawn from the
+// agent's configuration, the physical network gone); a NIC without an
+// authorisation recorded on another segment than its physical network's
+// (its host VLAN or MTU changed); and any NIC on an access VLAN while the
+// physical network's current report does not show the bridge filtering
+// VLANs with that VLAN listed (a bridge that stopped filtering puts every
+// port and the uplink on one segment). Without a report at all (before the
+// first one) only the configuration is checked.
+func (e *Executor) offSegment(n nicRecord) string {
+	if n.Releasing {
+		return ""
 	}
 	p, ok := e.physnet(n.Physnet)
-	return n.Authorized.AccessVLAN != uint32(n.Segment.AccessVLAN) || !ok || !p.permitsSegment(n.Segment)
+	if !guard.Off(guard.CHNetVLANRecoveryFailClosed) {
+		switch {
+		case n.Authorized != nil && (n.Authorized.AccessVLAN != uint32(n.Segment.AccessVLAN) || !ok || !p.permitsSegment(n.Segment)):
+			return "the NIC's recorded access VLAN is not its authorisation's or no longer permitted on its physical network"
+		case n.Authorized == nil && (!ok || n.Segment != p.Segment):
+			return "the NIC's recorded segment is no longer its physical network's"
+		}
+	}
+	if n.Segment.AccessVLAN != 0 && e.hasPhysnetReport() && !e.vlanEnforcedNow(n.Physnet, n.Segment.AccessVLAN) &&
+		!guard.Off(guard.CHNetVLANFilteringNow) {
+		return "the NIC's physical network does not report its bridge filtering VLANs with the NIC's access VLAN now"
+	}
+	return ""
+}
+
+// hasPhysnetReport reports whether the executor has the physical networks'
+// report (SetPhysnetStates).
+func (e *Executor) hasPhysnetReport() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.physnetStates != nil
+}
+
+// vlanEnforcedNow reports whether physical network name's current report
+// shows it ready, its bridge filtering VLANs (not untagged) and vlan listed
+// among its access VLANs.
+func (e *Executor) vlanEnforcedNow(name string, vlan uint16) bool {
+	st := e.currentPhysnet(name)
+	return st != nil && st.GetReady() && !st.GetUntagged() && hostidentity.PhysnetAllowsVLAN(st, uint32(vlan))
 }
 
 // mergeReport appends r to rep.
@@ -1133,7 +1169,10 @@ func (e *Executor) VMNetworkState(ctx context.Context, vm string, binding []byte
 		// untagged NIC's bridge does not filter VLANs, so its TAP's bridge
 		// VLANs say nothing: 0.
 		if n.Segment.AccessVLAN != 0 {
-			if found {
+			// Only while the physical network's current report shows the
+			// bridge filtering with the VLAN listed: on a bridge that
+			// stopped filtering the TAP's VLAN entries isolate nothing.
+			if found && (e.vlanEnforcedNow(n.Physnet, n.Segment.AccessVLAN) || guard.Off(guard.CHNetNICStateVLANReported)) {
 				st.AccessVlan = uint32(o.AccessVLAN)
 			}
 			if guard.Off(guard.CHNetNICStateVLANObserved) {

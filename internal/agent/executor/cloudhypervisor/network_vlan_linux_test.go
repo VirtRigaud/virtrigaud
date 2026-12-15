@@ -46,6 +46,9 @@ type vlanHx struct {
 	labVLANs []uint16
 	// report is lab's reported access VLANs.
 	report []*providerv1.VLANRange
+	// notFiltering reports lab not ready, its bridge no longer filtering
+	// VLANs (NOT_FILTERING).
+	notFiltering bool
 }
 
 func newVLANHx(t *testing.T) *vlanHx {
@@ -65,9 +68,17 @@ func (v *vlanHx) attach() {
 	v.exec.SetPhysnetStates(func() []*providerv1.PhysnetState {
 		return []*providerv1.PhysnetState{
 			{Name: "dev", Ready: true, Mtu: 1500, Untagged: true, Capabilities: allAntiSpoofCaps},
-			{Name: "lab", Ready: true, Mtu: 1500, AccessVlans: v.report, Capabilities: allAntiSpoofCaps},
+			v.labState(),
 		}
 	})
+}
+
+// labState is lab's reported state.
+func (v *vlanHx) labState() *providerv1.PhysnetState {
+	if v.notFiltering {
+		return &providerv1.PhysnetState{Name: "lab", Reason: "NOT_FILTERING"}
+	}
+	return &providerv1.PhysnetState{Name: "lab", Ready: true, Mtu: 1500, AccessVlans: v.report, Capabilities: allAntiSpoofCaps}
 }
 
 // vlanNIC is an authorised NIC on physnet with access VLAN vlan (0:
@@ -355,4 +366,79 @@ func TestVLANAttachRefusesInvalidVLANs(t *testing.T) {
 	for _, vs := range [][]uint16{{0}, {4095}, {120, 120}} {
 		assert.Error(t, x.exec.AttachNetworks(newFakeNetwork(), []ch.Physnet{{Name: "lab", AccessVLANs: vs}}), "%v", vs)
 	}
+}
+
+// When the bridge of running VMs' access VLAN NICs stops filtering VLANs
+// (the report says NOT_FILTERING), the signed NIC state stops naming their
+// VLAN at once, and the next network reconcile sets their TAPs down without
+// re-asserting them (the signed state then shows them not active); once the
+// bridge filters again, the reconcile re-asserts each on its recorded VLAN
+// only and they forward again.
+func TestVLANBridgeStopsFiltering(t *testing.T) {
+	v := newVLANHx(t)
+	a, b := "vm-a", "vm-b"
+	ab, bb := rid(), rid()
+	a120 := multiAuth(vlanNIC("eth0", "lab", 120, macOnlyMode))
+	b121 := multiAuth(vlanNIC("eth0", "lab", 121, noneMode))
+	require.Equal(t, opstore.StateCompleted, v.run(a, ab, kCreate, authPayload(t, netsFor(a120), a120)).State)
+	require.Equal(t, opstore.StateCompleted, v.run(b, bb, kCreate, authPayload(t, netsFor(b121), b121)).State)
+	ctx := context.Background()
+	st, err := v.exec.VMNetworkState(ctx, a, ab)
+	require.NoError(t, err)
+	require.Equal(t, uint32(120), st[0].GetAccessVlan())
+
+	v.notFiltering = true
+	st, err = v.exec.VMNetworkState(ctx, a, ab)
+	require.NoError(t, err)
+	assert.Zero(t, st[0].GetAccessVlan(), "no VLAN is signed while the bridge does not filter")
+
+	v.n.set(func(n *fakeNetwork) { n.calls = nil })
+	rep, err := v.exec.ReconcileNetwork(ctx)
+	require.NoError(t, err)
+	assert.Len(t, rep.Deactivated, 2)
+	assert.Empty(t, rep.Orphans)
+	assert.NotContains(t, v.n.calls, "prepare", "never re-asserted while the bridge does not filter")
+	for _, vm := range []string{a, b} {
+		assert.False(t, v.n.tap(vm).up, "%s is set down", vm)
+	}
+	st, err = v.exec.VMNetworkState(ctx, a, ab)
+	require.NoError(t, err)
+	assert.False(t, st[0].GetActive())
+	assert.Zero(t, st[0].GetAccessVlan())
+
+	v.notFiltering = false
+	rep, err = v.exec.ReconcileNetwork(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, rep.Drift)
+	assert.Equal(t, netlife.Segment{AccessVLAN: 120, MTU: 1500}, v.n.tap(a).seg)
+	assert.Equal(t, netlife.Segment{AccessVLAN: 121, MTU: 1500}, v.n.tap(b).seg)
+	assert.True(t, v.n.tap(a).up)
+	assert.True(t, v.n.tap(b).up)
+}
+
+// A NIC without an authorisation on the host's own access VLAN is set down
+// the same way when its bridge stops filtering VLANs, and forwards again on
+// its recorded VLAN once it filters again.
+func TestVLANHostVLANBridgeStopsFiltering(t *testing.T) {
+	x, n := newSegHx(t, labSegment)
+	vm := "vm-a"
+	require.Equal(t, opstore.StateCompleted, x.run(vm, rid(), kCreate, netPayload(t, oneNetwork)).State)
+	filtering := true
+	x.exec.SetPhysnetState(func() *providerv1.PhysnetState {
+		if !filtering {
+			return &providerv1.PhysnetState{Name: "dev", Reason: "NOT_FILTERING"}
+		}
+		return &providerv1.PhysnetState{Name: "dev", Ready: true, Mtu: labSegment.MTU,
+			AccessVlans: []*providerv1.VLANRange{{First: 120, Last: 120}}}
+	})
+	filtering = false
+	rep, err := x.exec.ReconcileNetwork(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, rep.Deactivated, 1)
+	assert.False(t, n.tap(vm).up)
+	filtering = true
+	_, err = x.exec.ReconcileNetwork(context.Background())
+	require.NoError(t, err)
+	assert.True(t, n.tap(vm).up)
+	assert.Equal(t, labSegment, n.tap(vm).seg)
 }

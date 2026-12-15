@@ -48,7 +48,11 @@ func newSegHx(t *testing.T, seg netlife.Segment) (*hx, *fakeNetwork) {
 	// The agent's network report of dev: ready, filtering VLANs when seg
 	// has an access VLAN.
 	x.exec.SetPhysnetState(func() *providerv1.PhysnetState {
-		return &providerv1.PhysnetState{Name: "dev", Ready: true, Mtu: seg.MTU, Untagged: seg.AccessVLAN == 0}
+		st := &providerv1.PhysnetState{Name: "dev", Ready: true, Mtu: seg.MTU, Untagged: seg.AccessVLAN == 0}
+		if seg.AccessVLAN != 0 {
+			st.AccessVlans = []*providerv1.VLANRange{{First: uint32(seg.AccessVLAN), Last: uint32(seg.AccessVLAN)}}
+		}
+		return st
 	})
 	return x, n
 }
@@ -128,9 +132,10 @@ func TestNetworkSegmentReconcile(t *testing.T) {
 }
 
 // When the host's physical network is reconfigured with another VLAN or MTU,
-// a recorded NIC is never moved: the reconcile reports it as drift and
-// leaves its TAP as it is, and a power-on is refused (not performed). A
-// new launch releases the earlier TAP and makes the NIC on the new segment.
+// a recorded NIC is never moved: the reconcile sets its TAP down, reports it
+// as drift and never re-asserts it, and a power-on is refused (not
+// performed). A new launch releases the earlier TAP and makes the NIC on the
+// new segment.
 func TestNetworkSegmentChangedRefused(t *testing.T) {
 	x, n := newSegHx(t, labSegment)
 	vm, b := "vm-a", rid()
@@ -141,9 +146,14 @@ func TestNetworkSegmentChangedRefused(t *testing.T) {
 	x.restart()
 	n.set(func(n *fakeNetwork) { n.seg = &moved })
 	require.NoError(t, x.exec.AttachNetwork(n, "dev", moved))
+	// Its TAP forwards (as a running VM's would): it is set down.
+	tapName, _ := netlife.TapName(netlife.AttachmentID{VMUID: vm, NIC: netlife.FirstNIC})
+	n.set(func(n *fakeNetwork) { n.taps[tapName].up = true })
 	rep, err := x.exec.ReconcileNetwork(context.Background())
-	require.Error(t, err)
+	require.NoError(t, err)
 	assert.Len(t, rep.Drift, 1)
+	assert.Len(t, rep.Deactivated, 1)
+	assert.False(t, n.tap(vm).up, "the TAP is set down")
 	assert.Equal(t, labSegment, n.tap(vm).seg, "the TAP is left on its recorded VLAN")
 	assert.Equal(t, labSegment, x.recordedSegment(vm))
 
