@@ -210,7 +210,7 @@ func TestSendRetire_OnlyContinuous(t *testing.T) {
 // hold re-check interval; any other refusal is asked again soon.
 func TestRetireRefusalHold(t *testing.T) {
 	for _, r := range []string{hostidentity.AuthorityReasonOpKnown, hostidentity.AuthorityReasonEnrolmentNotActive,
-		hostidentity.AuthorityReasonTraceScanUnavailable} {
+		hostidentity.AuthorityReasonTraceScanUnavailable, hostidentity.AuthorityReasonSiteRestored} {
 		msg, hold := retireRefusalHold(r)
 		assert.True(t, hold, r)
 		assert.NotEmpty(t, msg, r)

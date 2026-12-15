@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -176,7 +177,13 @@ func TestFencingServer_AdminOperationAction(t *testing.T) {
 	}
 	refused := providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED
 	for _, action := range []string{grantverify.AdminActionOperationReinspect, grantverify.AdminActionOperationRelease} {
-		a := e.adminV3(t, s, action, "req-"+action, termEpoch(), store, nil, naming(nil))
+		// The Create sent above may still hold its operation (store_busy,
+		// nothing changed and the request is not consumed): ask again.
+		var a *providerv1.AuthorityAnswer
+		require.Eventually(t, func() bool {
+			a = e.adminV3(t, s, action, "req-"+action, termEpoch(), store, nil, naming(nil))
+			return a.GetOutcomeReason() != answer.ReasonStoreBusy
+		}, 10*time.Second, 10*time.Millisecond)
 		wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, "")
 		assert.Equal(t, o.id.OpID, a.GetOpId())
 		assert.Equal(t, providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, a.GetOpState())

@@ -54,9 +54,10 @@ import (
 //     NO_RECORD is no proof it will not run (a delivery may still be in
 //     transit under its grant), so the attempt is held, never delivered
 //     again (networkRefusedCreate); it is closed only on durable evidence:
-//     on a host the host ledger drives, the host signs its retirement
-//     (retireUnknown, RETIRED: Retired), which a Delete of the VM also
-//     accepts. One the host ran is recorded (id and placement) when its
+//     on a host the host ledger drives (identity or fencing mode), for an
+//     attempt prepared under its host ledger, the host signs its
+//     retirement (retireUnknown, RETIRED: Retired), which a Delete of the
+//     VM also accepts. One the host ran is recorded (id and placement) when its
 //     record shows it, and the VM is then kept powered off and held
 //     (holdExistingUnsupportedNetworks); one whose outcome is unknown stays
 //     in the operation-identity hold, with the security reason added to its
@@ -98,12 +99,54 @@ const (
 	networkRefusalNotResent = "not sent again: a network attachment asks for a security control the Provider does not enforce"
 	// msgNetworkCreateHeld is the hold of an in-flight Create the host has
 	// no record of whose VM's network attachments ask for a security
-	// control the Provider does not enforce (followed by the detail).
+	// control the Provider does not enforce (followed by the detail), for
+	// an attempt the host ledger retires (ledgerRetires).
 	msgNetworkCreateHeld = "Create attempt %d is held and never delivered again: its host signs it holds no record of it, which " +
-		"does not prove a delivery still in transit will not run; it closes only when its host signs its retirement (a host " +
-		"the host ledger drives), and the VM is recorded and kept powered off if its host ever shows it ran. Remove the " +
+		"does not prove a delivery still in transit will not run; it closes when its host signs its retirement (asked for " +
+		"again at each re-check), and the VM is recorded and kept powered off if its host ever shows it ran. Remove the " +
 		"refused fields to let it complete, or force-delete the VM (any VM it made is then left on the host): "
+	// msgNetworkCreateHeldNoRetirement is that hold for an attempt the host
+	// ledger never retires (no host ledger drives the host, or the attempt
+	// is not continuous with the host's current ledger, has a receipt the
+	// ledger covers, or predates the last restore ceremony).
+	msgNetworkCreateHeldNoRetirement = "Create attempt %d is held and never delivered again: its host signs it holds no record " +
+		"of it, which does not prove a delivery still in transit will not run; its host is never asked to retire it (the " +
+		"attempt is not one the host ledger retires), so it stays held, and the VM is recorded and kept powered off if its " +
+		"host ever shows it ran. Remove the refused fields to let it complete, or force-delete the VM (any VM it made is " +
+		"then left on the host): "
 )
+
+// networkCreateHeldMessage is the hold message of in-flight Create attempt a
+// that networkRefusedCreate holds on a bare NO_RECORD; retires is whether the
+// host ledger retires it (ledgerRetires).
+func networkCreateHeldMessage(a *infravirtrigaudiov1beta1.OperationAttempt, retires bool) string {
+	if retires {
+		return fmt.Sprintf(msgNetworkCreateHeld, a.Attempt)
+	}
+	return fmt.Sprintf(msgNetworkCreateHeldNoRetirement, a.Attempt)
+}
+
+// ledgerRetires reports whether the host ledger would ask the host to retire
+// attempt a (prepared as p) on the verified NO_RECORD of poll, by the rules
+// retireUnknown applies: a host the ledger drives, a marker not older than
+// the last restore ceremony, and an attempt continuous with the ledger of
+// the answer's store (read bound) whose receipt, if any, does not count as
+// ledgered. Any doubt (a read that fails) reports false.
+func (r *VirtualMachineReconciler) ledgerRetires(ctx context.Context, ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
+	p contracts.PreparedOperation, poll opPoll) bool {
+	l := r.HostAnswers.Ledger
+	if !poll.ledger || l == nil {
+		return false
+	}
+	if old, err := r.HostAnswers.predatesCeremony(ctx, ia.providerCR, a.LastTransitionTime.Time); err != nil || old {
+		return false
+	}
+	rec, err := l.LoadBound(ctx, ia.providerCR, a.HostID, poll.v.Position.StoreID)
+	if err != nil || !ledgerContinuous(p, rec) {
+		return false
+	}
+	return a.Receipt == nil || !receiptLedgered(rec, a.Receipt)
+}
 
 // cloudHypervisorSecurityFields lists, for one attachment, the security
 // controls a cloudhypervisor Provider does not enforce.

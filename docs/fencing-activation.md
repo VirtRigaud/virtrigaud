@@ -202,6 +202,18 @@ grant version 3 under the term's epoch too (a retirement only once the activatio
 complete). Otherwise nothing is sent (the VM's operation waits with
 `OperationHostAnswerUnavailable`).
 
+An attempt prepared for a host in fencing mode records, in its authenticated intent, the
+host ledger (store and generation) the host is attested in, as one prepared at grant
+version 2 does. The host ledger's attempt rules therefore apply to it (see
+[Operation grants: manager](operation-grants-manager.md)): an attempt the host signs it
+holds no record of is retired with a retire-if-unknown grant (this closes a held Create
+whose network attachments the Provider refuses, after which a plain Delete releases the
+VM); one under a frozen earlier enrolment is closed `Retired` without a grant once the
+new enrolment has activated the term's epoch; and one prepared under a store a new store
+replaced is held as `store_lost`. An attempt prepared before this was recorded (by an
+earlier development build) records no ledger and keeps the earlier behaviour: it is
+never retired and stays held.
+
 ## Clock floor corroboration
 
 A host in fencing mode keeps its clock floor under the corroborated rules (the agent's
@@ -420,6 +432,7 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   `inherited-marker-list-fail-closed`, `inherited-marker-identity`,
   `adoption-until-verified`, `ack-never-lowered`, `ack-current-enrolment`,
   `rekey-no-mode-downgrade`, `fencing-no-epoch-hold`, `fencing-authority-grants-v3`,
+  `fencing-attempt-ledger-stamp`,
   `activation-pacing-at-term`, `adoption-check-at-activated`, `adoption-refusal-bound`,
   `time-sync-term-epoch`, `time-sync-applied-only`, `clock-overdue-host-alarm`,
   `time-sync-own-bucket`, `time-sync-backoff`;
@@ -452,6 +465,14 @@ Mutation guards (switched off one at a time by `hack/agent-mutation.sh`):
   the end that the current term brings every host to a running operation. Run size:
   `VIRTRIGAUD_FENCING_MODEL_SEEDS` (default 500); one seed:
   `VIRTRIGAUD_FENCING_MODEL_SEED`.
+- Tests of the VirtualMachine controller against a real per-host agent enrolled in
+  fencing mode (`TestFencingManager_*` in `internal/controller`, development builds): the
+  manager attests it, activates its term's epoch there and signs grant version 3; a refused
+  Create lost before it reached the agent closes `Retired` on the agent's signed
+  retirement and a plain Delete then releases the VM; a late delivery of the retired
+  `op_id` never runs; a lost Create under an enrolment the host replaced in place closes
+  `Retired` (`unknown_to_frozen_enrolment`); an attempt under a replaced store is held as
+  `store_lost`; an attempt whose intent records no host ledger stays held.
 - What the model does not drive: the attestation driver's glue (`HostAnswers.activate`,
   the paged activation answers, `classifyInherited`, adoption and holds, `sendVersion`,
   `prepareFencingSend`). The model calls the trust, acknowledgement and floor functions

@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -565,6 +566,67 @@ func TestFencingManager_AuthorityGrantsV3(t *testing.T) {
 	require.ErrorIs(t, err, errNotRetirable)
 	assert.Len(t, auth.markOrders, 1)
 	assert.Len(t, auth.retireOrders, 1)
+}
+
+// TestFencingManager_AttemptLedgerStamp: an attempt to a host in fencing
+// mode (grant version 3) records the host ledger (store and generation) the
+// host is attested in, as one at grant version 2 does (guard
+// fencing-attempt-ledger-stamp); an attempt to a host that is not sent to,
+// or without a host ledger, records none.
+func TestFencingManager_AttemptLedgerStamp(t *testing.T) {
+	if !grantverify.FencingCompiled {
+		t.Skip("fencing mode is compiled into development builds only")
+	}
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	term := operation.Epoch{Counter: 11, Holder: fid(0xE5)}
+	enrol := fid(1)
+	session, store := [16]byte{1}, [16]byte{2}
+	h := fencingHostAnswers(provider, term, enrol)
+	hs := h.hosts[hostAnswerKey(provider, "h1")]
+	hs.hostSession, hs.hostAnswerStore, hs.hostAPIVersion = session, store, ledgerAgentAPIVersion
+	h.updateLedger(provider, "h1", func(st *hostLedgerState) { st.ready, st.session, st.store, st.generation = true, session, store, 7 })
+
+	v, ok := h.sendVersion(provider, "h1")
+	require.True(t, ok)
+	require.Equal(t, grantverify.FencingGrantVersion, v)
+	gotStore, gen, ok := h.attemptLedgerStamp(provider, "h1")
+	require.True(t, ok, "an attempt at grant version 3 is stamped")
+	assert.Equal(t, store, gotStore)
+	assert.Equal(t, uint64(7), gen)
+
+	// Grant version 2 (identity mode): stamped, as before.
+	hs.fencingMode, hs.hostGrantVersions = false, []uint32{grantverify.LedgerGrantVersion}
+	v, _ = h.sendVersion(provider, "h1")
+	require.Equal(t, grantverify.LedgerGrantVersion, v)
+	_, gen, ok = h.attemptLedgerStamp(provider, "h1")
+	assert.True(t, ok)
+	assert.Equal(t, uint64(7), gen)
+	hs.fencingMode, hs.hostGrantVersions = true, []uint32{grantverify.FencingGrantVersion}
+
+	// Not activated at the term's epoch: nothing is sent, nothing stamped.
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.complete = false })
+	_, _, ok = h.attemptLedgerStamp(provider, "h1")
+	assert.False(t, ok)
+	h.updateFencing(provider, "h1", func(st *hostFencingState) { st.complete = true })
+	// Not attested in the ledger's session: nothing stamped.
+	h.updateLedger(provider, "h1", func(st *hostLedgerState) { st.ready = false })
+	_, _, ok = h.attemptLedgerStamp(provider, "h1")
+	assert.False(t, ok)
+	// No host ledger: nothing stamped.
+	noLedger := &HostAnswers{Fencing: h.Fencing, hosts: h.hosts}
+	_, _, ok = noLedger.attemptLedgerStamp(provider, "h1")
+	assert.False(t, ok)
+}
+
+// TestNetworkCreateHeldMessage: the hold message of a refused in-flight
+// Create says it closes on its host's signed retirement only for an attempt
+// the host ledger retires; otherwise it says the host is never asked.
+func TestNetworkCreateHeldMessage(t *testing.T) {
+	a := &infravirtrigaudiov1beta1.OperationAttempt{Attempt: 3}
+	assert.Contains(t, networkCreateHeldMessage(a, true), "closes when its host signs its retirement")
+	assert.True(t, strings.HasPrefix(networkCreateHeldMessage(a, true), "Create attempt 3 is held"))
+	assert.Contains(t, networkCreateHeldMessage(a, false), "never asked to retire it")
+	assert.True(t, strings.HasPrefix(networkCreateHeldMessage(a, false), "Create attempt 3 is held"))
 }
 
 // TestFencingManager_RekeyNoDowngrade: no identity-mode record is drawn for a

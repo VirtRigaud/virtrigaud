@@ -885,10 +885,28 @@ func (h *HostAnswers) currentStore(provider *infravirtrigaudiov1beta1.Provider, 
 
 // LedgerStamp returns the host ledger (store and generation) a new attempt
 // on the host is prepared under: the one the driver saw the host attested
-// in; ok is false when the host is not ready for grant version 2.
+// in; ok is false when the driver does not hold the host attested.
 func (h *HostAnswers) LedgerStamp(provider *infravirtrigaudiov1beta1.Provider, hostID string) (store [16]byte, generation uint64, ok bool) {
 	st := h.ledgerOf(provider, hostID)
 	return st.store, st.generation, st.ready && st.generation > 0
+}
+
+// attemptLedgerStamp returns the host ledger (store and generation) a new
+// attempt on the host records in its authenticated intent: LedgerStamp, for
+// a host the attempt is sent to at grant version 2 (identity mode) or 3
+// (fencing mode, where the host is attested in the same ledger session). ok
+// is false for any other host: its attempt is unstamped, so it is never
+// continuous with a ledger (never retired, never closed by the
+// frozen-predecessor closure, never held as store-lost).
+func (h *HostAnswers) attemptLedgerStamp(provider *infravirtrigaudiov1beta1.Provider, hostID string) (store [16]byte, generation uint64,
+	ok bool) {
+	switch v, _ := h.sendVersion(provider, hostID); {
+	case v == grantverify.LedgerGrantVersion:
+	case v == grantverify.FencingGrantVersion && !mutationOff(guardFencingLedgerStamp):
+	default:
+		return store, 0, false
+	}
+	return h.LedgerStamp(provider, hostID)
 }
 
 // attestRetry is the least time between two attestation challenges (and

@@ -97,7 +97,7 @@ var AuthorityReasons = []string{"grant_invalid", AuthorityReasonStaleAttestation
 // in fencing mode (development builds); they equal the set such an agent
 // signs.
 var FencingAuthorityReasons = []string{"STALE_EPOCH", "STALE_ISSUED", "EPOCH_NOT_ACTIVATED", "JUMP_TOO_LARGE", "EAL_BEHIND",
-	"HW_REGRESSED", AuthorityReasonClockUncorroborated, "REQUEST_CONSUMED", "REQUEST_JOURNAL_FULL", "PRECONDITION_FAILED", "SITE_RESTORED",
+	"HW_REGRESSED", AuthorityReasonClockUncorroborated, "REQUEST_CONSUMED", "REQUEST_JOURNAL_FULL", "PRECONDITION_FAILED", AuthorityReasonSiteRestored,
 	"CLOCK_PROBATION"}
 
 // Outcome reasons of an answer to an operation action (operation_reinspect,
@@ -129,6 +129,12 @@ var OperationAuthorityReasons = []string{AuthorityReasonEvidenceAbsent, Authorit
 // that would leave the host's clock floor uncorroborated, or of a time
 // synchronisation whose corroboration was stale or disagreed.
 const AuthorityReasonClockUncorroborated = "CLOCK_UNCORROBORATED"
+
+// AuthorityReasonSiteRestored is the reason a host in restored mode refuses
+// a retirement (grant version 3) of an operation minted below its
+// site-restore epoch: the restored store may have forgotten it, so it is
+// never retired as unknown.
+const AuthorityReasonSiteRestored = "SITE_RESTORED"
 
 // ClockAlarmWords is the closed set of a fencing state's clock alarms, in
 // ascending order; it equals the set a host in fencing mode reports.

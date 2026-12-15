@@ -107,6 +107,10 @@ const (
 	// guardFencingSendVersion: attestations, ledger marks and retirements
 	// to a host in fencing mode go at grant version 3.
 	guardFencingSendVersion mutationGuard = "fencing-authority-grants-v3"
+	// guardFencingLedgerStamp: an attempt sent at grant version 3 records
+	// the host ledger (store and generation) it is prepared under, as one
+	// at grant version 2 does.
+	guardFencingLedgerStamp mutationGuard = "fencing-attempt-ledger-stamp"
 	// guardActivationPacingAtTerm: the pacing and the metrics of activation
 	// runs count a run as complete only at the term's epoch.
 	guardActivationPacingAtTerm mutationGuard = "activation-pacing-at-term"
@@ -233,7 +237,7 @@ func mutationGuards() []mutationGuard {
 		guardMintEpochIsStartEpoch, guardGrantEpochIsTermEpoch, guardIntentMintEpoch, guardHWAckedReset, guardOrphanHold,
 		guardOperationSession, guardActivationComplete, guardFencingStateScope, guardMarkerListFailClosed, guardInheritedIdentity,
 		guardAdoptionVerified, guardAckNeverLowered, guardAckCurrentEnrolment, guardRekeyNoDowngrade, guardFencingNoEpochHold,
-		guardFencingSendVersion, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound,
+		guardFencingSendVersion, guardFencingLedgerStamp, guardActivationPacingAtTerm, guardAdoptionCheckAtActivated, guardAdoptionRefusalBound,
 		guardPositionQuarantine, guardRevocationThroughLog, guardNoRepinRevokedEnrolment,
 		guardUnloggedRevocationKept, guardRevocationRecordedOnly,
 		guardCHImageSHA256, guardCHImageNoHeaders, guardCHImageNoAuthentication, guardCHImageNoUserinfo,

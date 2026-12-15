@@ -63,6 +63,9 @@ import (
 const (
 	// StartEpoch is the epoch counter the hosts are enrolled at.
 	StartEpoch = 2
+	// FenceFloor is the fencing floor of the hosts of a Target in fencing
+	// mode: the manager's term epoch must be above it.
+	FenceFloor = 1
 	// DefaultStepDeadline is the hosts' step deadline.
 	DefaultStepDeadline = 3 * time.Second
 	// settleTimeout bounds FinishTasks.
@@ -84,6 +87,11 @@ type Config struct {
 	// ManagerLedger leaves attestation and ledger marks to the manager under
 	// test: the target never attests an agent nor raises its mark.
 	ManagerLedger bool
+	// Fencing enrols the hosts in fencing mode (development builds), with
+	// FenceFloor as their fencing floor: the manager under test then
+	// activates its term's epoch at them and signs grant version 3.
+	// Requires ManagerLedger.
+	Fencing bool
 }
 
 // fatalT adapts a clustered.T to the test helpers that need Fatalf.
@@ -103,9 +111,11 @@ type Target struct {
 	epoch  operation.Epoch
 	// managerLedger: the manager attests and marks, never the target.
 	managerLedger bool
-	hostCA        *hostidentitytest.CA
-	placements    *clustered.Placements
-	deadline      time.Duration
+	// fencing: the hosts are enrolled (and re-enrolled) in fencing mode.
+	fencing    bool
+	hostCA     *hostidentitytest.CA
+	placements *clustered.Placements
+	deadline   time.Duration
 
 	clientCert tls.Certificate
 	apiVersion uint32
@@ -150,6 +160,9 @@ func New(t clustered.T, cfg Config) (*Target, error) {
 	if cfg.StepDeadline == 0 {
 		cfg.StepDeadline = DefaultStepDeadline
 	}
+	if cfg.Fencing && !cfg.ManagerLedger {
+		return nil, errors.New("a Target in fencing mode needs the manager's host ledger (ManagerLedger)")
+	}
 	installID, err := operation.NewRandomID()
 	if err != nil {
 		return nil, err
@@ -170,7 +183,7 @@ func New(t clustered.T, cfg Config) (*Target, error) {
 		hostCA: hostidentitytest.NewConstrainedCA(ft, trusttest.TrustDomain), placements: clustered.NewPlacements(), deadline: cfg.StepDeadline,
 		apiVersion: cfg.ProviderAPIVersion, inv: hostsecret.Inventory{SchemaVersion: hostsecret.SchemaVersion},
 		proxies: map[string]*proxy{}, tasks: map[string][]string{}, scripts: map[string]fake.Script{}, seeded: map[string]string{},
-		managerLedger: cfg.ManagerLedger, installID: installID, keys: map[string]*ecdsa.PrivateKey{}, hostURIs: map[string]string{}}
+		managerLedger: cfg.ManagerLedger, fencing: cfg.Fencing, installID: installID, keys: map[string]*ecdsa.PrivateKey{}, hostURIs: map[string]string{}}
 	providerCA := hostidentitytest.NewCA(ft)
 	clientTLS, err := tg.providerTLS(ft, providerCA)
 	if err != nil {
@@ -192,6 +205,9 @@ func New(t clustered.T, cfg Config) (*Target, error) {
 			return nil, err
 		}
 		rec := hostidentity.Record{EnrolmentID: enrolment, ProviderUID: trusttest.ProviderUID, InstallID: installID, Mode: hostidentity.ModeIdentity}
+		if cfg.Fencing {
+			rec.Mode, rec.FenceFloor = hostidentity.ModeFencing, FenceFloor
+		}
 		key := hostidentitytest.NewKey(ft)
 		tg.keys[name], tg.hostURIs[name] = key, hostURI
 		csr := hostidentitytest.NewCSR(ft, key, hostidentitytest.CSROptions{URIs: hostidentity.RequestURIs(hostURI, rec)})
@@ -253,7 +269,8 @@ func New(t clustered.T, cfg Config) (*Target, error) {
 // replaced by one (same key) for a new enrolment starting at startEpoch
 // (above every epoch the store started), and it is started again. The
 // agent freezes the previous enrolment's open operations and keeps their
-// records. It returns the new enrolment id.
+// records. A Target in fencing mode re-enrols the host in fencing mode. It
+// returns the new enrolment id.
 func (t *Target) ReenrolHost(host string, startEpoch uint64) ([]byte, error) {
 	h := t.byName[host]
 	if h == nil {
@@ -266,6 +283,9 @@ func (t *Target) ReenrolHost(host string, startEpoch uint64) ([]byte, error) {
 	ft := fatalT{t.t}
 	rec := hostidentity.Record{EnrolmentID: enrolment, ProviderUID: trusttest.ProviderUID, InstallID: t.installID,
 		Mode: hostidentity.ModeIdentity, StartEpoch: startEpoch}
+	if t.fencing {
+		rec.Mode, rec.FenceFloor = hostidentity.ModeFencing, FenceFloor
+	}
 	csr := hostidentitytest.NewCSR(ft, t.keys[host], hostidentitytest.CSROptions{URIs: hostidentity.RequestURIs(t.hostURIs[host], rec)})
 	certPEM := t.hostCA.Issue(ft, csr, hostidentitytest.IssueOptions{})
 	if err := h.Stop(); err != nil {

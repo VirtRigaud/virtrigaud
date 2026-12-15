@@ -128,7 +128,10 @@ type RetireResult struct {
 //     grant for another session ErrStaleAttestation, a store that is not
 //     ready (recovery pending, a freeze unfinished) ErrAttestState, an
 //     enrolment other than the active one ErrEnrolmentNotActive: nothing is
-//     changed and nothing is quarantined;
+//     changed and nothing is quarantined; under host-scoped fencing, a
+//     grant at another epoch or generation, and in restored mode an
+//     operation minted before the site restore (SITE_RESTORED), are refused
+//     here, before any trace scan, and again under the lock;
 //  2. without the store lock, an operation the store already holds a
 //     record or tombstone of is not scanned for (one read; step 3 decides);
 //     otherwise the executor's objects are scanned for a trace of the
@@ -165,6 +168,12 @@ func (s *Store) RetireIfUnknown(ctx context.Context, r RetireRequest) (RetireRes
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
 	if err := s.checkActiveGrant(ctx, r.Epoch, r.Generation); err != nil {
+		return RetireResult{}, fmt.Errorf("retire: %w", err)
+	}
+	// Restored mode, first as a cheap read before the trace scan: an
+	// operation minted before the site restore is never retired, so its
+	// refusal costs no scan (it is checked again under the lock).
+	if err := s.checkSiteRestored(ctx, r.Op.MintEpoch); err != nil {
 		return RetireResult{}, fmt.Errorf("retire: %w", err)
 	}
 	if res, done, err := s.retireTraceScan(ctx, r.Op); err != nil || done {

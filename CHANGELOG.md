@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-14 21:30] - Fencing-mode attempts record the host ledger, so retirement, the frozen-enrolment closure and store-loss detection work (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_operation_identity.go`, `host_ledger_driver.go`: an attempt prepared for a host in fencing mode (sent at grant version 3) now records in its authenticated intent the host ledger store and generation the host is attested in, as an attempt at grant version 2 does (`attemptLedgerStamp`, mutation guard `fencing-attempt-ledger-stamp`). Before, such attempts were never continuous with the ledger: a lost operation was never retired, a `NO_RECORD` under a frozen enrolment never closed it, and an attempt under a replaced store was not held as `store_lost`. A Create held for network attachments the Provider refuses was therefore held forever on a fencing-mode host; it now closes `Retired` on the host's signed retirement, and a plain Delete releases the VM. Attempts stored by an earlier build record no ledger and keep the earlier behaviour (never retired, held).
+- `internal/controller/network_attachment_refusal.go`, `virtualmachine_operation_answers.go`: the hold message of such a Create says it closes on its host's signed retirement only when the host ledger retires the attempt (`ledgerRetires`: a host the ledger drives, the attempt continuous with the ledger of the answer's store, no ledgered receipt, not older than the last restore ceremony); otherwise it says the host is never asked to retire it.
+- `internal/controller/host_ledger_retire.go`, `internal/hostidentity/ledger.go`: a retirement the host refuses `SITE_RESTORED` (an operation minted before its site restore, a permanent refusal) holds the attempt as `OperationOutcomeUnknown` at the hold re-check interval instead of re-signing a retirement every 15 seconds.
+- `internal/agent/opstore/retire.go`: in restored mode a retirement of an operation minted before the site restore is refused before the executor's trace scan (and again under the store lock), so a repeated refusal costs no scan.
+- `test/conformance/clustered/agenttarget/target.go`: a Target can enrol (and re-enrol) its hosts in fencing mode, for manager tests against a real fencing-mode agent.
+- `internal/controller/fencing_ledger_stamp_agent_test.go`, `host_fencing_test.go`, `virtualmachine_operation_agent_test.go`: tests against a real fencing-mode agent: a refused Create closes `Retired` then a plain Delete releases the VM, a late delivery of the retired operation never runs, the frozen-enrolment closure, `store_lost`, and an unstamped attempt stays held; unit tests of the stamp and of the hold message; a `SITE_RESTORED` refusal signed by the agent's answer code is held at the hold re-check interval (`host_fencing_dev_test.go`); the agent refuses it with no trace scan (`internal/agent/opstore/fencing_site_test.go`).
+- `docs/operation-grants-manager.md`, `docs/fencing-activation.md`, `docs/per-host-agent-development.md`, `docs/operation-grants-wire-shape.md`, `docs/fencing-recovery-requests.md`: which attempts the host ledger's rules apply to, in identity and fencing mode, and the `SITE_RESTORED` hold.
+
+### Why
+Retirement, the frozen-enrolment closure and store-loss detection read the ledger recorded in the attempt's intent, which only grant version 2 attempts recorded. The agent already applies retirements at grant version 3 under the activated epoch, so fencing-mode hosts lost these protections for no reason.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 09:00] - Fencing activation: what holds at election and what holds after each host activates (development builds only)
 **Author:** @wrkode (William Rizzo)
 

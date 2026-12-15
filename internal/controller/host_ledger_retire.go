@@ -382,8 +382,9 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 
 // retireRefusalHold returns the hold message of a retirement refusal that
 // asking again does not change (the host holds the op_id with other identity
-// fields, the grant names an enrolment that is not the host's active one, or
-// the host's executor cannot scan for traces); hold is false for a refusal
+// fields, the grant names an enrolment that is not the host's active one,
+// the host's executor cannot scan for traces, or the operation was minted
+// before the host's site restore); hold is false for a refusal
 // that may pass on a later answer (a busy store, a grant that did not
 // verify), which is asked again soon.
 func retireRefusalHold(reason string) (msg string, hold bool) {
@@ -394,6 +395,9 @@ func retireRefusalHold(reason string) (msg string, hold bool) {
 		return "the retirement named an enrolment that is not the host's active one, so nothing is decided", true
 	case hostidentity.AuthorityReasonTraceScanUnavailable:
 		return "the host's executor cannot scan for traces of the operation, so the host retires nothing", true
+	case hostidentity.AuthorityReasonSiteRestored:
+		return "the operation predates the host's site restore (its restored store may have forgotten it), so it is " +
+			"never retired as unknown", true
 	}
 	return "", false
 }

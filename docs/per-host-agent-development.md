@@ -825,7 +825,7 @@ its VM). An operation that had a runner, minted below the epoch of the grant tha
 carried the record, becomes `OutcomeUnknown{site_restore}` in the commit that ends its
 current step (or when its run stops), unless that step ended it. From then on a
 retire-if-unknown of any operation minted below that epoch is refused `SITE_RESTORED`,
-whether or not the store holds a record of it. The mode is recorded in the fencing
+whether or not the store holds a record of it, before any trace scan. The mode is recorded in the fencing
 state (the request and that epoch) and survives a restart; the same record again
 changes nothing, and a later, different site restore replaces the epoch. A generation
 advance never enters restored mode, whatever its cause.
@@ -3142,8 +3142,9 @@ enabled, for example a default policy or a key alone):
     and the grant's expiry is defence in depth, never proof of what a host
     executed), so the attempt is held (`NetworkNotSupported`, "held and
     never delivered again") and closed only on durable evidence: on a host
-    the host ledger drives, the manager has the host sign its retirement of
-    the op_id (`Retired`). The VM is then held as not created, as above, and
+    the host ledger drives (in identity or fencing mode), for an attempt
+    prepared under its host ledger, the manager has the host sign its
+    retirement of the op_id (`Retired`). The VM is then held as not created, as above, and
     a plain Delete releases it (the host signs `RETIRED` again). Without a
     signed retirement it stays held: remove the refused fields to let the
     Create complete, or force-delete the VM (any VM the Create made is then

@@ -738,13 +738,11 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 	if len(prepared.RequestBytes) > maxIntentRequestBytes {
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationRequestTooLarge, msgOperationRequestTooLarge, operationHoldRecheckInterval), nil
 	}
-	// An attempt on a host the host ledger drives records, in its
-	// authenticated intent, the ledger (store and generation) it is
-	// prepared under.
-	if v, _ := r.HostAnswers.sendVersion(ia.providerCR, host); v == grantverify.LedgerGrantVersion {
-		if store, gen, ok := r.HostAnswers.LedgerStamp(ia.providerCR, host); ok {
-			prepared.LedgerStoreID, prepared.LedgerGeneration = bytes.Clone(store[:]), gen
-		}
+	// An attempt on a host the host ledger drives (grant version 2, or 3
+	// in fencing mode) records, in its authenticated intent, the ledger
+	// (store and generation) it is prepared under.
+	if store, gen, ok := r.HostAnswers.attemptLedgerStamp(ia.providerCR, host); ok {
+		prepared.LedgerStoreID, prepared.LedgerGeneration = bytes.Clone(store[:]), gen
 	}
 	if err := r.storeIntent(ctx, ia.providerCR, vm, prepared); err != nil {
 		logger.Error(err, "Cannot store the operation's intent; nothing is sent", "kind", opReq.Kind)
