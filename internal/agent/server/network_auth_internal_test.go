@@ -120,16 +120,17 @@ func TestCheckAuthorization(t *testing.T) {
 		eleven.Nics = append(eleven.Nics, noneNIC(string(rune('a'+i))))
 	}
 	for name, a := range map[string]*providerv1.NetworkAuthorization{
-		"version 0":      {Nics: []*providerv1.NICAuthorization{noneNIC("eth0")}},
-		"version 2":      {Version: 2, Nics: []*providerv1.NICAuthorization{noneNIC("eth0")}},
-		"no NIC":         authOf(),
-		"eleven NICs":    eleven,
-		"duplicate name": authOf(noneNIC("eth0"), noneNIC("eth0")),
-		"no name":        edit(func(n *providerv1.NICAuthorization) { n.Name = "" }),
-		"no physnet":     edit(func(n *providerv1.NICAuthorization) { n.PhysicalNetwork = "" }),
-		"access VLAN":    edit(func(n *providerv1.NICAuthorization) { n.AccessVlan = 120 }),
-		"MAC_ONLY":       edit(func(n *providerv1.NICAuthorization) { n.AntiSpoof = providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_MAC_ONLY }),
-		"STRICT":         edit(func(n *providerv1.NICAuthorization) { n.AntiSpoof = providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_STRICT }),
+		"version 0":        {Nics: []*providerv1.NICAuthorization{noneNIC("eth0")}},
+		"version 2":        {Version: 2, Nics: []*providerv1.NICAuthorization{noneNIC("eth0")}},
+		"no NIC":           authOf(),
+		"eleven NICs":      eleven,
+		"duplicate name":   authOf(noneNIC("eth0"), noneNIC("eth0")),
+		"no name":          edit(func(n *providerv1.NICAuthorization) { n.Name = "" }),
+		"no physnet":       edit(func(n *providerv1.NICAuthorization) { n.PhysicalNetwork = "" }),
+		"access VLAN":      edit(func(n *providerv1.NICAuthorization) { n.AccessVlan = 120 }),
+		"access VLAN 4095": edit(func(n *providerv1.NICAuthorization) { n.AccessVlan = 4095 }),
+		"MAC_ONLY":         edit(func(n *providerv1.NICAuthorization) { n.AntiSpoof = providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_MAC_ONLY }),
+		"STRICT":           edit(func(n *providerv1.NICAuthorization) { n.AntiSpoof = providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_STRICT }),
 		"unspecified mode": edit(func(n *providerv1.NICAuthorization) {
 			n.AntiSpoof = providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_UNSPECIFIED
 		}),
@@ -171,6 +172,42 @@ func TestCheckAuthorization(t *testing.T) {
 	} {
 		if err := checkAuthorization(a, testVMUID, nil); !errors.Is(err, errNetworkNotRealisable) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestCheckAuthorizationAccessVLAN: an access VLAN is admitted only on a
+// ready physical network whose current report filters VLANs and lists that
+// VLAN; an untagged NIC needs no VLAN in the report.
+func TestCheckAuthorizationAccessVLAN(t *testing.T) {
+	vlan := func(v uint32) *providerv1.NetworkAuthorization {
+		n := noneNIC("eth0")
+		n.AccessVlan = v
+		return authOf(n)
+	}
+	filtering := func(name string, ready bool, ranges ...*providerv1.VLANRange) []*providerv1.PhysnetState {
+		return []*providerv1.PhysnetState{{Name: name, Ready: ready, Mtu: 1500, AccessVlans: ranges}}
+	}
+	r := func(first, last uint32) *providerv1.VLANRange { return &providerv1.VLANRange{First: first, Last: last} }
+	for name, tc := range map[string]struct {
+		a     *providerv1.NetworkAuthorization
+		nets  []*providerv1.PhysnetState
+		admit bool
+	}{
+		"listed":             {vlan(120), filtering("lab", true, r(120, 121)), true},
+		"listed in range":    {vlan(121), filtering("lab", true, r(100, 130)), true},
+		"not listed":         {vlan(122), filtering("lab", true, r(120, 121)), false},
+		"no VLAN listed":     {vlan(120), filtering("lab", true), false},
+		"not ready":          {vlan(120), filtering("lab", false, r(120, 120)), false},
+		"other physnet":      {vlan(120), filtering("san", true, r(120, 120)), false},
+		"no report":          {vlan(120), nil, false},
+		"untagged report":    {vlan(120), []*providerv1.PhysnetState{{Name: "lab", Ready: true, Mtu: 1500, Untagged: true}}, false},
+		"VLAN 4095 listed":   {vlan(4095), filtering("lab", true, r(4000, 4095)), false},
+		"untagged, no VLANs": {authOf(noneNIC("eth0")), filtering("lab", true, r(120, 120)), true},
+	} {
+		err := checkAuthorization(tc.a, testVMUID, tc.nets)
+		if (err == nil) != tc.admit {
+			t.Errorf("%s: admitted %v (%v), want %v", name, err == nil, err, tc.admit)
 		}
 	}
 }

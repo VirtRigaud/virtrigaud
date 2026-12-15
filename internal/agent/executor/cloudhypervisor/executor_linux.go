@@ -41,7 +41,6 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/fakestorage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
-	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
@@ -233,7 +232,7 @@ type Executor struct {
 	// networks, each with its access VLAN and MTU (nil: no network;
 	// AttachNetworks).
 	net      Network
-	physnets map[string]netlife.Segment
+	physnets map[string]Physnet
 	// physnetStates reports the physical networks' current state (nil:
 	// unknown, so no network authorisation is realised; SetPhysnetStates).
 	physnetStates func() []*providerv1.PhysnetState

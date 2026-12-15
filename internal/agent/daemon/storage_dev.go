@@ -168,6 +168,9 @@ type agentStorage struct {
 	// netCaps reports the anti-spoofing capabilities the net helper
 	// enforces now (set with the network backend).
 	netCaps func(context.Context) []string
+	// netAllows reports whether the net helper's configuration allows an
+	// access VLAN on a bridge (nil: none).
+	netAllows func(bridge string, vlan uint16) bool
 	// netLiveCaps reports the anti-spoofing capabilities from the net
 	// helper's latest TAP_LIST answer, without waiting (set with the
 	// network backend).

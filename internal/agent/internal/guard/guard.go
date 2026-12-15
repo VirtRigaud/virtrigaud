@@ -2009,6 +2009,8 @@ const (
 	CHNetNICStateVLANObserved Name = "ch-net-nic-state-vlan-observed"
 	// NetReportVLANFiltering: the network report shows a physical network with access VLANs ready only while its bridge filters VLANs with 802.1Q.
 	NetReportVLANFiltering Name = "net-report-vlan-filtering"
+	// AdmitAccessVLANReported: the agent admits a network authorisation naming an access VLAN only when the NIC's physical network is reported ready, filtering VLANs and listing that VLAN now.
+	AdmitAccessVLANReported Name = "admit-access-vlan-reported"
 	// NetReportVLANHelperAllowed: the network report lists an access VLAN only when the net helper's configuration allows it on the physical network's bridge.
 	NetReportVLANHelperAllowed Name = "net-report-vlan-helper-allowed"
 )
@@ -2256,7 +2258,7 @@ func All() []Name {
 		CHNetBridgeOncePerPhysnet, CHNetOneGateway,
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
-		NetReportVLANHelperAllowed,
+		NetReportVLANHelperAllowed, AdmitAccessVLANReported,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,

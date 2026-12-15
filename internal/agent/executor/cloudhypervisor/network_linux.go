@@ -124,12 +124,43 @@ const MaxNICs = 10
 const MaxPhysnets = 8
 
 // Physnet is one physical network of the host, as the executor realises
-// NICs on it: its name and its segment (access VLAN and MTU).
+// NICs on it: its name, its segment (the access VLAN, or none, of a NIC
+// without a network authorisation, and the MTU) and the further access VLANs
+// an authorised NIC may be an access port of.
 type Physnet struct {
 	// Name is the physical network's name.
 	Name string
 	// Segment is its access VLAN (or none) and MTU (or the bridge's).
 	Segment netlife.Segment
+	// AccessVLANs are the further VLANs (1 to netlife.MaxVLAN, each once)
+	// an authorised NIC may be an access port of on it (the agent's
+	// configuration; the net helper's allow-list must allow each).
+	AccessVLANs []uint16
+}
+
+// filters reports whether p's bridge filters VLANs: it has an access VLAN of
+// any kind.
+func (p Physnet) filters() bool {
+	return p.Segment.AccessVLAN != 0 || len(p.AccessVLANs) != 0
+}
+
+// permitsVLAN reports whether an authorised NIC may be an access port of
+// VLAN v (not 0) on p: its own access VLAN or a further one.
+func (p Physnet) permitsVLAN(v uint16) bool {
+	return v != 0 && (v == p.Segment.AccessVLAN || slices.Contains(p.AccessVLANs, v))
+}
+
+// permitsSegment reports whether p realises a NIC recorded with seg: at its
+// MTU, on a VLAN it permits, or untagged on a bridge that does not filter
+// VLANs.
+func (p Physnet) permitsSegment(seg netlife.Segment) bool {
+	if seg.MTU != p.Segment.MTU {
+		return false
+	}
+	if seg.AccessVLAN == 0 {
+		return !p.filters()
+	}
+	return p.permitsVLAN(seg.AccessVLAN)
 }
 
 // nicRecord is one NIC in a VM record.
@@ -162,18 +193,19 @@ func (e *Executor) AttachNetwork(b Network, physnet string, seg netlife.Segment)
 
 // AttachNetworks gives the executor its network backend and the host's
 // physical networks (1 to MaxPhysnets, each named once), each with its
-// segment (access VLAN and MTU). Without them, a Create that asks for a
-// network is refused.
+// segment (access VLAN and MTU) and further access VLANs. Without them, a
+// Create that asks for a network is refused.
 func (e *Executor) AttachNetworks(b Network, physnets []Physnet) error {
 	if b == nil || len(physnets) == 0 || len(physnets) > MaxPhysnets {
 		return fmt.Errorf("cloudhypervisor: a network backend and 1 to %d physical networks are required", MaxPhysnets)
 	}
-	m := make(map[string]netlife.Segment, len(physnets))
+	m := make(map[string]Physnet, len(physnets))
 	for _, p := range physnets {
-		if _, dup := m[p.Name]; dup || !netlife.ValidPhysnet(p.Name) || p.Segment.Validate() != nil {
-			return errors.New("cloudhypervisor: every physical network needs a valid name, used once, and a valid segment")
+		if _, dup := m[p.Name]; dup || !netlife.ValidPhysnet(p.Name) || p.Segment.Validate() != nil || !validVLANs(p.AccessVLANs) {
+			return errors.New("cloudhypervisor: every physical network needs a valid name, used once, a valid segment and valid access VLANs")
 		}
-		m[p.Name] = p.Segment
+		p.AccessVLANs = slices.Clone(p.AccessVLANs)
+		m[p.Name] = p
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -188,13 +220,33 @@ func (e *Executor) network() Network {
 	return e.net
 }
 
+// validVLANs reports whether every VLAN of vs is 1 to netlife.MaxVLAN and
+// named once.
+func validVLANs(vs []uint16) bool {
+	seen := make(map[uint16]bool, len(vs))
+	for _, v := range vs {
+		if v < 1 || v > netlife.MaxVLAN || seen[v] {
+			return false
+		}
+		seen[v] = true
+	}
+	return true
+}
+
 // physnetSegment returns the configured segment of physical network name,
 // and whether this host has it.
 func (e *Executor) physnetSegment(name string) (netlife.Segment, bool) {
+	p, ok := e.physnet(name)
+	return p.Segment, ok
+}
+
+// physnet returns the configuration of physical network name, and whether
+// this host has it.
+func (e *Executor) physnet(name string) (Physnet, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	seg, ok := e.physnets[name]
-	return seg, ok
+	p, ok := e.physnets[name]
+	return p, ok
 }
 
 // physnetNames returns the host's physical networks, sorted.
@@ -367,6 +419,15 @@ func (e *Executor) nicIntent(op executor.Operation, host bool) ([]nicRecord, err
 			if physnets[i], err = e.unauthorizedPhysnet(i, n.Name); err != nil {
 				return nil, err
 			}
+			// A physical network whose bridge filters VLANs and that has no
+			// access VLAN of its own carries only authorised NICs: an
+			// unauthorised one would have no VLAN (the net helper refuses
+			// it too).
+			if p, ok := e.physnet(physnets[i]); ok && p.Segment.AccessVLAN == 0 && p.filters() &&
+				!guard.Off(guard.CHNetUnauthorizedNeedsHostVLAN) {
+				return nil, fmt.Errorf("%w: network %d carries no network authorisation and its physical network has only "+
+					"catalogue access VLANs", errRequest, i)
+			}
 		}
 	}
 	out := make([]nicRecord, 0, len(nets))
@@ -386,8 +447,17 @@ func (e *Executor) nicIntent(op executor.Operation, host bool) ([]nicRecord, err
 		n := nicRecord{Name: id.NIC, MAC: mac, Physnet: physnets[i], Op: hex.EncodeToString(op.OpID)}
 		if !guard.Off(guard.CHNetSegmentRecorded) {
 			// The segment of the NIC's own physical network (a host's
-			// physical networks may differ in VLAN and MTU).
+			// physical networks may differ in VLAN and MTU); an authorised
+			// NIC's access VLAN is its authorisation's (0: untagged), never
+			// the physical network's own.
 			n.Segment, _ = e.physnetSegment(physnets[i])
+			if auth != nil && !guard.Off(guard.CHNetAuthorizedVLANRecorded) {
+				v, err := authorizedVLAN(auth.GetNics()[i])
+				if err != nil {
+					return nil, fmt.Errorf("%w: authorised NIC %d: %w", errRequest, i, err)
+				}
+				n.Segment.AccessVLAN = v
+			}
 		}
 		if auth != nil {
 			n.Authorized = recordedAuthorization(auth.GetNics()[i])
@@ -897,7 +967,9 @@ func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string,
 	}
 	var skipped []netlife.Finding
 	var desired []netlife.Desired
-	names := map[string]bool{}
+	var offErrs []error
+	var setDown []netlife.AttachmentID
+	names, off := map[string]bool{}, map[string]bool{}
 	for _, n := range rec.NICs {
 		a, err := attachment(vm, &rec, n)
 		if err != nil {
@@ -905,20 +977,41 @@ func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string,
 			skipped = append(skipped, netlife.Finding{Detail: redact.Bound(err.Error(), maxErrorText, "...")})
 			continue
 		}
-		if name, err := a.TapName(); err == nil {
-			names[name] = true
+		name, _ := a.TapName()
+		names[name] = true
+		if e.offSegment(n) {
+			// Fail closed: an authorised NIC whose recorded VLAN is not its
+			// authorisation's, or that its physical network no longer
+			// permits, is never re-asserted (on any VLAN) and its TAP is
+			// set down; a power-on or reboot refuses it.
+			off[name] = true
+			if err := b.Deactivate(ctx, a.ID, a.BindingID); err != nil {
+				offErrs = append(offErrs, fmt.Errorf("cloudhypervisor: set NIC %s of VM %s down: %w", n.Name, vm, err))
+				skipped = append(skipped, netlife.Finding{TapName: name, Detail: "the NIC's recorded access VLAN is not its " +
+					"authorisation's or no longer permitted on its physical network, and its TAP could not be set down: " +
+					redact.Bound(err.Error(), maxErrorText, "...")})
+				continue
+			}
+			setDown = append(setDown, a.ID)
+			skipped = append(skipped, netlife.Finding{TapName: name, Detail: "the NIC's recorded access VLAN is not its " +
+				"authorisation's or no longer permitted on its physical network: its TAP is set down and not re-asserted"})
+			continue
 		}
 		desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing, Allow: n.allowSet(a.MAC)})
 	}
-	// The VM's TAPs: the ones its NICs name, and any stamped for it.
+	// The VM's TAPs: the ones its NICs name, and any stamped for it (but
+	// not the ones set down above, which are neither re-asserted nor
+	// orphans).
 	var mine []netlife.Observed
 	for _, o := range obs {
 		s, perr := netlife.ParseStamp(o.Stamp)
-		if names[o.TapName] || (perr == nil && s.VMUID == vm) {
+		if !off[o.TapName] && (names[o.TapName] || (perr == nil && s.VMUID == vm)) {
 			mine = append(mine, o)
 		}
 	}
 	rep, err := netlife.RunPlan(ctx, b, netlife.Plan(desired, mine))
+	err = errors.Join(append([]error{err}, offErrs...)...)
+	rep.Deactivated = append(rep.Deactivated, setDown...)
 	rep.Drift = append(rep.Drift, skipped...)
 	// Finished releases leave the record.
 	done := map[netlife.AttachmentID]bool{}
@@ -936,6 +1029,19 @@ func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string,
 		err = errors.Join(err, e.rec.write(vm, rec))
 	}
 	return rep, err
+}
+
+// offSegment reports whether authorised NIC n (not being released) is
+// recorded on another access VLAN than its recorded authorisation's, or on a
+// segment its physical network no longer permits (another MTU, a VLAN
+// withdrawn from the agent's configuration, the physical network gone):
+// such a NIC is failed closed by the network reconcile.
+func (e *Executor) offSegment(n nicRecord) bool {
+	if n.Authorized == nil || n.Releasing || guard.Off(guard.CHNetVLANRecoveryFailClosed) {
+		return false
+	}
+	p, ok := e.physnet(n.Physnet)
+	return n.Authorized.AccessVLAN != uint32(n.Segment.AccessVLAN) || !ok || !p.permitsSegment(n.Segment)
 }
 
 // mergeReport appends r to rep.

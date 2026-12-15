@@ -59,6 +59,13 @@ const (
 type netReporter struct {
 	physnet string
 	bridge  string
+	// vlans are the access VLANs the agent's configuration permits on the
+	// physical network (none: it is untagged, and its bridge must not
+	// filter VLANs).
+	vlans []uint16
+	// allows reports whether the net helper's configuration allows an
+	// access VLAN on the bridge (nil: none is allowed).
+	allows func(bridge string, vlan uint16) bool
 	// sysfs is the interface directory (sysClassNet; tests use a temporary
 	// directory).
 	sysfs string
@@ -86,7 +93,7 @@ type netSnapshot struct {
 // newNetReporter returns the reporter of physical network n; caps (nil:
 // none) reports the anti-spoofing capabilities the net helper enforces.
 func newNetReporter(n *config.CloudHypervisorNetwork, sysfs string, now func() time.Time, caps func(context.Context) []string) *netReporter {
-	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now, caps: caps}
+	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, vlans: n.PermittedVLANs(), sysfs: sysfs, now: now, caps: caps}
 }
 
 // refresh takes a new snapshot.
@@ -101,13 +108,17 @@ func (r *netReporter) notReady(reason string) *providerv1.PhysnetState {
 
 // check reads the bridge's state: it must exist and be a Linux bridge
 // (BRIDGE_MISSING), have an MTU within the contract's bounds (MTU_MISMATCH),
-// not filter VLANs (FILTERING: this agent puts VM NICs on the untagged
-// segment only), and have no port other than a TAP with a smaller MTU than
-// its own (MTU_MISMATCH: an uplink at 1500 under a bridge set to 9000 would
-// carry 1500). A read that fails otherwise is CHECKER_FAILED. A ready
-// physical network reports the anti-spoofing capabilities only while the
-// net helper says it enforces TAP filters (its nft passed its start check
-// and its table was read now); otherwise none.
+// filter VLANs with 802.1Q when the physical network has access VLANs
+// (NOT_FILTERING) and not filter them when it has none (FILTERING), and
+// have no port other than a TAP with a smaller MTU than its own
+// (MTU_MISMATCH: an uplink at 1500 under a bridge set to 9000 would carry
+// 1500). A read that fails otherwise is CHECKER_FAILED. A ready physical
+// network without access VLANs is untagged; one with them lists the VLANs
+// the agent's configuration permits and the net helper's configuration
+// allows on the bridge (the VLANs a NIC may be made an access port of). A
+// ready physical network reports the anti-spoofing capabilities only while
+// the net helper says it enforces TAP filters (its nft passed its start
+// check and its table was read now); otherwise none.
 func (r *netReporter) check() *providerv1.PhysnetState {
 	dir := filepath.Join(r.sysfs, r.bridge)
 	if _, err := os.Stat(filepath.Join(dir, "bridge")); err != nil {
@@ -127,19 +138,65 @@ func (r *netReporter) check() *providerv1.PhysnetState {
 	if err != nil {
 		return r.notReady(hostidentity.PhysnetCheckerFailed)
 	}
-	if filtering != 0 {
+	tagged := len(r.vlans) != 0
+	switch {
+	case tagged && !guard.Off(guard.NetReportVLANFiltering):
+		if filtering == 0 {
+			return r.notReady(hostidentity.PhysnetNotFiltering)
+		}
+		vp, err := readSysHex(filepath.Join(dir, "bridge", "vlan_protocol"))
+		if err != nil {
+			return r.notReady(hostidentity.PhysnetCheckerFailed)
+		}
+		if vp != etherTypeDot1Q {
+			return r.notReady(hostidentity.PhysnetNotFiltering)
+		}
+	case !tagged && filtering != 0:
 		return r.notReady(hostidentity.PhysnetFiltering)
 	}
 	if reason := r.checkPorts(dir, mtu); reason != "" {
 		return r.notReady(reason)
 	}
-	st := &providerv1.PhysnetState{Name: r.physnet, Ready: true, Mtu: uint32(mtu), Untagged: true}
+	st := &providerv1.PhysnetState{Name: r.physnet, Ready: true, Mtu: uint32(mtu), Untagged: !tagged}
+	if tagged {
+		st.AccessVlans = vlanRanges(r.allowedVLANs())
+	}
 	if r.caps != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), netCapsTimeout)
 		defer cancel()
 		st.Capabilities = r.caps(ctx)
 	}
 	return st
+}
+
+// etherTypeDot1Q is the 802.1Q VLAN protocol, as the bridge's vlan_protocol
+// attribute reads.
+const etherTypeDot1Q = 0x8100
+
+// allowedVLANs are the configured access VLANs the net helper's
+// configuration allows on the bridge, ascending.
+func (r *netReporter) allowedVLANs() []uint16 {
+	var out []uint16
+	for _, v := range r.vlans {
+		if guard.Off(guard.NetReportVLANHelperAllowed) || (r.allows != nil && r.allows(r.bridge, v)) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// vlanRanges is vs (ascending, each once) as the fewest ascending,
+// separate ranges.
+func vlanRanges(vs []uint16) []*providerv1.VLANRange {
+	var out []*providerv1.VLANRange
+	for _, v := range vs {
+		if n := len(out); n != 0 && out[n-1].GetLast()+1 == uint32(v) {
+			out[n-1].Last = uint32(v)
+			continue
+		}
+		out = append(out, &providerv1.VLANRange{First: uint32(v), Last: uint32(v)})
+	}
+	return out
 }
 
 // checkPorts checks the ports of the bridge at dir (its brif directory)
@@ -177,6 +234,20 @@ func readSysUint(path string) (uint64, error) {
 		return 0, err
 	}
 	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 32)
+}
+
+// readSysHex reads a sysfs attribute holding one hexadecimal number with
+// its 0x prefix (a bridge's vlan_protocol).
+func readSysHex(path string) (uint64, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	s, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0x")
+	if !ok {
+		return 0, errors.New("not a hexadecimal number")
+	}
+	return strconv.ParseUint(s, 16, 32)
 }
 
 // state returns the physical network's state from the snapshot: not ready
@@ -222,6 +293,14 @@ func newNetReports(physnets []config.CloudHypervisorNetwork, sysfs string, now f
 		out.reps = append(out.reps, r)
 	}
 	return out
+}
+
+// setAllows gives every report the net helper's VLAN allow-list (nil: no
+// access VLAN is listed).
+func (s *netReports) setAllows(allows func(bridge string, vlan uint16) bool) {
+	for _, r := range s.reps {
+		r.allows = allows
+	}
 }
 
 // refresh takes a new snapshot of every physical network.
@@ -332,6 +411,7 @@ func (s *agentStorage) startNetReport(ctx context.Context, log logr.Logger) {
 		return
 	}
 	r := newNetReports(s.physnets(), sysClassNet, time.Now, s.netCaps, s.netLiveCaps)
+	r.setAllows(s.netAllows)
 	r.repair = func(ctx context.Context) { s.repairNetwork(ctx, log) }
 	r.refresh()
 	s.netReport.Store(r)
