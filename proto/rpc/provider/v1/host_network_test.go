@@ -92,6 +92,46 @@ func TestHostNetwork_FieldNumbersPinned(t *testing.T) {
 	}
 }
 
+// TestVMNetworkState_FieldNumbersPinned pins the VM network state a VMAnswer
+// carries: VMNetworkState and its per-NIC NICState, access_vlan (6) included.
+func TestVMNetworkState_FieldNumbersPinned(t *testing.T) {
+	checkFields(t, (&VMNetworkState{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"requested_version", 1, protoreflect.Uint32Kind, "", false},
+		{"version", 2, protoreflect.Uint32Kind, "", false},
+		{"nics", 3, protoreflect.MessageKind, "provider.v1.NICState", true},
+	}, true)
+	checkFields(t, (&NICState{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"name", 1, protoreflect.StringKind, "", false},
+		{"mac", 2, protoreflect.BytesKind, "", false},
+		{"active", 3, protoreflect.BoolKind, "", false},
+		{"enforced", 4, protoreflect.EnumKind, "provider.v1.EnforcedAntiSpoof", false},
+		{"authorized_ips", 5, protoreflect.BytesKind, "", true},
+		{"access_vlan", 6, protoreflect.Uint32Kind, "", false},
+	}, true)
+	full := &NICState{Name: "net0", Mac: fill(0x02, 6), Active: true, Enforced: EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT,
+		AuthorizedIps: [][]byte{fill(0x0a, 4)}, AccessVlan: 120}
+	assertEveryFieldSet(t, full)
+	if got := roundTrip(t, full); !proto.Equal(got, full) {
+		t.Errorf("round trip = %v, want %v", got, full)
+	}
+	// A state without a VLAN encodes exactly as one from an agent that
+	// knows no access_vlan.
+	det := proto.MarshalOptions{Deterministic: true}
+	plain := proto.CloneOf(full)
+	plain.AccessVlan = 0
+	a, err := det.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := det.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(a, b) || !bytes.HasPrefix(b, a) {
+		t.Error("access_vlan does not extend the NIC state (field 6 encodes last)")
+	}
+}
+
 // TestHostNetwork_InSignedBody: the network state is part of the HostAnswer
 // body a host signs, and a body without it encodes exactly as before.
 func TestHostNetwork_InSignedBody(t *testing.T) {

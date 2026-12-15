@@ -345,6 +345,13 @@ message NICState {
   // STRICT. An address in no active NIC's authorized_ips cannot be used as
   // a source by the VM through this host.
   repeated bytes authorized_ips = 5;
+  // access_vlan is, for a NIC realised on an access VLAN, the VLAN (1 to
+  // 4094) the host read back its endpoint as exactly an access port of (that
+  // VLAN only, its PVID, egress untagged), or 0 when it is not exactly an
+  // access port of one VLAN or is absent. It is 0 for a NIC on the untagged
+  // segment, and from an agent that realises no access VLAN. A verifier
+  // refuses a value above 4094.
+  uint32 access_vlan = 6;
 }
 
 // AgentMode is the protection mode a host is enrolled in, from its signed
