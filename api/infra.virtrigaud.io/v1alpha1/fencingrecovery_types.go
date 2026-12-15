@@ -21,7 +21,7 @@ import (
 )
 
 // FencingRecoveryAction is what a recovery request asks for.
-// +kubebuilder:validation:Enum=authority_restore;clock_floor_reset;wkey_rotate;site_restore;fence;quarantine;reenrol;jump_approval;operation_reinspect;operation_release
+// +kubebuilder:validation:Enum=authority_restore;clock_floor_reset;wkey_rotate;site_restore;fence;quarantine;reenrol;jump_approval;operation_reinspect;operation_release;claim_release
 type FencingRecoveryAction string
 
 // Recovery actions.
@@ -56,6 +56,11 @@ const (
 	// unknown as a dirty failure after which the host admits a Delete of the
 	// VM and nothing else.
 	ActionOperationRelease FencingRecoveryAction = "operation_release"
+	// ActionClaimRelease releases NetworkAddressClaims left Orphaned by a
+	// VirtualMachine removed without proof (force-delete, orphan-on-delete),
+	// only on a fresh host-signed answer that the VM's placement of the
+	// claims' binding is deleted on the claims' host.
+	ActionClaimRelease FencingRecoveryAction = "claim_release"
 )
 
 // OperationAction reports whether a names one VM operation
@@ -223,6 +228,43 @@ type OperationParameters struct {
 	OpID string `json:"opID"`
 }
 
+// RecoveryClaimRef names one NetworkAddressClaim (cluster-scoped) by name
+// and uid, so a claim deleted and created again under the same name is not
+// the one approved.
+type RecoveryClaimRef struct {
+	// Name is the claim's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// UID must equal the claim's metadata.uid.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	UID string `json:"uid"`
+}
+
+// MaxClaimReleaseClaims bounds the claims one claim_release names.
+const MaxClaimReleaseClaims = 64
+
+// ClaimReleaseParameters are the parameters of a claim_release: the Orphaned
+// claims of one host binding of one (gone) VirtualMachine. The request's one
+// host is the binding's host.
+type ClaimReleaseParameters struct {
+	// OwnerUID must equal spec.owner.uid of every claim named: the uid of
+	// the VirtualMachine the claims were made for.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=36
+	OwnerUID string `json:"ownerUID"`
+	// BindingID must equal spec.owner.binding.id of every claim named.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
+	BindingID string `json:"bindingID"`
+	// Claims are the Orphaned claims to release.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	Claims []RecoveryClaimRef `json:"claims"`
+}
+
 // RecoveryParameters holds at most one member, the one that matches the
 // request's action.
 type RecoveryParameters struct {
@@ -242,6 +284,9 @@ type RecoveryParameters struct {
 	// operation_release (required for them).
 	// +optional
 	Operation *OperationParameters `json:"operation,omitempty"`
+	// ClaimRelease parameterises a claim_release (required for it).
+	// +optional
+	ClaimRelease *ClaimReleaseParameters `json:"claimRelease,omitempty"`
 }
 
 // FencingRecoveryRequestSpec is an immutable request for a fencing recovery
@@ -254,6 +299,8 @@ type RecoveryParameters struct {
 // +kubebuilder:validation:XValidation:rule="!(self.action in ['fence', 'quarantine', 'reenrol']) || (has(self.hosts) && size(self.hosts) > 0)",message="fence, quarantine and reenrol need hosts"
 // +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.operation)) == (self.action in ['operation_reinspect', 'operation_release'])",message="parameters.operation is required for operation_reinspect and operation_release and only for them"
 // +kubebuilder:validation:XValidation:rule="!(self.action in ['operation_reinspect', 'operation_release']) || (has(self.hosts) && size(self.hosts) == 1)",message="operation_reinspect and operation_release name exactly one host, the attempt's"
+// +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.claimRelease)) == (self.action == 'claim_release')",message="parameters.claimRelease is required for claim_release and only for it"
+// +kubebuilder:validation:XValidation:rule="self.action != 'claim_release' || (has(self.hosts) && size(self.hosts) == 1)",message="claim_release names exactly one host, the claims' binding host"
 // +kubebuilder:validation:XValidation:rule="!has(self.additionalProviders) || size(self.additionalProviders) == 0 || self.action in ['authority_restore', 'clock_floor_reset', 'wkey_rotate', 'site_restore']",message="additionalProviders is only for actions that advance the authority generation"
 // +kubebuilder:validation:XValidation:rule="!has(self.excludedHosts) || size(self.excludedHosts) == 0 || self.action in ['authority_restore', 'clock_floor_reset', 'wkey_rotate', 'site_restore']",message="excludedHosts is only for actions that advance the authority generation"
 type FencingRecoveryRequestSpec struct {
@@ -286,7 +333,7 @@ type FencingRecoveryRequestSpec struct {
 
 	// Hosts scope a host action (fence, quarantine, reenrol; for
 	// operation_reinspect and operation_release exactly the held attempt's
-	// host).
+	// host; for claim_release exactly the claims' binding host).
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=256
 	// +kubebuilder:validation:items:MaxLength=253

@@ -699,7 +699,8 @@ message EALRecord {
 message HostAction {
   // action is the request's action, from a closed set of lower-case words
   // joined by underscores: "quarantine", "fence", "jump_approval",
-  // "reenrol", "operation_reinspect" or "operation_release".
+  // "reenrol", "operation_reinspect", "operation_release" or
+  // "claim_release".
   string action = 1;
   // store_id is the random 16-byte identifier of the host's operation store
   // the action requires (quarantine and jump approval); empty otherwise.
@@ -726,6 +727,31 @@ message HostAction {
   // restarted manager names the operation from the record, never from the
   // VM's status. Additive.
   HostActionOperation operation = 8;
+  // claim_release is, for a claim release ("claim_release"), the address
+  // claims the manager releases and the host-signed proof it releases them
+  // on, verified before the record is written; unset otherwise. Additive.
+  HostActionClaimRelease claim_release = 9;
+}
+
+// HostActionClaimRelease records one claim release: the Orphaned network
+// address claims of one VM placement (VM uid and binding) on the record's
+// host, and the proof, verified and bound to that placement, that the
+// placement can no longer use their addresses. The record's host_id and
+// enrolment_id are the host and the enrolment that signed the proof.
+message HostActionClaimRelease {
+  // vm_uid is the claims' owner VirtualMachine's metadata.uid.
+  string vm_uid = 1;
+  // binding_id is the claims' 16-byte placement binding.
+  bytes binding_id = 2;
+  // claims are the released claims' names, ascending and distinct.
+  repeated string claims = 3;
+  // proof is the kind of proof, from a closed set of lower-case words
+  // joined by underscores: "placement_deleted" (the host signed the
+  // placement DELETED, from its VM tombstone).
+  string proof = 4;
+  // answer_digest is the SHA-256 of the deterministic encoding of the
+  // host's SignedBlob the proof is.
+  bytes answer_digest = 5;
 }
 
 // HostActionOperation is the identity of the one VM operation an operation
