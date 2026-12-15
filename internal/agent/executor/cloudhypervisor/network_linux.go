@@ -1059,8 +1059,9 @@ func mergeReport(rep *netlife.Report, r netlife.Report) {
 // VMNetworkState reports vm's NICs as the host enforces them now (for the
 // signed VM answer): every NIC of vm's record (whatever placement it is
 // of: more NICs only ever hold more claims), in record order, each with
-// whether its TAP may forward and the anti-spoofing its filter enforces,
-// read back from the host (List), never the record's. A NIC is not active
+// whether its TAP may forward, the anti-spoofing its filter enforces and,
+// for a NIC on an access VLAN, the VLAN its TAP is an access port of, read
+// back from the host (List), never the record's. A NIC is not active
 // only when its TAP is missing or down, or its filter is an intact
 // deny-all: a TAP that is up with a filter that is not intact may forward.
 // A NIC whose filter is missing or not intact enforces nothing (NONE), and
@@ -1123,6 +1124,19 @@ func (e *Executor) VMNetworkState(ctx context.Context, vm string, binding []byte
 		o, found := byName[name]
 		if found && o.Up {
 			st.Active = true
+		}
+		// A NIC on an access VLAN reports the VLAN its TAP is read back as
+		// exactly an access port of (0: not exactly one, or no TAP); an
+		// untagged NIC's bridge does not filter VLANs, so its TAP's bridge
+		// VLANs say nothing: 0.
+		if n.Segment.AccessVLAN != 0 {
+			if found {
+				st.AccessVlan = uint32(o.AccessVLAN)
+			}
+			if guard.Off(guard.CHNetNICStateVLANObserved) {
+				// The mutation: report the recorded VLAN.
+				st.AccessVlan = uint32(n.Segment.AccessVLAN)
+			}
 		}
 		f := o.Filter
 		if guard.Off(guard.CHNetNICStateEnforced) {

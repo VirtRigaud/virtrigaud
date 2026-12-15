@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +95,10 @@ type fakeNetwork struct {
 	// recorded with another segment, is refused (as the Linux bridge
 	// backend refuses it).
 	segs map[string]netlife.Segment
+	// vlans, when set, are each physical network's further access VLANs
+	// (the catalogue's): an attachment recorded with one of them, at the
+	// physical network's MTU, is realised.
+	vlans map[string][]uint16
 	// failNIC, when set, fails the named stage ("prepare" or "open") of
 	// the NIC with the given agent name, of any VM.
 	failNIC map[string]string
@@ -163,7 +168,15 @@ func (n *fakeNetwork) ensure(a netlife.Attachment, down bool) (netlife.Endpoint,
 	if err := a.Validate(); err != nil {
 		return netlife.Endpoint{}, err
 	}
-	if n.seg != nil && a.Segment != *n.seg {
+	// As the Linux bridge backend: the physical network's own segment, or
+	// one of its further access VLANs at its MTU.
+	further := func(seg netlife.Segment) bool {
+		return a.Segment.AccessVLAN != 0 && a.Segment.MTU == seg.MTU && slices.Contains(n.vlans[a.Physnet], a.Segment.AccessVLAN)
+	}
+	if a.Segment.AccessVLAN == 0 && len(n.vlans[a.Physnet]) != 0 {
+		return netlife.Endpoint{}, netlife.ErrSegment // untagged on a bridge that filters VLANs
+	}
+	if n.seg != nil && a.Segment != *n.seg && !further(*n.seg) {
 		return netlife.Endpoint{}, netlife.ErrSegment
 	}
 	if n.segs != nil {
@@ -171,7 +184,7 @@ func (n *fakeNetwork) ensure(a netlife.Attachment, down bool) (netlife.Endpoint,
 		if !ok {
 			return netlife.Endpoint{}, fmt.Errorf("%w: physical network %q is not configured", netlife.ErrInvalid, a.Physnet)
 		}
-		if a.Segment != seg {
+		if a.Segment != seg && !further(seg) {
 			return netlife.Endpoint{}, netlife.ErrSegment
 		}
 	}
@@ -288,7 +301,8 @@ func (n *fakeNetwork) List(context.Context) ([]netlife.Observed, error) {
 	defer n.mu.Unlock()
 	var out []netlife.Observed
 	for name, t := range n.taps {
-		o := netlife.Observed{TapName: name, Stamp: t.stamp.String(), OwnerUID: t.owner, Up: t.up}
+		o := netlife.Observed{TapName: name, Stamp: t.stamp.String(), OwnerUID: t.owner, Up: t.up, AccessVLAN: t.seg.AccessVLAN,
+			MTU: t.seg.MTU}
 		if t.mode != netlife.AntiSpoofNone {
 			o.Filter = &netlife.ObservedFilter{Mode: t.mode, Intact: !t.notIntact, Active: t.up && !t.deny}
 			if t.up && len(t.allow.MACs) == 1 {

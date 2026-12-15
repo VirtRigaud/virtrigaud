@@ -55,11 +55,14 @@ const (
 	// guardAnswerCeremonyDigest: a fencing state's applied ceremony digest is
 	// empty or a 32-byte digest.
 	guardAnswerCeremonyDigest mutationGuard = "answer-ceremony-digest"
+	// guardVMNetworkVLANRange: a VM network state's NIC access VLAN is at
+	// most 4094.
+	guardVMNetworkVLANRange mutationGuard = "vm-network-vlan-range"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho, guardAnswerFencingReasons,
 		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons, guardAnswerClockAlarms,
-		guardAnswerCeremonyDigest}
+		guardAnswerCeremonyDigest, guardVMNetworkVLANRange}
 }

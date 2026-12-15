@@ -46,6 +46,11 @@ func TestVerifyVMNetwork(t *testing.T) {
 		"strict":          vmNetwork(strictNIC()),
 		"no NIC":          vmNetwork(),
 		"strict, MACOnly": vmNetwork(strictNIC(), macOnly),
+		"access VLAN 4094": func() *providerv1.VMNetworkState {
+			n := vmNetwork(strictNIC())
+			n.Nics[0].AccessVlan = 4094
+			return n
+		}(),
 	} {
 		if err := hostidentity.VerifyVMNetwork(n, 1); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -63,6 +68,7 @@ func TestVerifyVMNetwork(t *testing.T) {
 		"no name":      edit(func(n *providerv1.VMNetworkState) { n.Nics[0].Name = "" }),
 		"name twice":   edit(func(n *providerv1.VMNetworkState) { n.Nics = append(n.Nics, proto.CloneOf(n.Nics[0])) }),
 		"short MAC":    edit(func(n *providerv1.VMNetworkState) { n.Nics[0].Mac = n.Nics[0].Mac[:5] }),
+		"VLAN 4095":    edit(func(n *providerv1.VMNetworkState) { n.Nics[0].AccessVlan = 4095 }),
 		"unspecified":  edit(func(n *providerv1.VMNetworkState) { n.Nics[0].Enforced = 0 }),
 		"unknown enum": edit(func(n *providerv1.VMNetworkState) { n.Nics[0].Enforced = 9 }),
 		"IPs without IPs": edit(func(n *providerv1.VMNetworkState) {
