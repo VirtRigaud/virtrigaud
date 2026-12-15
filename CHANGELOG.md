@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 19:00] - Per-NIC network status of Cloud Hypervisor VMs and VMNetworkAttachment status (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_types.go`: additive `status.networks[]` fields `mac`, `mtu`, `antiSpoof`, `enforcement` (`Current`, `Degraded`, `Inactive`, `Stale`, `Unknown`) and `addresses[]` (`Authorized`, `Claimed`, `Conflict`, `Releasing`); GoDoc says `antiSpoof: None` provides no anti-spoofing and no isolation.
+- `api/infra.virtrigaud.io/v1beta1/vmnetworkattachment_types.go`: entry state constants (`Granted`, `NotGranted`, `EntryNotFound`, `EntryInvalid`); the status fields' GoDoc says which are populated, for attachments with a `cloudHypervisor` block only.
+- `internal/controller/virtualmachine_network_status.go`: the VM reconciler refreshes each created VM's per-NIC status from the host's signed, verified answer (`VMAnswer.network`) and the VM's address claims, at most every 2 minutes per VM, and writes it only when it changes; enforcement it cannot verify freshly is shown `Stale` or `Unknown`, never inferred from the entry; a `NICEnforcementDegraded` Warning event marks a NIC whose host enforces less than its entry asks.
+- `internal/controller/vmnetworkattachment_controller.go`: the VMNetworkAttachment controller writes, for attachments with a `cloudHypervisor` block, whether the entry is usable from the namespace on each `cloudhypervisor` Provider its VMs use (`providerStatus`, `ready`, `phase`, `Validated`, `observedGeneration`), only on change, with fixed messages and nothing of the physical network, VLAN or another namespace; a release build marks such attachments `DevelopmentBuildRequired`.
+- `internal/controller/virtualmachine_network_status_test.go`, `internal/controller/virtualmachine_network_status_envtest_test.go`, `internal/controller/vmnetworkattachment_status_test.go`, `internal/controller/vmnetworkattachment_status_envtest_test.go`, `internal/netcatalog/resolve_test.go`: status from verified answers, `Stale`/`Unknown`, no write over repeated reconciles, `EntryChanged` with nothing sent, no cross-tenant names, `None` wording.
+
+### Changed
+- `internal/netcatalog/resolve.go`: a placed VM's record keeps what was observed of each NIC, so a realisation does not rewrite its status; the `Authorized` message names NICs on an `antiSpoof: None` entry as having no anti-spoofing and no isolation.
+- `config/rbac/role.yaml`, `charts/virtrigaud/templates/manager-rbac.yaml`: the manager may update `vmnetworkattachments/status`.
+- `config/crd/bases/infra.virtrigaud.io_virtualmachines.yaml`, `config/crd/bases/infra.virtrigaud.io_vmnetworkattachments.yaml`: regenerated.
+- `docs/network-catalogue.md`, `docs/network-address-claims.md`: the VM's per-NIC status, the attachment status and the `None` wording.
+
+### Why
+Tenants need to see, without reading the Provider's catalogue or another namespace's objects, whether their entry is usable and what their NICs' hosts actually enforce, shown truthfully when that is unknown or stale.
 ## [2026-12-15 18:00] - Recovery fixes: crash points, orphaned-claim reporting, claim_release text, network refusal wake, OUTCOME_UNKNOWN hold message (development builds only)
 **Author:** @wrkode (William Rizzo)
 

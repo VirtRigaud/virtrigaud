@@ -197,6 +197,11 @@ stops (its NIC is then not active) or is recreated, and the next power-on
 carries only the addresses the VM still wants. The host's answer is a
 statement of what it enforces now, never of what it was asked for.
 
+A VM's `status.networks[].addresses[]` shows each configured address's
+claim (`Authorized`, `Claimed`, `Conflict` with no name of the other VM, or
+`Releasing`), and `status.networks[].mac` the MAC the NIC holds a claim on;
+see [the VM's per-NIC status](network-catalogue.md#virtualmachine-statusnetworks).
+
 Without `--dev-network-claims`, nothing is claimed: a VM whose NICs use only
 the derived MAC is created as before, and one with a tenant MAC or a
 configured address is refused `ClaimStoreUnavailable` with nothing sent.
