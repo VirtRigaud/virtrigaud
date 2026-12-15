@@ -558,7 +558,9 @@ type VirtualMachineStatus struct {
 	// Networks is the state of each NIC, by spec.networks[].name. Written
 	// for VMs of a cloudhypervisor Provider whose HostPool has a network
 	// catalogue (development builds) only, when the VM is first placed, and
-	// only when it changes; it carries no timestamps or counters.
+	// only when it changes; it carries no timestamps or counters. Its
+	// enforcement fields come only from the host's signed, verified answers
+	// and its address states only from the VM's address claims.
 	// +optional
 	// +kubebuilder:validation:MaxItems=10
 	// +listType=map
@@ -593,7 +595,124 @@ type VMNetworkInterfaceStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	EntryIdentity string `json:"entryIdentity,omitempty"`
+
+	// MAC is the NIC's MAC (lower-case, colon-separated): the address the VM
+	// holds a claim on for the NIC, or, without the claim store, the MAC
+	// its host signed it configured. Empty until one of them shows it.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([0-9a-f]{2}:){5}[0-9a-f]{2}$`
+	MAC string `json:"mac,omitempty"`
+
+	// MTU is the guest MTU the NIC was created with (the attachment's
+	// cloudHypervisor.mtu, or the entry's MTU). Set once the VM exists.
+	// +optional
+	// +kubebuilder:validation:Minimum=1280
+	// +kubebuilder:validation:Maximum=9216
+	MTU int32 `json:"mtu,omitempty"`
+
+	// AntiSpoof is the anti-spoofing the NIC's host read back from the NIC's
+	// filter and reported in a signed, verified answer: None, MACOnly or
+	// Strict. Empty until such an answer shows it: the operator never
+	// reports enforcement it has not seen. None means no anti-spoofing and
+	// NO isolation: the VM can send with any source MAC or IP address on its
+	// segment. Read it together with Enforcement, which says whether the
+	// value is current.
+	// +optional
+	// +kubebuilder:validation:Enum=None;MACOnly;Strict
+	AntiSpoof string `json:"antiSpoof,omitempty"`
+
+	// Enforcement says how current AntiSpoof is:
+	//   - Current: the host's latest signed, verified answer for the VM's
+	//     current placement shows the NIC active with AntiSpoof enforced, at
+	//     least as strong as its catalogue entry asks;
+	//   - Degraded: that answer shows the NIC active with weaker
+	//     enforcement than its entry asks (the host's filter is missing or
+	//     not intact): treat the NIC as unprotected;
+	//   - Inactive: that answer shows the NIC down, deny-all or absent: it
+	//     forwards nothing;
+	//   - Stale: the operator could not get a fresh verified answer;
+	//     AntiSpoof is the last one it verified and may no longer hold;
+	//   - Unknown: no verified answer has shown the NIC's enforcement yet
+	//     (the VM is not created, or its host's agent does not report it).
+	// The operator asks the host again at most every few minutes; the value
+	// is never derived from the entry's definition.
+	// +optional
+	// +kubebuilder:validation:Enum=Current;Degraded;Inactive;Stale;Unknown
+	Enforcement string `json:"enforcement,omitempty"`
+
+	// Addresses are the NIC's configured addresses and their claims, sorted
+	// by address. They never name another VM or namespace.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	Addresses []VMNetworkInterfaceAddress `json:"addresses,omitempty"`
 }
+
+// VMNetworkInterfaceAddress is one address of a VM NIC and the state of its
+// claim.
+type VMNetworkInterfaceAddress struct {
+	// Address is the canonical address.
+	// +kubebuilder:validation:MinLength=2
+	// +kubebuilder:validation:MaxLength=39
+	Address string `json:"address"`
+
+	// Prefix is the configured prefix length (0 for an address that is
+	// Releasing).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=128
+	Prefix int32 `json:"prefix,omitempty"`
+
+	// Source is Configured: the address is in the NIC's spec, or was and is
+	// still held (Releasing).
+	// +kubebuilder:validation:Enum=Configured
+	Source string `json:"source"`
+
+	// State is the address's claim:
+	//   - Authorized: the VM holds its claim, and the host's latest signed,
+	//     verified answer shows it in the NIC's Strict allow-set;
+	//   - Claimed: the VM holds its claim; the host has not (yet) shown it
+	//     enforced in a Strict allow-set (always so on a MACOnly or None
+	//     entry, where source addresses are not checked);
+	//   - Conflict: another VM holds the address on the NIC's segment; the
+	//     first claim wins and is never pre-empted;
+	//   - Releasing: the address was removed from the spec and its claim is
+	//     still held until the host proves it unused.
+	// +kubebuilder:validation:Enum=Authorized;Claimed;Conflict;Releasing
+	State string `json:"state"`
+}
+
+// Values of VMNetworkInterfaceStatus.Enforcement.
+const (
+	// NICEnforcementCurrent: the latest verified answer shows the NIC's
+	// enforcement, as strong as its entry asks.
+	NICEnforcementCurrent = "Current"
+	// NICEnforcementDegraded: the latest verified answer shows weaker
+	// enforcement than the NIC's entry asks.
+	NICEnforcementDegraded = "Degraded"
+	// NICEnforcementInactive: the latest verified answer shows the NIC not
+	// forwarding.
+	NICEnforcementInactive = "Inactive"
+	// NICEnforcementStale: no fresh verified answer; AntiSpoof is the last
+	// verified value.
+	NICEnforcementStale = "Stale"
+	// NICEnforcementUnknown: no verified answer has shown the enforcement.
+	NICEnforcementUnknown = "Unknown"
+)
+
+// Values of VMNetworkInterfaceAddress.Source and State.
+const (
+	// NICAddressSourceConfigured: the address comes from the VM's spec.
+	NICAddressSourceConfigured = "Configured"
+	// NICAddressAuthorized: claimed and shown enforced by the host.
+	NICAddressAuthorized = "Authorized"
+	// NICAddressClaimed: claimed, not shown enforced by the host.
+	NICAddressClaimed = "Claimed"
+	// NICAddressConflict: another VM holds the address.
+	NICAddressConflict = "Conflict"
+	// NICAddressReleasing: removed from the spec, its claim still held.
+	NICAddressReleasing = "Releasing"
+)
 
 // RebootInProgress is the operator's durable record of a reboot it issued
 // for a spec.rebootRequestedAt value and whose outcome is not recorded yet

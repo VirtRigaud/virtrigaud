@@ -934,16 +934,111 @@ spec:
                   Networks is the state of each NIC, by spec.networks[].name. Written
                   for VMs of a cloudhypervisor Provider whose HostPool has a network
                   catalogue (development builds) only, when the VM is first placed, and
-                  only when it changes; it carries no timestamps or counters.
+                  only when it changes; it carries no timestamps or counters. Its
+                  enforcement fields come only from the host's signed, verified answers
+                  and its address states only from the VM's address claims.
                 items:
                   description: |-
                     VMNetworkInterfaceStatus is the state of one NIC of a VirtualMachine of a
                     cloudhypervisor Provider.
                   properties:
+                    addresses:
+                      description: |-
+                        Addresses are the NIC's configured addresses and their claims, sorted
+                        by address. They never name another VM or namespace.
+                      items:
+                        description: |-
+                          VMNetworkInterfaceAddress is one address of a VM NIC and the state of its
+                          claim.
+                        properties:
+                          address:
+                            description: Address is the canonical address.
+                            maxLength: 39
+                            minLength: 2
+                            type: string
+                          prefix:
+                            description: |-
+                              Prefix is the configured prefix length (0 for an address that is
+                              Releasing).
+                            format: int32
+                            maximum: 128
+                            minimum: 0
+                            type: integer
+                          source:
+                            description: |-
+                              Source is Configured: the address is in the NIC's spec, or was and is
+                              still held (Releasing).
+                            enum:
+                            - Configured
+                            type: string
+                          state:
+                            description: |-
+                              State is the address's claim:
+                                - Authorized: the VM holds its claim, and the host's latest signed,
+                                  verified answer shows it in the NIC's Strict allow-set;
+                                - Claimed: the VM holds its claim; the host has not (yet) shown it
+                                  enforced in a Strict allow-set (always so on a MACOnly or None
+                                  entry, where source addresses are not checked);
+                                - Conflict: another VM holds the address on the NIC's segment; the
+                                  first claim wins and is never pre-empted;
+                                - Releasing: the address was removed from the spec and its claim is
+                                  still held until the host proves it unused.
+                            enum:
+                            - Authorized
+                            - Claimed
+                            - Conflict
+                            - Releasing
+                            type: string
+                        required:
+                        - address
+                        - source
+                        - state
+                        type: object
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    antiSpoof:
+                      description: |-
+                        AntiSpoof is the anti-spoofing the NIC's host read back from the NIC's
+                        filter and reported in a signed, verified answer: None, MACOnly or
+                        Strict. Empty until such an answer shows it: the operator never
+                        reports enforcement it has not seen. None means no anti-spoofing and
+                        NO isolation: the VM can send with any source MAC or IP address on its
+                        segment. Read it together with Enforcement, which says whether the
+                        value is current.
+                      enum:
+                      - None
+                      - MACOnly
+                      - Strict
+                      type: string
                     catalogEntry:
                       description: CatalogEntry is the network catalogue entry the
                         NIC was placed on.
                       maxLength: 63
+                      type: string
+                    enforcement:
+                      description: |-
+                        Enforcement says how current AntiSpoof is:
+                          - Current: the host's latest signed, verified answer for the VM's
+                            current placement shows the NIC active with AntiSpoof enforced, at
+                            least as strong as its catalogue entry asks;
+                          - Degraded: that answer shows the NIC active with weaker
+                            enforcement than its entry asks (the host's filter is missing or
+                            not intact): treat the NIC as unprotected;
+                          - Inactive: that answer shows the NIC down, deny-all or absent: it
+                            forwards nothing;
+                          - Stale: the operator could not get a fresh verified answer;
+                            AntiSpoof is the last one it verified and may no longer hold;
+                          - Unknown: no verified answer has shown the NIC's enforcement yet
+                            (the VM is not created, or its host's agent does not report it).
+                        The operator asks the host again at most every few minutes; the value
+                        is never derived from the entry's definition.
+                      enum:
+                      - Current
+                      - Degraded
+                      - Inactive
+                      - Stale
+                      - Unknown
                       type: string
                     entryIdentity:
                       description: |-
@@ -960,6 +1055,21 @@ spec:
                         NIC. Written only by the operator.
                       maxLength: 64
                       type: string
+                    mac:
+                      description: |-
+                        MAC is the NIC's MAC (lower-case, colon-separated): the address the VM
+                        holds a claim on for the NIC, or, without the claim store, the MAC
+                        its host signed it configured. Empty until one of them shows it.
+                      pattern: ^([0-9a-f]{2}:){5}[0-9a-f]{2}$
+                      type: string
+                    mtu:
+                      description: |-
+                        MTU is the guest MTU the NIC was created with (the attachment's
+                        cloudHypervisor.mtu, or the entry's MTU). Set once the VM exists.
+                      format: int32
+                      maximum: 9216
+                      minimum: 1280
+                      type: integer
                     name:
                       description: Name is spec.networks[].name.
                       maxLength: 63
