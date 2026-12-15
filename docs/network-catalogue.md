@@ -408,12 +408,19 @@ that is not exactly six bytes, unicast, locally administered and non-zero (or
 that starts with `0xfe`, which the host side of the NIC's TAP uses), a MAC two
 NICs share, addresses that are not valid unicast addresses or exceed the
 bounds below, or addresses without a MAC. The manager then reports `HostCannotEnforce` naming the agent's
-refusal and does not deliver the same authorisation to that host again for
-10 minutes (or until it changes); the refusal is unsigned, so it is only ever
-a reason not to send. A Create the agent refused this way is held (never
-closed on that refusal) and delivered again at most once every 10 minutes
-per VM and host, and once more after a manager restart (the refusal is
-remembered in memory only), until the VM is deleted or the cause is fixed.
+refusal and does not deliver the same authorisation to that host again
+until the first of: the host's verified network report (`reportedLabels`)
+changes and covers the VM's entries (a report that stopped showing an entry
+and shows it again counts, so a host that can enforce again is used at
+once), the VM's authorisation changes, or 10 minutes pass. The
+`HostCannotEnforce` message (and `Ready`, which then no longer promises the
+next attempt after its backoff) says so, with the latest time. Nothing is
+sent while the host's report does not show the entries. The refusal is
+unsigned, so it is only ever a reason not to send. A Create the agent
+refused this way is held (never closed on that refusal) and delivered again
+under the same rules per VM and host, and once more after a manager restart
+(the refusal is remembered in memory only), until the VM is deleted or the
+cause is fixed.
 When it runs, the agent checks that every NIC is on
 its configured physical network, which must be reported ready, not
 VLAN-filtering and at exactly the authorised MTU, and that a power-on's NICs
