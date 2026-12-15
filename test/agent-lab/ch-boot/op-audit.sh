@@ -9,7 +9,7 @@
 # VM, how many times it was accepted (an acceptance the agent logs again,
 # marked replayed, when it replays its journal after a restart is counted
 # apart), every step with how many times it started and ended, and its
-# terminal events. Then one summary line:
+# terminal events (a retirement counts as one). Then one summary line:
 #
 #   ops=N accepted-twice=N step-started-twice=N no-terminal=N
 #
@@ -51,7 +51,9 @@ for line in sys.stdin:
             o["replayed"] += 1
         elif ev == "accepted":
             o["accepted"].append(t)
-        elif ev == "terminal":
+        elif ev in ("terminal", "retired"):
+            # A retired operation (a retire-if-unknown tombstone of an
+            # operation the host never received) is closed too.
             o["terminal"].append("%s %s%s" % (t, e.get("state", ""), " replayed" if e.get("replayed") else ""))
     elif e.get("msg") == "operation step":
         s = o["steps"].setdefault(e.get("step", "?"), {"start": [], "end": [], "failed": 0})
