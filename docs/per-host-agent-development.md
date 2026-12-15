@@ -2880,10 +2880,29 @@ above 256 KiB.
   storage API's `Boot`), spawns the VMM, waits for `vmm.ping` and sends
   `vm.create`. It refuses, having done nothing, while a VMM of the VM is
   found. A failure after the spawn kills the VMM; once the leaf is seen
-  empty, the step reports that it did nothing. The Create then fails dirty,
+  empty, the step reports that it did nothing, and the killed VMM's process
+  (pid and start time) is cleared from the VM record (guard
+  `ch-discard-clears-pid`). The Create then fails dirty,
   because its binding, uid claim, leaf and runtime directory are on the
   host, but it does not hold the VM: the VM's Delete is admitted and
   removes them all. A VMM not confirmed gone keeps holding the VM.
+
+  **A launch is done only with its VMM and every NIC.** A launch step in
+  doubt (a NIC whose TAP could not be made and then not released either, a
+  VMM whose kill did not take, a crash) is decided by inspection, which
+  counts it done only when the VMM is found and holds exactly the NICs the
+  VM record asks for, none of them being released. A recorded pid is no
+  evidence (guard `ch-launch-inspect-vmm`), nor is a VMM without the
+  recorded NIC (guard `ch-launch-inspect-nics`). A launch that is not done
+  holds the Create `OUTCOME_UNKNOWN`: its `boot` never runs, so the VM never
+  starts without a NIC it asks for. For example, with the net helper
+  stopped during a Create, the NIC's prepare fails, the VMM is discarded,
+  and the NIC's release fails too: the NIC stays recorded, marked
+  releasing, and the Create is `OUTCOME_UNKNOWN` (when the release
+  succeeds, nothing of the launch is left and the Create fails dirty with
+  `not_performed`). The network reconcile finishes the release once the
+  helper is back; nothing can start the held VM, and after an approved
+  `operation_release` its plain Delete cleans the host.
 - **A SPAWN lost to the vmm helper is spawned again.** When the spawn's
   call was lost to the helper (its socket or listener missing while it
   restarts, the connection reset or closed before the answer, or a
@@ -2946,7 +2965,14 @@ above 256 KiB.
   `boot`, the step kills the never-booted VMM, sees its leaf empty, and
   launches it again under a fresh verification. Two VMMs of one VM never
   exist at once. A VMM found booted is done; a VMM that is gone is launched
-  again (this is also power on).
+  again (this is also power on). A boot (a Create's, a power-on's, a
+  restart's of a stopped VM) refuses, not performed and before anything is
+  booted or spawned, while a NIC of the VM record is being released, a NIC
+  the Create asks for is not recorded, or a created VMM it would boot does
+  not hold the recorded NICs (that VMM is discarded); guard
+  `ch-boot-refuses-missing-nic`. A power-on whose NIC's TAP cannot be made
+  (the net helper is down) fails `not_performed` with nothing started and
+  the NIC still recorded, and succeeds with it once the helper is back.
 - `wait-running` waits, up to one minute, until `vm.info` reports `Running`.
 - `stop` presses the power button and waits up to one minute; a guest that
   does not stop is left to `kill`. `shutdown` does the same and fails when
@@ -3062,7 +3088,8 @@ never a record or a claim. It logs how many it removed; a failure is logged
 and the rest are removed at the next start.
 
 **Mutation guards.** `ch-temp-sweep-only-temps`, `ch-vmm-required`, `ch-socket-path-checked`,
-`ch-response-bounded`, `ch-launch-refuses-live`,
+`ch-response-bounded`, `ch-launch-refuses-live`, `ch-discard-clears-pid`,
+`ch-launch-inspect-vmm`, `ch-launch-inspect-nics`, `ch-boot-refuses-missing-nic`,
 `ch-relaunch-kill-confirmed`, `ch-serial-bounded`,
 `ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked`,
 `ch-firmware-root-owned`, `ch-reboot-confirms-held`,
@@ -3409,7 +3436,9 @@ and the guest uses 1500.
 Every call names the TAP by the VM, the NIC and the placement; the helper
 acts only on a TAP whose stamp names the same three, and refuses (and never
 modifies) any other. A launch that was not performed releases its TAP, or
-reports itself in doubt when it cannot. The forget step marks the NIC
+reports itself in doubt when it cannot; a launch in doubt whose NIC is being
+released is never counted done, and no boot starts a VM without a NIC it
+asks for (see the `launch` and `boot` steps above). The forget step marks the NIC
 releasing in the VM record first and stops, keeping the record and the uid
 claim, while a TAP is not released: a uid is never claimed again while a TAP
 it owns exists.

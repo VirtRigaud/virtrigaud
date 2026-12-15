@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 07:30] - A Create whose launch lost its NIC is never completed, and a VM never boots without a NIC it asks for (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/executor/cloudhypervisor/executor_linux.go` (`discard`, `clearProcess`): a VMM discarded after a failed launch or boot is cleared from the VM record (pid and start time) once its leaf is seen empty. Before, the killed VMM's pid stayed in the record.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go` (`inspectLaunch`): a launch step in doubt counts as done only when its VMM is found and holds exactly the NICs of the VM record, none being released. Before, a recorded pid alone made it done: with the net helper stopped during a Create, the NIC's prepare failed, its release failed too, and the Create then ran `boot` and `wait-running` and completed with the VM running without its NIC. Such a Create is now held `OUTCOME_UNKNOWN` and never booted; with a release that succeeds it fails dirty `not_performed`, as before.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go` (`ensureBooted`), `network_linux.go` (`checkBootNICs`, `checkCreatedNICs`, `holdsNICs`): a boot (a Create's, a power-on's, a restart's of a stopped VM) refuses, not performed and before anything is booted or spawned, while a NIC of the VM record is being released, a NIC the Create asks for is not recorded, or a created VMM it would boot does not hold the recorded NICs (that VMM is discarded).
+- `internal/controller/virtualmachine_operation_identity.go` (`failedDirtyMessage`, `createDirtyReleased`): a Create its host ended on an approved `operation_release` (signed `FAILED_DIRTY{operation_release}`) is shown the plain-delete guidance, not the orphan-on-delete or force-delete recovery.
+- `internal/controller/virtualmachine_operation_identity.go` (`identityDelete`, `createDirtyDeleteNow`): a deletion whose reconcile learns that the Create in flight ended `FAILED_DIRTY` with `not_performed` or `operation_release` requeues at once and sends the Delete on the next reconcile, instead of after the hold's 5-minute re-check; every other dirty Create keeps its hold interval.
+
+### Added
+- `internal/agent/internal/guard/guard.go`: mutation guards `ch-discard-clears-pid`, `ch-launch-inspect-vmm`, `ch-launch-inspect-nics`, `ch-boot-refuses-missing-nic`.
+- `internal/agent/executor/cloudhypervisor/launch_nic_linux_test.go`: the net helper down during a Create (prepare and release failing), a launch VMM without its NIC whose kill does not take, a launch VMM gone before recovery, a power-on whose TAP cannot be made, a power-on or reboot with a NIC being released; `internal/controller/virtualmachine_operation_dirty_create_test.go`: the released Create's message and the prompt Delete.
+
+### Changed
+- `docs/per-host-agent-development.md`, `docs/operation-grants-manager.md`: the launch inspection, the boot's NIC refusal, a Create released by `operation_release` and the prompt Delete.
+
+### Why
+A Create must never complete with the VM running without a network it asks for: a launch whose NIC could not be made is refused before execution or reported truthfully and held, never warned about and run.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 05:15] - Retention and garbage collection of the clustered path, inventoried and documented (development builds only)
 **Author:** @wrkode (William Rizzo)
 
