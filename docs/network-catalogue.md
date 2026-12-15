@@ -581,13 +581,18 @@ created VM shows:
 | `Current` | The host's latest verified answer shows the NIC active, enforcing `antiSpoof`, at least as strong as its entry asks. |
 | `Degraded` | That answer shows the NIC active with weaker enforcement than its entry asks (its filter is missing or not intact): treat the NIC as unprotected. A `NICEnforcementDegraded` Warning event marks the change. |
 | `Inactive` | That answer shows the NIC down, deny-all or absent: it forwards nothing. |
-| `Stale` | No fresh verified answer could be had (host unreachable, answer not verified): `antiSpoof` is the last verified value and may no longer hold. |
-| `Unknown` | No verified answer has shown the NIC's enforcement yet, for example because the host's agent is older than API 9. `antiSpoof` is empty. |
+| `Stale` | No fresh verified answer was had for the VM's placement in the last 2 minutes (host or Provider unreachable, answer not verified, VM held for any reason): `antiSpoof` is the last verified value and may no longer hold. |
+| `Unknown` | No verified answer shows the NIC's enforcement for its current placement (the VM has no hypervisor VM, its binding changed, or the host's agent is older than API 9; `antiSpoof` is then empty), or the NIC's entry does not resolve now (`EntryChanged`, `GrantRevoked`, ...), so what the host reads back cannot be compared with what the entry asks. |
 
 The manager asks the VM's host again at most every 2 minutes per VM (at
 once after a change of the VM's spec or binding), only while no operation
 of the VM is in flight. An answer that does not verify is never shown: the
-NIC goes `Stale`.
+NIC goes `Stale`. Every reconcile of the VM, whatever it does (a hold, an
+unreachable Provider, an operation in flight), ends by checking that a
+fresh verified answer was had for the VM's current placement in the last 2
+minutes; otherwise what was observed is shown `Stale` (or `Unknown`), and
+no address stays `Authorized`. A manager that restarts has seen no answer
+yet: it shows `Stale` until it gets one.
 
 `addresses[].state`:
 
@@ -614,15 +619,16 @@ Provider that a VM of the attachment's namespace uses it with,
 | `state` | `available` | Meaning |
 |---|---|---|
 | `Granted` | `true` | The entry exists, is valid and grants this namespace. For an entry with `antiSpoof: None`, the message says it has no anti-spoofing and no isolation. |
-| `NotGranted` | `false` | The Provider or the entry does not grant this namespace (nothing else about the Provider's catalogue is shown). |
+| `NotGranted` | `false` | The Provider or the entry does not grant this namespace. A Provider that does not grant the namespace (or, in another namespace, does not exist) is listed `NotGranted` whatever its type: nothing else about it is shown. |
 | `EntryNotFound` | `false` | The Provider's `HostPool` has no catalogue entry of that name. |
 | `EntryInvalid` | `false` | The entry fails validation; the administrator must correct it. |
 
 `id` is the entry name, `message` is fixed per state, and `lastUpdated` is
 never set. `ready` is `true` when the entry is available on every listed
 Provider, with `phase` `Ready` (`Failed` otherwise, `Pending` while no VM
-uses the attachment with a `cloudhypervisor` Provider), and the `Validated`
-condition gives the reason. `connectedVMs`, `ipAllocations` and
+uses the attachment with a `cloudhypervisor` Provider, or while its VMs use
+more than 32 Providers, of which only the first 32 are listed, reason
+`TooManyProviders`), and the `Validated` condition gives the reason. `connectedVMs`, `ipAllocations` and
 `availableOn` are not populated. The status of any other attachment is not
 written.
 
