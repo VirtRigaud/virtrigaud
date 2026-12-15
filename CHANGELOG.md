@@ -26,7 +26,7 @@ Before qualifying a multi-host setup, every action taken against it has to be tr
 
 ### Impact
 - [ ] Breaking change
-- [ ] Requires cluster rollout
+- [x] Requires cluster rollout
 - [ ] Config change only
 - [ ] Documentation only
 
