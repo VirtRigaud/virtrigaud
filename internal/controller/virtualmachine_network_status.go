@@ -276,6 +276,12 @@ func (r *VirtualMachineReconciler) observeNetworkStatus(ctx context.Context, vm 
 // status, which the answer did not reach, is expired as usual.
 func (r *VirtualMachineReconciler) commitObservedNetworks(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	next []infravirtrigaudiov1beta1.VMNetworkInterfaceStatus, fresh bool, now time.Time) {
+	if fresh && mutationOff(guardNICFreshAfterWrite) {
+		// The mutation: noted before the write, and kept when it fails.
+		r.networkStatus.noteFresh(vm.UID, networkBindingKey(vm), now)
+		fresh = false
+		defer r.networkStatus.noteFresh(vm.UID, networkBindingKey(vm), now)
+	}
 	if equality.Semantic.DeepEqual(vm.Status.Networks, next) {
 		if fresh {
 			r.networkStatus.noteFresh(vm.UID, networkBindingKey(vm), now)
@@ -629,7 +635,7 @@ func newlyDegraded(prev, next []infravirtrigaudiov1beta1.VMNetworkInterfaceStatu
 // observed is shown fresh): the reconcile is requeued no later than that,
 // so the state is expired on time even when nothing else happens.
 func (r *VirtualMachineReconciler) expireNetworkStatus(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) time.Duration {
-	if vm == nil || len(vm.Status.Networks) == 0 {
+	if vm == nil || len(vm.Status.Networks) == 0 || (!vm.DeletionTimestamp.IsZero() && mutationOff(guardNICExpiryOnDeletion)) {
 		return 0
 	}
 	stored := &infravirtrigaudiov1beta1.VirtualMachine{}
