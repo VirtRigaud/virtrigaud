@@ -75,6 +75,28 @@ type crashing struct {
 	step   string
 	before bool // crash before running the step (else after it)
 	cancel context.CancelFunc
+	// beforeInspect, when set, runs before each inspection or goal check
+	// of a step that failed (a hook between the step and its resolution).
+	beforeInspect func(step string)
+}
+
+func (c *crashing) hook(step string) {
+	c.mu.Lock()
+	h := c.beforeInspect
+	c.mu.Unlock()
+	if h != nil {
+		h(step)
+	}
+}
+
+func (c *crashing) Inspect(ctx context.Context, op executor.Operation, step executor.Step) (executor.Evidence, error) {
+	c.hook(step.Name)
+	return c.Executor.Inspect(ctx, op, step)
+}
+
+func (c *crashing) Goal(ctx context.Context, op executor.Operation, step executor.Step) (bool, error) {
+	c.hook(step.Name)
+	return c.Executor.Goal(ctx, op, step)
 }
 
 func (c *crashing) Run(ctx context.Context, op executor.Operation, step executor.Step) error {

@@ -340,6 +340,66 @@ func TestNetworkCreatePowerDelete(t *testing.T) {
 	x.nothingLeft(vm)
 }
 
+// A Shutdown step whose guest stops only after the step's wait (the step
+// fails: ErrShutdownTimeout) is resolved by inspection, which finds the VM
+// stopped: its TAP stops forwarding before the step counts as done. (A slow
+// runner hit this: the operation Completed with the TAP still up.)
+func TestNetworkShutdownResolvedByInspectionStopsTAP(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	require.True(t, n.tap(vm).up)
+	x.vmm.knobs(func(f *fakeVMM) { f.ignoreButton = true })
+	inspected := 0
+	x.wrap.mu.Lock()
+	x.wrap.beforeInspect = func(step string) {
+		if step != ch.StepShutdown {
+			return
+		}
+		inspected++
+		// The guest powers off after the step's wait, before the
+		// inspection.
+		if p := x.vmm.proc(vm); p != nil {
+			x.vmm.exit(p)
+		}
+	}
+	x.wrap.mu.Unlock()
+	v := x.run(vm, b, kShutdown, nil)
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.Equal(t, 1, inspected, "the step was resolved by inspection")
+	assert.False(t, n.tap(vm).up, "a VM found stopped by inspection does not forward")
+}
+
+// A Shutdown of a VM whose guest powered itself off (the TAP still up)
+// stops the TAP forwarding although the step has nothing to press.
+func TestNetworkShutdownOfStoppedVMStopsTAP(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	x.vmm.exit(x.vmm.proc(vm))
+	require.True(t, n.tap(vm).up)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kShutdown, nil).State)
+	assert.False(t, n.tap(vm).up)
+}
+
+// A kill's goal check (a kill step that failed, its VMM found gone after)
+// stops the TAP forwarding before the kill counts as reached.
+func TestNetworkKillGoalStopsTAP(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kDelete}
+	reached, err := x.exec.Goal(context.Background(), op, executor.Step{Name: ch.StepKill})
+	require.NoError(t, err)
+	require.False(t, reached, "a running VMM is no kill reached")
+	require.True(t, n.tap(vm).up)
+	x.vmm.exit(x.vmm.proc(vm))
+	reached, err = x.exec.Goal(context.Background(), op, executor.Step{Name: ch.StepKill})
+	require.NoError(t, err)
+	assert.True(t, reached)
+	assert.False(t, n.tap(vm).up)
+}
+
 // A Create without networks makes no NIC and asks the backend nothing.
 func TestNetworkNoneRequested(t *testing.T) {
 	x, n := newNetHx(t)

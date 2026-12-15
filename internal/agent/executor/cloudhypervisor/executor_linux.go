@@ -1344,8 +1344,16 @@ func (e *Executor) powerButton(ctx context.Context, vm string, strict bool) erro
 		return err
 	}
 	st, err := e.read(ctx, v, vm)
-	if err != nil || !st.running() {
+	if err != nil {
 		return err
+	}
+	if !st.running() {
+		// Stopped already (the guest powered off, or an earlier attempt
+		// of this step stopped it): its NICs stop forwarding all the same.
+		if guard.Off(guard.CHNetStopOnInspection) {
+			return nil
+		}
+		return e.stopForwarding(ctx, vm)
 	}
 	c, err := e.client(vm)
 	if err != nil {
@@ -1554,14 +1562,33 @@ func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step exec
 		}
 		return evidence(st.running()), nil
 	case StepStop, StepShutdown, StepPowerOff:
+		// A stop step's effect is the VM stopped and its NICs not
+		// forwarding: a step that failed (a guest that stopped just after
+		// the step's wait, a VMM that exited late) and whose VM is found
+		// stopped has its NICs stopped here, under the VM's lock, before it
+		// counts as done; a NIC that cannot be stopped leaves it undecided.
+		release, ok := e.vmLocks.acquire(ctx, op.VMUID, false)
+		if !ok {
+			return executor.EvidenceUnknown, fmt.Errorf("cloudhypervisor: wait for VM %s's lock: %w", op.VMUID, ctx.Err())
+		}
+		defer release()
 		st, err := e.read(ctx, v, op.VMUID)
 		if err != nil {
 			return executor.EvidenceUnknown, err
 		}
+		stopped := !st.running()
 		if step.Name == StepPowerOff {
-			return evidence(!st.found), nil
+			stopped = !st.found
 		}
-		return evidence(!st.running()), nil
+		if !stopped {
+			return executor.EvidenceAbsent, nil
+		}
+		if !guard.Off(guard.CHNetStopOnInspection) {
+			if err := e.stopForwarding(ctx, op.VMUID); err != nil {
+				return executor.EvidenceUnknown, err
+			}
+		}
+		return executor.EvidencePresent, nil
 	}
 	return executor.EvidenceUnknown, fmt.Errorf("cloudhypervisor: unknown step %q", step.Name)
 }
@@ -1591,16 +1618,29 @@ func (e *Executor) Goal(ctx context.Context, op executor.Operation, step executo
 		if err != nil {
 			return false, err
 		}
+		// As a stop step's inspection: under the VM's lock, a VMM found
+		// gone has its NICs stopped before the kill counts as reached.
+		release, ok := e.vmLocks.acquire(ctx, op.VMUID, false)
+		if !ok {
+			return false, fmt.Errorf("cloudhypervisor: wait for VM %s's lock: %w", op.VMUID, ctx.Err())
+		}
+		defer release()
 		_, found, err := e.find(ctx, v, op.VMUID)
 		if err != nil {
 			return false, err
 		}
-		if !found {
-			if hd := e.takeHeld(op.VMUID); hd != nil {
-				hd.h.Abort()
+		if found {
+			return false, nil
+		}
+		if hd := e.takeHeld(op.VMUID); hd != nil {
+			hd.h.Abort()
+		}
+		if !guard.Off(guard.CHNetStopOnInspection) {
+			if err := e.stopForwarding(ctx, op.VMUID); err != nil {
+				return false, err
 			}
 		}
-		return !found, nil
+		return true, nil
 	case StepStorageDelete:
 		s, j, _, err := e.attached()
 		if err != nil {
