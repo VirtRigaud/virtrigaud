@@ -364,7 +364,9 @@ func TestClaimRelease_RefusedWithoutProof(t *testing.T) {
 		{name: "present", contains: "signs the placement PRESENT", // guard fencing-claim-proof-deleted
 			edit: func(_ *claimFixture, a *ClaimPlacementAnswer) { a.Presence = providerv1.VMPresence_VM_PRESENCE_PRESENT }},
 		{name: "no-record", contains: "signs the placement NO_RECORD",
-			edit: func(_ *claimFixture, a *ClaimPlacementAnswer) { a.Presence = providerv1.VMPresence_VM_PRESENCE_NO_RECORD }},
+			edit: func(_ *claimFixture, a *ClaimPlacementAnswer) {
+				a.Presence = providerv1.VMPresence_VM_PRESENCE_NO_RECORD
+			}},
 		{name: "before-read", contains: "predates this reading", // guard fencing-claim-proof-after-read
 			edit: func(f *claimFixture, a *ClaimPlacementAnswer) { a.VerifiedAt = f.now.Add(-time.Second) }},
 		{name: "stale", contains: "older than", // guard fencing-claim-proof-fresh
