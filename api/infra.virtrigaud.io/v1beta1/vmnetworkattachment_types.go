@@ -753,15 +753,26 @@ type NetworkMetadata struct {
 }
 
 // VMNetworkAttachmentStatus defines the observed state of
-// VMNetworkAttachment. Not populated in this release: the controller for this
-// resource only watches it and writes no status.
+// VMNetworkAttachment. It is populated for attachments with a
+// spec.network.cloudHypervisor block only, by the VMNetworkAttachment
+// controller; for any other attachment it is not written. It says whether
+// the catalogue entry the attachment names is usable from its namespace on
+// each cloudhypervisor Provider a VM of that namespace uses it with. It never
+// shows the entry's physical network, VLAN or anything of another namespace,
+// and it is written only when it changes.
 type VMNetworkAttachmentStatus struct {
-	// Ready indicates if the network is ready for use. Not populated in this
-	// release.
+	// Ready is true when the attachment is used with at least one
+	// cloudhypervisor Provider and its entry is available on every one
+	// (providerStatus). Populated for attachments with a cloudHypervisor
+	// block only.
 	// +optional
 	Ready bool `json:"ready,omitempty"`
 
-	// Phase represents the current phase. Not populated in this release.
+	// Phase is Ready when Ready is true; Failed when the entry is not
+	// available on a Provider, or this build does not act on the network
+	// catalogue; Pending while no VM uses the attachment with a
+	// cloudhypervisor Provider. Populated for attachments with a
+	// cloudHypervisor block only.
 	// +optional
 	Phase NetworkAttachmentPhase `json:"phase,omitempty"`
 
@@ -775,13 +786,15 @@ type VMNetworkAttachmentStatus struct {
 	// +optional
 	AvailableOn []string `json:"availableOn,omitempty"`
 
-	// Conditions represent the latest available observations. Not populated in
-	// this release.
+	// Conditions represent the latest available observations: Validated
+	// (reasons Granted, NotGranted, EntryNotFound, EntryInvalid, NotInUse,
+	// DevelopmentBuildRequired). Populated for attachments with a
+	// cloudHypervisor block only.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// ObservedGeneration reflects the generation observed by the controller. Not
-	// populated in this release.
+	// ObservedGeneration is the generation the status describes. Populated
+	// for attachments with a cloudHypervisor block only.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
@@ -795,14 +808,16 @@ type VMNetworkAttachmentStatus struct {
 	// +optional
 	IPAllocations []IPAllocation `json:"ipAllocations,omitempty"`
 
-	// ProviderStatus contains provider-specific status information. Not
-	// populated in this release.
+	// ProviderStatus is, by "<provider namespace>/<provider name>", the
+	// state of the attachment's catalogue entry on each cloudhypervisor
+	// Provider that a VM in the attachment's namespace uses it with.
+	// Populated for attachments with a cloudHypervisor block only.
 	// +optional
 	ProviderStatus map[string]ProviderNetworkStatus `json:"providerStatus,omitempty"`
 }
 
-// NetworkAttachmentPhase represents the phase of network attachment. No
-// controller sets it in this release.
+// NetworkAttachmentPhase represents the phase of network attachment. Set only
+// on attachments with a cloudHypervisor block (Pending, Ready or Failed).
 // +kubebuilder:validation:Enum=Pending;Configuring;Ready;Failed
 type NetworkAttachmentPhase string
 
@@ -840,36 +855,56 @@ type IPAllocation struct {
 	LeaseExpiry *metav1.Time `json:"leaseExpiry,omitempty"`
 }
 
-// ProviderNetworkStatus contains provider-specific network status. Not
-// populated in this release.
+// ProviderNetworkStatus is the state of a network on one Provider. For an
+// attachment with a cloudHypervisor block: whether its catalogue entry is
+// usable from the attachment's namespace on that Provider.
 type ProviderNetworkStatus struct {
-	// Available indicates if the network is available on this provider. Not
-	// populated in this release.
+	// Available is true when the entry exists, is valid and grants the
+	// attachment's namespace. It says nothing about isolation: an entry with
+	// antiSpoof None is available and provides no isolation. Populated for
+	// attachments with a cloudHypervisor block only.
 	Available bool `json:"available"`
 
-	// ID is the provider-specific network identifier. Not populated in this
-	// release.
+	// ID is the catalogue entry's name. Populated for attachments with a
+	// cloudHypervisor block only.
 	// +optional
 	ID string `json:"id,omitempty"`
 
-	// State is the provider-specific network state. Not populated in this
-	// release.
+	// State is Granted, NotGranted, EntryNotFound or EntryInvalid.
+	// Populated for attachments with a cloudHypervisor block only.
 	// +optional
 	State string `json:"state,omitempty"`
 
-	// LastUpdated is when the status was last updated. Not populated in this
-	// release.
+	// LastUpdated is when the status was last updated. Never set for an
+	// attachment with a cloudHypervisor block (its status changes only when
+	// its content does); not populated for others in this release.
 	// +optional
 	LastUpdated *metav1.Time `json:"lastUpdated,omitempty"`
 
-	// Message provides provider-specific status information. Not populated in
-	// this release.
+	// Message explains State. It is fixed per State and names nothing of
+	// another namespace. Populated for attachments with a cloudHypervisor
+	// block only.
 	// +optional
 	Message string `json:"message,omitempty"`
 }
 
-// VMNetworkAttachment condition types. No controller sets these in this
-// release.
+// Values of ProviderNetworkStatus.State for an attachment with a
+// cloudHypervisor block.
+const (
+	// AttachmentEntryGranted: the entry exists, is valid and grants the
+	// attachment's namespace.
+	AttachmentEntryGranted = "Granted"
+	// AttachmentEntryNotGranted: the entry (or the Provider) does not grant
+	// the attachment's namespace.
+	AttachmentEntryNotGranted = "NotGranted"
+	// AttachmentEntryNotFound: the Provider's HostPool has no such entry.
+	AttachmentEntryNotFound = "EntryNotFound"
+	// AttachmentEntryInvalid: the entry fails validation.
+	AttachmentEntryInvalid = "EntryInvalid"
+)
+
+// VMNetworkAttachment condition types. Only Validated is set, and only on
+// attachments with a cloudHypervisor block.
 const (
 	// VMNetworkAttachmentConditionReady indicates whether the network is ready
 	VMNetworkAttachmentConditionReady = "Ready"

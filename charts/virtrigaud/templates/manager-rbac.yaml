@@ -102,7 +102,9 @@ rules:
 # writer of the image-prepare status (ProviderStatus/PrepareTaskRef/Phase/Ready/
 # AvailableOn) during VM-create-driven preparation (issue #154), so vmimages/
 # status gets scoped get;patch;update — but the VMImage object itself stays
-# read-only.
+# read-only. VMNetworkAttachment status is likewise written only by its own
+# controller, and only for attachments with a cloudHypervisor block (whether
+# their catalogue entry is usable); the attachment object stays read-only.
 - apiGroups:
   - infra.virtrigaud.io
   resources:
@@ -116,6 +118,7 @@ rules:
   - infra.virtrigaud.io
   resources:
   - vmimages/status
+  - vmnetworkattachments/status
   verbs:
   - get
   - patch
@@ -475,7 +478,9 @@ rules:
 # writer of the image-prepare status (ProviderStatus/PrepareTaskRef/Phase/Ready/
 # AvailableOn) during VM-create-driven preparation (issue #154), so vmimages/
 # status gets scoped get;patch;update — but the VMImage object itself stays
-# read-only.
+# read-only. VMNetworkAttachment status is likewise written only by its own
+# controller, and only for attachments with a cloudHypervisor block (whether
+# their catalogue entry is usable); the attachment object stays read-only.
 - apiGroups:
   - infra.virtrigaud.io
   resources:
@@ -489,6 +494,7 @@ rules:
   - infra.virtrigaud.io
   resources:
   - vmimages/status
+  - vmnetworkattachments/status
   verbs:
   - get
   - patch

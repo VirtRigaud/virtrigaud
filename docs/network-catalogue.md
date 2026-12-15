@@ -12,7 +12,10 @@
 > configured addresses are [claimed](network-address-claims.md) before
 > anything is sent, and the authorisation carries them. A host whose net
 > helper has a working `nft` [enforces](#what-the-host-enforces) `MACOnly`
-> and `Strict` on each NIC; `None` provides no isolation. **Not implemented
+> and `Strict` on each NIC; `None` provides no isolation. The VM's
+> [per-NIC status](#virtualmachine-statusnetworks) shows the enforcement the
+> host signed it reads back, and an attachment's
+> [status](#vmnetworkattachment-status) whether its entry is usable. **Not implemented
 > yet:** VLAN access ports, and more than one NIC per VM. The fields are additive: existing objects
 > and the vSphere, libvirt and Proxmox Providers are unaffected.
 >
@@ -549,6 +552,86 @@ demand. They are covered by the controller's envtest
 (`internal/controller/virtualmachine_network_auth_envtest_test.go`), as are
 `EntryChanged` and `HostCannotEnforce`.
 
+## Status
+
+Two status views show tenants what the catalogue gives them, without
+showing any physical network, VLAN or anything of another namespace. Both
+are written only when they change and carry no timestamps; a release build
+does not write the VM's per-NIC state, and marks an attachment with a
+`cloudHypervisor` block `Failed` (`DevelopmentBuildRequired`).
+
+### `VirtualMachine` `status.networks[]`
+
+Besides the recorded `name`, `catalogEntry` and `entryIdentity` (see
+[entry identity](#resolution-namespace-grant-and-scheduling)), each NIC of a
+created VM shows:
+
+| Field | Source |
+|---|---|
+| `mac` | The MAC the VM holds a [claim](network-address-claims.md) on for the NIC; without the claim store, the MAC the host signed it configured. |
+| `mtu` | The guest MTU the NIC was authorised with (the attachment's `cloudHypervisor.mtu`, or the entry's MTU). |
+| `antiSpoof` | The anti-spoofing the host read back from the NIC's filter, in a signed answer the manager verified (`VMAnswer.network`, agent API 9 or later) for the VM's current placement. Never taken from the entry's definition. |
+| `enforcement` | How current `antiSpoof` is (below). |
+| `addresses[]` | Each configured address with its claim's `state` (below), sorted by address. |
+
+`enforcement`:
+
+| Value | Meaning |
+|---|---|
+| `Current` | The host's latest verified answer shows the NIC active, enforcing `antiSpoof`, at least as strong as its entry asks. |
+| `Degraded` | That answer shows the NIC active with weaker enforcement than its entry asks (its filter is missing or not intact): treat the NIC as unprotected. A `NICEnforcementDegraded` Warning event marks the change. |
+| `Inactive` | That answer shows the NIC down, deny-all or absent: it forwards nothing. |
+| `Stale` | No fresh verified answer was had for the VM's placement in the last 2 minutes (host or Provider unreachable, answer not verified, VM held for any reason): `antiSpoof` is the last verified value and may no longer hold. |
+| `Unknown` | No verified answer shows the NIC's enforcement for its current placement (the VM has no hypervisor VM, its binding changed, or the host's agent is older than API 9; `antiSpoof` is then empty), or the NIC's entry does not resolve now (`EntryChanged`, `GrantRevoked`, ...), so what the host reads back cannot be compared with what the entry asks. |
+
+The manager asks the VM's host again at most every 2 minutes per VM (at
+once after a change of the VM's spec or binding), only while no operation
+of the VM is in flight. An answer that does not verify is never shown: the
+NIC goes `Stale`. Every reconcile of the VM, whatever it does (a hold, an
+unreachable Provider, an operation in flight), ends by checking that a
+fresh verified answer was had for the VM's current placement in the last 2
+minutes; otherwise what was observed is shown `Stale` (or `Unknown`), and
+no address stays `Authorized`. A manager that restarts has seen no answer
+yet: it shows `Stale` until it gets one.
+
+`addresses[].state`:
+
+| State | Meaning |
+|---|---|
+| `Authorized` | The VM holds the address's claim, and the host's latest verified answer shows it in the NIC's `Strict` allow-set. |
+| `Claimed` | The VM holds the claim; the host has not shown it enforced (always so on a `MACOnly` or `None` entry, which do not check source addresses). |
+| `Conflict` | Another VM holds the address on the segment. Nothing names that VM or its namespace. |
+| `Releasing` | The address was removed from the spec; its claim is held until the host proves it unused. |
+
+**`None` provides no isolation.** A NIC with `antiSpoof: None` can send
+with any source MAC or IP address on its segment. Its status says
+`antiSpoof: None`, and the VM's `NetworkAuthorized` message names it as
+having no anti-spoofing and no isolation; it is never presented as
+isolated.
+
+### `VMNetworkAttachment` status
+
+For an attachment with a `cloudHypervisor` block only, the
+`VMNetworkAttachment` controller writes, for each `cloudhypervisor`
+Provider that a VM of the attachment's namespace uses it with,
+`status.providerStatus["<provider namespace>/<provider name>"]`:
+
+| `state` | `available` | Meaning |
+|---|---|---|
+| `Granted` | `true` | The entry exists, is valid and grants this namespace. For an entry with `antiSpoof: None`, the message says it has no anti-spoofing and no isolation. |
+| `NotGranted` | `false` | The Provider or the entry does not grant this namespace. A Provider that does not grant the namespace (or, in another namespace, does not exist) is listed `NotGranted` whatever its type: nothing else about it is shown. |
+| `EntryNotFound` | `false` | The Provider's `HostPool` has no catalogue entry of that name. |
+| `EntryInvalid` | `false` | The entry fails validation; the administrator must correct it. |
+
+`id` is the entry name, `message` is fixed per state, and `lastUpdated` is
+never set. `ready` is `true` when the entry is available on every listed
+Provider, with `phase` `Ready` (`Failed` otherwise, `Pending` while no VM
+uses the attachment with a `cloudhypervisor` Provider, or while its VMs use
+more than 32 Providers, of which only the first 32 are listed, reason
+`TooManyProviders`), and the `Validated` condition gives the reason. `connectedVMs`, `ipAllocations` and
+`availableOn` are not populated. The status of any other attachment is not
+written.
+
 ## Compatibility
 
 - **Existing `HostPool`s**: name-only items are unchanged, and every new rule
@@ -558,6 +641,9 @@ demand. They are covered by the controller's envtest
   unchanged.
 - **Existing `VMNetworkAttachment`s**: no new rule applies without a
   `cloudHypervisor` block; the top-level `mtu` keeps its default and meaning.
+  Only an attachment with a `cloudHypervisor` block gets a status
+  ([above](#vmnetworkattachment-status)); the manager needs
+  `vmnetworkattachments/status` (in the chart's manager role).
 - **Existing `VirtualMachine`s**: `ipAddress`/`prefix` keep their meaning for
   every Provider; `addresses` is absent.
 - **No new defaults** on existing fields: reading an existing object

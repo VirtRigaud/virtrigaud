@@ -902,8 +902,13 @@ spec:
           status:
             description: |-
               VMNetworkAttachmentStatus defines the observed state of
-              VMNetworkAttachment. Not populated in this release: the controller for this
-              resource only watches it and writes no status.
+              VMNetworkAttachment. It is populated for attachments with a
+              spec.network.cloudHypervisor block only, by the VMNetworkAttachment
+              controller; for any other attachment it is not written. It says whether
+              the catalogue entry the attachment names is usable from its namespace on
+              each cloudhypervisor Provider a VM of that namespace uses it with. It never
+              shows the entry's physical network, VLAN or anything of another namespace,
+              and it is written only when it changes.
             properties:
               availableOn:
                 description: |-
@@ -914,8 +919,10 @@ spec:
                 type: array
               conditions:
                 description: |-
-                  Conditions represent the latest available observations. Not populated in
-                  this release.
+                  Conditions represent the latest available observations: Validated
+                  (reasons Granted, NotGranted, EntryNotFound, EntryInvalid, NotInUse,
+                  DevelopmentBuildRequired). Populated for attachments with a
+                  cloudHypervisor block only.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -1021,13 +1028,17 @@ spec:
                 type: string
               observedGeneration:
                 description: |-
-                  ObservedGeneration reflects the generation observed by the controller. Not
-                  populated in this release.
+                  ObservedGeneration is the generation the status describes. Populated
+                  for attachments with a cloudHypervisor block only.
                 format: int64
                 type: integer
               phase:
-                description: Phase represents the current phase. Not populated in
-                  this release.
+                description: |-
+                  Phase is Ready when Ready is true; Failed when the entry is not
+                  available on a Provider, or this build does not act on the network
+                  catalogue; Pending while no VM uses the attachment with a
+                  cloudhypervisor Provider. Populated for attachments with a
+                  cloudHypervisor block only.
                 enum:
                 - Pending
                 - Configuring
@@ -1037,46 +1048,55 @@ spec:
               providerStatus:
                 additionalProperties:
                   description: |-
-                    ProviderNetworkStatus contains provider-specific network status. Not
-                    populated in this release.
+                    ProviderNetworkStatus is the state of a network on one Provider. For an
+                    attachment with a cloudHypervisor block: whether its catalogue entry is
+                    usable from the attachment's namespace on that Provider.
                   properties:
                     available:
                       description: |-
-                        Available indicates if the network is available on this provider. Not
-                        populated in this release.
+                        Available is true when the entry exists, is valid and grants the
+                        attachment's namespace. It says nothing about isolation: an entry with
+                        antiSpoof None is available and provides no isolation. Populated for
+                        attachments with a cloudHypervisor block only.
                       type: boolean
                     id:
                       description: |-
-                        ID is the provider-specific network identifier. Not populated in this
-                        release.
+                        ID is the catalogue entry's name. Populated for attachments with a
+                        cloudHypervisor block only.
                       type: string
                     lastUpdated:
                       description: |-
-                        LastUpdated is when the status was last updated. Not populated in this
-                        release.
+                        LastUpdated is when the status was last updated. Never set for an
+                        attachment with a cloudHypervisor block (its status changes only when
+                        its content does); not populated for others in this release.
                       format: date-time
                       type: string
                     message:
                       description: |-
-                        Message provides provider-specific status information. Not populated in
-                        this release.
+                        Message explains State. It is fixed per State and names nothing of
+                        another namespace. Populated for attachments with a cloudHypervisor
+                        block only.
                       type: string
                     state:
                       description: |-
-                        State is the provider-specific network state. Not populated in this
-                        release.
+                        State is Granted, NotGranted, EntryNotFound or EntryInvalid.
+                        Populated for attachments with a cloudHypervisor block only.
                       type: string
                   required:
                   - available
                   type: object
                 description: |-
-                  ProviderStatus contains provider-specific status information. Not
-                  populated in this release.
+                  ProviderStatus is, by "<provider namespace>/<provider name>", the
+                  state of the attachment's catalogue entry on each cloudhypervisor
+                  Provider that a VM in the attachment's namespace uses it with.
+                  Populated for attachments with a cloudHypervisor block only.
                 type: object
               ready:
                 description: |-
-                  Ready indicates if the network is ready for use. Not populated in this
-                  release.
+                  Ready is true when the attachment is used with at least one
+                  cloudhypervisor Provider and its entry is available on every one
+                  (providerStatus). Populated for attachments with a cloudHypervisor
+                  block only.
                 type: boolean
             type: object
         type: object

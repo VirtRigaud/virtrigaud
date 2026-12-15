@@ -91,6 +91,7 @@ rules:
   - vmclones/status
   - vmimages/status
   - vmmigrations/status
+  - vmnetworkattachments/status
   - vmsets/status
   - vmsnapshots/status
   verbs:

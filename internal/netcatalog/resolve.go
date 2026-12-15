@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -348,11 +349,45 @@ func Resolve(req Request) Decision {
 		}
 		d.NICs = append(d.NICs, ResolvedNIC{Name: n.Ref.Name, Entry: e.Name, Identity: id, GuestMTU: guestMTU, MAC: mac,
 			Addresses: addrs})
-		d.Record = append(d.Record, infrav1beta1.VMNetworkInterfaceStatus{Name: n.Ref.Name, CatalogEntry: e.Name, EntryIdentity: digest})
+		rec := infrav1beta1.VMNetworkInterfaceStatus{Name: n.Ref.Name, CatalogEntry: e.Name, EntryIdentity: digest}
+		if record {
+			// The recorded NIC is this very one (same name, entry and
+			// identity): what was observed of it is kept.
+			req.Recorded[i].DeepCopyInto(&rec)
+		}
+		d.Record = append(d.Record, rec)
 	}
 	d.Reason = k8s.ReasonNetworkAuthorized
-	d.Message = "every NIC is authorised on its catalogue entry"
+	d.Message = authorizedMessage(d.NICs)
 	return d
+}
+
+// authorizedMessage is the NetworkAuthorized message of an authorised
+// decision. A NIC on an entry with antiSpoof None is named as having no
+// anti-spoofing and no isolation: it is never presented as isolated.
+func authorizedMessage(nics []ResolvedNIC) string {
+	var none []string
+	for _, n := range nics {
+		if n.Identity.AntiSpoof == infrav1beta1.NetworkAntiSpoofNone {
+			none = append(none, n.Name)
+		}
+	}
+	if len(none) == 0 {
+		return msgAuthorized
+	}
+	return fmt.Sprintf("%s; %s on an entry with antiSpoof None: no anti-spoofing and no isolation (the VM can send "+
+		"with any source MAC or IP address on the segment)", msgAuthorized, nicList(none))
+}
+
+// msgAuthorized is the NetworkAuthorized message of an authorised decision.
+const msgAuthorized = "every NIC is authorised on its catalogue entry"
+
+// nicList names NICs for a message ("NIC a", "NICs a, b").
+func nicList(names []string) string {
+	if len(names) == 1 {
+		return "NIC " + names[0] + " is"
+	}
+	return "NICs " + strings.Join(names, ", ") + " are"
 }
 
 // chBlock is the NIC attachment's cloudHypervisor block, or nil.

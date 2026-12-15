@@ -27,6 +27,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"net"
 	"strings"
@@ -102,6 +103,13 @@ type identityEnv struct {
 	// policy gate.
 	claims      *netclaim.PolicyGate
 	claimClient func(client.Client) client.Client
+	// netStatusInterval, when set, replaces the pacing of the VMs'
+	// network status refresh (negative: every reconcile).
+	netStatusInterval time.Duration
+	// providerDown makes the Provider unreachable to every manager started.
+	providerDown atomic.Bool
+	// vmReconciler is the latest manager's VirtualMachine reconciler.
+	vmReconciler *VirtualMachineReconciler
 }
 
 // allEvents lists the events drained so far (a failure message).
@@ -352,7 +360,11 @@ func newIdentityEnv(ctx context.Context, opts ...fake.Option) *identityEnv {
 }
 
 // identityResolver hands every Provider the env's operation-identity client.
-type identityResolver struct{ p contracts.Provider }
+type identityResolver struct {
+	p contracts.Provider
+	// down, when set and true, makes the Provider unreachable.
+	down *atomic.Bool
+}
 
 // ownerFilterClient is the operation-identity client with the owner-filtered
 // listing the clustered pre-schedule check needs, which the instrumented fake
@@ -371,6 +383,9 @@ func (c ownerFilterClient) ListVMsForOwner(context.Context, contracts.OwnerFilte
 }
 
 func (r identityResolver) GetProvider(context.Context, *infravirtrigaudiov1beta1.Provider) (contracts.Provider, error) {
+	if r.down != nil && r.down.Load() {
+		return nil, errors.New("the Provider is unreachable (test)")
+	}
 	return r.p, nil
 }
 
@@ -401,12 +416,14 @@ func (e *identityEnv) startManager(ctx context.Context, hook func(context.Contex
 	e.eventsMu.Lock()
 	e.recorder = record.NewFakeRecorder(1000)
 	e.eventsMu.Unlock()
-	Expect((&VirtualMachineReconciler{
+	e.vmReconciler = &VirtualMachineReconciler{
 		Client: mgr.GetClient(), Scheme: mgr.GetScheme(), APIReader: mgr.GetAPIReader(),
-		RemoteResolver: identityResolver{p: e.client}, Recorder: e.recorder,
+		RemoteResolver: identityResolver{p: e.client, down: &e.providerDown}, Recorder: e.recorder,
 		HostAnswers: e.hostAnswers(ctx, e.trust), OperationIntentAuth: e.auth, operationCrashHook: hook,
 		NetworkClaims: e.claimStore(mgr), NetworkClaimPolicy: e.claims,
-	}).SetupWithManager(mgr)).To(Succeed())
+		networkStatus: networkStatusPacer{interval: e.netStatusInterval},
+	}
+	Expect(e.vmReconciler.SetupWithManager(mgr)).To(Succeed())
 	done := make(chan struct{})
 	go func() {
 		defer GinkgoRecover()

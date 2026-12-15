@@ -692,6 +692,9 @@ func (r *VirtualMachineReconciler) reconcileIdentityGate(ctx context.Context, vm
 	// No attempt is in flight: the claims the VM no longer wants are
 	// released once its host proves them unused (proof P2).
 	r.releaseUnwantedNetworkClaims(ctx, vm, ia, networks)
+	// The NICs' observed state (status.networks), from the host's signed
+	// answers and the VM's claims, paced and written only on change.
+	r.observeNetworkStatus(ctx, vm, ia, networks)
 	return ctrl.Result{}, false, nil
 }
 

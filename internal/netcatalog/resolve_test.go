@@ -17,6 +17,7 @@ limitations under the License.
 package netcatalog
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -285,7 +286,7 @@ func TestResolve_RecordAndGuestMTU(t *testing.T) {
 		t.Fatalf("guest MTUs = %d, %d", d.NICs[0].GuestMTU, d.NICs[1].GuestMTU)
 	}
 	want := infrav1beta1.VMNetworkInterfaceStatus{Name: "eth1", CatalogEntry: "prod", EntryIdentity: IdentityOf(&prod).Digest()}
-	if d.Record[1] != want {
+	if !reflect.DeepEqual(d.Record[1], want) {
 		t.Fatalf("record = %+v, want %+v", d.Record[1], want)
 	}
 	if d.NICs[0].Identity != (Identity{PhysicalNetwork: "datacenter", Mode: infrav1beta1.NetworkSegmentationAccess, VLANID: 120,
@@ -320,4 +321,51 @@ func libvirtBridge() *infrav1beta1.VMNetworkAttachment {
 	a := &infrav1beta1.VMNetworkAttachment{}
 	a.Spec.Network.Libvirt = &infrav1beta1.LibvirtNetworkConfig{Bridge: &infrav1beta1.BridgeConfig{Name: "br-other"}}
 	return a
+}
+
+// A placed VM's record keeps what the operator observed of each NIC (MAC,
+// MTU, enforcement, addresses): re-deciding the VM never erases it, so its
+// status is not rewritten on every reconcile.
+func TestResolve_RecordKeepsObserved(t *testing.T) {
+	prod := grantedEntry("prod", 120)
+	observed := infrav1beta1.VMNetworkInterfaceStatus{Name: "eth0", CatalogEntry: "prod",
+		EntryIdentity: IdentityOf(&prod).Digest(), MAC: "06:00:00:00:00:01", MTU: 9000,
+		AntiSpoof: infrav1beta1.NetworkAntiSpoofMACOnly, Enforcement: infrav1beta1.NICEnforcementCurrent,
+		Addresses: []infrav1beta1.VMNetworkInterfaceAddress{{Address: "192.0.2.10", Prefix: 24,
+			Source: infrav1beta1.NICAddressSourceConfigured, State: infrav1beta1.NICAddressClaimed}}}
+	recorded := []infrav1beta1.VMNetworkInterfaceStatus{observed}
+	d := Resolve(Request{Networks: []infrav1beta1.PoolNetworkRef{prod}, Grant: tenantGrant(map[string]string{"team": "a"}),
+		NICs: []NIC{nic("eth0", "prod")}, Placed: true, Recorded: recorded})
+	if !d.Authorized() || len(d.Record) != 1 {
+		t.Fatalf("decision = %+v", d)
+	}
+	if !reflect.DeepEqual(d.Record[0], observed) {
+		t.Fatalf("record = %+v, want %+v", d.Record[0], observed)
+	}
+	// A copy: the caller's status is not aliased.
+	d.Record[0].Addresses[0].State = infrav1beta1.NICAddressAuthorized
+	if recorded[0].Addresses[0].State != infrav1beta1.NICAddressClaimed {
+		t.Fatal("the record aliases the recorded status")
+	}
+}
+
+// A NIC on an entry with antiSpoof None is authorised with a message that
+// says it has no anti-spoofing and no isolation; others are not so named.
+func TestResolve_NoneIsNeverIsolation(t *testing.T) {
+	none := untaggedEntry("infra-only", 1500)
+	prod := grantedEntry("prod", 120)
+	pool := Grant{PoolNamespace: poolNS, Namespace: poolNS}
+	d := Resolve(Request{Networks: []infrav1beta1.PoolNetworkRef{none, prod}, Grant: pool,
+		NICs: []NIC{nic("eth0", "infra-only"), nic("eth1", "prod")}})
+	if !d.Authorized() {
+		t.Fatalf("decision = %+v", d)
+	}
+	if !strings.Contains(d.Message, "NIC eth0 is on an entry with antiSpoof None: no anti-spoofing and no isolation") ||
+		strings.Contains(d.Message, "eth1") {
+		t.Fatalf("message = %q", d.Message)
+	}
+	d = Resolve(Request{Networks: []infrav1beta1.PoolNetworkRef{prod}, Grant: pool, NICs: []NIC{nic("eth1", "prod")}})
+	if d.Message != msgAuthorized || strings.Contains(d.Message, "isolation") {
+		t.Fatalf("message = %q", d.Message)
+	}
 }
