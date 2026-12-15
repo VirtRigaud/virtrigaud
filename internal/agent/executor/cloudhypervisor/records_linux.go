@@ -67,6 +67,11 @@ type vmRecord struct {
 	// NICs are the VM's NICs (at most MaxNICs), recorded by the launch
 	// before any of their TAPs is made.
 	NICs []nicRecord `json:"nics,omitempty"`
+	// RequestedNICs is the number of NICs the launch's Create asked for,
+	// recorded with NICs (nil: a record written before it existed). A NIC
+	// leaves NICs only once released, so fewer NICs than this, not being
+	// released, means a NIC the VM asks for is gone.
+	RequestedNICs *int `json:"requestedNICs,omitempty"`
 }
 
 // uidClaim is the content of a uid claim file.

@@ -1905,6 +1905,20 @@ const (
 	CHNetAdmitFreshOnly Name = "ch-net-admit-fresh-only"
 	// CHNetFilterAskedNow: before a Create's prepare and launch, a power-on or a reboot realises an anti-spoofing mode, the executor asks the net helper, at that moment, whether it enforces the mode's capabilities (no answer: not enforced).
 	CHNetFilterAskedNow Name = "ch-net-filter-asked-now"
+	// CHDiscardClearsPID: a VMM discarded after a failed launch or boot, once its leaf is seen empty, is cleared from the VM record (pid and start time), so no record names a VMM that is gone.
+	CHDiscardClearsPID Name = "ch-discard-clears-pid"
+	// CHLaunchInspectVMM: a launch step in doubt whose requested NICs are not known (a record without its requested count, read without the request) counts as done only while its VMM is found holding the recorded NICs; a recorded pid alone is no evidence.
+	CHLaunchInspectVMM Name = "ch-launch-inspect-vmm"
+	// CHLaunchInspectNICs: a launch step in doubt never counts as done while a NIC of the VM record is being released, nor while a VMM kept under a boot handle does not hold exactly the recorded NICs.
+	CHLaunchInspectNICs Name = "ch-launch-inspect-nics"
+	// CHLaunchInspectRequest: a launch step in doubt never counts as done while the VM record holds fewer NICs than its launch recorded or than the Create's request asks for.
+	CHLaunchInspectRequest Name = "ch-launch-inspect-request"
+	// CHBootRespawnFilterChecked: before a Create's boot spawns a new VMM, the executor asks the net helper, at that moment, whether it enforces the recorded NICs' anti-spoofing modes, and refuses (not performed) when it does not.
+	CHBootRespawnFilterChecked Name = "ch-boot-respawn-filter-checked"
+	// CHBootSentInDoubt: a boot whose vm.boot was sent (its answer failed, or the VMM then did not hold the verified files) is in doubt, never not performed, even once its VMM is discarded.
+	CHBootSentInDoubt Name = "ch-boot-sent-in-doubt"
+	// CHBootRefusesMissingNIC: a boot (a Create's, a power-on's, a reboot's of a stopped VM) refuses, before anything boots or is spawned, while a NIC of the VM record is being released or a NIC the Create requests is not recorded; the VM never starts without a NIC it asks for.
+	CHBootRefusesMissingNIC Name = "ch-boot-refuses-missing-nic"
 	// CHNetAntiSpoofCapability: the executor realises an anti-spoofing mode only on a physical network that reports its capabilities.
 	CHNetAntiSpoofCapability Name = "ch-net-antispoof-capability"
 	// CHNetResumedPowerOnStrict: a power-on resumed without its request never activates a Strict NIC from its recorded addresses.
@@ -2204,5 +2218,7 @@ func All() []Name {
 		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
 		CHNetFilterAskedNow, CHNetAdmitFreshOnly,
 		CHTempSweepOnlyTemps,
+		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
+		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,
 	}
 }

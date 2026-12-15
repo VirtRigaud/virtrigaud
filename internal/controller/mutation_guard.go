@@ -231,8 +231,9 @@ const (
 	guardCHNetworkExistingKeptOff mutationGuard = "ch-network-existing-kept-off"
 	// guardDirtyCreateDeleteGuidance: only a Create that failed dirty with
 	// the host's not_performed reason (which does not hold the VM on its
-	// host) is shown the plain-delete recovery; any other dirty failure
-	// keeps the operator recovery.
+	// host) is shown the plain-delete recovery for a step not performed (a
+	// Create an approved operation_release ended has its own); any other
+	// dirty failure keeps the operator recovery.
 	guardDirtyCreateDeleteGuidance mutationGuard = "dirty-create-delete-guidance"
 )
 

@@ -46,6 +46,14 @@ func TestFailedDirtyMessage(t *testing.T) {
 		infravirtrigaudiov1beta1.OperationAttemptKindPowerOn} {
 		assert.Equal(t, msgOperationFailedDirty, failedDirtyMessage(attempt(kind, operationOutcomeNotPerformed)), "kind %s", kind)
 	}
+	// A Create an approved operation_release ended at its host admits a
+	// plain delete too; a released Delete keeps the operator recovery.
+	assert.Equal(t, msgCreateFailedDirtyReleased, failedDirtyMessage(attempt(create, outcomeOperationRelease)))
+	assert.Equal(t, msgOperationFailedDirty, failedDirtyMessage(attempt(infravirtrigaudiov1beta1.OperationAttemptKindDelete,
+		outcomeOperationRelease)))
+	assert.Contains(t, msgCreateFailedDirtyReleased, "Delete the VirtualMachine without")
+	assert.NotContains(t, msgCreateFailedDirtyReleased, "set "+infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation+"=true")
+	assert.NotContains(t, msgCreateFailedDirtyReleased, "set "+forceDeleteAnnotation+"=true")
 	clean := attempt(create, operationOutcomeNotPerformed)
 	clean.Outcome = infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedClean
 	assert.False(t, createDirtyNotPerformed(clean))
@@ -96,4 +104,62 @@ func TestIdentityCreateDirtyNotPerformed_PlainDeleteSendsDelete(t *testing.T) {
 	require.Equal(t, 1, countKind(stub, contracts.OperationKindCreate))
 	reconcileN(t, r, req, 2)
 	assert.True(t, vmGone(t, r), "released once the host's Delete Succeeded")
+}
+
+// A VM is deleted while its Create is in flight, and the host then signs
+// the Create FailedDirty. With a reason whose VM the host admits a Delete
+// of (not_performed, or an approved operation_release) the deletion's
+// reconcile that learns it requeues at once and the next one sends the
+// Delete: it does not wait for the FailedDirty hold's re-check. With any
+// other reason the hold keeps its re-check interval. The hold message of a
+// released Create guides to the plain delete.
+func TestIdentityCreateDirtyDuringDelete_DeleteFollowsPromptly(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		prompt bool
+	}{
+		{outcomeOperationRelease, true},
+		{operationOutcomeNotPerformed, true},
+		{"effect_error", false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			stub := newIdentityStub()
+			r, req := identityFixture(t, stub)
+			createDone := false
+			stub.onSend = func(p contracts.PreparedOperation) (contracts.OperationAnswer, error) {
+				return contracts.OperationAnswer{TaskRef: "task-" + string(p.Kind)}, nil
+			}
+			stub.onTask = func(ref string) (contracts.TaskStatus, error) {
+				if ref != "task-"+string(contracts.OperationKindCreate) || !createDone {
+					return contracts.TaskStatus{Outcome: contracts.TaskOutcomeRunning}, nil
+				}
+				return contracts.TaskStatus{Outcome: contracts.TaskOutcomeFailedDirty, IsCompleted: true, Error: "x",
+					OutcomeReason: tc.reason}, nil
+			}
+			reconcileN(t, r, req, 2)
+			require.NotNil(t, inFlightAttempt(idVM(t, r)), "the Create is in flight")
+
+			markDeleted(t, r, nil)
+			createDone = true
+			res := reconcileN(t, r, req, 1)
+			vm := idVM(t, r)
+			c := findAttempt(vm, contracts.OperationKindCreate)
+			require.NotNil(t, c)
+			require.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty, c.Outcome)
+			require.Equal(t, tc.reason, c.OutcomeReason)
+			ready := k8s.GetCondition(vm.Status.Conditions, k8s.ConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, failedDirtyMessage(c), ready.Message)
+			if !tc.prompt {
+				assert.Equal(t, operationHoldRecheckInterval, res.RequeueAfter, "the hold keeps its re-check interval")
+				assert.Equal(t, msgOperationFailedDirty, ready.Message)
+				return
+			}
+			assert.True(t, res.Requeue, "requeued at once")
+			assert.Zero(t, res.RequeueAfter)
+			assert.Zero(t, countKind(stub, contracts.OperationKindDelete))
+			reconcileN(t, r, req, 1)
+			assert.Equal(t, 1, countKind(stub, contracts.OperationKindDelete), "the Delete is sent on the next reconcile")
+		})
+	}
 }

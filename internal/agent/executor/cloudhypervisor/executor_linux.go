@@ -955,7 +955,9 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 	}
 	// The NICs are recorded before anything of them is made: a TAP is
 	// always found again from the VM's record.
-	rec := vmRecord{Binding: b, UnixUID: uid, VCPUs: vcpus, MemoryMiB: mem, LaunchOp: hex.EncodeToString(op.OpID), NICs: nics}
+	requested := len(nics)
+	rec := vmRecord{Binding: b, UnixUID: uid, VCPUs: vcpus, MemoryMiB: mem, LaunchOp: hex.EncodeToString(op.OpID), NICs: nics,
+		RequestedNICs: &requested}
 	if err := e.rec.write(op.VMUID, rec); err != nil {
 		return err
 	}
@@ -1204,7 +1206,30 @@ func (e *Executor) discard(ctx context.Context, v VMM, vm string, h BootHandle, 
 	// No queue of its TAPs is held any more; they stop forwarding too
 	// (best effort: a TAP without a queue carries nothing).
 	_ = e.stopForwarding(context.WithoutCancel(ctx), vm)
+	// The record no longer names the killed VMM: a pid left in it would
+	// read as a VMM that was spawned and kept. A record that cannot be
+	// cleared leaves the step in doubt.
+	if err := e.clearProcess(vm); err != nil {
+		return errors.Join(cause, err)
+	}
 	return fmt.Errorf("%w: %w", executor.ErrNotPerformed, cause)
+}
+
+// clearProcess clears the VMM process (pid and start time) from vm's
+// record, once that VMM is confirmed gone.
+func (e *Executor) clearProcess(vm string) error {
+	if guard.Off(guard.CHDiscardClearsPID) {
+		return nil
+	}
+	rec, ok, err := e.rec.read(vm)
+	if err != nil {
+		return err
+	}
+	if !ok || (rec.PID == 0 && rec.StartTime == 0) {
+		return nil
+	}
+	rec.PID, rec.StartTime = 0, 0
+	return e.rec.write(vm, rec)
 }
 
 // killConfirmed kills vm's leaf and checks that it is empty. It runs even
@@ -1273,6 +1298,9 @@ func (e *Executor) ensureBooted(ctx context.Context, op executor.Operation) erro
 		e.putHeld(vm, hd)
 		return err
 	}
+	// A VM is never booted without a NIC it asks for (checkBootNICs): a
+	// created VMM is discarded, and nothing is spawned.
+	nicErr := e.checkBootNICs(op, &rec)
 	if st.found {
 		switch {
 		case st.running():
@@ -1281,22 +1309,55 @@ func (e *Executor) ensureBooted(ctx context.Context, op executor.Operation) erro
 			}
 			return e.confirm(ctx, v, vm, hd.h)
 		case hd != nil:
+			if nicErr == nil {
+				nicErr = e.checkCreatedNICs(ctx, vm, &rec)
+			}
+			if nicErr != nil {
+				return e.discard(ctx, v, vm, hd.h, nicErr)
+			}
 			return e.bootHeld(ctx, v, vm, hd.h)
 		}
 		// Created (or a VMM without a VM, or shut down) and no handle: the
 		// VMM opened no disk under a verification this agent holds.
+		if err := e.beforeSpawn(ctx, op, &rec, nicErr); err != nil {
+			return err
+		}
 		if err := e.killConfirmed(ctx, v, vm); err != nil {
 			return err
 		}
-	} else if hd != nil {
-		// The VMM is gone; it holds nothing any more.
-		hd.h.Abort()
+	} else {
+		if hd != nil {
+			// The VMM is gone; it holds nothing any more.
+			hd.h.Abort()
+		}
+		if err := e.beforeSpawn(ctx, op, &rec, nicErr); err != nil {
+			return err
+		}
 	}
 	h, err := e.bootSpawn(ctx, s, v, op, &rec)
 	if err != nil {
 		return err
 	}
 	return e.bootHeld(ctx, v, vm, h)
+}
+
+// beforeSpawn refuses, not performed, a boot that would spawn a new VMM for
+// op's VM: nicErr (checkBootNICs), or, for a Create, a NIC whose
+// anti-spoofing mode the net helper does not enforce now (asked at this
+// moment: after a host reboot or a helper restart its state may differ
+// from what the launch checked; a power-on or reboot checks it in
+// checkPowerAuthorization).
+func (e *Executor) beforeSpawn(ctx context.Context, op executor.Operation, rec *vmRecord, nicErr error) error {
+	if nicErr != nil {
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, nicErr)
+	}
+	if op.Kind != providerv1.OperationKind_OPERATION_KIND_CREATE || guard.Off(guard.CHBootRespawnFilterChecked) {
+		return nil
+	}
+	if err := e.checkFilteringNow(ctx, recordedModes(rec.NICs)); err != nil {
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
+	return nil
 }
 
 // bootHeld boots vm's created VM, then confirms and releases h.
@@ -1311,13 +1372,15 @@ func (e *Executor) bootHeld(ctx context.Context, v VMM, vm string, h BootHandle)
 		return e.discard(ctx, v, vm, h, err)
 	}
 	if err := c.Boot(ctx); err != nil {
-		return e.discard(ctx, v, vm, h, err)
+		// The VMM may have started the guest before the answer failed.
+		return e.discardBooted(ctx, v, vm, h, err)
 	}
 	return e.confirm(ctx, v, vm, h)
 }
 
 // confirm waits, bounded by LockWait, until the VMM holds its locks on the
-// verified files, then releases h; on failure the VMM is discarded.
+// verified files, then releases h; on failure the VMM is discarded (the
+// guest was booted: the step is in doubt).
 func (e *Executor) confirm(ctx context.Context, v VMM, vm string, h BootHandle) error {
 	cctx, cancel := context.WithTimeout(ctx, e.o.LockWait)
 	err := h.ConfirmLocked(cctx)
@@ -1326,9 +1389,21 @@ func (e *Executor) confirm(ctx context.Context, v VMM, vm string, h BootHandle) 
 		err = h.Release()
 	}
 	if err != nil {
-		return e.discard(ctx, v, vm, h, fmt.Errorf("the VMM does not hold the verified files: %w", err))
+		return e.discardBooted(ctx, v, vm, h, fmt.Errorf("the VMM does not hold the verified files: %w", err))
 	}
 	return nil
+}
+
+// discardBooted discards vm's VMM (discard) after vm.boot was sent: the
+// guest may have run, so the step is never reported not performed, even
+// once the leaf is seen empty.
+func (e *Executor) discardBooted(ctx context.Context, v VMM, vm string, h BootHandle, cause error) error {
+	err := e.discard(ctx, v, vm, h, cause)
+	if errors.Is(err, executor.ErrNotPerformed) && !guard.Off(guard.CHBootSentInDoubt) {
+		// The cause is kept as text only: it must not carry ErrNotPerformed.
+		return fmt.Errorf("cloudhypervisor: the VMM was discarded after vm.boot was sent, the guest may have run: %v", cause)
+	}
+	return err
 }
 
 // poll calls fn every Poll until it reports done, fn fails, or wait ends
@@ -1584,14 +1659,7 @@ func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step exec
 		if !ok || rec.LaunchOp != hex.EncodeToString(op.OpID) {
 			return executor.EvidenceAbsent, nil
 		}
-		if rec.PID != 0 {
-			return executor.EvidencePresent, nil
-		}
-		_, found, err := e.find(ctx, v, op.VMUID)
-		if err != nil {
-			return executor.EvidenceUnknown, err
-		}
-		return evidence(found), nil
+		return e.inspectLaunch(ctx, v, op, &rec)
 	case StepBoot, StepWaitRunning, StepReboot:
 		// A kept boot handle means a boot whose lock confirmation did not
 		// finish, or a failed VMM not confirmed gone: the VMM may run on
@@ -1634,6 +1702,69 @@ func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step exec
 		return executor.EvidencePresent, nil
 	}
 	return executor.EvidenceUnknown, fmt.Errorf("cloudhypervisor: unknown step %q", step.Name)
+}
+
+// inspectLaunch decides a launch step in doubt of op from vm's record rec
+// (its own launch's) and its VMM.
+//
+// The launch is not done while a NIC of the record is being released (it
+// was never given to the VM), or while a NIC the VM asks for is not in the
+// record (requestedNICsErr): booting would start the VM without it.
+//
+// Otherwise, when the NICs the VM asks for are known (the record's
+// RequestedNICs, or the Create's request), the launch counts as done
+// whether or not its VMM is still there, unless a VMM is found under a boot
+// handle this agent keeps: no vm.boot was ever sent while the launch is in
+// doubt (the boot step's intent is recorded only once the launch is done),
+// and the boot step kills a VMM it holds no handle for (and sees its leaf
+// empty) before it spawns one under a fresh verification, whose NICs it
+// adds and reads back (addNICs), after the same NIC checks (checkBootNICs).
+// A VMM under a kept handle is the one the boot would boot: it must hold
+// exactly the recorded NICs.
+//
+// When they are not known (a record written before RequestedNICs, read
+// without the request), the launch counts as done only when its VMM is
+// found and holds the recorded NICs; a recorded pid is no evidence.
+func (e *Executor) inspectLaunch(ctx context.Context, v VMM, op executor.Operation, rec *vmRecord) (executor.Evidence, error) {
+	vm := op.VMUID
+	want := make([]nicRecord, 0, len(rec.NICs))
+	for _, n := range rec.NICs {
+		if n.Releasing && !guard.Off(guard.CHLaunchInspectNICs) {
+			return executor.EvidenceAbsent, nil
+		}
+		if !n.Releasing {
+			want = append(want, n)
+		}
+	}
+	known, rerr := e.requestedNICsErr(op, rec)
+	if rerr != nil && !guard.Off(guard.CHLaunchInspectRequest) {
+		return executor.EvidenceAbsent, nil
+	}
+	known = known || guard.Off(guard.CHLaunchInspectVMM)
+	_, found, err := e.find(ctx, v, vm)
+	switch {
+	case err != nil:
+		return executor.EvidenceUnknown, err
+	case !found:
+		return evidence(known), nil
+	case known && !e.hasHeld(vm):
+		return executor.EvidencePresent, nil
+	case len(want) == 0 || guard.Off(guard.CHLaunchInspectNICs):
+		return executor.EvidencePresent, nil
+	}
+	c, err := e.client(vm)
+	if err != nil {
+		return executor.EvidenceUnknown, err
+	}
+	defer c.Close()
+	info, err := c.Info(ctx)
+	switch {
+	case errors.Is(err, ErrNotCreated):
+		return executor.EvidenceAbsent, nil
+	case err != nil:
+		return executor.EvidenceUnknown, err
+	}
+	return evidence(holdsNICs(info, want) == nil), nil
 }
 
 func evidence(present bool) executor.Evidence {

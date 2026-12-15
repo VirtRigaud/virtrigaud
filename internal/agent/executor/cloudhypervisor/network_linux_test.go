@@ -66,6 +66,9 @@ type fakeNetwork struct {
 	calls      []string
 	releaseErr error
 	activeErr  error
+	// prepareErr, when set, is every Prepare's error (a net helper that
+	// stopped answering).
+	prepareErr error
 	// onRelease runs at every successful release, with the TAP's name.
 	onRelease func(name string)
 	// seg, when set, is the physical network's configured segment: an
@@ -128,6 +131,12 @@ func (n *fakeNetwork) owned(id netlife.AttachmentID, binding []byte) (*fakeTap, 
 }
 
 func (n *fakeNetwork) Prepare(_ context.Context, a netlife.Attachment) (netlife.Endpoint, error) {
+	n.mu.Lock()
+	err := n.prepareErr
+	n.mu.Unlock()
+	if err != nil {
+		return netlife.Endpoint{}, err
+	}
 	return n.ensure(a, true)
 }
 
@@ -511,14 +520,18 @@ func TestNetworkAddNetVerified(t *testing.T) {
 }
 
 // A launch that did not happen and whose TAP cannot be released is in
-// doubt, never "not performed": a TAP of it remains.
+// doubt, never "not performed": a TAP of it remains. It is never counted
+// done either: the Create holds the VM OutcomeUnknown and the VM is never
+// booted without its NIC.
 func TestNetworkLaunchReleaseFailureInDoubt(t *testing.T) {
 	x, n := newNetHx(t)
 	x.vmm.knobs(func(f *fakeVMM) { f.addNetFail = true })
 	n.set(func(n *fakeNetwork) { n.releaseErr = errors.New("helper down") })
 	v := x.run("vm-a", rid(), kCreate, netPayload(t, oneNetwork))
+	assert.Equal(t, opstore.StateOutcomeUnknown, v.State)
 	assert.NotEqual(t, opstore.ReasonNotPerformed, v.Reason)
 	assert.NotNil(t, n.tap("vm-a"))
+	assert.Nil(t, x.vmm.proc("vm-a"), "the VM is not running")
 }
 
 // A Delete whose TAP cannot be released keeps the VM's record and uid

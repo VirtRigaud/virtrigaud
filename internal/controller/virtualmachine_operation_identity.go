@@ -325,15 +325,56 @@ func createDirtyNotPerformed(a *infravirtrigaudiov1beta1.OperationAttempt) bool 
 		(a.OutcomeReason == operationOutcomeNotPerformed || mutationOff(guardDirtyCreateDeleteGuidance))
 }
 
+// msgCreateFailedDirtyReleased is the hold message of a VM whose Create an
+// approved operation_release recovery request ended at its host
+// (FailedDirty with outcomeOperationRelease): the host admits the VM's
+// Delete and nothing else, so a plain delete removes what the Create left
+// on the host, as for a Create that failed on a step it did not perform.
+var msgCreateFailedDirtyReleased = "an approved operation_release ended the VM's Create at its host; the host admits the VM's Delete " +
+	"and nothing else, and no new attempt is sent. Delete the VirtualMachine without " +
+	fmt.Sprintf("%s or %s: its host's Delete removes what the Create left there and the VM's network address claims are released "+
+		"with the host's ", infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation, forceDeleteAnnotation) +
+	"proof; orphan-on-delete and force-delete leave them on the host and the claims Orphaned (docs/operation-grants-manager.md)"
+
+// createDirtyReleased reports whether a is a Create attempt that an
+// approved operation_release ended at its host (FailedDirty with
+// outcomeOperationRelease, the reason the host signs for it).
+func createDirtyReleased(a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	return a != nil && a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate &&
+		a.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty && a.OutcomeReason == outcomeOperationRelease
+}
+
 // failedDirtyMessage is the hold message of a, an attempt that ended
-// FailedDirty: a Create whose failing step was not performed is released by
-// a plain delete (createDirtyNotPerformed); every other one needs the
-// operator.
+// FailedDirty: a Create whose failing step was not performed
+// (createDirtyNotPerformed), or that an approved operation_release ended
+// (createDirtyReleased), is released by a plain delete; every other one
+// needs the operator.
 func failedDirtyMessage(a *infravirtrigaudiov1beta1.OperationAttempt) string {
-	if createDirtyNotPerformed(a) {
+	switch {
+	case createDirtyNotPerformed(a):
 		return msgCreateFailedDirtyNotPerformed
+	case createDirtyReleased(a):
+		return msgCreateFailedDirtyReleased
 	}
 	return msgOperationFailedDirty
+}
+
+// createDirtyDeleteNow reports whether a, the attempt in flight that a
+// deletion's reconcile just drove, is now a Create that ended FailedDirty
+// with a reason whose VM its host admits a Delete of (not_performed, or an
+// approved operation_release): that Delete is sent at once, not after the
+// FailedDirty hold's re-check interval. Every other FailedDirty keeps its
+// hold interval.
+func createDirtyDeleteNow(vm *infravirtrigaudiov1beta1.VirtualMachine, a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	if a == nil || a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindCreate {
+		return false
+	}
+	c := findAttempt(vm, contracts.OperationKindCreate)
+	if c == nil || c.OpID != a.OpID || c.Phase != infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal {
+		return false
+	}
+	return c.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty &&
+		(c.OutcomeReason == operationOutcomeNotPerformed || c.OutcomeReason == outcomeOperationRelease)
 }
 
 // retryBackoffCondition is the Ready reason and message of a VM whose latest
@@ -1535,6 +1576,12 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 		step, res, err := r.driveAttempt(ctx, vm, ia, a)
 		if err == nil && step == stepHeld && !force && supersedableByDelete(vm, a) {
 			return r.supersedeForDelete(ctx, vm, ia.providerCR, a)
+		}
+		if err == nil && step == stepHeld && !force && createDirtyDeleteNow(vm, a) {
+			// The Create just ended FailedDirty with a reason its host
+			// admits the VM's Delete for: the Delete follows on the next
+			// reconcile, not after the hold's re-check interval.
+			return ctrl.Result{Requeue: true}, nil
 		}
 		return r.afterDeleteStep(ctx, vm, ia, a.Kind, step, res, err, force)
 	}

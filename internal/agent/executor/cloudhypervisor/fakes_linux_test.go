@@ -88,10 +88,12 @@ type fakeVMM struct {
 	populated int
 
 	// Faults.
-	findErr      error
-	findUIDs     []uint32
-	removeErr    error
-	killNoop     bool // Kill answers nil and kills nothing
+	findErr   error
+	findUIDs  []uint32
+	removeErr error
+	killNoop  bool // Kill answers nil and kills nothing
+	// afterKill, when set, runs after each Kill (outside the lock).
+	afterKill    func()
 	ignoreButton bool // the guest ignores the power button
 	infoHang     bool // vm.info never answers
 	infoStatus   int  // vm.info answers this status
@@ -355,7 +357,11 @@ func (f *fakeVMM) Kill(ctx context.Context, vm string) error {
 	f.kills++
 	noop := f.killNoop
 	p := f.procs[vm]
+	after := f.afterKill
 	f.mu.Unlock()
+	if after != nil {
+		defer after()
+	}
 	if noop || p == nil {
 		return nil
 	}
