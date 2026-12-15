@@ -797,6 +797,25 @@ func main() {
 		}
 	}
 
+	// Development builds started with --dev-network-claims: the network
+	// address claim store and its admission policy check, shared by the
+	// VirtualMachine reconciler (which claims MACs and addresses before it
+	// sends anything that authorises them) and the claim controller. The
+	// policy is checked against this manager's identity.
+	var (
+		networkClaimStore  *netclaim.Store
+		networkClaimPolicy *netclaim.PolicyGate
+	)
+	if networkClaimsFlag {
+		user, err := managerUsername(context.Background(), restConfig)
+		if err != nil {
+			setupLog.Error(err, "cannot learn the manager's user name for the network claims admission policy check")
+			os.Exit(1)
+		}
+		networkClaimStore = &netclaim.Store{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}
+		networkClaimPolicy = &netclaim.PolicyGate{Reader: mgr.GetAPIReader(), ManagerUsername: user}
+	}
+
 	// The fencing authority evaluates fencing Providers: held without a
 	// qualified external authority log.
 	var providerFencing controller.ProviderFencing
@@ -874,31 +893,17 @@ func main() {
 			setupLog.Error(err, "unable to set up the clock-floor reset")
 			os.Exit(1)
 		}
+		// Approved claim_release requests release Orphaned network address
+		// claims on their host's signed proof, with the claim store.
+		claimReleases := newClaimReleaseExecutor(hostActions, networkClaimStore, networkClaimPolicy, hostAnswers,
+			mgr.GetAPIReader(), remoteResolver)
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
-			devRecoveryMaxPending, executor, resetExecutor, hostActions); err != nil {
+			devRecoveryMaxPending, executor, resetExecutor, hostActions, claimReleases); err != nil {
 			setupLog.Error(err, "unable to set up fencing recovery requests")
 			os.Exit(1)
 		}
 	}
 
-	// Development builds started with --dev-network-claims: the network
-	// address claim store and its admission policy check, shared by the
-	// VirtualMachine reconciler (which claims MACs and addresses before it
-	// sends anything that authorises them) and the claim controller. The
-	// policy is checked against this manager's identity.
-	var (
-		networkClaimStore  *netclaim.Store
-		networkClaimPolicy *netclaim.PolicyGate
-	)
-	if networkClaimsFlag {
-		user, err := managerUsername(context.Background(), restConfig)
-		if err != nil {
-			setupLog.Error(err, "cannot learn the manager's user name for the network claims admission policy check")
-			os.Exit(1)
-		}
-		networkClaimStore = &netclaim.Store{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}
-		networkClaimPolicy = &netclaim.PolicyGate{Reader: mgr.GetAPIReader(), ManagerUsername: user}
-	}
 	vmReconciler := &controller.VirtualMachineReconciler{
 		Client:           mgr.GetClient(),
 		Scheme:           mgr.GetScheme(),
