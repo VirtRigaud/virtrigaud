@@ -591,8 +591,13 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	// Reconcile the VM
-	return r.reconcileVM(ctx, vm)
+	// Reconcile the VM. Whatever path it took (a hold, an unreachable
+	// Provider, an attempt in flight, a re-create), NIC state no fresh
+	// verified answer confirms is then shown Stale or Unknown
+	// (virtualmachine_network_status.go).
+	res, err := r.reconcileVM(ctx, vm)
+	r.expireNetworkStatus(ctx, vm)
+	return res, err
 }
 
 // reconcileVM handles the main reconciliation logic

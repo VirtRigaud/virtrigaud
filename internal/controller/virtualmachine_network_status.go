@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -58,9 +59,18 @@ import (
 // The host is asked again at most every networkStatusRefreshInterval per VM
 // (sooner when its spec or binding changes), and the status is written only
 // when it changes.
+//
+// Every reconcile of a VM with observed NIC state ends with
+// expireNetworkStatus, whatever path it took (a hold, an unreachable
+// Provider, an attempt in flight, a re-create): once this manager has seen
+// no fresh verified answer for the VM's current binding for longer than the
+// refresh interval, what was observed is shown Stale; for a VM with no
+// hypervisor VM (status.id empty, as for a re-create) or another binding,
+// Unknown. An address is then never shown Authorized.
 
 // networkStatusRefreshInterval is how often, at most, the NIC state of one
-// VM is refreshed from its host.
+// VM is refreshed from its host, and how long a verified answer counts as
+// fresh.
 const networkStatusRefreshInterval = 2 * time.Minute
 
 // networkStatusPacerPrune is the number of VMs the pacer remembers before it
@@ -72,16 +82,23 @@ const networkStatusPacerPrune = 4096
 const eventReasonNICEnforcementDegraded = "NICEnforcementDegraded"
 
 // networkStatusPacer remembers, per VM, when its NIC state was last
-// refreshed and for what (networkStatusKey).
+// refreshed and for what (networkStatusKey), and, separately, when a fresh
+// verified answer was last had and for which binding.
 type networkStatusPacer struct {
 	mu sync.Mutex
 	// interval replaces networkStatusRefreshInterval when non-zero; a
 	// negative interval refreshes on every reconcile (tests).
 	interval time.Duration
-	last     map[types.UID]networkStatusMark
+	// staleAfter replaces the freshness of a verified answer (the refresh
+	// interval, networkStatusRefreshInterval when that is not positive)
+	// when positive (tests).
+	staleAfter time.Duration
+	last       map[types.UID]networkStatusMark
+	fresh      map[types.UID]networkStatusMark
 }
 
-// networkStatusMark is one VM's last refresh.
+// networkStatusMark is one VM's last refresh (key: networkStatusKey) or
+// last fresh answer (key: networkBindingKey).
 type networkStatusMark struct {
 	at  time.Time
 	key string
@@ -92,6 +109,55 @@ func (p *networkStatusPacer) every() time.Duration {
 		return p.interval
 	}
 	return networkStatusRefreshInterval
+}
+
+// freshFor is how long a verified answer counts as fresh.
+func (p *networkStatusPacer) freshFor() time.Duration {
+	switch {
+	case p.staleAfter > 0:
+		return p.staleAfter
+	case p.interval > 0:
+		return p.interval
+	}
+	return networkStatusRefreshInterval
+}
+
+// setTiming replaces the refresh interval and the freshness (tests).
+func (p *networkStatusPacer) setTiming(interval, staleAfter time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.interval, p.staleAfter = interval, staleAfter
+}
+
+// noteFresh records that a fresh verified answer for binding was had at now.
+func (p *networkStatusPacer) noteFresh(uid types.UID, binding string, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fresh == nil {
+		p.fresh = map[types.UID]networkStatusMark{}
+	}
+	p.fresh[uid] = networkStatusMark{at: now, key: binding}
+}
+
+// freshness reports whether the VM uid had a fresh verified answer for
+// binding within freshFor of now (fresh), and whether its last one was for
+// another binding (otherBinding).
+func (p *networkStatusPacer) freshness(uid types.UID, binding string, now time.Time) (fresh, otherBinding bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m, ok := p.fresh[uid]
+	if !ok {
+		return false, false
+	}
+	if m.key != binding {
+		return false, true
+	}
+	return now.Sub(m.at) <= p.freshFor(), false
+}
+
+// networkBindingKey is the binding a VM's NIC state is observed for.
+func networkBindingKey(vm *infravirtrigaudiov1beta1.VirtualMachine) string {
+	return boundHost(vm) + "/" + claimBindingID(vm)
 }
 
 // due reports whether the VM uid, whose state is now key, is to be
@@ -111,9 +177,11 @@ func (p *networkStatusPacer) done(uid types.UID, key string, now time.Time) {
 		p.last = map[types.UID]networkStatusMark{}
 	}
 	if len(p.last) >= networkStatusPacerPrune {
+		keep := 2 * max(p.every(), p.freshFor())
 		for k, m := range p.last {
-			if now.Sub(m.at) >= 2*p.every() {
+			if now.Sub(m.at) >= keep {
 				delete(p.last, k)
+				delete(p.fresh, k)
 			}
 		}
 	}
@@ -160,7 +228,12 @@ func (r *VirtualMachineReconciler) observeNetworkStatus(ctx context.Context, vm 
 		o.resolved = g.decision.NICs
 	}
 	if binding := claimBindingID(vm); binding != "" {
-		o.state = r.placementNetworkState(ctx, vm, ia, boundHost(vm), binding)
+		// A display-only read: nothing is acted on, so the host's store
+		// position is not persisted for it (it is verified all the same).
+		o.state = r.placementNetworkState(ctx, vm, ia, boundHost(vm), binding, false)
+	}
+	if o.state != nil {
+		r.networkStatus.noteFresh(vm.UID, networkBindingKey(vm), now)
 	}
 	if r.NetworkClaims != nil {
 		view, err := r.nicClaims(ctx, vm, o.resolved)
@@ -315,11 +388,16 @@ func observedNetworks(spec []infravirtrigaudiov1beta1.VMNetworkRef, prev []infra
 				ref = &spec[i]
 			}
 			n.Addresses = observedAddresses(n.Name, ref, ns, o.claims)
-		} else if o.state == nil {
-			// Nothing fresh shows an address enforced.
+		} else {
+			// The claims are not known: an address stays Authorized only
+			// while a fresh verified answer shows it enforced.
 			for j := range n.Addresses {
-				if n.Addresses[j].State == infravirtrigaudiov1beta1.NICAddressAuthorized {
-					n.Addresses[j].State = infravirtrigaudiov1beta1.NICAddressClaimed
+				a := &n.Addresses[j]
+				if a.State != infravirtrigaudiov1beta1.NICAddressAuthorized {
+					continue
+				}
+				if addr, err := netip.ParseAddr(a.Address); err != nil || !strictAllows(ns, addr) {
+					a.State = infravirtrigaudiov1beta1.NICAddressClaimed
 				}
 			}
 		}
@@ -360,7 +438,12 @@ func observeEnforcement(n *infravirtrigaudiov1beta1.VMNetworkInterfaceStatus, re
 			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementUnknown
 		case !ns.GetActive():
 			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementInactive
-		case res != nil && antiSpoofRank(n.AntiSpoof) < antiSpoofRank(res.Identity.AntiSpoof):
+		case res == nil:
+			// The entry does not resolve now (EntryChanged, GrantRevoked,
+			// EntryInvalid, ...): what the host enforces cannot be compared
+			// with what the entry asks, so it is never Current.
+			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementUnknown
+		case antiSpoofRank(n.AntiSpoof) < antiSpoofRank(res.Identity.AntiSpoof):
 			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementDegraded
 		default:
 			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementCurrent
@@ -489,6 +572,92 @@ func newlyDegraded(prev, next []infravirtrigaudiov1beta1.VMNetworkInterfaceStatu
 		if n.Enforcement == infravirtrigaudiov1beta1.NICEnforcementDegraded && !was[n.Name] {
 			out = append(out, n.Name)
 		}
+	}
+	return out
+}
+
+// expireNetworkStatus ends every reconcile of a VM that is not being
+// deleted: when its status.networks shows observed NIC state this manager
+// has not confirmed recently, it is downgraded (expiredNetworks) and only
+// status.networks is written, on the latest stored VM with its
+// resourceVersion as precondition (a conflict waits for the next
+// reconcile). It is unknown for a VM with no hypervisor VM (status.id empty
+// in vm as reconciled or as stored) or whose binding changed since the last
+// fresh answer; stale when no fresh verified answer was had for its binding
+// within the freshness window (none at all since this manager started
+// counts as none).
+func (r *VirtualMachineReconciler) expireNetworkStatus(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) {
+	if vm == nil || len(vm.Status.Networks) == 0 || !vm.DeletionTimestamp.IsZero() {
+		return
+	}
+	stored := &infravirtrigaudiov1beta1.VirtualMachine{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(vm), stored); err != nil || stored.UID != vm.UID ||
+		!stored.DeletionTimestamp.IsZero() || !hasObservedNICState(stored.Status.Networks) {
+		return
+	}
+	fresh, otherBinding := r.networkStatus.freshness(vm.UID, networkBindingKey(vm), r.now())
+	unknown := vm.Status.ID == "" || stored.Status.ID == "" || boundHost(vm) == "" || otherBinding ||
+		networkBindingKey(stored) != networkBindingKey(vm)
+	if fresh && !unknown {
+		return
+	}
+	next := expiredNetworks(stored.Status.Networks, unknown)
+	if equality.Semantic.DeepEqual(stored.Status.Networks, next) {
+		return
+	}
+	stored.Status.Networks = next
+	if err := r.Status().Update(ctx, stored); err != nil {
+		log.FromContext(ctx).Info("The VM's expired network status was not written; retried at the next reconcile",
+			"error", err.Error())
+	}
+}
+
+// hasObservedNICState reports whether nics show an AntiSpoof, an observed
+// enforcement that is not Stale or Unknown, or an Authorized address.
+func hasObservedNICState(nics []infravirtrigaudiov1beta1.VMNetworkInterfaceStatus) bool {
+	for _, n := range nics {
+		if n.AntiSpoof != "" {
+			return true
+		}
+		switch n.Enforcement {
+		case infravirtrigaudiov1beta1.NICEnforcementCurrent, infravirtrigaudiov1beta1.NICEnforcementDegraded,
+			infravirtrigaudiov1beta1.NICEnforcementInactive:
+			return true
+		}
+		for _, a := range n.Addresses {
+			if a.State == infravirtrigaudiov1beta1.NICAddressAuthorized {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// expiredNetworks is prev with what no fresh verified answer confirms any
+// more downgraded: with unknown, every observed enforcement is Unknown with
+// no AntiSpoof; otherwise a NIC with an AntiSpoof is Stale (the value kept,
+// marked not current) and one without is Unknown. No address stays
+// Authorized. The recorded fields, the MAC, the MTU and the claim states
+// are kept.
+func expiredNetworks(prev []infravirtrigaudiov1beta1.VMNetworkInterfaceStatus,
+	unknown bool) []infravirtrigaudiov1beta1.VMNetworkInterfaceStatus {
+	out := make([]infravirtrigaudiov1beta1.VMNetworkInterfaceStatus, len(prev))
+	for i := range prev {
+		n := prev[i].DeepCopy()
+		switch {
+		case unknown && (n.AntiSpoof != "" || n.Enforcement != ""):
+			n.AntiSpoof, n.Enforcement = "", infravirtrigaudiov1beta1.NICEnforcementUnknown
+		case n.AntiSpoof != "":
+			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementStale
+		case n.Enforcement != "":
+			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementUnknown
+		}
+		for j := range n.Addresses {
+			if n.Addresses[j].State == infravirtrigaudiov1beta1.NICAddressAuthorized {
+				n.Addresses[j].State = infravirtrigaudiov1beta1.NICAddressClaimed
+			}
+		}
+		out[i] = *n
 	}
 	return out
 }

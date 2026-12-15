@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -302,6 +303,77 @@ var _ = Describe("Network status of Cloud Hypervisor VMs (envtest, development b
 			c := networkCondition(ctx, g, key)
 			g.Expect(c.Reason).To(Equal(k8s.ReasonNetworkEntryChanged))
 			g.Expect(c.Message).NotTo(ContainSubstring(netEnvPhysnet))
+		}, "3s", "200ms").Should(Succeed())
+	})
+
+	It("shows a running VM's enforcement as Stale while its Provider is unreachable, never Current or Authorized", func() {
+		nics := &statusNICs{}
+		nics.enforced.Store(int32(providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT))
+		nics.ips.Store(&[]string{"192.0.2.95"})
+		e := newStatusEnv(ctx, strictEntry(), nics)
+		e.startManager(ctx, nil)
+		e.vmReconciler.networkStatus.setTiming(-1, 2*time.Second)
+		key, _ := e.runningAddressedVM(ctx, "unreachable", "192.0.2.95")
+		Eventually(func(g Gomega) {
+			n := nicStatus(ctx, g, key)
+			g.Expect(n.Enforcement).To(Equal(infravirtrigaudiov1beta1.NICEnforcementCurrent))
+			g.Expect(n.Addresses[0].State).To(Equal(infravirtrigaudiov1beta1.NICAddressAuthorized))
+		}, "30s", "100ms").Should(Succeed())
+
+		// The Provider becomes unreachable: no reconcile reaches the host,
+		// and once nothing fresh was verified for the window the NIC is
+		// Stale (the last verified value kept), its address Claimed.
+		e.providerDown.Store(true)
+		e.nudgeWith(ctx, strictEntry())
+		Eventually(func(g Gomega) {
+			n := nicStatus(ctx, g, key)
+			g.Expect(n.Enforcement).To(Equal(infravirtrigaudiov1beta1.NICEnforcementStale))
+			g.Expect(n.AntiSpoof).To(Equal(infravirtrigaudiov1beta1.NetworkAntiSpoofStrict))
+			g.Expect(n.Addresses[0].State).To(Equal(infravirtrigaudiov1beta1.NICAddressClaimed))
+		}, "60s", "200ms").Should(Succeed())
+		Consistently(func(g Gomega) {
+			n := nicStatus(ctx, g, key)
+			g.Expect(n.Enforcement).NotTo(Equal(infravirtrigaudiov1beta1.NICEnforcementCurrent))
+			g.Expect(n.Addresses[0].State).NotTo(Equal(infravirtrigaudiov1beta1.NICAddressAuthorized))
+		}, "3s", "200ms").Should(Succeed())
+
+		// Back: Current again.
+		e.providerDown.Store(false)
+		e.nudgeWith(ctx, strictEntry())
+		Eventually(func(g Gomega) {
+			g.Expect(nicStatus(ctx, g, key).Enforcement).To(Equal(infravirtrigaudiov1beta1.NICEnforcementCurrent))
+		}, "60s", "200ms").Should(Succeed())
+	})
+
+	It("shows a vanished VM's NICs as Stale while it is held missing on its host, never Current or Authorized", func() {
+		nics := &statusNICs{}
+		nics.enforced.Store(int32(providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT))
+		nics.ips.Store(&[]string{"192.0.2.96"})
+		e := newStatusEnv(ctx, strictEntry(), nics)
+		e.startManager(ctx, nil)
+		key, _ := e.runningAddressedVM(ctx, "vanished", "192.0.2.96")
+		Eventually(func(g Gomega) {
+			n := nicStatus(ctx, g, key)
+			g.Expect(n.Enforcement).To(Equal(infravirtrigaudiov1beta1.NICEnforcementCurrent))
+			g.Expect(n.Addresses[0].State).To(Equal(infravirtrigaudiov1beta1.NICAddressAuthorized))
+		}, "30s", "100ms").Should(Succeed())
+
+		// The host is no longer asked (paced for an hour; an answer counts as
+		// fresh for 2s), and the hypervisor VM vanishes from its host: a
+		// clustered VM is never re-created, it is held missing on its host.
+		e.vmReconciler.networkStatus.setTiming(time.Hour, 2*time.Second)
+		id := getIdentityVM(ctx, Default, key).Status.ID
+		Expect(e.target.RemoveVM("host-a", id)).To(Succeed())
+		e.nudgeWith(ctx, strictEntry())
+		Eventually(func(g Gomega) {
+			n := nicStatus(ctx, g, key)
+			g.Expect(n.Enforcement).To(Equal(infravirtrigaudiov1beta1.NICEnforcementStale))
+			g.Expect(n.Addresses[0].State).To(Equal(infravirtrigaudiov1beta1.NICAddressClaimed))
+		}, "60s", "200ms").Should(Succeed())
+		Consistently(func(g Gomega) {
+			n := nicStatus(ctx, g, key)
+			g.Expect(n.Enforcement).NotTo(Equal(infravirtrigaudiov1beta1.NICEnforcementCurrent))
+			g.Expect(n.Addresses[0].State).NotTo(Equal(infravirtrigaudiov1beta1.NICAddressAuthorized))
 		}, "3s", "200ms").Should(Succeed())
 	})
 

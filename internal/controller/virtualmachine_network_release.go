@@ -59,9 +59,12 @@ func (h *HostAnswers) vmNetworkVersionAsk(provider *infravirtrigaudiov1beta1.Pro
 // placement binding (hex) with the state of its NICs. It returns that state
 // only from a verified, READY answer bound to the VM UID and binding, whose
 // placement is PRESENT, that carries it (and, for a host the ledger
-// drives, only from its adopted session); nil otherwise (no proof).
+// drives, only from its adopted session); nil otherwise (no proof). act says
+// the caller acts on the answer (a release): the host's store position is
+// then persisted before it is returned; a display-only read (act false) is
+// verified the same way but persists nothing for itself.
 func (r *VirtualMachineReconciler) placementNetworkState(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	ia identityAttempt, host, binding string) *providerv1.VMNetworkState {
+	ia identityAttempt, host, binding string, act bool) *providerv1.VMNetworkState {
 	bid, err := hex.DecodeString(binding)
 	if err != nil || len(bid) != hostidentity.IDLen || host == "" {
 		return nil
@@ -86,7 +89,11 @@ func (r *VirtualMachineReconciler) placementNetworkState(ctx context.Context, vm
 		return v.Ready() && v.VM.GetPresence() == providerv1.VMPresence_VM_PRESENCE_PRESENT && v.VM.GetVmUid() == string(vm.UID) &&
 			bytes.Equal(v.VM.GetBindingId(), bid) && v.VM.GetNetwork() != nil
 	}
-	v, verdict := r.HostAnswers.finish(ctx, ia.providerCR, host, hr, hostidentity.BodyTypeVMAnswer, read, bound)
+	definite := bound
+	if !act {
+		definite = nil
+	}
+	v, verdict := r.HostAnswers.finish(ctx, ia.providerCR, host, hr, hostidentity.BodyTypeVMAnswer, read, definite)
 	if verdict != answerVerified || !bound(v) || !r.ledgerVMAnswer(ia, host, hr, v) {
 		return nil
 	}
@@ -152,7 +159,7 @@ func (r *VirtualMachineReconciler) releaseUnwantedNetworkClaims(ctx context.Cont
 	case inFlightAttempt(vm) != nil || vm.Status.Placement.PendingHost != "":
 		hold = infravirtrigaudiov1beta1.NetworkClaimHoldOperationInDoubt
 	default:
-		st = r.placementNetworkState(ctx, vm, ia, h.Binding.Host, h.Binding.ID)
+		st = r.placementNetworkState(ctx, vm, ia, h.Binding.Host, h.Binding.ID, true)
 		if st == nil {
 			hold = infravirtrigaudiov1beta1.NetworkClaimHoldHostUnreachable
 		}

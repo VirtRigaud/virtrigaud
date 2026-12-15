@@ -170,6 +170,12 @@ func (r *VirtualMachineReconciler) resolveNetworkGate(ctx context.Context, vm *i
 		}
 	}
 	d := netcatalog.Resolve(req)
+	if vm.Status.ID == "" && len(d.Record) > 0 {
+		// No hypervisor VM (not created yet, or a re-create of one that
+		// vanished): nothing observed of the old NICs is carried into the
+		// record as if it were current.
+		d.Record = expiredNetworks(d.Record, true)
+	}
 	if !netcatalog.ActsOnCatalogue && (d.Catalogue || d.Reason != "") {
 		d = netcatalog.Decision{Catalogue: d.Catalogue, Reason: k8s.ReasonNetworkDevelopmentOnly, Message: msgNetworkDevelopmentOnly}
 	}

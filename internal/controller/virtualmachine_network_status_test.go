@@ -134,10 +134,10 @@ func TestObservedNetworks_DegradedAndInactive(t *testing.T) {
 	if cur[0].Enforcement != infrav1.NICEnforcementCurrent {
 		t.Fatalf("stronger = %+v", cur[0])
 	}
-	// Entries that do not resolve now are not compared.
+	// An entry that does not resolve now cannot be compared: never Current.
 	unres := observedNetworks(spec, prev, nicObservation{
 		state: nicState(providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_NONE, true)})
-	if unres[0].Enforcement != infrav1.NICEnforcementCurrent || unres[0].MTU != 0 {
+	if unres[0].Enforcement != infrav1.NICEnforcementUnknown || unres[0].MTU != 0 {
 		t.Fatalf("unresolved = %+v", unres[0])
 	}
 	inactive := observedNetworks(spec, prev, nicObservation{resolved: resolved,
@@ -202,5 +202,84 @@ func TestNetworkStatusPacer(t *testing.T) {
 	every.done(uid, "k", now)
 	if !every.due(uid, "k", now) {
 		t.Fatal("a negative interval refreshes every time")
+	}
+}
+
+// Freshness is kept apart from refresh attempts: a VM never answered is not
+// fresh, an answer counts for its binding only and for the window.
+func TestNetworkStatusPacer_Freshness(t *testing.T) {
+	var p networkStatusPacer
+	uid, now := types.UID("u"), time.Unix(1000, 0)
+	if fresh, other := p.freshness(uid, "h/b", now); fresh || other {
+		t.Fatal("never answered: not fresh")
+	}
+	p.done(uid, "k", now)
+	if fresh, _ := p.freshness(uid, "h/b", now); fresh {
+		t.Fatal("an attempt is not a fresh answer")
+	}
+	p.noteFresh(uid, "h/b", now)
+	if fresh, _ := p.freshness(uid, "h/b", now.Add(networkStatusRefreshInterval)); !fresh {
+		t.Fatal("fresh within the window")
+	}
+	if fresh, _ := p.freshness(uid, "h/b", now.Add(networkStatusRefreshInterval+time.Second)); fresh {
+		t.Fatal("stale after the window")
+	}
+	if _, other := p.freshness(uid, "h2/b2", now); !other {
+		t.Fatal("another binding")
+	}
+	p.setTiming(-1, time.Second)
+	if fresh, _ := p.freshness(uid, "h/b", now.Add(2*time.Second)); fresh {
+		t.Fatal("staleAfter replaces the window")
+	}
+}
+
+// Without the claims (read error) a fresh answer that no longer shows an
+// address in a Strict allow-set downgrades a previous Authorized.
+func TestObservedNetworks_UnknownClaimsFreshWeaker(t *testing.T) {
+	spec, prev, resolved := statusFixture(infrav1.NetworkAntiSpoofStrict)
+	seen := observedNetworks(spec, prev, nicObservation{resolved: resolved,
+		state:  nicState(providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT, true, "192.0.2.10"),
+		claims: heldClaimView(infrav1.NetworkClaimPhaseInUse)})
+	if seen[0].Addresses[0].State != infrav1.NICAddressAuthorized {
+		t.Fatalf("seen = %+v", seen[0])
+	}
+	got := observedNetworks(spec, seen, nicObservation{resolved: resolved,
+		state: nicState(providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_MAC_ONLY, true)})
+	if got[0].Addresses[0].State != infrav1.NICAddressClaimed {
+		t.Fatalf("got = %+v", got[0])
+	}
+	still := observedNetworks(spec, seen, nicObservation{resolved: resolved,
+		state: nicState(providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT, true, "192.0.2.10")})
+	if still[0].Addresses[0].State != infrav1.NICAddressAuthorized {
+		t.Fatalf("still = %+v", still[0])
+	}
+}
+
+// Expiry: Stale keeps the value, Unknown clears it; no address stays
+// Authorized; claims, MAC and MTU are kept; nothing observed, nothing
+// changes.
+func TestExpiredNetworks(t *testing.T) {
+	spec, prev, resolved := statusFixture(infrav1.NetworkAntiSpoofStrict)
+	seen := observedNetworks(spec, prev, nicObservation{resolved: resolved,
+		state:  nicState(providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT, true, "192.0.2.10"),
+		claims: heldClaimView(infrav1.NetworkClaimPhaseInUse)})
+	stale := expiredNetworks(seen, false)
+	if stale[0].Enforcement != infrav1.NICEnforcementStale || stale[0].AntiSpoof != infrav1.NetworkAntiSpoofStrict ||
+		stale[0].Addresses[0].State != infrav1.NICAddressClaimed || stale[0].MAC != seen[0].MAC || stale[0].MTU != 1400 {
+		t.Fatalf("stale = %+v", stale[0])
+	}
+	unknown := expiredNetworks(seen, true)
+	if unknown[0].Enforcement != infrav1.NICEnforcementUnknown || unknown[0].AntiSpoof != "" ||
+		unknown[0].Addresses[0].State != infrav1.NICAddressClaimed {
+		t.Fatalf("unknown = %+v", unknown[0])
+	}
+	if seen[0].Enforcement != infrav1.NICEnforcementCurrent {
+		t.Fatal("prev was modified")
+	}
+	if !reflect.DeepEqual(expiredNetworks(prev, true), prev) || hasObservedNICState(prev) || !hasObservedNICState(seen) {
+		t.Fatal("a record with nothing observed changed")
+	}
+	if !reflect.DeepEqual(expiredNetworks(stale, false), stale) {
+		t.Fatal("expiry is not idempotent")
 	}
 }

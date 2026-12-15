@@ -623,18 +623,24 @@ type VMNetworkInterfaceStatus struct {
 
 	// Enforcement says how current AntiSpoof is:
 	//   - Current: the host's latest signed, verified answer for the VM's
-	//     current placement shows the NIC active with AntiSpoof enforced, at
-	//     least as strong as its catalogue entry asks (not compared while
-	//     the entry does not resolve: see the NetworkAuthorized condition);
+	//     current placement, had within the last few minutes, shows the NIC
+	//     active with AntiSpoof enforced, at least as strong as its
+	//     catalogue entry asks;
 	//   - Degraded: that answer shows the NIC active with weaker
 	//     enforcement than its entry asks (the host's filter is missing or
 	//     not intact): treat the NIC as unprotected;
 	//   - Inactive: that answer shows the NIC down, deny-all or absent: it
 	//     forwards nothing;
-	//   - Stale: the operator could not get a fresh verified answer;
-	//     AntiSpoof is the last one it verified and may no longer hold;
-	//   - Unknown: no verified answer has shown the NIC's enforcement yet
-	//     (the VM is not created, or its host's agent does not report it).
+	//   - Stale: no fresh verified answer was had for the VM's placement
+	//     within the last few minutes (host or Provider unreachable, answer
+	//     not verified, VM held): AntiSpoof is the last value verified and
+	//     may no longer hold;
+	//   - Unknown: no verified answer shows the NIC's enforcement for its
+	//     current placement (the VM has no hypervisor VM, its binding
+	//     changed, or its host's agent does not report it; AntiSpoof is then
+	//     empty), or the NIC's entry does not resolve now (see the
+	//     NetworkAuthorized condition), so the AntiSpoof the host read back
+	//     cannot be compared with what the entry asks.
 	// The operator asks the host again at most every few minutes; the value
 	// is never derived from the entry's definition.
 	// +optional
