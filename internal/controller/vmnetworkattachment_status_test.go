@@ -75,7 +75,9 @@ func attachmentWorld(t *testing.T, grantEntry bool, extra ...client.Object) (*VM
 	}
 	objs = append(objs, extra...)
 	c := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
-		WithStatusSubresource(&infrav1.VMNetworkAttachment{}).Build()
+		WithStatusSubresource(&infrav1.VMNetworkAttachment{}).
+		WithIndex(&infrav1.VirtualMachine{}, vmAttachmentIndex, vmAttachmentIndexValues).
+		WithIndex(&infrav1.VirtualMachine{}, vmAttachmentProviderIndex, vmAttachmentProviderIndexValues).Build()
 	return &VMNetworkAttachmentReconciler{Client: c, Scheme: scheme}, c
 }
 
@@ -208,11 +210,55 @@ func TestAttachmentStatus_States(t *testing.T) {
 func TestAttachmentStatus_NoneSaysNoIsolation(t *testing.T) {
 	st := &infrav1.VMNetworkAttachmentStatus{}
 	applyAttachmentStatus(st, 1, "infra-only", []attachmentProviderState{{key: "infra/ch",
-		state: infrav1.AttachmentEntryGranted, none: true}}, true)
+		state: infrav1.AttachmentEntryGranted, none: true}}, false, true)
 	cond := meta.FindStatusCondition(st.Conditions, infrav1.VMNetworkAttachmentConditionValidated)
 	for _, msg := range []string{st.ProviderStatus["infra/ch"].Message, cond.Message} {
 		if !strings.Contains(msg, "antiSpoof is None: no anti-spoofing and no isolation") {
 			t.Fatalf("message %q", msg)
 		}
+	}
+}
+
+// A namespace learns nothing of a Provider that does not grant it, not even
+// its type: a non-granting Provider is NotGranted whatever its type (or
+// whether it exists); a granting Provider of another type is left out.
+func TestAttachmentStatus_ProviderTypeNotLeaked(t *testing.T) {
+	if !netcatalog.ActsOnCatalogue {
+		t.Skip("a release build does not decide entry states")
+	}
+	vmOn := func(name, ns, provider string) *infrav1.VirtualMachine {
+		return &infrav1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"},
+			Spec: infrav1.VirtualMachineSpec{ProviderRef: infrav1.ObjectRef{Name: provider, Namespace: ns},
+				Networks: []infrav1.VMNetworkRef{{Name: "eth0", NetworkRef: &infrav1.ObjectRef{Name: "prod-net"}}}}}
+	}
+	r, c := attachmentWorld(t, true,
+		&infrav1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "vs-private", Namespace: "other"},
+			Spec: infrav1.ProviderSpec{Type: infrav1.ProviderTypeVSphere}},
+		&infrav1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "vs-shared", Namespace: "infra"},
+			Spec: infrav1.ProviderSpec{Type: infrav1.ProviderTypeVSphere,
+				ConsumerNamespaceSelector: &metav1.LabelSelector{}}},
+		vmOn("vm-private", "other", "vs-private"), vmOn("vm-shared", "infra", "vs-shared"),
+		vmOn("vm-missing", "other", "nope"))
+	att := reconcileAttachment(t, r, c, "prod-net")
+	ps := att.Status.ProviderStatus
+	for _, k := range []string{"other/vs-private", "other/nope"} {
+		if ps[k].State != infrav1.AttachmentEntryNotGranted || ps[k].Message != msgAttachmentNotGranted {
+			t.Fatalf("%s = %+v", k, ps[k])
+		}
+	}
+	if _, ok := ps["infra/vs-shared"]; ok || ps["infra/ch"].State != infrav1.AttachmentEntryGranted {
+		t.Fatalf("providerStatus = %+v", ps)
+	}
+}
+
+// A truncated Provider list is never Ready.
+func TestAttachmentStatus_TruncatedNotReady(t *testing.T) {
+	st := &infrav1.VMNetworkAttachmentStatus{}
+	applyAttachmentStatus(st, 1, "prod", []attachmentProviderState{{key: "infra/ch",
+		state: infrav1.AttachmentEntryGranted}}, true, true)
+	cond := meta.FindStatusCondition(st.Conditions, infrav1.VMNetworkAttachmentConditionValidated)
+	if st.Ready || st.Phase != infrav1.NetworkAttachmentPhasePending || cond.Status != metav1.ConditionUnknown ||
+		cond.Reason != attachmentReasonTooManyProviders {
+		t.Fatalf("status = %+v", st)
 	}
 }

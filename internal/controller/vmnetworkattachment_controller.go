@@ -76,6 +76,9 @@ const (
 	// attachmentReasonDevelopmentOnly: this build does not act on the
 	// network catalogue.
 	attachmentReasonDevelopmentOnly = "DevelopmentBuildRequired"
+	// attachmentReasonTooManyProviders: the namespace's VMs use the
+	// attachment with more Providers than the status lists.
+	attachmentReasonTooManyProviders = "TooManyProviders"
 )
 
 // Fixed messages of an attachment's status: they name nothing but the
@@ -90,8 +93,10 @@ const (
 	msgAttachmentNotInUse      = "no VM of this namespace uses the attachment with a cloudhypervisor Provider"
 	msgAttachmentDevOnly       = "this build does not act on network catalogue entries: they are acted on only by " +
 		"development builds until anti-spoofing enforcement and address ownership are available"
-	msgAttachmentAllGranted = "the catalogue entry is usable on every cloudhypervisor Provider the namespace's VMs use it with"
-	msgAttachmentRefusedFmt = "the catalogue entry is not usable on Provider %s: %s"
+	msgAttachmentAllGranted       = "the catalogue entry is usable on every cloudhypervisor Provider the namespace's VMs use it with"
+	msgAttachmentRefusedFmt       = "the catalogue entry is not usable on Provider %s: %s"
+	msgAttachmentTooManyProviders = "the namespace's VMs use the attachment with more Providers than the status lists; " +
+		"it is not known to be usable on all of them"
 )
 
 // maxAttachmentProviders bounds the Providers an attachment's status lists.
@@ -132,14 +137,15 @@ func (r *VMNetworkAttachmentReconciler) Reconcile(ctx context.Context, req ctrl.
 		defer r.reconciled()
 	}
 	var states []attachmentProviderState
+	truncated := false
 	if netcatalog.ActsOnCatalogue {
 		var err error
-		if states, err = r.providerStates(ctx, att, ch.CatalogEntry); err != nil {
+		if states, truncated, err = r.providerStates(ctx, att, ch.CatalogEntry); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	next := att.Status.DeepCopy()
-	applyAttachmentStatus(next, att.Generation, ch.CatalogEntry, states, netcatalog.ActsOnCatalogue)
+	applyAttachmentStatus(next, att.Generation, ch.CatalogEntry, states, truncated, netcatalog.ActsOnCatalogue)
 	if equality.Semantic.DeepEqual(&att.Status, next) {
 		return ctrl.Result{}, nil
 	}
@@ -150,14 +156,19 @@ func (r *VMNetworkAttachmentReconciler) Reconcile(ctx context.Context, req ctrl.
 	return ctrl.Result{}, nil
 }
 
-// providerStates is the state of entry on each cloudhypervisor Provider a VM
-// of att's namespace uses att with, sorted by Provider key, at most
-// maxAttachmentProviders.
+// providerStates is the state of entry on each Provider a VM of att's
+// namespace uses att with (vmAttachmentIndex), sorted by Provider key, for
+// the first maxAttachmentProviders of them (truncated is true when there
+// were more). The Provider's consumer grant is decided before anything
+// else: a Provider that does not grant the namespace (or, in another
+// namespace, does not exist) is listed NotGranted whatever its type, so
+// that nothing about it leaks; a granted Provider of another type is left
+// out.
 func (r *VMNetworkAttachmentReconciler) providerStates(ctx context.Context, att *infravirtrigaudiov1beta1.VMNetworkAttachment,
-	entry string) ([]attachmentProviderState, error) {
+	entry string) (states []attachmentProviderState, truncated bool, err error) {
 	var vms infravirtrigaudiov1beta1.VirtualMachineList
-	if err := r.List(ctx, &vms, client.InNamespace(att.Namespace)); err != nil {
-		return nil, fmt.Errorf("list VirtualMachines in namespace %s: %w", att.Namespace, err)
+	if err := r.List(ctx, &vms, client.InNamespace(att.Namespace), client.MatchingFields{vmAttachmentIndex: att.Name}); err != nil {
+		return nil, false, fmt.Errorf("list VirtualMachines using VMNetworkAttachment %s/%s: %w", att.Namespace, att.Name, err)
 	}
 	keys := map[types.NamespacedName]bool{}
 	for i := range vms.Items {
@@ -170,44 +181,49 @@ func (r *VMNetworkAttachmentReconciler) providerStates(ctx context.Context, att 
 		sorted = append(sorted, k)
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].String() < sorted[j].String() })
-	var out []attachmentProviderState
+	if len(sorted) > maxAttachmentProviders {
+		sorted, truncated = sorted[:maxAttachmentProviders], true
+	}
+	notGranted := func(k types.NamespacedName) attachmentProviderState {
+		return attachmentProviderState{key: k.String(), state: infravirtrigaudiov1beta1.AttachmentEntryNotGranted}
+	}
 	for _, k := range sorted {
-		if len(out) == maxAttachmentProviders {
-			break
-		}
 		p := &infravirtrigaudiov1beta1.Provider{}
 		switch err := r.Get(ctx, k, p); {
+		case apierrors.IsNotFound(err) && k.Namespace != att.Namespace:
+			states = append(states, notGranted(k))
+			continue
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
-			return nil, fmt.Errorf("get Provider %s: %w", k, err)
+			return nil, false, fmt.Errorf("get Provider %s: %w", k, err)
+		}
+		ok, err := consumerAllowed(ctx, r, p, att.Namespace)
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			states = append(states, notGranted(k))
+			continue
 		}
 		if providerType(p) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
 			continue
 		}
 		s, err := r.entryState(ctx, p, att.Namespace, entry)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		s.key = k.String()
-		out = append(out, s)
+		states = append(states, s)
 	}
-	return out, nil
+	return states, truncated, nil
 }
 
-// entryState is the state of entry on Provider p for namespace ns: the
-// Provider's own grant first (a namespace that may not use the Provider
-// learns nothing of its catalogue), then the entry in its single HostPool,
-// its validity and its grant (netcatalog.Granted).
+// entryState is the state of entry on Provider p, which grants namespace
+// ns: the entry in its single HostPool, its validity and its grant
+// (netcatalog.Granted).
 func (r *VMNetworkAttachmentReconciler) entryState(ctx context.Context, p *infravirtrigaudiov1beta1.Provider, ns,
 	entry string) (attachmentProviderState, error) {
-	ok, err := consumerAllowed(ctx, r, p, ns)
-	if err != nil {
-		return attachmentProviderState{}, err
-	}
-	if !ok {
-		return attachmentProviderState{state: infravirtrigaudiov1beta1.AttachmentEntryNotGranted}, nil
-	}
 	var pools infravirtrigaudiov1beta1.HostPoolList
 	if err := r.List(ctx, &pools, client.InNamespace(p.Namespace)); err != nil {
 		return attachmentProviderState{}, fmt.Errorf("list HostPools in namespace %s: %w", p.Namespace, err)
@@ -267,7 +283,7 @@ func vmUsesAttachment(vm *infravirtrigaudiov1beta1.VirtualMachine, name string) 
 // phase, the Validated condition and observedGeneration. acts is false in a
 // build that does not act on the catalogue.
 func applyAttachmentStatus(st *infravirtrigaudiov1beta1.VMNetworkAttachmentStatus, generation int64, entry string,
-	states []attachmentProviderState, acts bool) {
+	states []attachmentProviderState, truncated, acts bool) {
 	st.ObservedGeneration = generation
 	cond := metav1.Condition{Type: infravirtrigaudiov1beta1.VMNetworkAttachmentConditionValidated, ObservedGeneration: generation}
 	st.ProviderStatus = nil
@@ -300,6 +316,13 @@ func applyAttachmentStatus(st *infravirtrigaudiov1beta1.VMNetworkAttachmentStatu
 		if !st.Ready {
 			st.Phase = infravirtrigaudiov1beta1.NetworkAttachmentPhaseFailed
 		}
+		if truncated && st.Ready {
+			// Not every Provider is listed: the entry is not known to be
+			// usable on all of them.
+			st.Ready, st.Phase = false, infravirtrigaudiov1beta1.NetworkAttachmentPhasePending
+			cond.Status, cond.Reason, cond.Message = metav1.ConditionUnknown, attachmentReasonTooManyProviders,
+				msgAttachmentTooManyProviders
+		}
 	}
 	meta.SetStatusCondition(&st.Conditions, cond)
 }
@@ -320,18 +343,65 @@ func attachmentStateMessage(s attachmentProviderState) string {
 	return msgAttachmentEntryNotFound
 }
 
+// Field indexes of the VMNetworkAttachment controller on VirtualMachines.
+const (
+	// vmAttachmentIndex indexes a VM by the attachment names its NICs
+	// reference (in its own namespace).
+	vmAttachmentIndex = "vmnetworkattachment.spec.networks.networkRef.name"
+	// vmAttachmentProviderIndex indexes a VM that references an attachment
+	// by its Provider ("<namespace>/<name>").
+	vmAttachmentProviderIndex = "vmnetworkattachment.spec.providerRef"
+)
+
+// vmAttachmentIndexValues are the attachment names vm's NICs reference.
+func vmAttachmentIndexValues(obj client.Object) []string {
+	vm, ok := obj.(*infravirtrigaudiov1beta1.VirtualMachine)
+	if !ok {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range vm.Spec.Networks {
+		if n.NetworkRef != nil && n.NetworkRef.Name != "" && !seen[n.NetworkRef.Name] {
+			seen[n.NetworkRef.Name] = true
+			out = append(out, n.NetworkRef.Name)
+		}
+	}
+	return out
+}
+
+// vmAttachmentProviderIndexValues is the Provider of a VM that references
+// an attachment.
+func vmAttachmentProviderIndexValues(obj client.Object) []string {
+	vm, ok := obj.(*infravirtrigaudiov1beta1.VirtualMachine)
+	if !ok || len(vmAttachmentIndexValues(vm)) == 0 {
+		return nil
+	}
+	return []string{vmProviderKey(vm).String()}
+}
+
 // SetupWithManager sets up the controller with the Manager. Besides its
 // attachments it watches what decides their status: the VMs that use them
-// (spec changes), and the Providers, HostPools and Namespace labels that
-// grant their entries.
+// (spec changes), the Providers and HostPools those VMs use (mapped through
+// the VMs' Provider index to their attachments only), and the Namespace
+// labels that grant the entries.
 func (r *VMNetworkAttachmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	indexer := mgr.GetFieldIndexer()
+	if err := indexer.IndexField(context.Background(), &infravirtrigaudiov1beta1.VirtualMachine{}, vmAttachmentIndex,
+		vmAttachmentIndexValues); err != nil {
+		return fmt.Errorf("index VirtualMachines by network attachment: %w", err)
+	}
+	if err := indexer.IndexField(context.Background(), &infravirtrigaudiov1beta1.VirtualMachine{}, vmAttachmentProviderIndex,
+		vmAttachmentProviderIndexValues); err != nil {
+		return fmt.Errorf("index VirtualMachines with network attachments by Provider: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&infravirtrigaudiov1beta1.VMNetworkAttachment{}).
 		Watches(&infravirtrigaudiov1beta1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(r.attachmentsOfVM),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&infravirtrigaudiov1beta1.Provider{}, handler.EnqueueRequestsFromMapFunc(r.chAttachmentsIn("")),
+		Watches(&infravirtrigaudiov1beta1.Provider{}, handler.EnqueueRequestsFromMapFunc(r.attachmentsOfProvider),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&infravirtrigaudiov1beta1.HostPool{}, handler.EnqueueRequestsFromMapFunc(r.chAttachmentsIn("")),
+		Watches(&infravirtrigaudiov1beta1.HostPool{}, handler.EnqueueRequestsFromMapFunc(r.attachmentsOfHostPool),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.chAttachmentsOfNamespace),
 			builder.WithPredicates(namespaceLabelsChanged())).
@@ -341,46 +411,60 @@ func (r *VMNetworkAttachmentReconciler) SetupWithManager(mgr ctrl.Manager) error
 
 // attachmentsOfVM enqueues the attachments a VM names.
 func (r *VMNetworkAttachmentReconciler) attachmentsOfVM(_ context.Context, obj client.Object) []reconcile.Request {
-	vm, ok := obj.(*infravirtrigaudiov1beta1.VirtualMachine)
-	if !ok {
-		return nil
-	}
 	var out []reconcile.Request
-	seen := map[string]bool{}
-	for _, n := range vm.Spec.Networks {
-		if n.NetworkRef == nil || seen[n.NetworkRef.Name] {
-			continue
-		}
-		seen[n.NetworkRef.Name] = true
-		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: vm.Namespace, Name: n.NetworkRef.Name}})
+	for _, name := range vmAttachmentIndexValues(obj) {
+		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}})
 	}
 	return out
 }
 
-// chAttachmentsIn returns a map function enqueueing every attachment with a
-// cloudHypervisor block in namespace ns ("" for all).
-func (r *VMNetworkAttachmentReconciler) chAttachmentsIn(ns string) handler.MapFunc {
-	return func(ctx context.Context, _ client.Object) []reconcile.Request {
-		var l infravirtrigaudiov1beta1.VMNetworkAttachmentList
-		opts := []client.ListOption{}
-		if ns != "" {
-			opts = append(opts, client.InNamespace(ns))
-		}
-		if err := r.List(ctx, &l, opts...); err != nil {
-			return nil
-		}
-		var out []reconcile.Request
-		for i := range l.Items {
-			if l.Items[i].Spec.Network.CloudHypervisor != nil {
-				out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&l.Items[i])})
+// attachmentsOfProviderKey enqueues the attachments of the VMs that use the
+// Provider key with an attachment.
+func (r *VMNetworkAttachmentReconciler) attachmentsOfProviderKey(ctx context.Context, key types.NamespacedName) []reconcile.Request {
+	var vms infravirtrigaudiov1beta1.VirtualMachineList
+	if err := r.List(ctx, &vms, client.MatchingFields{vmAttachmentProviderIndex: key.String()}); err != nil {
+		return nil
+	}
+	var out []reconcile.Request
+	seen := map[types.NamespacedName]bool{}
+	for i := range vms.Items {
+		for _, req := range r.attachmentsOfVM(ctx, &vms.Items[i]) {
+			if !seen[req.NamespacedName] {
+				seen[req.NamespacedName] = true
+				out = append(out, req)
 			}
 		}
-		return out
 	}
+	return out
+}
+
+// attachmentsOfProvider enqueues the attachments used with a Provider.
+func (r *VMNetworkAttachmentReconciler) attachmentsOfProvider(ctx context.Context, obj client.Object) []reconcile.Request {
+	return r.attachmentsOfProviderKey(ctx, client.ObjectKeyFromObject(obj))
+}
+
+// attachmentsOfHostPool enqueues the attachments used with a HostPool's
+// Provider.
+func (r *VMNetworkAttachmentReconciler) attachmentsOfHostPool(ctx context.Context, obj client.Object) []reconcile.Request {
+	pool, ok := obj.(*infravirtrigaudiov1beta1.HostPool)
+	if !ok {
+		return nil
+	}
+	return r.attachmentsOfProviderKey(ctx, types.NamespacedName{Namespace: pool.Namespace, Name: pool.Spec.ProviderRef.Name})
 }
 
 // chAttachmentsOfNamespace enqueues the attachments with a cloudHypervisor
 // block of a Namespace whose labels changed.
 func (r *VMNetworkAttachmentReconciler) chAttachmentsOfNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
-	return r.chAttachmentsIn(obj.GetName())(ctx, obj)
+	var l infravirtrigaudiov1beta1.VMNetworkAttachmentList
+	if err := r.List(ctx, &l, client.InNamespace(obj.GetName())); err != nil {
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range l.Items {
+		if l.Items[i].Spec.Network.CloudHypervisor != nil {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&l.Items[i])})
+		}
+	}
+	return out
 }
