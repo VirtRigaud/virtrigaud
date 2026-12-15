@@ -246,6 +246,64 @@ func (r *records) release(vm, binding string) error {
 	return syncDir(dir)
 }
 
+// tempDir is one executor directory the start-up sweep looks into, with the
+// shape of its temporary names: name returns the VM UID of a temporary name.
+type tempDir struct {
+	dir  string
+	name func(string) (string, bool)
+}
+
+// sweepTemps removes the temporary files a crash can leave in the
+// executor's directories: a VM record's "<vm>.json.tmp" (written in full,
+// then renamed onto the record: writeFile) and a uid claim's ".claim-<vm>"
+// (written in full, then linked onto a uid's name and removed: claim).
+// Nothing reads either name: all() reads only "<vm>.json" and claimOf only
+// numeric names, so neither ever decides anything, and a ".claim-<vm>" left
+// after its link is only a second name of a claim whose numeric name stays.
+// Only regular files of exactly those shapes, with a well-formed VM UID, are
+// removed; a VM record, a uid claim and anything else are never touched. A
+// later write for the same VM reuses the same name, so the leftovers are
+// bounded per VM, but those of deleted VMs would otherwise stay for ever.
+//
+// It must run while no write of a record or claim can be in progress: the
+// agent runs it once, with its state directory locked and before the
+// operation store's recovery (no step runs before). It returns how many
+// files it removed; the first error stops it (the rest stay for the next
+// start).
+func (r *records) sweepTemps() (int, error) {
+	n := 0
+	for _, d := range []tempDir{
+		{dir: filepath.Join(r.dir, vmsDir), name: func(s string) (string, bool) { return strings.CutSuffix(s, recordExt+tmpSuffix) }},
+		{dir: filepath.Join(r.dir, uidsDir), name: func(s string) (string, bool) { return strings.CutPrefix(s, claimLink) }},
+	} {
+		entries, err := os.ReadDir(d.dir)
+		if err != nil {
+			return n, fmt.Errorf("cloudhypervisor: list %s: %w", filepath.Base(d.dir), err)
+		}
+		removed := false
+		for _, en := range entries {
+			if !en.Type().IsRegular() {
+				continue
+			}
+			vm, ok := d.name(en.Name())
+			if (!ok || !vmUIDRE.MatchString(vm)) && !guard.Off(guard.CHTempSweepOnlyTemps) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(d.dir, en.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return n, fmt.Errorf("cloudhypervisor: remove the temporary file %s: %w", en.Name(), err)
+			}
+			n++
+			removed = true
+		}
+		if removed {
+			if err := syncDir(d.dir); err != nil {
+				return n, err
+			}
+		}
+	}
+	return n, nil
+}
+
 // readJSON reads a small JSON file; ok is false when it does not exist.
 func readJSON[T any](path string) (T, bool, error) {
 	var v T

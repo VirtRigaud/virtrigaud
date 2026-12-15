@@ -81,6 +81,32 @@ type maintainer interface {
 	RunMaintenance(ctx context.Context)
 }
 
+// tempSweeper is an executor that removes, once at start, the temporary
+// files a crash left in its state directory (the cloudhypervisor executor).
+type tempSweeper interface {
+	SweepTemps() (int, error)
+}
+
+// sweepExecutorTemps runs the executor's start-up sweep, when it has one. It
+// runs with the state directory locked and before the operation store's
+// recovery, so no step writes meanwhile. A failure is logged and does not
+// stop the start: what is left is swept at the next start, and nothing ever
+// reads a temporary name.
+func sweepExecutorTemps(exec storageExecutor, log logr.Logger) {
+	sw, ok := exec.(tempSweeper)
+	if !ok {
+		return
+	}
+	n, err := sw.SweepTemps()
+	if err != nil {
+		log.Error(err, "the executor's temporary files were not all removed; the rest are removed at the next start", "removed", n)
+		return
+	}
+	if n > 0 {
+		log.Info("removed temporary files a crash left in the executor's state directory", "removed", n)
+	}
+}
+
 // newCHVMM returns the cloudhypervisor executor's VMM implementation over
 // the host helpers: the vmm helper's VM leaves and VMM spawns, the VMM scan,
 // and the real fence f for the leaf's emptiness and its confirmed kills.
@@ -442,6 +468,8 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	if err := s.exec.AttachStorage(s.bindings, j); err != nil {
 		return fmt.Errorf("attach the storage to the executor: %w", err)
 	}
+	// The store is open (the state directory locked) and no step has run.
+	sweepExecutorTemps(s.exec, log.WithName("executor"))
 	if err := s.attachNetwork(ctx, log.WithName("network")); err != nil {
 		return fmt.Errorf("the VM network: %w", err)
 	}

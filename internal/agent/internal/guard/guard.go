@@ -1653,6 +1653,8 @@ const (
 	CHSerialBounded Name = "ch-serial-bounded"
 	// CHUIDClaimExclusive: a VM unix uid is claimed exclusively; a uid claimed for another VM is never reused.
 	CHUIDClaimExclusive Name = "ch-uid-claim-exclusive"
+	// CHTempSweepOnlyTemps: the start-up sweep of the executor's directories removes only the temporary names a crash leaves (a VM record's "<vm>.json.tmp", a uid claim's ".claim-<vm>"), never a VM record, a uid claim or anything else.
+	CHTempSweepOnlyTemps Name = "ch-temp-sweep-only-temps"
 	// CHHeldBootUnknown: while a boot handle of the VM is kept (a lock confirmation not finished, or a failed VMM not confirmed gone), an inspection of a boot, reboot or wait-running step is unknown, never present.
 	CHHeldBootUnknown Name = "ch-held-boot-unknown"
 	// CHAPIPeerChecked: every cloudhypervisor API connection is refused unless its peer credentials are the expected listener's (the agent, which binds and listens on the socket itself).
@@ -2201,5 +2203,6 @@ func All() []Name {
 		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
 		CHNetFilterAskedNow, CHNetAdmitFreshOnly,
+		CHTempSweepOnlyTemps,
 	}
 }
