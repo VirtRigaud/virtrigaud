@@ -69,11 +69,22 @@ var msgCreateNotPerformedUnconfirmed = "the VM's latest Create is recorded not p
 	"(its stored intent is gone, or the host has no record of it under its current enrolment), so the finalizer is kept; " +
 	operationHoldRecovery
 
-// outcomeUnknownRecovery ends the hold message of an attempt its host signs
-// OUTCOME_UNKNOWN: the approved recovery requests that settle it.
-const outcomeUnknownRecovery = "; on a host in fencing mode an approved operation_reinspect (records it completed only on " +
-	"proof) or operation_release (lets a Delete of the VM in, nothing else) recovery request can settle it " +
-	"(docs/fencing-recovery-requests.md)"
+// msgOperationOutcomeUnknownSigned is the hold message of an attempt its
+// host signs OUTCOME_UNKNOWN (kind, attempt, the host's outcome reason). It
+// names the safe recovery first: an approved operation_reinspect or
+// operation_release recovery request, which settles the attempt on the
+// host's own record and leaves nothing behind. The annotations come last,
+// with what they leave behind: the VM object goes without its host being
+// cleaned up.
+var msgOperationOutcomeUnknownSigned = "the host signed that it cannot tell what %s attempt %d did (%s); it is asked again " +
+	"periodically and no new attempt is sent. To recover, on a host in fencing mode file an approved operation_reinspect " +
+	"(records the attempt completed only on the host's proof) or operation_release (lets a Delete of the VM in, nothing else, " +
+	"after which a plain delete removes the VM from its host) recovery request (docs/fencing-recovery-requests.md). " +
+	"Only if that is not possible, after checking the host by hand, set " + infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation +
+	"=true (or " + forceDeleteAnnotation + "=true) and delete the VirtualMachine: either can remove the object without its host " +
+	"being cleaned up, so whatever the attempt made may stay on the host unmanaged (the VM and its disks, running or not), and, " +
+	"unless the host completes a Delete of the VM first, the VM's network address claims are left Orphaned, their addresses " +
+	"taken until a claim_release can prove the placement deleted (docs/operation-grants-manager.md)"
 
 // msgHostStoreRegressed is the hold of a VM whose host's store regressed.
 var msgHostStoreRegressed = "the host's operation store was replaced, rolled back or forked since the manager last verified it; " +
@@ -441,8 +452,8 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			}
 		}
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown,
-			fmt.Sprintf("the host signed that it cannot tell what %s attempt %d did (%s); it is asked again periodically; %s%s", a.Kind,
-				a.Attempt, poll.v.Operation.GetOutcomeReason(), operationHoldRecovery, outcomeUnknownRecovery), operationHoldRecheckInterval), nil
+			fmt.Sprintf(msgOperationOutcomeUnknownSigned, a.Kind, a.Attempt, poll.v.Operation.GetOutcomeReason()),
+			operationHoldRecheckInterval), nil
 	}
 }
 
