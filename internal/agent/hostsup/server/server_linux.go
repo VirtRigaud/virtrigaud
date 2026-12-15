@@ -152,6 +152,8 @@ type Options struct {
 	vmmBackend *vmmBackend
 	// netOps, in tests, replaces the net role's host calls.
 	netOps netOps
+	// nftOps, in tests, replaces the net role's nft calls.
+	nftOps nftOps
 }
 
 // Server is a running helper server.
@@ -617,6 +619,8 @@ func (s *Server) dispatch(x *exchange) (pb.Status, string, *pb.Response) {
 			OwnSeccompFilters: s.o.SeccompFilters,
 			ConfigDigest:      s.digest,
 		}
+		// The net role understands TAP filters and echoes them.
+		id.TapFilters = s.o.Role == role.Net
 		// The vmm role names the launcher digest it pins.
 		if s.vmm != nil {
 			id.LauncherSha256 = s.vmm.o.LauncherSHA256

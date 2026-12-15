@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 
@@ -97,13 +98,16 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 		return err
 	}
 	s.netAttached = true
+	s.netCaps = b.FilterCapabilities
+	s.netLiveCaps = func() []string { return b.LiveFilterCapabilities(netReportMaxAge) }
 	log.Info("VM network attached", "backend", b.String())
 	return nil
 }
 
 // reconcileNetwork is the network's recovery at start: it re-asserts every
 // recorded NIC and reports what it found. Its failures are logged; it
-// never removes a TAP no record names.
+// never removes a TAP no record names. It runs again at every network
+// report (repairNetwork).
 func (s *agentStorage) reconcileNetwork(ctx context.Context, log logr.Logger) {
 	nx, ok := s.exec.(networkExecutor)
 	if !ok || !s.netAttached {
@@ -117,6 +121,36 @@ func (s *agentStorage) reconcileNetwork(ctx context.Context, log logr.Logger) {
 		log.Info("VM network finding", "tap", f.TapName, "detail", f.Detail)
 	}
 	if err != nil {
-		log.Error(err, "the VM network reconcile did not finish; it runs again at the next start")
+		log.Error(err, "the VM network reconcile did not finish; it runs again at the next network report")
+	}
+}
+
+// repairTimeout bounds one periodic network reconcile.
+const repairTimeout = 20 * time.Second
+
+// repairNetwork is the network reconcile of every network report: what the
+// start's reconcile does, for the VMs with no step running. It logs only
+// what it changed and the drift it found; the rest at V(1).
+func (s *agentStorage) repairNetwork(ctx context.Context, log logr.Logger) {
+	nx, ok := s.exec.(networkExecutor)
+	if !ok || !s.netAttached {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, repairTimeout)
+	defer cancel()
+	rep, err := nx.ReconcileNetwork(ctx)
+	changed := len(rep.Recreated)+len(rep.Released)+len(rep.Activated)+len(rep.Deactivated) != 0
+	l := log.V(1)
+	if changed || err != nil {
+		l = log
+	}
+	l.Info("VM network reconciled", "recreated", len(rep.Recreated), "released", len(rep.Released),
+		"activated", len(rep.Activated), "deactivated", len(rep.Deactivated), "conflicts", len(rep.Conflicts),
+		"orphans", len(rep.Orphans), "drift", len(rep.Drift))
+	for _, f := range rep.Drift {
+		l.Info("VM network finding", "tap", f.TapName, "detail", f.Detail)
+	}
+	if err != nil {
+		log.Error(err, "the VM network reconcile did not finish; it runs again at the next network report")
 	}
 }

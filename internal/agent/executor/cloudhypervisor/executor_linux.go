@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -237,6 +238,74 @@ type Executor struct {
 	// physnetState reports the physical network's current state (nil:
 	// unknown, so no network authorisation is realised; SetPhysnetState).
 	physnetState func() *providerv1.PhysnetState
+	// vmLocks are the VMs' locks: every step holds its VM's, and the
+	// network reconcile takes the ones that are free.
+	vmLocks vmLocks
+	// stopping: StopAll began; the network reconcile does nothing more.
+	stopping atomic.Bool
+}
+
+// vmLocks are per-VM locks, each dropped once nobody holds or waits for it.
+type vmLocks struct {
+	mu sync.Mutex
+	m  map[string]*vmLock
+	// steps counts the locks given back: a change means a step may have
+	// changed a VM's network since it was read.
+	steps atomic.Uint64
+}
+
+// vmLock is one VM's lock: a token in a channel of one, so a wait for it
+// ends with its context.
+type vmLock struct {
+	ch   chan struct{}
+	refs int
+}
+
+// acquire takes vm's lock, waiting for it until ctx ends, or only when it
+// is free (try); ok is false when try found it held or ctx ended first.
+// release gives it back.
+func (l *vmLocks) acquire(ctx context.Context, vm string, try bool) (release func(), ok bool) {
+	l.mu.Lock()
+	if l.m == nil {
+		l.m = map[string]*vmLock{}
+	}
+	x := l.m[vm]
+	if x == nil {
+		x = &vmLock{ch: make(chan struct{}, 1)}
+		l.m[vm] = x
+	}
+	x.refs++
+	l.mu.Unlock()
+	drop := func() {
+		l.mu.Lock()
+		x.refs--
+		if x.refs == 0 {
+			delete(l.m, vm)
+		}
+		l.mu.Unlock()
+	}
+	if try {
+		select {
+		case x.ch <- struct{}{}:
+		default:
+			drop()
+			return nil, false
+		}
+	} else {
+		// A free lock is taken even after ctx ended (a step past its
+		// deadline still cleans up); only the wait ends with ctx.
+		select {
+		case x.ch <- struct{}{}:
+		default:
+			select {
+			case x.ch <- struct{}{}:
+			case <-ctx.Done():
+				drop()
+				return nil, false
+			}
+		}
+	}
+	return func() { <-x.ch; l.steps.Add(1); drop() }, true
 }
 
 var (
@@ -623,13 +692,20 @@ func (e *Executor) readSettled(ctx context.Context, v VMM, vm string) (state, er
 
 // Run implements executor.Executor.
 func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor.Step) error {
+	// A step holds its VM's lock: the network reconcile leaves its NICs
+	// to it.
+	release, ok := e.vmLocks.acquire(ctx, op.VMUID, false)
+	if !ok {
+		return fmt.Errorf("cloudhypervisor: wait for VM %s's lock: %w", op.VMUID, ctx.Err())
+	}
+	defer release()
 	switch step.Name {
 	case StepPrepareStorage:
 		return e.runPrepare(ctx, op, step)
 	case StepLaunch:
 		return e.runLaunch(ctx, op)
 	case StepBoot:
-		if err := e.checkPowerAuthorization(op); err != nil {
+		if err := e.checkPowerAuthorization(ctx, op); err != nil {
 			return err
 		}
 		return e.ensureBooted(ctx, op)
@@ -644,7 +720,7 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	case StepPowerOff:
 		return e.powerOff(ctx, op.VMUID)
 	case StepReboot:
-		if err := e.checkPowerAuthorization(op); err != nil {
+		if err := e.checkPowerAuthorization(ctx, op); err != nil {
 			return err
 		}
 		return e.reboot(ctx, op)
@@ -1268,8 +1344,16 @@ func (e *Executor) powerButton(ctx context.Context, vm string, strict bool) erro
 		return err
 	}
 	st, err := e.read(ctx, v, vm)
-	if err != nil || !st.running() {
+	if err != nil {
 		return err
+	}
+	if !st.running() {
+		// Stopped already (the guest powered off, or an earlier attempt
+		// of this step stopped it): its NICs stop forwarding all the same.
+		if guard.Off(guard.CHNetStopOnInspection) {
+			return nil
+		}
+		return e.stopForwarding(ctx, vm)
 	}
 	c, err := e.client(vm)
 	if err != nil {
@@ -1478,14 +1562,33 @@ func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step exec
 		}
 		return evidence(st.running()), nil
 	case StepStop, StepShutdown, StepPowerOff:
+		// A stop step's effect is the VM stopped and its NICs not
+		// forwarding: a step that failed (a guest that stopped just after
+		// the step's wait, a VMM that exited late) and whose VM is found
+		// stopped has its NICs stopped here, under the VM's lock, before it
+		// counts as done; a NIC that cannot be stopped leaves it undecided.
+		release, ok := e.vmLocks.acquire(ctx, op.VMUID, false)
+		if !ok {
+			return executor.EvidenceUnknown, fmt.Errorf("cloudhypervisor: wait for VM %s's lock: %w", op.VMUID, ctx.Err())
+		}
+		defer release()
 		st, err := e.read(ctx, v, op.VMUID)
 		if err != nil {
 			return executor.EvidenceUnknown, err
 		}
+		stopped := !st.running()
 		if step.Name == StepPowerOff {
-			return evidence(!st.found), nil
+			stopped = !st.found
 		}
-		return evidence(!st.running()), nil
+		if !stopped {
+			return executor.EvidenceAbsent, nil
+		}
+		if !guard.Off(guard.CHNetStopOnInspection) {
+			if err := e.stopForwarding(ctx, op.VMUID); err != nil {
+				return executor.EvidenceUnknown, err
+			}
+		}
+		return executor.EvidencePresent, nil
 	}
 	return executor.EvidenceUnknown, fmt.Errorf("cloudhypervisor: unknown step %q", step.Name)
 }
@@ -1515,16 +1618,29 @@ func (e *Executor) Goal(ctx context.Context, op executor.Operation, step executo
 		if err != nil {
 			return false, err
 		}
+		// As a stop step's inspection: under the VM's lock, a VMM found
+		// gone has its NICs stopped before the kill counts as reached.
+		release, ok := e.vmLocks.acquire(ctx, op.VMUID, false)
+		if !ok {
+			return false, fmt.Errorf("cloudhypervisor: wait for VM %s's lock: %w", op.VMUID, ctx.Err())
+		}
+		defer release()
 		_, found, err := e.find(ctx, v, op.VMUID)
 		if err != nil {
 			return false, err
 		}
-		if !found {
-			if hd := e.takeHeld(op.VMUID); hd != nil {
-				hd.h.Abort()
+		if found {
+			return false, nil
+		}
+		if hd := e.takeHeld(op.VMUID); hd != nil {
+			hd.h.Abort()
+		}
+		if !guard.Off(guard.CHNetStopOnInspection) {
+			if err := e.stopForwarding(ctx, op.VMUID); err != nil {
+				return false, err
 			}
 		}
-		return !found, nil
+		return true, nil
 	case StepStorageDelete:
 		s, j, _, err := e.attached()
 		if err != nil {
@@ -1570,6 +1686,9 @@ func (e *Executor) Describe(ctx context.Context, vm string) (executor.VMState, e
 // button, then, once ShutdownWait passed (or ctx ended), every VMM still
 // found is killed.
 func (e *Executor) StopAll(ctx context.Context) error {
+	// The network reconcile stops first: it never activates again a TAP
+	// of a VM being stopped.
+	e.stopping.Store(true)
 	v, err := e.vmmOnly()
 	if err != nil {
 		return err
@@ -1607,7 +1726,21 @@ func (e *Executor) StopAll(ctx context.Context) error {
 	// slow one never keeps the others from being asked.
 	kctx := context.WithoutCancel(ctx)
 	left := map[string]error{}
+	// Each VM is handled under its lock when it can be had within one
+	// PowerOffWait for all of them (a reconcile in progress ends first); the
+	// locks are held until the kills are done, and the kills run regardless.
+	lctx, lcancel := context.WithTimeout(kctx, e.o.PowerOffWait)
+	defer lcancel()
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
 	for vm := range all {
+		if release, locked := e.vmLocks.acquire(lctx, vm, false); locked {
+			releases = append(releases, release)
+		}
 		fctx, cancel := context.WithTimeout(kctx, e.o.PowerOffWait)
 		_, found, err := e.find(fctx, v, vm)
 		cancel()

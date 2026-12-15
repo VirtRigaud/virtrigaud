@@ -79,8 +79,8 @@ func newNetEnv(ctx context.Context, granted bool) *netEnv {
 
 // newNetEnvWith is newNetEnv whose host's agent takes network authorisations
 // (API 8, with its network report) only when agentTakesNetwork.
-func newNetEnvWith(ctx context.Context, granted, agentTakesNetwork bool) *netEnv {
-	var opts []fake.Option
+func newNetEnvWith(ctx context.Context, granted, agentTakesNetwork bool, extra ...fake.Option) *netEnv {
+	opts := append([]fake.Option(nil), extra...)
 	if agentTakesNetwork {
 		opts = append(opts, fake.WithHostNetwork(&providerv1.PhysnetState{Name: netEnvPhysnet,
 			Ready: true, Mtu: 1500, AccessVlans: []*providerv1.VLANRange{{First: 100, Last: 200}}}))

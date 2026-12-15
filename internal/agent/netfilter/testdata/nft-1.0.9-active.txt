@@ -1,0 +1,91 @@
+table netdev vrtg { # handle 2
+	set a_vrbbbbbbbbbbbbb_v4 { # handle 145
+		type ipv4_addr
+		elements = { 192.0.2.22 }
+	}
+
+	set a_vrbbbbbbbbbbbbb_v6 { # handle 146
+		type ipv6_addr
+	}
+
+	set a_vraaaaaaaaaaaaa_v4 { # handle 157
+		type ipv4_addr
+		elements = { 192.0.2.21 }
+	}
+
+	set a_vraaaaaaaaaaaaa_v6 { # handle 158
+		type ipv6_addr
+	}
+
+	chain a_vrbbbbbbbbbbbbb_ff { # handle 147
+		udp dport 0-65535 counter packets 0 bytes 0 return comment "ff-udp" # handle 185
+		tcp dport 0-65535 counter packets 0 bytes 0 return comment "ff-tcp" # handle 186
+		icmpv6 type 0-255 counter packets 0 bytes 0 return comment "ff-icmpv6" # handle 187
+		meta l4proto { esp, ah, sctp } counter packets 0 bytes 0 return comment "ff-other" # handle 189
+		counter packets 0 bytes 0 drop comment "ff-l4-truncated" # handle 190
+	}
+
+	chain a_vrbbbbbbbbbbbbb { # handle 154
+		type filter hook ingress device "vrbbbbbbbbbbbbb" priority -500; policy drop;
+		counter packets 0 bytes 0 comment "vrtg1 strict active 02:00:00:00:0b:01" # handle 191
+		ether saddr != 02:00:00:00:0b:01 counter packets 0 bytes 0 drop comment "mac" # handle 192
+		ether type { 8021q, 8021ad, 0x88e7, 0x9100 } counter packets 0 bytes 0 drop comment "tagged" # handle 194
+		udp sport 67 counter packets 0 bytes 0 drop comment "dhcp4-server" # handle 195
+		udp dport 68 counter packets 0 bytes 0 drop comment "dhcp4-to-client" # handle 196
+		udp sport 547 counter packets 0 bytes 0 drop comment "dhcp6-server" # handle 197
+		udp dport 546 counter packets 0 bytes 0 drop comment "dhcp6-to-client" # handle 198
+		icmpv6 type { nd-router-advert, nd-redirect, router-renumbering } counter packets 0 bytes 0 drop comment "ra-redirect" # handle 200
+		exthdr frag exists frag frag-off 0 counter packets 0 bytes 0 jump a_vrbbbbbbbbbbbbb_ff comment "frag-first" # handle 201
+		exthdr frag exists ip6 daddr { fe80::/10, ff00::/8 } counter packets 0 bytes 0 drop comment "frag-linkscope-dst" # handle 203
+		exthdr frag exists ip6 saddr fe80::/10 counter packets 0 bytes 0 drop comment "frag-linklocal-src" # handle 204
+		arp saddr ether != 02:00:00:00:0b:01 counter packets 0 bytes 0 drop comment "arp-sha" # handle 205
+		arp htype != 1 counter packets 0 bytes 0 drop comment "arp-htype" # handle 206
+		arp saddr ip != 0.0.0.0 arp saddr ip != @a_vrbbbbbbbbbbbbb_v4 counter packets 0 bytes 0 drop comment "arp-spa" # handle 207
+		meta protocol arp counter packets 0 bytes 0 accept comment "arp" # handle 208
+		ip saddr 0.0.0.0 ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter packets 0 bytes 0 accept comment "dhcp4-client" # handle 209
+		ip saddr @a_vrbbbbbbbbbbbbb_v4 counter packets 0 bytes 0 accept comment "ip4" # handle 210
+		meta protocol ip counter packets 0 bytes 0 drop comment "ip4-other" # handle 211
+		icmpv6 type nd-neighbor-advert icmpv6 taddr != fe80::/10 icmpv6 taddr != @a_vrbbbbbbbbbbbbb_v6 counter packets 0 bytes 0 drop comment "na-target" # handle 212
+		ip6 saddr :: icmpv6 type { mld-listener-report, nd-neighbor-solicit, mld2-listener-report } counter packets 0 bytes 0 accept comment "dad-mld" # handle 214
+		ip6 saddr fe80::/10 counter packets 0 bytes 0 accept comment "link-local" # handle 215
+		ip6 saddr @a_vrbbbbbbbbbbbbb_v6 counter packets 0 bytes 0 accept comment "ip6" # handle 216
+		meta protocol ip6 counter packets 0 bytes 0 drop comment "ip6-other" # handle 217
+		counter packets 0 bytes 0 drop comment "other-ethertypes" # handle 218
+	}
+
+	chain a_vraaaaaaaaaaaaa_ff { # handle 159
+		udp dport 0-65535 counter packets 0 bytes 0 return comment "ff-udp" # handle 219
+		tcp dport 0-65535 counter packets 0 bytes 0 return comment "ff-tcp" # handle 220
+		icmpv6 type 0-255 counter packets 0 bytes 0 return comment "ff-icmpv6" # handle 221
+		meta l4proto { esp, ah, sctp } counter packets 0 bytes 0 return comment "ff-other" # handle 223
+		counter packets 0 bytes 0 drop comment "ff-l4-truncated" # handle 224
+	}
+
+	chain a_vraaaaaaaaaaaaa { # handle 166
+		type filter hook ingress device "vraaaaaaaaaaaaa" priority -500; policy drop;
+		counter packets 0 bytes 0 comment "vrtg1 strict active 02:00:00:00:0a:01" # handle 225
+		ether saddr != 02:00:00:00:0a:01 counter packets 0 bytes 0 drop comment "mac" # handle 226
+		ether type { 8021q, 8021ad, 0x88e7, 0x9100 } counter packets 0 bytes 0 drop comment "tagged" # handle 228
+		udp sport 67 counter packets 0 bytes 0 drop comment "dhcp4-server" # handle 229
+		udp dport 68 counter packets 0 bytes 0 drop comment "dhcp4-to-client" # handle 230
+		udp sport 547 counter packets 0 bytes 0 drop comment "dhcp6-server" # handle 231
+		udp dport 546 counter packets 0 bytes 0 drop comment "dhcp6-to-client" # handle 232
+		icmpv6 type { nd-router-advert, nd-redirect, router-renumbering } counter packets 0 bytes 0 drop comment "ra-redirect" # handle 234
+		exthdr frag exists frag frag-off 0 counter packets 0 bytes 0 jump a_vraaaaaaaaaaaaa_ff comment "frag-first" # handle 235
+		exthdr frag exists ip6 daddr { fe80::/10, ff00::/8 } counter packets 0 bytes 0 drop comment "frag-linkscope-dst" # handle 237
+		exthdr frag exists ip6 saddr fe80::/10 counter packets 0 bytes 0 drop comment "frag-linklocal-src" # handle 238
+		arp saddr ether != 02:00:00:00:0a:01 counter packets 0 bytes 0 drop comment "arp-sha" # handle 239
+		arp htype != 1 counter packets 0 bytes 0 drop comment "arp-htype" # handle 240
+		arp saddr ip != 0.0.0.0 arp saddr ip != @a_vraaaaaaaaaaaaa_v4 counter packets 0 bytes 0 drop comment "arp-spa" # handle 241
+		meta protocol arp counter packets 0 bytes 0 accept comment "arp" # handle 242
+		ip saddr 0.0.0.0 ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter packets 0 bytes 0 accept comment "dhcp4-client" # handle 243
+		ip saddr @a_vraaaaaaaaaaaaa_v4 counter packets 0 bytes 0 accept comment "ip4" # handle 244
+		meta protocol ip counter packets 0 bytes 0 drop comment "ip4-other" # handle 245
+		icmpv6 type nd-neighbor-advert icmpv6 taddr != fe80::/10 icmpv6 taddr != @a_vraaaaaaaaaaaaa_v6 counter packets 0 bytes 0 drop comment "na-target" # handle 246
+		ip6 saddr :: icmpv6 type { mld-listener-report, nd-neighbor-solicit, mld2-listener-report } counter packets 0 bytes 0 accept comment "dad-mld" # handle 248
+		ip6 saddr fe80::/10 counter packets 0 bytes 0 accept comment "link-local" # handle 249
+		ip6 saddr @a_vraaaaaaaaaaaaa_v6 counter packets 0 bytes 0 accept comment "ip6" # handle 250
+		meta protocol ip6 counter packets 0 bytes 0 drop comment "ip6-other" # handle 251
+		counter packets 0 bytes 0 drop comment "other-ethertypes" # handle 252
+	}
+}

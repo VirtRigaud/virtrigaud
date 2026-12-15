@@ -22,6 +22,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -123,7 +124,7 @@ func TestNetReporter_Check(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			tc.setup(dir)
-			r := newNetReporter(n, dir, time.Now)
+			r := newNetReporter(n, dir, time.Now, nil)
 			if got := r.check(); !proto.Equal(got, tc.want) {
 				t.Fatalf("check = %v, want %v", got, tc.want)
 			}
@@ -142,7 +143,7 @@ func TestNetReporter_Stale(t *testing.T) {
 	dir := t.TempDir()
 	fakeBridge(t, dir, "br0", "1500", "0")
 	now := time.Unix(1_800_000_000, 0)
-	r := newNetReporter(&config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}, dir, func() time.Time { return now })
+	r := newNetReporter(&config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}, dir, func() time.Time { return now }, nil)
 	if got := r.state(); got.GetReady() || got.GetReason() != hostidentity.PhysnetCheckerFailed {
 		t.Fatalf("no snapshot: %v", got)
 	}
@@ -174,4 +175,123 @@ func TestNetworkState_NotAttached(t *testing.T) {
 	if none.netSource() != nil {
 		t.Fatal("a source without storage")
 	}
+}
+
+// TestNetReporter_Capabilities: a ready physical network reports the
+// anti-spoofing capabilities exactly while the net helper says it enforces
+// TAP filters; a physical network that is not ready reports none; every
+// such report passes the contract.
+func TestNetReporter_Capabilities(t *testing.T) {
+	n := &config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}
+	all := []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}
+	for name, tc := range map[string]struct {
+		filtering bool
+		ready     bool
+		want      []string
+	}{
+		"filtering":           {true, true, all},
+		"not filtering":       {false, true, nil},
+		"filtering not ready": {true, false, nil},
+	} {
+		dir := t.TempDir()
+		if tc.ready {
+			fakeBridge(t, dir, "br0", "1500", "0")
+		}
+		caps := func(context.Context) []string {
+			if tc.filtering {
+				return all
+			}
+			return nil
+		}
+		r := newNetReporter(n, dir, time.Now, caps)
+		got := r.check()
+		if !slices.Equal(got.GetCapabilities(), tc.want) {
+			t.Errorf("%s: capabilities %v, want %v", name, got.GetCapabilities(), tc.want)
+		}
+		nw := &providerv1.HostNetwork{RequestedVersion: 1, Version: 1, Physnets: []*providerv1.PhysnetState{got}}
+		if err := hostidentity.VerifyNetwork(nw, 1, hostidentity.NetworkAgentAPIVersion); err != nil {
+			t.Errorf("%s: the report breaks the contract: %v", name, err)
+		}
+	}
+}
+
+// TestNetReporter_LiveCapabilities: with a live source, the reported
+// capabilities follow the helper's latest answer between refreshes, both
+// ways (the lab saw them lag the helper by one report in each direction);
+// a physical network that is not ready (or a stale snapshot) still reports
+// none.
+func TestNetReporter_LiveCapabilities(t *testing.T) {
+	n := &config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}
+	all := []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}
+	dir := t.TempDir()
+	fakeBridge(t, dir, "br0", "1500", "0")
+	now := time.Unix(1_800_000_000, 0)
+	filtering := true
+	live := func() []string {
+		if filtering {
+			return all
+		}
+		return nil
+	}
+	r := newNetReporter(n, dir, func() time.Time { return now }, func(context.Context) []string { return live() })
+	r.live = live
+	r.refresh()
+	if got := r.state().GetCapabilities(); !slices.Equal(got, all) {
+		t.Fatalf("filtering: %v", got)
+	}
+	// The helper stops filtering after the refresh: withdrawn at once.
+	filtering = false
+	if got := r.state().GetCapabilities(); got != nil {
+		t.Errorf("withdrawn one refresh late: %v", got)
+	}
+	// It filters again: given back at once.
+	r.refresh()
+	filtering = true
+	if got := r.state().GetCapabilities(); !slices.Equal(got, all) {
+		t.Errorf("given back one refresh late: %v", got)
+	}
+	// Not ready: none, whatever the helper says.
+	if err := os.WriteFile(filepath.Join(dir, "br0", "bridge", "vlan_filtering"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.refresh()
+	if got := r.state(); got.GetReady() || got.GetCapabilities() != nil {
+		t.Errorf("not ready: %v", got)
+	}
+	now = now.Add(netReportMaxAge + time.Second)
+	if got := r.state(); got.GetReady() || got.GetCapabilities() != nil {
+		t.Errorf("stale: %v", got)
+	}
+}
+
+// TestNetReportReconcilesPeriodically: every refresh of the running report
+// is preceded by the network reconcile (before, it ran at the agent's start
+// only, so a TAP the net helper set down stayed down, and one it did not
+// know stayed up unfiltered, until the next start).
+func TestNetReportReconcilesPeriodically(t *testing.T) {
+	dir := t.TempDir()
+	fakeBridge(t, dir, "br0", "1500", "0")
+	r := newNetReporter(&config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}, dir, time.Now, nil)
+	r.every = time.Millisecond
+	repaired := make(chan struct{}, 8)
+	r.repair = func(context.Context) {
+		select {
+		case repaired <- struct{}{}:
+		default:
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); r.run(ctx) }()
+	for range 3 {
+		select {
+		case <-repaired:
+		case <-time.After(5 * time.Second):
+			cancel()
+			<-done
+			t.Fatal("the running report does not reconcile the network")
+		}
+	}
+	cancel()
+	<-done
 }

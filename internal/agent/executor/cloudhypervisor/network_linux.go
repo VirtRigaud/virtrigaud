@@ -42,11 +42,16 @@ package cloudhypervisor
 //   - Release: the forget step of a Delete deletes every TAP of the VM, and
 //     only then removes the VM's record and its uid claim, so a uid is never
 //     claimed again while a TAP it owns exists.
-//   - Recovery: at agent start ReconcileNetwork re-asserts every recorded
-//     NIC (a missing TAP is made again, down, with its recorded VLAN and
-//     MTU; an existing one has them re-asserted), sets each TAP's forwarding
-//     state to its VM's, finishes begun releases, and reports TAPs of other
-//     placements and orphans without touching them.
+//   - Recovery: at agent start, and again at every network report (every
+//     30 seconds), ReconcileNetwork re-asserts every recorded NIC (a missing
+//     TAP is made again, down, with its recorded VLAN and MTU; an existing
+//     one has them re-asserted), sets each TAP's forwarding state to its
+//     VM's (a running VM's filtered TAP that the net helper set down, or
+//     whose filter is not its desired one, is attached and activated again
+//     with its filter), finishes begun releases, and reports TAPs of other
+//     placements and orphans without touching them. It holds each VM's
+//     lock while it does, the lock every step of the VM's operations holds:
+//     a VM with a step running is left to its operation.
 //
 // The guest-visible MTU: the VMM is given no MTU (it would need a network
 // privilege to set it on the TAP), so the virtio-net device advertises
@@ -61,13 +66,16 @@ package cloudhypervisor
 // manager's NetworkAttachment does not have, or a member named twice.
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -295,13 +303,48 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 	return []nicRecord{n}, nil
 }
 
+// antiSpoof is the anti-spoofing mode n is realised with: its recorded
+// authorisation's (none without one).
+func (n nicRecord) antiSpoof() netlife.AntiSpoof {
+	if n.Authorized == nil {
+		return netlife.AntiSpoofNone
+	}
+	switch providerv1.AntiSpoofMode(n.Authorized.AntiSpoof) {
+	case providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_MAC_ONLY:
+		return netlife.AntiSpoofMACOnly
+	case providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_STRICT:
+		return netlife.AntiSpoofStrict
+	}
+	return netlife.AntiSpoofNone
+}
+
+// allowSet is what n is activated with: nothing without anti-spoofing; its
+// guest MAC with a mode; and, Strict, its recorded authorised addresses
+// (never an observed one).
+func (n nicRecord) allowSet(mac net.HardwareAddr) netlife.AllowSet {
+	m := n.antiSpoof()
+	if m == netlife.AntiSpoofNone {
+		return netlife.AllowSet{}
+	}
+	out := netlife.AllowSet{Mode: m, MACs: []net.HardwareAddr{mac}}
+	if m != netlife.AntiSpoofStrict {
+		return out
+	}
+	for _, ad := range n.Authorized.Addresses {
+		if ip, err := netip.ParseAddr(ad.IP); err == nil {
+			out.Prefixes = append(out.Prefixes, netip.PrefixFrom(ip, ip.BitLen()))
+		}
+	}
+	return out
+}
+
 // attachment is the lifecycle's attachment of n, a NIC of vm's record rec.
 func attachment(vm string, rec *vmRecord, n nicRecord) (netlife.Attachment, error) {
 	binding, err1 := hex.DecodeString(rec.Binding)
 	op, err2 := hex.DecodeString(n.Op)
 	mac, err3 := net.ParseMAC(n.MAC)
 	a := netlife.Attachment{ID: netlife.AttachmentID{VMUID: vm, NIC: n.Name}, BindingID: binding, OpID: op, MAC: mac,
-		Physnet: n.Physnet, OwnerUID: rec.UnixUID, Segment: n.Segment}
+		Physnet: n.Physnet, OwnerUID: rec.UnixUID, Segment: n.Segment, AntiSpoof: n.antiSpoof()}
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return netlife.Attachment{}, fmt.Errorf("cloudhypervisor: the NIC record of VM %s: %w", vm, err)
 	}
@@ -396,7 +439,16 @@ func (e *Executor) setForwarding(ctx context.Context, vm string, up bool) error 
 			continue
 		}
 		if up {
-			err = b.Activate(ctx, a.ID, a.BindingID, netlife.AllowSet{})
+			allow := n.allowSet(a.MAC)
+			// A filtered NIC's TAP is re-asserted with its filter first
+			// (a TAP made before the NIC's first authorised start has
+			// none yet): it is deny-all until activated.
+			if allow.Mode != netlife.AntiSpoofNone {
+				err = b.Attach(ctx, a)
+			}
+			if err == nil {
+				err = b.Activate(ctx, a.ID, a.BindingID, allow)
+			}
 		} else {
 			err = b.Deactivate(ctx, a.ID, a.BindingID)
 		}
@@ -525,11 +577,16 @@ func (e *Executor) releaseLaunchNICs(ctx context.Context, vm string, cause error
 	return cause
 }
 
-// ReconcileNetwork is the network's recovery at agent start: every recorded
-// NIC is re-asserted (a missing TAP is made again, not forwarding), its
-// forwarding state set to its VM's, begun releases finished; TAPs of other
-// placements and TAPs no record names are reported and never touched. A VM
-// whose state cannot be read is left out (reported as drift).
+// ReconcileNetwork is the network's recovery, at agent start and at every
+// network report: every recorded NIC is re-asserted (a missing TAP is made
+// again, not forwarding), its forwarding state set to its VM's, begun
+// releases finished; TAPs of other placements and TAPs no record names are
+// reported and never touched. It goes VM by VM and holds a VM's lock (the
+// one every step of the VM holds) only while it reads and acts on that VM,
+// taken only when it is free: a VM with a step running is left to its
+// operation, and so are its TAPs. A VM whose state cannot be read is left
+// out (reported as drift). The TAPs are listed again before a VM's actions
+// when a step ran since the last listing.
 func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error) {
 	b, _ := e.network()
 	if b == nil {
@@ -539,50 +596,231 @@ func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error)
 	if err != nil {
 		return netlife.Report{}, err
 	}
-	all, err := e.rec.all()
+	listed, err := e.rec.all()
 	if err != nil {
 		return netlife.Report{}, err
 	}
-	var desired []netlife.Desired
-	var skipped []netlife.Finding
-	for vm, rec := range all {
-		if len(rec.NICs) == 0 {
+	seq := e.vmLocks.steps.Load()
+	obs, err := b.List(ctx)
+	if err != nil {
+		return netlife.Report{}, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err)
+	}
+	var rep netlife.Report
+	var errs []error
+	vms := make([]string, 0, len(listed))
+	for vm := range listed {
+		vms = append(vms, vm)
+	}
+	sort.Strings(vms)
+	for _, vm := range vms {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		if e.stopping.Load() && !guard.Off(guard.CHNetReconcileStopsWithVMs) {
+			rep.Drift = append(rep.Drift, netlife.Finding{Detail: "the VMs are being stopped: the network is not reconciled"})
+			break
+		}
+		release, ok := e.vmLocks.acquire(ctx, vm, true)
+		if !ok {
+			rep.Drift = append(rep.Drift, netlife.Finding{Detail: "VM " + vm + " has a step running: its NICs are left to its operation"})
 			continue
 		}
-		st, err := e.read(ctx, v, vm)
-		if err != nil {
-			skipped = append(skipped, netlife.Finding{Detail: "the state of VM " + vm + " is unknown: its NICs were not reconciled"})
-			continue
+		if now := e.vmLocks.steps.Load(); now != seq {
+			// A step ran since the listing: list again, under this lock.
+			if obs, err = b.List(ctx); err != nil {
+				release()
+				errs = append(errs, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err))
+				break
+			}
+			seq = now
 		}
-		for _, n := range rec.NICs {
-			a, err := attachment(vm, &rec, n)
-			if err != nil {
-				// The detail is logged: redacted and bounded.
-				skipped = append(skipped, netlife.Finding{Detail: redact.Bound(err.Error(), maxErrorText, "...")})
+		if e.stopping.Load() && !guard.Off(guard.CHNetReconcileStopsWithVMs) {
+			release()
+			break
+		}
+		r, err := e.reconcileVM(ctx, b, v, vm, obs)
+		release()
+		mergeReport(&rep, r)
+		errs = append(errs, err)
+	}
+	// TAPs that no record names are orphans (reported, never touched).
+	for _, o := range obs {
+		if s, perr := netlife.ParseStamp(o.Stamp); perr == nil {
+			if _, recorded := listed[s.VMUID]; recorded {
 				continue
 			}
-			desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing})
+		}
+		rep.Orphans = append(rep.Orphans, netlife.Finding{TapName: o.TapName, Detail: "an endpoint with the agent's prefix that no record names"})
+	}
+	return rep, errors.Join(errs...)
+}
+
+// reconcileVM reconciles vm's NICs against obs, under vm's lock: its
+// record is read again, its finished releases leave it.
+func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string, obs []netlife.Observed) (netlife.Report, error) {
+	rec, found, err := e.rec.read(vm)
+	if err != nil || !found || len(rec.NICs) == 0 {
+		return netlife.Report{}, err
+	}
+	st, err := e.read(ctx, v, vm)
+	if err != nil {
+		return netlife.Report{Drift: []netlife.Finding{{Detail: "the state of VM " + vm + " is unknown: its NICs were not reconciled"}}}, nil
+	}
+	var skipped []netlife.Finding
+	var desired []netlife.Desired
+	names := map[string]bool{}
+	for _, n := range rec.NICs {
+		a, err := attachment(vm, &rec, n)
+		if err != nil {
+			// The detail is logged: redacted and bounded.
+			skipped = append(skipped, netlife.Finding{Detail: redact.Bound(err.Error(), maxErrorText, "...")})
+			continue
+		}
+		if name, err := a.TapName(); err == nil {
+			names[name] = true
+		}
+		desired = append(desired, netlife.Desired{Attachment: a, Active: st.running(), Releasing: n.Releasing, Allow: n.allowSet(a.MAC)})
+	}
+	// The VM's TAPs: the ones its NICs name, and any stamped for it.
+	var mine []netlife.Observed
+	for _, o := range obs {
+		s, perr := netlife.ParseStamp(o.Stamp)
+		if names[o.TapName] || (perr == nil && s.VMUID == vm) {
+			mine = append(mine, o)
 		}
 	}
-	rep, err := b.Reconcile(ctx, desired)
+	rep, err := netlife.RunPlan(ctx, b, netlife.Plan(desired, mine))
 	rep.Drift = append(rep.Drift, skipped...)
-	// Finished releases leave the records.
+	// Finished releases leave the record.
 	done := map[netlife.AttachmentID]bool{}
 	for _, id := range rep.Released {
 		done[id] = true
 	}
-	var errs []error
-	for vm, rec := range all {
-		var left []nicRecord
-		for _, n := range rec.NICs {
-			if !done[netlife.AttachmentID{VMUID: vm, NIC: n.Name}] {
-				left = append(left, n)
-			}
-		}
-		if len(left) != len(rec.NICs) {
-			rec.NICs = left
-			errs = append(errs, e.rec.write(vm, rec))
+	var left []nicRecord
+	for _, n := range rec.NICs {
+		if !done[netlife.AttachmentID{VMUID: vm, NIC: n.Name}] {
+			left = append(left, n)
 		}
 	}
-	return rep, errors.Join(append(errs, err)...)
+	if len(left) != len(rec.NICs) {
+		rec.NICs = left
+		err = errors.Join(err, e.rec.write(vm, rec))
+	}
+	return rep, err
+}
+
+// mergeReport appends r to rep.
+func mergeReport(rep *netlife.Report, r netlife.Report) {
+	rep.Adopted = append(rep.Adopted, r.Adopted...)
+	rep.Recreated = append(rep.Recreated, r.Recreated...)
+	rep.Released = append(rep.Released, r.Released...)
+	rep.Activated = append(rep.Activated, r.Activated...)
+	rep.Deactivated = append(rep.Deactivated, r.Deactivated...)
+	rep.Conflicts = append(rep.Conflicts, r.Conflicts...)
+	rep.Orphans = append(rep.Orphans, r.Orphans...)
+	rep.Drift = append(rep.Drift, r.Drift...)
+}
+
+// VMNetworkState reports vm's NICs as the host enforces them now (for the
+// signed VM answer): every NIC of vm's record (whatever placement it is
+// of: more NICs only ever hold more claims), in record order, each with
+// whether its TAP may forward and the anti-spoofing its filter enforces,
+// read back from the host (List), never the record's. A NIC is not active
+// only when its TAP is missing or down, or its filter is an intact
+// deny-all: a TAP that is up with a filter that is not intact may forward.
+// A NIC whose filter is missing or not intact enforces nothing (NONE), and
+// a Strict one's authorised addresses are the ones its filter lets
+// through. None when the host has neither a record of vm's NICs nor a TAP
+// stamped for vm's placement binding (any placement when binding is
+// empty). An error (the record or the TAPs cannot be read, or the host has
+// a TAP of the placement that the record does not name) gives no answer.
+func (e *Executor) VMNetworkState(ctx context.Context, vm string, binding []byte) ([]*providerv1.NICState, error) {
+	rec, ok, err := e.rec.read(vm)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		rec = vmRecord{}
+	}
+	b, _ := e.network()
+	if b == nil {
+		if len(rec.NICs) == 0 {
+			return nil, nil
+		}
+		return nil, errNoNetwork
+	}
+	obs, err := b.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err)
+	}
+	byName := map[string]netlife.Observed{}
+	for _, o := range obs {
+		byName[o.TapName] = o
+	}
+	recorded := map[string]bool{}
+	for _, n := range rec.NICs {
+		if name, err := netlife.TapName(netlife.AttachmentID{VMUID: vm, NIC: n.Name}); err == nil {
+			recorded[name] = true
+		}
+	}
+	// A TAP of the placement that the record does not name (the record was
+	// lost or is behind) may forward: no answer, never one without it.
+	if !guard.Off(guard.CHNetNICStateUnrecorded) {
+		for _, o := range obs {
+			s, perr := netlife.ParseStamp(o.Stamp)
+			if perr != nil || s.VMUID != vm || (len(binding) != 0 && !bytes.Equal(s.BindingID, binding)) || recorded[o.TapName] {
+				continue
+			}
+			return nil, fmt.Errorf("cloudhypervisor: the host has a TAP of VM %s that its record does not name", vm)
+		}
+	}
+	var out []*providerv1.NICState
+	for _, n := range rec.NICs {
+		mac, err := net.ParseMAC(n.MAC)
+		if err != nil {
+			return nil, fmt.Errorf("cloudhypervisor: the NIC record of VM %s: %w", vm, err)
+		}
+		st := &providerv1.NICState{Name: n.Name, Mac: mac, Enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_NONE}
+		name, err := netlife.TapName(netlife.AttachmentID{VMUID: vm, NIC: n.Name})
+		if err != nil {
+			return nil, err
+		}
+		o, found := byName[name]
+		if found && o.Up {
+			st.Active = true
+		}
+		f := o.Filter
+		if guard.Off(guard.CHNetNICStateEnforced) {
+			// The mutation: report the recorded authorisation as enforced.
+			if m := n.antiSpoof(); m != netlife.AntiSpoofNone {
+				allow := n.allowSet(mac)
+				addrs, _ := allow.Addrs()
+				f = &netlife.ObservedFilter{Mode: m, Intact: true, Active: true, MAC: mac, Addresses: addrs}
+			}
+		}
+		if found && f != nil {
+			// An up TAP forwards nothing only behind an intact deny-all
+			// filter; a filter that is not intact proves nothing. It
+			// enforces its mode only while it is intact.
+			if f.Intact && !f.Active {
+				st.Active = false
+			} else if guard.Off(guard.CHNetNICActiveUnlessDenied) {
+				st.Active = st.Active && f.Active && f.Intact
+			}
+			if f.Intact {
+				switch f.Mode {
+				case netlife.AntiSpoofMACOnly:
+					st.Enforced = providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_MAC_ONLY
+				case netlife.AntiSpoofStrict:
+					st.Enforced = providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT
+					for _, a := range f.Addresses {
+						st.AuthorizedIps = append(st.AuthorizedIps, a.AsSlice())
+					}
+				}
+			}
+		}
+		out = append(out, st)
+	}
+	return out, nil
 }

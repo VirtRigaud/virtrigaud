@@ -195,9 +195,9 @@ type AnswerExpectation struct {
 	// VerifyStorage.
 	StorageVersion uint32
 	// NetworkVersion is the network version the manager sent in a GetHostInfo
-	// request (0: it asked for none). Only a HostAnswer uses it: a network
+	// or Describe request (0: it asked for none). A HostAnswer's network
 	// state is allowed only when it is at least 1, and must pass
-	// VerifyNetwork.
+	// VerifyNetwork; a VMAnswer's likewise, and must pass VerifyVMNetwork.
 	NetworkVersion uint32
 	// LedgerVersion is the host ledger version the manager sent in the
 	// request (0: it asked for none). With 0, an operation, VM or host answer
@@ -414,6 +414,12 @@ func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedA
 		out.Context, err = out.Operation.GetContext(), checkOperationAnswer(out.Operation)
 	case out.VM != nil:
 		out.Context, err = out.VM.GetContext(), checkVMAnswer(out.VM)
+		if err == nil && exp.NetworkVersion > VMNetworkVersion {
+			err = refuse("the request asked for VM network version %d, above %d", exp.NetworkVersion, VMNetworkVersion)
+		}
+		if err == nil {
+			err = VerifyVMNetwork(out.VM.GetNetwork(), exp.NetworkVersion)
+		}
 	case out.Challenge != nil:
 		out.Context = out.Challenge.GetContext()
 	case out.Authority != nil:

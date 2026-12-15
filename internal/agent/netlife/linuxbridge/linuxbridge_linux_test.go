@@ -23,12 +23,16 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 )
 
@@ -38,6 +42,12 @@ type fakeHelper struct {
 	calls []string
 	// segs are the segments TAP_ENSURE was asked for, by TAP.
 	segs map[string]client.TapSegment
+	// filtering is what TAP_LIST says about the helper's filters.
+	filtering bool
+	// activateErr fails ActivateTap.
+	activateErr error
+	// listErr fails TAP_LIST.
+	listErr error
 }
 
 func newFakeHelper() *fakeHelper {
@@ -73,7 +83,41 @@ func (f *fakeHelper) EnsureTap(_ context.Context, name, stamp string, owner uint
 		t.VLANs = []client.TapVLAN{{VID: uint32(seg.AccessVLAN), PVID: true, Untagged: true}}
 	}
 	f.segs[name] = seg
+	if seg.Filter != nil {
+		if t.Filter == nil || !t.Filter.Active || t.Filter.Mode != seg.Filter.Mode {
+			t.Filter = &client.FilterState{Mode: seg.Filter.Mode, Intact: true, GuestMAC: mac}
+		}
+	}
 	return *t, nil
+}
+
+func (f *fakeHelper) ActivateTap(_ context.Context, name, stamp string, fl client.TapFilter) (client.TapInfo, error) {
+	f.calls = append(f.calls, "activate "+name)
+	t, err := f.owned(name, stamp)
+	if err != nil {
+		return client.TapInfo{}, err
+	}
+	if t == nil {
+		return client.TapInfo{}, &client.StatusError{Status: pb.Status_LEAF_UNKNOWN, Reason: role.ReasonTapMissing}
+	}
+	if t.Filter == nil {
+		return client.TapInfo{}, &client.StatusError{Status: pb.Status_TARGET_MISMATCH, Reason: role.ReasonFilter}
+	}
+	if f.activateErr != nil {
+		t.Up = false
+		return client.TapInfo{}, f.activateErr
+	}
+	t.Filter = &client.FilterState{Mode: fl.Mode, Active: true, Intact: true, GuestMAC: fl.GuestMAC, Addresses: fl.Addresses}
+	t.Up = true
+	return *t, nil
+}
+
+func (f *fakeHelper) ListTapsFiltering(ctx context.Context) ([]client.TapInfo, bool, error) {
+	if f.listErr != nil {
+		return nil, false, f.listErr
+	}
+	l, err := f.ListTaps(ctx)
+	return l, f.filtering, err
 }
 
 func (f *fakeHelper) OpenTap(_ context.Context, name, stamp string) (*os.File, error) {
@@ -97,7 +141,13 @@ func (f *fakeHelper) SetTapState(_ context.Context, name, stamp string, up bool)
 	if t == nil {
 		return client.TapInfo{}, &client.StatusError{Status: pb.Status_LEAF_UNKNOWN, Reason: role.ReasonTapMissing}
 	}
+	if up && t.Filter != nil {
+		return client.TapInfo{}, &client.StatusError{Status: pb.Status_TARGET_MISMATCH, Reason: role.ReasonFilter}
+	}
 	t.Up = up
+	if !up && t.Filter != nil {
+		t.Filter.Active, t.Filter.Addresses = false, nil
+	}
 	return *t, nil
 }
 
@@ -323,5 +373,164 @@ func TestSegment(t *testing.T) {
 	// The untagged default reports no segmentation.
 	if c := newBackend(t, newFakeHelper()).Capabilities(); len(c.Segmentation) != 0 || c.MTUMax != 0 {
 		t.Errorf("untagged capabilities %+v", c)
+	}
+}
+
+// TestAntiSpoof: a filtered attachment's TAP is ensured with its filter's
+// mode and guest MAC, activated through its filter (never a plain set up),
+// with exactly its allow-set; a malformed allow-set is refused; the
+// capabilities follow the helper's filtering; List reads the filters back.
+func TestAntiSpoof(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	a := att(vm1, 1)
+	a.AntiSpoof = netlife.AntiSpoofStrict
+	name, _ := a.TapName()
+	if _, err := b.Prepare(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if fl := f.segs[name].Filter; fl == nil || fl.Mode != netfilter.ModeStrict || !bytes.Equal(fl.GuestMAC, a.MAC) {
+		t.Fatalf("ensure filter %+v", fl)
+	}
+	ip := netip.MustParseAddr("10.20.0.10")
+	allow := netlife.AllowSet{Mode: netlife.AntiSpoofStrict, MACs: []net.HardwareAddr{a.MAC}, Prefixes: []netip.Prefix{netip.PrefixFrom(ip, 32)}}
+	for name, bad := range map[string]netlife.AllowSet{
+		"two MACs":           {Mode: netlife.AntiSpoofStrict, MACs: []net.HardwareAddr{a.MAC, a.MAC}},
+		"no MAC":             {Mode: netlife.AntiSpoofStrict},
+		"a prefix":           {Mode: netlife.AntiSpoofStrict, MACs: []net.HardwareAddr{a.MAC}, Prefixes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")}},
+		"MACOnly addresses":  {Mode: netlife.AntiSpoofMACOnly, MACs: []net.HardwareAddr{a.MAC}, Prefixes: allow.Prefixes},
+		"no mode with a MAC": {MACs: []net.HardwareAddr{a.MAC}},
+	} {
+		if err := b.Activate(ctx, a.ID, a.BindingID, bad); err == nil {
+			t.Errorf("%s: activated", name)
+		}
+	}
+	if f.taps[name].Up {
+		t.Fatal("a refused allow-set set the TAP up")
+	}
+	if err := b.Activate(ctx, a.ID, a.BindingID, allow); err != nil {
+		t.Fatal(err)
+	}
+	tap := f.taps[name]
+	if !tap.Up || tap.Filter == nil || !tap.Filter.Active || len(tap.Filter.Addresses) != 1 || tap.Filter.Addresses[0] != ip {
+		t.Fatalf("activated TAP %+v filter %+v", tap, tap.Filter)
+	}
+	obs, err := b.List(ctx)
+	if err != nil || len(obs) != 1 || !obs[0].Filter.Enforces(allow) {
+		t.Fatalf("list: %+v %v", obs, err)
+	}
+	// The filter's activation failing leaves the TAP down.
+	f.activateErr = &client.StatusError{Status: pb.Status_UNSUPPORTED_HOST, Reason: role.ReasonFilter}
+	if err := b.Activate(ctx, a.ID, a.BindingID, allow); err == nil || f.taps[name].Up {
+		t.Errorf("a failed activation: %v, up %v", err, f.taps[name].Up)
+	}
+	if c := b.FilterCapabilities(ctx); len(c) != 0 {
+		t.Errorf("capabilities without helper filtering: %v", c)
+	}
+	f.filtering = true
+	if c := b.FilterCapabilities(ctx); !slices.Equal(c, []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}) {
+		t.Errorf("capabilities: %v", c)
+	}
+}
+
+// TestLiveFilterCapabilities: the live capabilities follow the helper's
+// latest TAP_LIST answer, whichever call asked for it (List, as the network
+// reconcile does; CheckReadiness): withdrawn by the first answer that says
+// the helper does not filter, or by a list that fails, and given back by
+// the first that says it does; none before any answer or after maxAge.
+func TestLiveFilterCapabilities(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	now := time.Unix(1_800_000_000, 0)
+	b.now = func() time.Time { return now }
+	const maxAge = 2 * time.Minute
+	all := []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}
+	if c := b.LiveFilterCapabilities(maxAge); c != nil {
+		t.Fatalf("capabilities before any answer: %v", c)
+	}
+	f.filtering = true
+	if _, err := b.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c := b.LiveFilterCapabilities(maxAge); !slices.Equal(c, all) {
+		t.Fatalf("after a filtering answer: %v", c)
+	}
+	// The helper stops filtering: the next answer, from any call,
+	// withdraws them.
+	f.filtering = false
+	b.CheckReadiness(ctx)
+	if c := b.LiveFilterCapabilities(maxAge); c != nil {
+		t.Errorf("after a not-filtering answer: %v", c)
+	}
+	f.filtering = true
+	if _, err := b.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c := b.LiveFilterCapabilities(maxAge); !slices.Equal(c, all) {
+		t.Errorf("given back: %v", c)
+	}
+	// A list that fails withdraws them.
+	f.listErr = errors.New("the helper does not answer")
+	if _, err := b.List(ctx); err == nil {
+		t.Fatal("a failed list succeeded")
+	}
+	if c := b.LiveFilterCapabilities(maxAge); c != nil {
+		t.Errorf("after a failed list: %v", c)
+	}
+	// An answer older than maxAge counts for nothing.
+	f.listErr = nil
+	if _, err := b.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(maxAge + time.Second)
+	if c := b.LiveFilterCapabilities(maxAge); c != nil {
+		t.Errorf("from a stale answer: %v", c)
+	}
+}
+
+// gatedHelper answers each TAP_LIST call with what is sent on the gate the
+// call hands out when it starts: two calls can be made to overlap and end
+// in either order.
+type gatedHelper struct {
+	*fakeHelper
+	started chan chan bool
+}
+
+func (g *gatedHelper) ListTapsFiltering(context.Context) ([]client.TapInfo, bool, error) {
+	gate := make(chan bool)
+	g.started <- gate
+	return nil, <-gate, nil
+}
+
+// TestLiveFilterCapabilitiesOverlap: of two overlapping TAP_LIST calls,
+// the later one's answer is kept even when the earlier one ends last: an
+// older "filtering" never replaces a newer "not filtering".
+func TestLiveFilterCapabilitiesOverlap(t *testing.T) {
+	g := &gatedHelper{fakeHelper: newFakeHelper(), started: make(chan chan bool)}
+	b, err := New(g, map[string]Physnet{"dev": {Bridge: "vrtgbr0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	older := make(chan struct{})
+	go func() {
+		defer close(older)
+		b.FilterCapabilities(ctx)
+	}()
+	olderGate := <-g.started // the older call has its place in the order
+	newer := make(chan struct{})
+	go func() {
+		defer close(newer)
+		b.FilterCapabilities(ctx)
+	}()
+	newerGate := <-g.started
+	newerGate <- false // the newer call: not filtering, ends first
+	<-newer
+	olderGate <- true // the older call: filtering, ends last
+	<-older
+	if c := b.LiveFilterCapabilities(time.Minute); c != nil {
+		t.Errorf("an older answer replaced a newer one: %v", c)
 	}
 }

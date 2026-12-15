@@ -53,12 +53,14 @@ import (
 // state of its local storage pools in a GetHostInfo that asks for it,
 // relayed unchanged); version 8 adds nothing the Provider does either (the
 // agent answers the state of its physical networks for VM NICs in a
-// GetHostInfo that asks for it, relayed unchanged). This Provider therefore
-// routes agents of versions 8 and 7. A Provider of
+// GetHostInfo that asks for it, relayed unchanged); version 9 adds nothing
+// the Provider does (the agent answers the state of a VM's NICs in the
+// VMAnswer of a Describe that asks for it, relayed unchanged). This Provider
+// therefore routes agents of versions 9 and 8. A Provider of
 // an older version, configured through Options.APIVersion, still answers the
 // host authority calls of an agent before HostAuthorityAgentAPIVersion
 // Unimplemented itself.
-const APIVersion uint32 = 8
+const APIVersion uint32 = 9
 
 // The signed host answer, as a per-host agent signs it (internal/agent/answer;
 // a test pins the two together). The Provider verifies only the answer to its

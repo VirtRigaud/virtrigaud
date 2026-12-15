@@ -57,6 +57,12 @@ func (f *fakeNetHelper) OpenTap(context.Context, string, string) (*os.File, erro
 func (f *fakeNetHelper) SetTapState(context.Context, string, string, bool) (client.TapInfo, error) {
 	return client.TapInfo{}, errors.New("not used")
 }
+func (f *fakeNetHelper) ActivateTap(context.Context, string, string, client.TapFilter) (client.TapInfo, error) {
+	return client.TapInfo{}, errors.New("not used")
+}
+func (f *fakeNetHelper) ListTapsFiltering(context.Context) ([]client.TapInfo, bool, error) {
+	return nil, false, nil
+}
 func (f *fakeNetHelper) DeleteTap(context.Context, string, string) error {
 	return errors.New("not used")
 }

@@ -164,6 +164,10 @@ type Attachment struct {
 	// Segment is the attachment's segmentation and MTU on its physical
 	// network, as recorded when it was first prepared.
 	Segment Segment
+	// AntiSpoof is the anti-spoofing mode its endpoint is made with: with
+	// a mode, the endpoint is filtered deny-all from the moment it exists,
+	// and forwards only once activated with an allow-set of that mode.
+	AntiSpoof AntiSpoof
 }
 
 // The bounds of a Segment.
@@ -216,6 +220,8 @@ func (a Attachment) Validate() error {
 		return fmt.Errorf("%w: physical network", ErrInvalid)
 	case a.OwnerUID == 0:
 		return fmt.Errorf("%w: owner uid", ErrInvalid)
+	case a.AntiSpoof < AntiSpoofNone || a.AntiSpoof > AntiSpoofStrict:
+		return fmt.Errorf("%w: anti-spoofing mode", ErrInvalid)
 	}
 	return a.Segment.Validate()
 }

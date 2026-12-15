@@ -1855,6 +1855,56 @@ const (
 	NetTapFDChecked Name = "net-tap-fd-checked"
 	// NetActivateEmptyAllow: a Linux bridge attachment is activated only with an empty allow-set (no anti-spoofing is enforced yet, so none is claimed).
 	NetActivateEmptyAllow Name = "net-activate-empty-allow"
+	// HelperNetFilterReadBack: the net helper trusts an installed TAP filter only after reading it back intact and equal to the one asked for.
+	HelperNetFilterReadBack Name = "helper-net-filter-read-back"
+	// HelperNetFilterMACOfTap: the net helper activates a TAP filter only for the guest MAC the TAP's host-side MAC derives from.
+	HelperNetFilterMACOfTap Name = "helper-net-filter-mac-of-tap"
+	// HelperNetFilterLostSetsDown: a filtered TAP that is up while its filter is gone or not the one installed gets it installed again, or is set down, at the next TAP list.
+	HelperNetFilterLostSetsDown Name = "helper-net-filter-lost-sets-down"
+	// HelperNetFilterFailClosed: a TAP whose filter cannot be installed or activated is set down.
+	HelperNetFilterFailClosed Name = "helper-net-filter-fail-closed"
+	// HelperNetFilterRequired: a filtered TAP is never set up without its filter.
+	HelperNetFilterRequired Name = "helper-net-filter-required"
+	// HelperNetFilterMark: a filtered TAP carries a filter mark in its alias, written before its first filter, so a helper that restarts without its table still knows it and never leaves it up unfiltered.
+	HelperNetFilterMark Name = "helper-net-filter-mark"
+	// HelperNetFilterDownWhenNotReady: while the net helper does not filter (its start check failed), every filtered TAP that is up is set down.
+	HelperNetFilterDownWhenNotReady Name = "helper-net-filter-down-when-not-ready"
+	// HelperNetFilterModeMatch: a filtered TAP's filter counts only when it is of the TAP's mode (its mark's, or the one installed).
+	HelperNetFilterModeMatch Name = "helper-net-filter-mode-match"
+	// HelperNetFilterDigest: a filter whose rules' expression digest is not the one read when the helper installed it is not intact.
+	HelperNetFilterDigest Name = "helper-net-filter-digest"
+	// HelperNetFilterOrphanChain: a filter whose device is gone (a kernel that keeps the base chain) is no live endpoint's and is deleted.
+	HelperNetFilterOrphanChain Name = "helper-net-filter-orphan-chain"
+	// HelperNetFilterFreshDeny: a TAP just made always gets a deny-all filter, never one found in the table.
+	HelperNetFilterFreshDeny Name = "helper-net-filter-fresh-deny"
+	// HelperNetFilterEcho: a filtered TAP_ENSURE or TAP_SET_STATE answer carries the filter read back, and the client accepts only the one it asked for (an older helper that ignores the filter is refused and the TAP set down).
+	HelperNetFilterEcho Name = "helper-net-filter-echo"
+	// NetFilterPeriodicReconcile: the agent reconciles the VM network at every network report, not only at its start.
+	NetFilterPeriodicReconcile Name = "net-filter-periodic-reconcile"
+	// HelperNetFilterStartInstall: the net helper's start check installs every kind of filter on a throwaway TAP and reads each back intact, so a helper whose nft it cannot judge filters nothing (and advertises nothing).
+	HelperNetFilterStartInstall Name = "helper-net-filter-start-install"
+	// NetFilterLiveCapabilities: the reported anti-spoofing capabilities follow the net helper's latest TAP_LIST answer, not the last report's snapshot.
+	NetFilterLiveCapabilities Name = "net-filter-live-capabilities"
+	// NetFilterLiveOrdered: of two overlapping TAP_LIST calls, the answer of the one that started later is kept, whatever order they end in.
+	NetFilterLiveOrdered Name = "net-filter-live-ordered"
+	// CHNetStopOnInspection: a stop step resolved by inspection (or one whose VM was stopped already) stops the VM's NICs forwarding, under the VM's lock, before it counts as done.
+	CHNetStopOnInspection Name = "ch-net-stop-on-inspection"
+	// CHNetReconcileStopsWithVMs: once the executor stops every VM (StopAll), the network reconcile acts on no VM any more.
+	CHNetReconcileStopsWithVMs Name = "ch-net-reconcile-stops-with-vms"
+	// CHNetNICActiveUnlessDenied: a NIC is reported not active only when its TAP is down or its filter is an intact deny-all.
+	CHNetNICActiveUnlessDenied Name = "ch-net-nic-active-unless-denied"
+	// CHNetNICStateUnrecorded: a VM's NIC state is no answer while the host has a TAP of the placement that its record does not name.
+	CHNetNICStateUnrecorded Name = "ch-net-nic-state-unrecorded"
+	// NetFilterActivated: an anti-spoofing attachment is activated only with its allow-set enforced (never an empty one).
+	NetFilterActivated Name = "net-filter-activated"
+	// NetFilterDriftReactivates: a reconcile activates again an Active filtered attachment whose filter read back is not the desired one.
+	NetFilterDriftReactivates Name = "net-filter-drift-reactivates"
+	// CHNetAntiSpoofCapability: the executor realises an anti-spoofing mode only on a physical network that reports its capabilities.
+	CHNetAntiSpoofCapability Name = "ch-net-antispoof-capability"
+	// CHNetResumedPowerOnStrict: a power-on resumed without its request never activates a Strict NIC from its recorded addresses.
+	CHNetResumedPowerOnStrict Name = "ch-net-resumed-power-on-strict"
+	// CHNetNICStateEnforced: a NIC's reported allow-set is the one the host read back, never the recorded one.
+	CHNetNICStateEnforced Name = "ch-net-nic-state-enforced"
 	// HelperNetTapNameDerived: the net helper acts only on the TAP whose name is derived from the stamp's VM and NIC.
 	HelperNetTapNameDerived Name = "helper-net-tap-name-derived"
 	// HelperNetBridgeConfigured: the net helper attaches a TAP only to a bridge its configuration names.
@@ -2141,5 +2191,10 @@ func All() []Name {
 		HelperNetVLANAllowed, HelperNetVLANEnforceable, HelperNetAccessPortExact, HelperNetSegmentFailClosed, HelperNetMTUChecked,
 		HelperNetNoReenslave, HelperNetUpRechecksVLAN,
 		NetSegmentMatch, NetSegmentReadBack, CHNetSegmentRecorded,
+		HelperNetFilterReadBack, HelperNetFilterMACOfTap, HelperNetFilterLostSetsDown, HelperNetFilterFailClosed, HelperNetFilterRequired,
+		NetFilterActivated, NetFilterDriftReactivates, CHNetAntiSpoofCapability, CHNetNICStateEnforced, CHNetResumedPowerOnStrict,
+		HelperNetFilterMark, HelperNetFilterDownWhenNotReady, HelperNetFilterModeMatch, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
+		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
+		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
 	}
 }

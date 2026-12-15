@@ -49,6 +49,13 @@ type fakeTap struct {
 	opened int
 	// seg is the segment it was last prepared on.
 	seg netlife.Segment
+	// mode is the anti-spoofing mode it was prepared with, allow the
+	// allow-set it was last activated with.
+	mode  netlife.AntiSpoof
+	allow netlife.AllowSet
+	// notIntact lists its filter as not intact (changed by somebody else);
+	// deny lists it as deny-all while the TAP is up.
+	notIntact, deny bool
 }
 
 // fakeNetwork is a network backend over in-memory TAPs with the lifecycle's
@@ -114,6 +121,7 @@ func (n *fakeNetwork) ensure(a netlife.Attachment, down bool) (netlife.Endpoint,
 		n.taps[name] = t
 	}
 	t.seg = a.Segment
+	t.mode = a.AntiSpoof
 	if down {
 		t.up = false
 	}
@@ -162,7 +170,19 @@ func (n *fakeNetwork) setUp(id netlife.AttachmentID, binding []byte, up bool) er
 	return nil
 }
 
-func (n *fakeNetwork) Activate(_ context.Context, id netlife.AttachmentID, binding []byte, _ netlife.AllowSet) error {
+func (n *fakeNetwork) Activate(_ context.Context, id netlife.AttachmentID, binding []byte, allow netlife.AllowSet) error {
+	n.mu.Lock()
+	t, _, err := n.owned(id, binding)
+	if err == nil && t != nil {
+		// As the net helper: a filtered TAP is activated only with an
+		// allow-set of its mode, an unfiltered one only without.
+		if t.mode != allow.Mode {
+			n.mu.Unlock()
+			return errors.New("fake: the allow-set's mode is not the TAP's")
+		}
+		t.allow = allow
+	}
+	n.mu.Unlock()
 	return n.setUp(id, binding, true)
 }
 
@@ -193,7 +213,15 @@ func (n *fakeNetwork) List(context.Context) ([]netlife.Observed, error) {
 	defer n.mu.Unlock()
 	var out []netlife.Observed
 	for name, t := range n.taps {
-		out = append(out, netlife.Observed{TapName: name, Stamp: t.stamp.String(), OwnerUID: t.owner, Up: t.up})
+		o := netlife.Observed{TapName: name, Stamp: t.stamp.String(), OwnerUID: t.owner, Up: t.up}
+		if t.mode != netlife.AntiSpoofNone {
+			o.Filter = &netlife.ObservedFilter{Mode: t.mode, Intact: !t.notIntact, Active: t.up && !t.deny}
+			if t.up && len(t.allow.MACs) == 1 {
+				o.Filter.MAC = t.allow.MACs[0]
+				o.Filter.Addresses, _ = t.allow.Addrs()
+			}
+		}
+		out = append(out, o)
 	}
 	return out, nil
 }
@@ -310,6 +338,66 @@ func TestNetworkCreatePowerDelete(t *testing.T) {
 	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
 	assert.Nil(t, n.tap(vm), "the TAP is released")
 	x.nothingLeft(vm)
+}
+
+// A Shutdown step whose guest stops only after the step's wait (the step
+// fails: ErrShutdownTimeout) is resolved by inspection, which finds the VM
+// stopped: its TAP stops forwarding before the step counts as done. (A slow
+// runner hit this: the operation Completed with the TAP still up.)
+func TestNetworkShutdownResolvedByInspectionStopsTAP(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	require.True(t, n.tap(vm).up)
+	x.vmm.knobs(func(f *fakeVMM) { f.ignoreButton = true })
+	inspected := 0
+	x.wrap.mu.Lock()
+	x.wrap.beforeInspect = func(step string) {
+		if step != ch.StepShutdown {
+			return
+		}
+		inspected++
+		// The guest powers off after the step's wait, before the
+		// inspection.
+		if p := x.vmm.proc(vm); p != nil {
+			x.vmm.exit(p)
+		}
+	}
+	x.wrap.mu.Unlock()
+	v := x.run(vm, b, kShutdown, nil)
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.Equal(t, 1, inspected, "the step was resolved by inspection")
+	assert.False(t, n.tap(vm).up, "a VM found stopped by inspection does not forward")
+}
+
+// A Shutdown of a VM whose guest powered itself off (the TAP still up)
+// stops the TAP forwarding although the step has nothing to press.
+func TestNetworkShutdownOfStoppedVMStopsTAP(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	x.vmm.exit(x.vmm.proc(vm))
+	require.True(t, n.tap(vm).up)
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kShutdown, nil).State)
+	assert.False(t, n.tap(vm).up)
+}
+
+// A kill's goal check (a kill step that failed, its VMM found gone after)
+// stops the TAP forwarding before the kill counts as reached.
+func TestNetworkKillGoalStopsTAP(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kDelete}
+	reached, err := x.exec.Goal(context.Background(), op, executor.Step{Name: ch.StepKill})
+	require.NoError(t, err)
+	require.False(t, reached, "a running VMM is no kill reached")
+	require.True(t, n.tap(vm).up)
+	x.vmm.exit(x.vmm.proc(vm))
+	reached, err = x.exec.Goal(context.Background(), op, executor.Step{Name: ch.StepKill})
+	require.NoError(t, err)
+	assert.True(t, reached)
+	assert.False(t, n.tap(vm).up)
 }
 
 // A Create without networks makes no NIC and asks the backend nothing.
@@ -552,4 +640,18 @@ func TestNetworkRelaunchReleasesEarlierNIC(t *testing.T) {
 	for name, claimed := range claimedAtRelease {
 		assert.True(t, claimed, "TAP %s was released while the VM's uid was still claimed", name)
 	}
+}
+
+// A step waits for its VM's lock (held by the network reconcile) only until
+// its context ends.
+func TestStepLockHonoursContext(t *testing.T) {
+	x, _ := newNetHx(t)
+	vm := "vm-a"
+	release := x.exec.HoldVMForTest(vm)
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: rid(), Kind: kPowerOff}
+	err := x.exec.Run(ctx, op, executor.Step{Name: ch.StepPowerOff})
+	require.ErrorIs(t, err, context.Canceled)
 }

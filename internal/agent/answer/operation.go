@@ -21,7 +21,10 @@ import (
 	"fmt"
 	"regexp"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -155,6 +158,11 @@ type VM struct {
 	BindingID []byte
 	// View is the store's answer, read in one transaction.
 	View opstore.VMAnswerView
+	// NetworkRequested is the request's network_version (0: none), and
+	// NICs the state of the placement's NICs read back from the host (used
+	// only when it is at least 1).
+	NetworkRequested uint32
+	NICs             []*providerv1.NICState
 }
 
 // presences maps the store's presences to answer presences.
@@ -191,6 +199,19 @@ func VMAnswer(v VM) (*providerv1.VMAnswer, error) {
 		a.DeleteOpId = bytes.Clone(v.View.DeleteOpID)
 		a.DeleteEnrolmentId = bytes.Clone(v.View.DeleteEnrolmentID)
 		a.DeleteSeq = v.View.DeleteSeq
+	}
+	if v.NetworkRequested != 0 {
+		nw := &providerv1.VMNetworkState{RequestedVersion: v.NetworkRequested,
+			Version: min(v.NetworkRequested, hostidentity.VMNetworkVersion)}
+		for _, n := range v.NICs {
+			nw.Nics = append(nw.Nics, proto.CloneOf(n))
+		}
+		// A state that breaks the contract gives no answer: the host is
+		// never presented as answering with a broken one.
+		if err := hostidentity.VerifyVMNetwork(nw, v.NetworkRequested); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidNetwork, err)
+		}
+		a.Network = nw
 	}
 	return a, nil
 }

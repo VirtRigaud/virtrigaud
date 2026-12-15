@@ -42,6 +42,22 @@ type Target struct {
 	// physnets, when set, make the hosts an agent of the network API
 	// version reporting them (WithHostNetwork).
 	physnets []*providerv1.PhysnetState
+	// vmNetwork, when set, makes the hosts agents of the VM network API
+	// version, whose signed VM answers carry the NICs it returns
+	// (WithVMNetwork).
+	vmNetwork VMNetworkFunc
+}
+
+// VMNetworkFunc returns the NICs a host reports for a present VM placement
+// (uid, running).
+type VMNetworkFunc func(uid string, running bool) []*providerv1.NICState
+
+// WithVMNetwork makes the fake's hosts (with WithHostNetwork) agents of API
+// version hostidentity.VMNetworkAgentAPIVersion whose signed VM answers, to
+// a Describe that asks for it, carry the NICs f returns for a present
+// placement.
+func WithVMNetwork(f VMNetworkFunc) Option {
+	return func(t *Target) { t.vmNetwork = f }
 }
 
 // Option configures New.
@@ -151,7 +167,7 @@ func (t *Target) newProvider() *provider {
 	return &provider{
 		w: t.w, violations: t.violations, async: t.async, notOwned: true,
 		memTasks: map[string]*task{}, ident: t.ident, memOps: map[string]map[string]*opRecord{},
-		placements: t.placements, inventory: t.inventory, physnets: t.physnets,
+		placements: t.placements, inventory: t.inventory, physnets: t.physnets, vmNetwork: t.vmNetwork,
 	}
 }
 

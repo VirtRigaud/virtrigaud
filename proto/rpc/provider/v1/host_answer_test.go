@@ -134,6 +134,7 @@ func fullVMAnswer() *VMAnswer {
 		DeleteOpId:        fill(0x0c, 16),
 		DeleteEnrolmentId: fill(0x0d, 16),
 		DeleteSeq:         42,
+		Network:           &VMNetworkState{RequestedVersion: 1, Version: 1},
 	}
 }
 
@@ -353,6 +354,7 @@ func TestHostAnswer_FieldNumbersPinned(t *testing.T) {
 		{"delete_op_id", 5, protoreflect.BytesKind, "", false},
 		{"delete_enrolment_id", 6, protoreflect.BytesKind, "", false},
 		{"delete_seq", 7, protoreflect.Uint64Kind, "", false},
+		{"network", 8, protoreflect.MessageKind, "provider.v1.VMNetworkState", false},
 	}, true)
 	checkFields(t, (&HostAnswer{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"context", 1, protoreflect.MessageKind, answerContextMessageName, false},
@@ -401,7 +403,8 @@ func TestHostAnswer_AdditiveRequestFieldsPinned(t *testing.T) {
 			{"binding_id", 5, protoreflect.BytesKind, "", false},
 			{"continuity_seq", 6, protoreflect.Uint64Kind, "", false},
 			{"ledger_version", 7, protoreflect.Uint32Kind, "", false},
-		}, 7, "ledger_version"},
+			{"network_version", 8, protoreflect.Uint32Kind, "", false},
+		}, 8, "network_version"},
 		{&DescribeResponse{}, []fieldSpec{
 			{"host_answer", 8, protoreflect.MessageKind, signedBlobMessageName, false},
 		}, 8, "host_answer"},
@@ -432,8 +435,8 @@ func TestHostAnswer_AdditiveRequestFieldsPinned(t *testing.T) {
 			t.Errorf("%s: %s is not the highest field number (%d)", md.FullName(), c.highest, highestFieldNumber(md))
 		}
 	}
-	if added != 22 {
-		t.Errorf("pinned %d additive fields, want 22", added)
+	if added != 23 {
+		t.Errorf("pinned %d additive fields, want 23", added)
 	}
 }
 

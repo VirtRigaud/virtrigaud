@@ -97,7 +97,7 @@ pass).
 |---|---|---|
 | `Reserved` | its VM is gone, or no longer wants it | released (nothing carrying it was sent) |
 | `InUse` | its VM no longer wants it | `Releasing` |
-| `Releasing` | signed proof from the claim's binding that the VM is deleted on its host, or that no NIC there still authorises the address; or the VM was never placed | released |
+| `Releasing` | signed proof from the claim's binding that the VM is deleted on its host, or that no active NIC there carries the address in its enforced allow-set (no attempt in flight, no pending host); or the VM was never placed | released |
 | `Releasing` | no such proof | held (`holdReason`) |
 | `InUse`, `Releasing` | its VM object is gone, or the name now holds another VM | `Orphaned` (`OwnerGone`), Warning event `NetworkClaimOrphaned`, metric `virtrigaud_network_claims_orphaned_total` |
 | `Orphaned` | anything but an approved recovery request | kept: never released, never reused |
@@ -168,6 +168,32 @@ entry's physical network) and each configured address (`ipAddress`,
    NIC's TAP with `fe:`; a tenant `macAddress` may start with neither
    (`MACNotPermitted`), so it can never be another VM's derived MAC. The
    host agent admits a `02:` MAC only as one of the VM's own derivations.
+
+### Releasing an address a running VM no longer wants
+
+When an address is removed from a living VM's spec (or a claim is otherwise
+no longer wanted for the VM's current binding), its claim goes `Releasing`
+and is released only when the VM's host proves it unused: the manager asks
+the host (an agent of API version 9 or later) for a fresh signed answer
+about the VM's placement with the state of its NICs, as the host reads them
+back from each NIC's filter (`VMAnswer.network`). The claim is released when
+no active NIC carries it:
+
+- a NIC that is not active (its TAP is down, its filter deny-all, or it is
+  absent) carries nothing;
+- an active `Strict` NIC carries exactly the addresses of its enforced
+  allow-set;
+- an active `MACOnly` or `None` NIC may send from any address, so it may
+  carry any address (and, `None`, any MAC).
+
+Until then the claim is held: `StillAuthorised` while the host shows it in
+an active allow-set (or the NIC enforces less than `Strict`),
+`OperationInDoubt` while an operation of the VM is in flight or a create is
+pending, `HostUnreachable` while no such answer can be had. A running NIC's
+allow-set is never narrowed in place: the address is released once the VM
+stops (its NIC is then not active) or is recreated, and the next power-on
+carries only the addresses the VM still wants. The host's answer is a
+statement of what it enforces now, never of what it was asked for.
 
 Without `--dev-network-claims`, nothing is claimed: a VM whose NICs use only
 the derived MAC is created as before, and one with a tenant MAC or a

@@ -124,11 +124,13 @@ func TestNetworkPowerOnClaims(t *testing.T) {
 		"MAC dropped, addresses kept":  {claimedAuth(claimedMAC, a10), claimedAuth(nil, a10), false},
 		"derived NIC, other MAC":       {devAuth("eth0"), claimedAuth(claimedMAC), true},
 		"derived NIC, its derived MAC": {devAuth("eth0"), claimedAuth(derived), false},
-		"other address":                {claimedAuth(claimedMAC, a10), claimedAuth(claimedMAC, a11), true},
-		"address added":                {claimedAuth(claimedMAC), claimedAuth(claimedMAC, a10), true},
-		"address removed":              {claimedAuth(claimedMAC, a10), claimedAuth(claimedMAC), true},
-		"addresses in another order":   {claimedAuth(claimedMAC, a10, a11), claimedAuth(claimedMAC, a11, a10), false},
-		"prefix changed":               {claimedAuth(claimedMAC, a10), claimedAuth(claimedMAC, addr4(192, 0, 2, 10, 25)), true},
+		// A stopped VM's power-on replaces its addresses (nothing forwards
+		// under the old set); a reboot never does (TestNetworkRebootKeepsAddresses).
+		"other address":              {claimedAuth(claimedMAC, a10), claimedAuth(claimedMAC, a11), false},
+		"address added":              {claimedAuth(claimedMAC), claimedAuth(claimedMAC, a10), false},
+		"address removed":            {claimedAuth(claimedMAC, a10), claimedAuth(claimedMAC), false},
+		"addresses in another order": {claimedAuth(claimedMAC, a10, a11), claimedAuth(claimedMAC, a11, a10), false},
+		"prefix changed":             {claimedAuth(claimedMAC, a10), claimedAuth(claimedMAC, addr4(192, 0, 2, 10, 25)), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x, n := newNetHx(t)

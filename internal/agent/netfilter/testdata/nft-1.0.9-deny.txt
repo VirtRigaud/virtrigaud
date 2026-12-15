@@ -1,0 +1,68 @@
+table netdev vrtg { # handle 7
+	set a_vraaaaaaaaaaaaa_v4 { # handle 73
+		type ipv4_addr
+	}
+
+	set a_vraaaaaaaaaaaaa_v6 { # handle 74
+		type ipv6_addr
+	}
+
+	set a_vrbbbbbbbbbbbbb_v4 { # handle 119
+		type ipv4_addr
+		elements = { 192.0.2.22 }
+	}
+
+	set a_vrbbbbbbbbbbbbb_v6 { # handle 120
+		type ipv6_addr
+	}
+
+	chain a_vraaaaaaaaaaaaa_ff { # handle 75
+		udp dport 0-65535 counter packets 0 bytes 0 return comment "ff-udp" # handle 305
+		tcp dport 0-65535 counter packets 0 bytes 0 return comment "ff-tcp" # handle 306
+		icmpv6 type 0-255 counter packets 0 bytes 0 return comment "ff-icmpv6" # handle 307
+		meta l4proto { esp, ah, sctp } counter packets 0 bytes 0 return comment "ff-other" # handle 309
+		counter packets 0 bytes 0 drop comment "ff-l4-truncated" # handle 310
+	}
+
+	chain a_vraaaaaaaaaaaaa { # handle 82
+		type filter hook ingress device "vraaaaaaaaaaaaa" priority -500; policy drop;
+		counter packets 0 bytes 0 comment "vrtg1 strict deny 02:00:00:00:0a:01" # handle 311
+		counter packets 0 bytes 0 drop comment "deny-all" # handle 312
+	}
+
+	chain a_vrbbbbbbbbbbbbb_ff { # handle 121
+		udp dport 0-65535 counter packets 0 bytes 0 return comment "ff-udp" # handle 271
+		tcp dport 0-65535 counter packets 0 bytes 0 return comment "ff-tcp" # handle 272
+		icmpv6 type 0-255 counter packets 0 bytes 0 return comment "ff-icmpv6" # handle 273
+		meta l4proto { esp, ah, sctp } counter packets 0 bytes 0 return comment "ff-other" # handle 275
+		counter packets 0 bytes 0 drop comment "ff-l4-truncated" # handle 276
+	}
+
+	chain a_vrbbbbbbbbbbbbb { # handle 128
+		type filter hook ingress device "vrbbbbbbbbbbbbb" priority -500; policy drop;
+		counter packets 0 bytes 0 comment "vrtg1 strict active 02:00:00:00:0b:01" # handle 277
+		ether saddr != 02:00:00:00:0b:01 counter packets 0 bytes 0 drop comment "mac" # handle 278
+		ether type { 8021q, 8021ad, 0x88e7, 0x9100 } counter packets 0 bytes 0 drop comment "tagged" # handle 280
+		udp sport 67 counter packets 0 bytes 0 drop comment "dhcp4-server" # handle 281
+		udp dport 68 counter packets 0 bytes 0 drop comment "dhcp4-to-client" # handle 282
+		udp sport 547 counter packets 0 bytes 0 drop comment "dhcp6-server" # handle 283
+		udp dport 546 counter packets 0 bytes 0 drop comment "dhcp6-to-client" # handle 284
+		icmpv6 type { nd-router-advert, nd-redirect, router-renumbering } counter packets 0 bytes 0 drop comment "ra-redirect" # handle 286
+		exthdr frag exists frag frag-off 0 counter packets 0 bytes 0 jump a_vrbbbbbbbbbbbbb_ff comment "frag-first" # handle 287
+		exthdr frag exists ip6 daddr { fe80::/10, ff00::/8 } counter packets 0 bytes 0 drop comment "frag-linkscope-dst" # handle 289
+		exthdr frag exists ip6 saddr fe80::/10 counter packets 0 bytes 0 drop comment "frag-linklocal-src" # handle 290
+		arp saddr ether != 02:00:00:00:0b:01 counter packets 0 bytes 0 drop comment "arp-sha" # handle 291
+		arp htype != 1 counter packets 0 bytes 0 drop comment "arp-htype" # handle 292
+		arp saddr ip != 0.0.0.0 arp saddr ip != @a_vrbbbbbbbbbbbbb_v4 counter packets 0 bytes 0 drop comment "arp-spa" # handle 293
+		meta protocol arp counter packets 0 bytes 0 accept comment "arp" # handle 294
+		ip saddr 0.0.0.0 ip daddr 255.255.255.255 udp sport 68 udp dport 67 counter packets 0 bytes 0 accept comment "dhcp4-client" # handle 295
+		ip saddr @a_vrbbbbbbbbbbbbb_v4 counter packets 0 bytes 0 accept comment "ip4" # handle 296
+		meta protocol ip counter packets 0 bytes 0 drop comment "ip4-other" # handle 297
+		icmpv6 type nd-neighbor-advert icmpv6 taddr != fe80::/10 icmpv6 taddr != @a_vrbbbbbbbbbbbbb_v6 counter packets 0 bytes 0 drop comment "na-target" # handle 298
+		ip6 saddr :: icmpv6 type { mld-listener-report, nd-neighbor-solicit, mld2-listener-report } counter packets 0 bytes 0 accept comment "dad-mld" # handle 300
+		ip6 saddr fe80::/10 counter packets 0 bytes 0 accept comment "link-local" # handle 301
+		ip6 saddr @a_vrbbbbbbbbbbbbb_v6 counter packets 0 bytes 0 accept comment "ip6" # handle 302
+		meta protocol ip6 counter packets 0 bytes 0 drop comment "ip6-other" # handle 303
+		counter packets 0 bytes 0 drop comment "other-ethertypes" # handle 304
+	}
+}

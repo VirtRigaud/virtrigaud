@@ -18,6 +18,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -595,5 +596,66 @@ func TestOperation_KnownOpIDBeforeDefiniteRefusals(t *testing.T) {
 	}
 	if e.exec.total() != before {
 		t.Fatal("a conflicting delivery had an effect")
+	}
+}
+
+// fakeVMNetwork is a VM NIC state source.
+type fakeVMNetwork struct {
+	nics []*providerv1.NICState
+	err  error
+	asks int
+}
+
+func (f *fakeVMNetwork) VMNetworkState(context.Context, string, []byte) ([]*providerv1.NICState, error) {
+	f.asks++
+	return f.nics, f.err
+}
+
+// TestOperation_DescribeNetwork: a signed Describe that asks for the NIC
+// state gets it in its VMAnswer, read from the host; one that does not ask
+// gets none (and the host is not asked); a state that cannot be read gives
+// no answer; an unsigned Describe may not ask; an agent without a NIC
+// state source answers without one (no evidence, never "no NIC").
+func TestOperation_DescribeNetwork(t *testing.T) {
+	src := &fakeVMNetwork{nics: []*providerv1.NICState{{Name: "net0", Mac: []byte{2, 0, 0, 0, 0, 1}, Active: true,
+		Enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT, AuthorizedIps: [][]byte{{192, 0, 2, 10}}}}}
+	e := newOpsEnv(t, func(o *server.Options) { o.VMNetwork = src })
+	b := randID()
+	describe := func(n byte, nv uint32) (*providerv1.VMAnswer, error) {
+		t.Helper()
+		resp, err := e.client().Describe(ctx(t), &providerv1.DescribeRequest{Owner: ownerOf("vm-1"), TargetHostId: trusttest.HostName,
+			AnswerNonce: nonce(n), BindingId: b, NetworkVersion: nv})
+		if err != nil {
+			return nil, err
+		}
+		a := &providerv1.VMAnswer{}
+		verifyBlob(t, e, resp.GetHostAnswer(), answer.BodyTypeVMAnswer, a)
+		return a, nil
+	}
+	a, err := describe(1, 1)
+	if err != nil || len(a.GetNetwork().GetNics()) != 1 || a.GetNetwork().GetNics()[0].GetEnforced() != providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT {
+		t.Fatalf("asked: %v %v", a.GetNetwork(), err)
+	}
+	asks := src.asks
+	if a, err := describe(2, 0); err != nil || a.GetNetwork() != nil || src.asks != asks {
+		t.Fatalf("not asked: %v %v (%d reads)", a.GetNetwork(), err, src.asks-asks)
+	}
+	src.err = errors.New("the net helper does not answer")
+	if _, err := describe(3, 1); status.Code(err) != codes.Unavailable {
+		t.Fatalf("unreadable NIC state: %v", err)
+	}
+	if _, err := e.client().Describe(ctx(t), &providerv1.DescribeRequest{Owner: ownerOf("vm-1"), NetworkVersion: 1}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("unsigned Describe asking for the NIC state: %v", err)
+	}
+	e2 := newOpsEnv(t)
+	resp, err := e2.client().Describe(ctx(t), &providerv1.DescribeRequest{Owner: ownerOf("vm-1"), TargetHostId: trusttest.HostName,
+		AnswerNonce: nonce(4), BindingId: b, NetworkVersion: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2 := &providerv1.VMAnswer{}
+	verifyBlob(t, e2, resp.GetHostAnswer(), answer.BodyTypeVMAnswer, a2)
+	if a2.GetNetwork() != nil {
+		t.Fatalf("an agent without NIC state answered one: %v", a2.GetNetwork())
 	}
 }

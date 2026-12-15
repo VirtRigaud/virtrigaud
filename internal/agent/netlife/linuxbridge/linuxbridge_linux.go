@@ -37,12 +37,16 @@ limitations under the License.
 // segment than its physical network's is refused (netlife.ErrSegment), never
 // moved.
 //
-// This backend enforces no MAC or IP filtering and no anti-spoofing yet: a
-// TAP forwards whatever the guest sends once it is up, on its VLAN.
-// Activate therefore refuses any allow-set (netlife.ErrNotSupported) rather
-// than accept one it would not enforce. VLAN membership isolates guests of
-// different VLANs from one another at layer 2 only; it does not stop a
-// guest of a VLAN from spoofing another guest of that VLAN.
+// Anti-spoofing: an attachment with a mode (MACOnly, Strict) gets a TAP the
+// net helper filters with nftables (package netfilter documents the rules):
+// deny-all from before it is enslaved, its allow-set made active (and read
+// back) before it is set up, deny-all again once it is set down. The
+// helper enforces filters only with a working nft; without one it refuses
+// a filtered TAP, and FilterCapabilities reports nothing. An attachment
+// without a mode is not filtered: its TAP forwards whatever the guest
+// sends, on its VLAN, and Activate refuses a non-empty allow-set without a
+// mode. VLAN membership isolates guests of different VLANs from one
+// another at layer 2 only.
 package linuxbridge
 
 import (
@@ -53,11 +57,14 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 )
 
@@ -69,8 +76,91 @@ type Helper interface {
 	EnsureTap(ctx context.Context, name, stamp string, owner uint32, bridge string, guestMAC net.HardwareAddr, seg client.TapSegment) (client.TapInfo, error)
 	OpenTap(ctx context.Context, name, stamp string) (*os.File, error)
 	SetTapState(ctx context.Context, name, stamp string, up bool) (client.TapInfo, error)
+	ActivateTap(ctx context.Context, name, stamp string, f client.TapFilter) (client.TapInfo, error)
 	DeleteTap(ctx context.Context, name, stamp string) error
 	ListTaps(ctx context.Context) ([]client.TapInfo, error)
+	ListTapsFiltering(ctx context.Context) ([]client.TapInfo, bool, error)
+}
+
+// filterMode maps an anti-spoofing mode to the helper's (ModeUnknown:
+// none).
+func filterMode(m netlife.AntiSpoof) netfilter.Mode {
+	switch m {
+	case netlife.AntiSpoofMACOnly:
+		return netfilter.ModeMACOnly
+	case netlife.AntiSpoofStrict:
+		return netfilter.ModeStrict
+	}
+	return netfilter.ModeUnknown
+}
+
+// antiSpoof maps the helper's mode back.
+func antiSpoof(m netfilter.Mode) netlife.AntiSpoof {
+	switch m {
+	case netfilter.ModeMACOnly:
+		return netlife.AntiSpoofMACOnly
+	case netfilter.ModeStrict:
+		return netlife.AntiSpoofStrict
+	}
+	return netlife.AntiSpoofNone
+}
+
+// FilterCapabilities reports the anti-spoofing capabilities the host's net
+// helper enforces now (netfilter.Capabilities, or none): it asks the helper,
+// which says whether its nft passed its start check and its table can be
+// read.
+func (b *Backend) FilterCapabilities(ctx context.Context) []string {
+	_, filtering, err := b.listTaps(ctx)
+	if err != nil || !filtering {
+		return nil
+	}
+	return append([]string(nil), netfilter.Capabilities...)
+}
+
+// filterObservation is what the helper's latest TAP_LIST answer said about
+// its filters.
+type filterObservation struct {
+	filtering bool
+	// at is when the call that got the answer started.
+	at time.Time
+	// seq orders the calls by their start.
+	seq uint64
+}
+
+// listTaps lists the TAPs and keeps what the answer says about the
+// helper's filters (a list that fails: not filtering), whichever call asked
+// (List, the network reconcile, CheckReadiness, FilterCapabilities). Of two
+// calls that overlap, the answer of the one that started later is kept
+// whatever order they end in: an older "filtering" never replaces a newer
+// "not filtering".
+func (b *Backend) listTaps(ctx context.Context) ([]client.TapInfo, bool, error) {
+	o := &filterObservation{at: b.now(), seq: b.listSeq.Add(1)}
+	taps, filtering, err := b.h.ListTapsFiltering(ctx)
+	o.filtering = filtering && err == nil
+	for {
+		held := b.filter.Load()
+		if held != nil && held.seq > o.seq && !guard.Off(guard.NetFilterLiveOrdered) {
+			break
+		}
+		if b.filter.CompareAndSwap(held, o) {
+			break
+		}
+	}
+	return taps, o.filtering, err
+}
+
+// LiveFilterCapabilities reports the anti-spoofing capabilities from the
+// helper's latest TAP_LIST answer, without asking it (it never waits):
+// netfilter.Capabilities when that answer, no older than maxAge, said the
+// helper filters; none otherwise (no answer yet, an older one, a failed
+// list). A capability is thus withdrawn, or given back, by the first TAP_LIST
+// answer that says so, not by the next network report.
+func (b *Backend) LiveFilterCapabilities(maxAge time.Duration) []string {
+	o := b.filter.Load()
+	if o == nil || !o.filtering || b.now().Sub(o.at) > maxAge {
+		return nil
+	}
+	return append([]string(nil), netfilter.Capabilities...)
 }
 
 // Physnet is one physical network of the host: a preconfigured bridge and
@@ -87,6 +177,12 @@ type Backend struct {
 	h Helper
 	// physnets maps each physical network to its bridge and segment.
 	physnets map[string]Physnet
+	// filter is the helper's latest TAP_LIST answer about its filters.
+	filter atomic.Pointer[filterObservation]
+	// listSeq numbers the TAP_LIST calls as they start.
+	listSeq atomic.Uint64
+	// now is the clock (time.Now; tests set their own).
+	now func() time.Time
 }
 
 var (
@@ -110,7 +206,7 @@ func New(h Helper, physnets map[string]Physnet) (*Backend, error) {
 		}
 		m[p] = pn
 	}
-	return &Backend{h: h, physnets: m}, nil
+	return &Backend{h: h, physnets: m, now: time.Now}, nil
 }
 
 // Name implements netlife.Backend.
@@ -140,7 +236,7 @@ func (b *Backend) Segment(physnet string) (netlife.Segment, bool) {
 // while the net helper answers. (Each bridge is checked by the helper at
 // every TAP_ENSURE.)
 func (b *Backend) CheckReadiness(ctx context.Context) []netlife.PhysnetReadiness {
-	_, err := b.h.ListTaps(ctx)
+	_, _, err := b.listTaps(ctx)
 	var out []netlife.PhysnetReadiness
 	for p := range b.physnets {
 		r := netlife.PhysnetReadiness{Physnet: p, Ready: err == nil}
@@ -200,8 +296,11 @@ func (b *Backend) ensure(ctx context.Context, a netlife.Attachment) (client.TapI
 	if err != nil {
 		return client.TapInfo{}, err
 	}
-	ti, err := b.h.EnsureTap(ctx, name, a.Stamp().String(), a.OwnerUID, pn.Bridge, a.MAC,
-		client.TapSegment{AccessVLAN: seg.AccessVLAN, MTU: seg.MTU})
+	ts := client.TapSegment{AccessVLAN: seg.AccessVLAN, MTU: seg.MTU}
+	if a.AntiSpoof != netlife.AntiSpoofNone {
+		ts.Filter = &client.TapFilter{Mode: filterMode(a.AntiSpoof), GuestMAC: a.MAC}
+	}
+	ti, err := b.h.EnsureTap(ctx, name, a.Stamp().String(), a.OwnerUID, pn.Bridge, a.MAC, ts)
 	return ti, mapErr(err)
 }
 
@@ -239,17 +338,32 @@ func (b *Backend) OpenEndpoint(ctx context.Context, a netlife.Attachment) ([]*os
 	return []*os.File{f}, nil
 }
 
-// Activate implements netlife.Backend. No allow-set is enforced by this
-// backend, so a non-empty one is refused.
+// Activate implements netlife.Backend. Without a mode the allow-set must
+// be empty (nothing is enforced) and the TAP is set up. With a mode the
+// helper makes the TAP's filter active with the allow-set (exactly one
+// MAC, single addresses, Strict only) and sets it up only once the filter
+// is read back as asked; a TAP whose filter cannot be made active is not
+// set up.
 func (b *Backend) Activate(ctx context.Context, id netlife.AttachmentID, binding []byte, allow netlife.AllowSet) error {
-	if !allow.Empty() && !guard.Off(guard.NetActivateEmptyAllow) {
-		return fmt.Errorf("%w: the Linux bridge backend enforces no allow-set yet", netlife.ErrNotSupported)
-	}
 	name, stamp, err := selector(id, binding)
 	if err != nil {
 		return err
 	}
-	_, err = b.h.SetTapState(ctx, name, stamp, true)
+	if allow.Mode == netlife.AntiSpoofNone || guard.Off(guard.NetFilterActivated) {
+		if !allow.Empty() && !guard.Off(guard.NetActivateEmptyAllow) {
+			return fmt.Errorf("%w: an allow-set without an anti-spoofing mode", netlife.ErrNotSupported)
+		}
+		_, err = b.h.SetTapState(ctx, name, stamp, true)
+		return mapErr(err)
+	}
+	addrs, ok := allow.Addrs()
+	switch {
+	case len(allow.MACs) != 1 || !ok:
+		return fmt.Errorf("%w: an allow-set needs exactly one MAC and single addresses", netlife.ErrInvalid)
+	case allow.Mode == netlife.AntiSpoofMACOnly && len(addrs) != 0:
+		return fmt.Errorf("%w: addresses in an allow-set of mode MACOnly", netlife.ErrInvalid)
+	}
+	_, err = b.h.ActivateTap(ctx, name, stamp, client.TapFilter{Mode: filterMode(allow.Mode), GuestMAC: allow.MACs[0], Addresses: addrs})
 	return mapErr(err)
 }
 
@@ -277,14 +391,19 @@ func (b *Backend) Release(ctx context.Context, id netlife.AttachmentID, binding 
 
 // List implements netlife.Backend.
 func (b *Backend) List(ctx context.Context) ([]netlife.Observed, error) {
-	taps, err := b.h.ListTaps(ctx)
+	taps, _, err := b.listTaps(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]netlife.Observed, 0, len(taps))
 	for _, t := range taps {
-		out = append(out, netlife.Observed{TapName: t.Name, Stamp: t.Stamp, OwnerUID: t.OwnerUID, Master: t.Master, Up: t.Up, MAC: t.MAC,
-			AccessVLAN: uint16(min(t.AccessVLAN(), netlife.MaxVLAN)), MTU: t.MTU}) // #nosec G115 -- bounded by netlife.MaxVLAN
+		o := netlife.Observed{TapName: t.Name, Stamp: t.Stamp, OwnerUID: t.OwnerUID, Master: t.Master, Up: t.Up, MAC: t.MAC,
+			AccessVLAN: uint16(min(t.AccessVLAN(), netlife.MaxVLAN)), MTU: t.MTU} // #nosec G115 -- bounded by netlife.MaxVLAN
+		if f := t.Filter; f != nil {
+			o.Filter = &netlife.ObservedFilter{Mode: antiSpoof(f.Mode), Active: f.Active, Intact: f.Intact && f.Mode != netfilter.ModeUnknown,
+				MAC: f.GuestMAC, Addresses: f.Addresses}
+		}
+		out = append(out, o)
 	}
 	return out, nil
 }

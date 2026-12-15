@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -212,11 +213,15 @@ func checkDescribe(req *providerv1.DescribeRequest, hostID string) error {
 		return status.Error(codes.InvalidArgument, "target_host_id names another host")
 	case signed && len(req.GetBindingId()) != idLen:
 		return status.Errorf(codes.InvalidArgument, "binding_id must be %d bytes with answer_nonce", idLen)
-	case !signed && (len(req.GetBindingId()) != 0 || req.GetContinuitySeq() != 0 || req.GetLedgerVersion() != 0):
-		return status.Error(codes.InvalidArgument, "binding_id, continuity_seq and ledger_version are set only with answer_nonce")
+	case !signed && (len(req.GetBindingId()) != 0 || req.GetContinuitySeq() != 0 || req.GetLedgerVersion() != 0 ||
+		req.GetNetworkVersion() != 0):
+		return status.Error(codes.InvalidArgument, "binding_id, continuity_seq, ledger_version and network_version are set only with answer_nonce")
 	}
 	return nil
 }
+
+// vmNetworkReadTimeout bounds reading a VM's NICs back for a Describe.
+const vmNetworkReadTimeout = 5 * time.Second
 
 // Describe answers for the owner's VM from the operation store: the VM
 // exists for its owner while the store records a placement of it. A request
@@ -237,6 +242,20 @@ func (p *providerService) Describe(ctx context.Context, req *providerv1.Describe
 	if len(req.GetAnswerNonce()) != 0 {
 		binding = req.GetBindingId()
 	}
+	// The NICs are read back from the host before the answer is made (a
+	// call to the net helper, bounded); a state that cannot be read gives
+	// no answer, never one without it.
+	var nics []*providerv1.NICState
+	if nv := req.GetNetworkVersion(); nv != 0 && len(binding) != 0 && s.opts.VMNetwork != nil {
+		nctx, cancel := context.WithTimeout(ctx, vmNetworkReadTimeout)
+		var err error
+		nics, err = s.opts.VMNetwork.VMNetworkState(nctx, uid, binding)
+		cancel()
+		if err != nil {
+			s.logNoAnswer(err, "the VM's NICs cannot be read")
+			return nil, status.Error(codes.Unavailable, "the VM's network state cannot be read")
+		}
+	}
 	var view opstore.VMAnswerView
 	var readErr error
 	read, didRead := func() error {
@@ -249,7 +268,13 @@ func (p *providerService) Describe(ctx context.Context, req *providerv1.Describe
 			return nil, err
 		}
 		h.LedgerRequested = req.GetLedgerVersion()
-		return answer.VMAnswer(answer.VM{Host: h, VMUID: uid, BindingID: binding, View: view})
+		vm := answer.VM{Host: h, VMUID: uid, BindingID: binding, View: view}
+		// Without a source of NIC state (no VM networking) the answer
+		// carries none: it is no evidence that the VM has no NIC.
+		if s.opts.VMNetwork != nil {
+			vm.NetworkRequested, vm.NICs = req.GetNetworkVersion(), nics
+		}
+		return answer.VMAnswer(vm)
 	})
 	if !didRead {
 		_ = read()

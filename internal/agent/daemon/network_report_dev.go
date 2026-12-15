@@ -29,9 +29,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-logr/logr"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -60,7 +62,23 @@ type netReporter struct {
 	sysfs string
 	now   func() time.Time
 	snap  atomic.Pointer[netSnapshot]
+	// caps reports the anti-spoofing capabilities the net helper enforces
+	// now (nil: none).
+	caps func(context.Context) []string
+	// live, when set, reports the anti-spoofing capabilities from the net
+	// helper's latest TAP_LIST answer, without waiting; state() reports
+	// them in place of the snapshot's, so they follow the helper's
+	// filtering at once rather than one refresh late.
+	live func() []string
+	// repair, when set, reconciles the VM network before each refresh of
+	// run (the network reconcile).
+	repair func(context.Context)
+	// every is run's period (netReportEvery; tests set their own).
+	every time.Duration
 }
+
+// netCapsTimeout bounds the net helper's answer about its filters.
+const netCapsTimeout = 5 * time.Second
 
 // netSnapshot is one refresh of the report.
 type netSnapshot struct {
@@ -68,9 +86,10 @@ type netSnapshot struct {
 	state *providerv1.PhysnetState
 }
 
-// newNetReporter returns the reporter of the network section n.
-func newNetReporter(n *config.CloudHypervisorNetwork, sysfs string, now func() time.Time) *netReporter {
-	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now}
+// newNetReporter returns the reporter of the network section n; caps (nil:
+// none) reports the anti-spoofing capabilities the net helper enforces.
+func newNetReporter(n *config.CloudHypervisorNetwork, sysfs string, now func() time.Time, caps func(context.Context) []string) *netReporter {
+	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now, caps: caps, every: netReportEvery}
 }
 
 // refresh takes a new snapshot.
@@ -78,15 +97,19 @@ func (r *netReporter) refresh() {
 	r.snap.Store(&netSnapshot{at: r.now(), state: r.check()})
 }
 
-// run refreshes the snapshot every netReportEvery until ctx ends.
+// run refreshes the snapshot every r.every until ctx ends, after the
+// network reconcile (repair) when there is one.
 func (r *netReporter) run(ctx context.Context) {
-	t := time.NewTicker(netReportEvery)
+	t := time.NewTicker(r.every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if r.repair != nil && !guard.Off(guard.NetFilterPeriodicReconcile) {
+				r.repair(ctx)
+			}
 			r.refresh()
 		}
 	}
@@ -103,8 +126,9 @@ func (r *netReporter) notReady(reason string) *providerv1.PhysnetState {
 // segment only), and have no port other than a TAP with a smaller MTU than
 // its own (MTU_MISMATCH: an uplink at 1500 under a bridge set to 9000 would
 // carry 1500). A read that fails otherwise is CHECKER_FAILED. A ready
-// physical network reports no capability: this agent enforces no
-// anti-spoofing yet.
+// physical network reports the anti-spoofing capabilities only while the
+// net helper says it enforces TAP filters (its nft passed its start check
+// and its table was read now); otherwise none.
 func (r *netReporter) check() *providerv1.PhysnetState {
 	dir := filepath.Join(r.sysfs, r.bridge)
 	if _, err := os.Stat(filepath.Join(dir, "bridge")); err != nil {
@@ -130,7 +154,13 @@ func (r *netReporter) check() *providerv1.PhysnetState {
 	if reason := r.checkPorts(dir, mtu); reason != "" {
 		return r.notReady(reason)
 	}
-	return &providerv1.PhysnetState{Name: r.physnet, Ready: true, Mtu: uint32(mtu), Untagged: true}
+	st := &providerv1.PhysnetState{Name: r.physnet, Ready: true, Mtu: uint32(mtu), Untagged: true}
+	if r.caps != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), netCapsTimeout)
+		defer cancel()
+		st.Capabilities = r.caps(ctx)
+	}
+	return st
 }
 
 // checkPorts checks the ports of the bridge at dir (its brif directory)
@@ -172,12 +202,21 @@ func readSysUint(path string) (uint64, error) {
 
 // state returns the physical network's state from the snapshot: not ready
 // (CHECKER_FAILED) when there is none or it is older than netReportMaxAge.
+// A ready physical network's anti-spoofing capabilities are the live ones
+// (the net helper's latest TAP_LIST answer: the network reconcile's, the
+// refresh's or any other) when there is a live source: a helper that stops
+// filtering loses them with the first answer that says so, and gets them
+// back the same way.
 func (r *netReporter) state() *providerv1.PhysnetState {
 	sn := r.snap.Load()
 	if sn == nil || r.now().Sub(sn.at) > netReportMaxAge {
 		return r.notReady(hostidentity.PhysnetCheckerFailed)
 	}
-	return proto.CloneOf(sn.state)
+	st := proto.CloneOf(sn.state)
+	if st.GetReady() && r.live != nil && !guard.Off(guard.NetFilterLiveCapabilities) {
+		st.Capabilities = r.live()
+	}
+	return st
 }
 
 // netSource is the agent's network report as the server's NetworkSource;
@@ -188,6 +227,30 @@ func (s *agentStorage) netSource() server.NetworkSource {
 		return nil
 	}
 	return s
+}
+
+// vmNetSource is the executor's VM NIC state as the server's
+// VMNetworkSource; nil without a network section or an executor that
+// reports NICs (the answers then carry no NIC state, which proves nothing).
+func (s *agentStorage) vmNetSource() server.VMNetworkSource {
+	if s.netSource() == nil {
+		return nil
+	}
+	return vmNetAdapter{s}
+}
+
+// vmNetAdapter asks the executor at each call (it may be set after the
+// server is made).
+type vmNetAdapter struct{ s *agentStorage }
+
+// VMNetworkState implements server.VMNetworkSource: an executor that
+// reports no NICs refuses (no answer), never answers "no NIC".
+func (a vmNetAdapter) VMNetworkState(ctx context.Context, vm string, binding []byte) ([]*providerv1.NICState, error) {
+	v, ok := a.s.exec.(server.VMNetworkSource)
+	if !ok {
+		return nil, errors.New("the executor reports no VM NIC state")
+	}
+	return v.VMNetworkState(ctx, vm, binding)
 }
 
 // NetworkState implements server.NetworkSource from the snapshot, without
@@ -203,12 +266,18 @@ func (s *agentStorage) NetworkState(context.Context) []*providerv1.PhysnetState 
 }
 
 // startNetReport starts the network report once the network is attached;
-// it does nothing without one. The goroutine ends with ctx.
-func (s *agentStorage) startNetReport(ctx context.Context) {
+// it does nothing without one. The goroutine ends with ctx. Before each
+// refresh it reconciles the VM network (repairNetwork): a running VM's
+// filtered TAP that the net helper set down (its filter was lost, the
+// helper restarted without its table) or whose filter is not its desired
+// one is attached and activated again, within one report period.
+func (s *agentStorage) startNetReport(ctx context.Context, log logr.Logger) {
 	if !s.netAttached || s.netSource() == nil {
 		return
 	}
-	r := newNetReporter(s.sc.CloudHypervisor.Network, sysClassNet, time.Now)
+	r := newNetReporter(s.sc.CloudHypervisor.Network, sysClassNet, time.Now, s.netCaps)
+	r.live = s.netLiveCaps
+	r.repair = func(ctx context.Context) { s.repairNetwork(ctx, log) }
 	r.refresh()
 	s.netReport.Store(r)
 	// The executor realises a network authorisation only against the

@@ -125,8 +125,11 @@ const (
 	// version 8 puts the state of its physical networks for VM NICs in every
 	// answer to a GetHostInfo that asks for it (with no physical networks
 	// when it runs no VM networking), for the same reason
-	// (hostidentity.NetworkAgentAPIVersion).
-	AgentAPIVersion uint32 = 8
+	// (hostidentity.NetworkAgentAPIVersion); version 9 answers a Describe
+	// that asks for it (network_version) with the state of the VM's NICs,
+	// as read back from the host, in its VMAnswer
+	// (hostidentity.VMNetworkAgentAPIVersion).
+	AgentAPIVersion uint32 = 9
 	// GrantVersion is the one operation grant version the agent implements:
 	// the host ledger protocol's.
 	GrantVersion = grantverify.LedgerGrantVersion
