@@ -26,6 +26,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -442,6 +443,46 @@ func TestNetUpRefusesNonBridgeMaster(t *testing.T) {
 		if o := b.setState(upReq(r)); o.status != pb.Status_UNSUPPORTED_HOST || o.reason != role.ReasonBridge || f.ls[r.Name].Up {
 			t.Errorf("%s master: %v/%s up=%v", kind, o.status, o.reason, f.ls[r.Name].Up)
 		}
+	}
+}
+
+// TestNetSegmentLostSetsTapDown: when the bridge of an up access TAP stops
+// filtering VLANs (filtering off, or another VLAN protocol), or its VLAN is
+// removed from the configuration's allow-list, the TAP's VLANs are no longer
+// answered (the bridge does not filter) and the re-assertion (TAP_ENSURE) is
+// refused and sets the TAP down; a TAP of another stamp is never touched.
+func TestNetSegmentLostSetsTapDown(t *testing.T) {
+	for name, lose := range map[string]func(c *config.Config, f *fakeNet){
+		"filtering off":   func(_ *config.Config, f *fakeNet) { f.ls[netTestBridge].Bridge.VLANFiltering = false },
+		"802.1ad":         func(_ *config.Config, f *fakeNet) { f.ls[netTestBridge].Bridge.VLANProtocol = unix.ETH_P_8021AD },
+		"VLAN disallowed": func(c *config.Config, _ *fakeNet) { c.Network.AccessVLANs[netTestBridge] = []uint16{130} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := vlanCfg(t), filteringNet()
+			b := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+			r := vlanReq(c)
+			if o := b.ensure(r); o.status != pb.Status_OK {
+				t.Fatal(o.err)
+			}
+			f.ls[r.Name].Up = true
+			lose(c, f)
+			if name != "VLAN disallowed" {
+				if o := b.list(); len(o.list.GetTaps()) != 1 || len(o.list.GetTaps()[0].GetVlans()) != 0 {
+					t.Fatalf("list on a bridge that does not filter: %+v", o.list)
+				}
+			}
+			o := b.ensure(r)
+			if o.status == pb.Status_OK || o.reason != role.ReasonVLAN || f.ls[r.Name].Up {
+				t.Fatalf("re-assert: %v/%s up=%v", o.status, o.reason, f.ls[r.Name].Up)
+			}
+			// Another stamp's TAP of that name is never set down.
+			f.ls[r.Name].Up = true
+			other := proto.CloneOf(r)
+			other.Stamp = ensureReq(c, testAttachment(2)).Stamp
+			if b.ensure(other); !f.ls[r.Name].Up {
+				t.Fatal("a TAP of another stamp was set down")
+			}
+		})
 	}
 }
 

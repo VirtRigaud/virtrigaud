@@ -294,10 +294,15 @@ func (b *netBackend) info(l link) *pb.TapInfo {
 		ti.OwnerUid = l.Tun.Owner
 	}
 	if l.Master != 0 {
-		if m, err := b.ops.link("", l.Master); err == nil {
+		m, err2 := b.ops.link("", l.Master)
+		if err2 == nil {
 			ti.Master = m.Name
 		}
-		if vs, err := b.ops.portVLANs(); err == nil {
+		// A port's bridge VLANs mean something only on a bridge that
+		// filters VLANs with 802.1Q: on any other, every port and the
+		// uplink are one segment whatever VLAN entries the port keeps, so
+		// none is answered (the TAP is then no access port of any VLAN).
+		if vs, err := b.ops.portVLANs(); err == nil && (masterFilters(m, err2) || guard.Off(guard.HelperNetVLANReadbackFiltering)) {
 			ti.Vlans = tapVlans(vs[l.Index])
 		}
 	}
@@ -311,6 +316,12 @@ func tapVlans(vs []bridgeVLAN) []*pb.TapVlan {
 		out = append(out, &pb.TapVlan{Vid: uint32(v.VID), Pvid: v.PVID, Untagged: v.Untagged})
 	}
 	return out
+}
+
+// masterFilters reports whether m (read without error, err) is a Linux
+// bridge that filters VLANs with 802.1Q.
+func masterFilters(m link, err error) bool {
+	return err == nil && m.Kind == iflaInfoKindBridge && m.Bridge.VLANFiltering && m.Bridge.VLANProtocol == unix.ETH_P_8021Q
 }
 
 // accessVLANs are the bridge VLANs of an access port of vlan: that VLAN
@@ -452,7 +463,8 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	}
 	vlan, mtu := uint16(r.GetAccessVlan()), r.GetMtu() // #nosec G115 -- at most config.MaxVLAN, checked above
 	if vlan != 0 && !b.cfg.Network.AllowsVLAN(bridge, vlan) && !guard.Off(guard.HelperNetVLANAllowed) {
-		return netRefuse(pb.Status_OUT_OF_RANGE, role.ReasonVLAN, fmt.Errorf("VLAN %d is not an access VLAN the configuration allows on the bridge", vlan))
+		o := netRefuse(pb.Status_OUT_OF_RANGE, role.ReasonVLAN, fmt.Errorf("VLAN %d is not an access VLAN the configuration allows on the bridge", vlan))
+		return b.downOnSegmentRefusal(r.GetName(), s, o)
 	}
 	br, err := b.ops.link(bridge, 0)
 	if errors.Is(err, errNoLink) || (err == nil && br.Kind != iflaInfoKindBridge) {
@@ -462,6 +474,9 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 	}
 	if bad := b.checkSegment(br, vlan, mtu); bad != nil {
+		if bad.reason == role.ReasonVLAN {
+			return b.downOnSegmentRefusal(r.GetName(), s, *bad)
+		}
 		return *bad
 	}
 	b.mu.Lock()
@@ -565,6 +580,31 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	if r.GetFilter() != nil {
 		b.echoFilter(&o, name)
 	}
+	return o
+}
+
+// downOnSegmentRefusal answers o, a refusal of TAP_ENSURE's segment (a VLAN
+// the configuration no longer allows on the bridge, a VLAN on a bridge that
+// no longer filters VLANs with 802.1Q, no VLAN on a bridge that filters
+// them), after setting the existing TAP name of stamp s down when it is up:
+// a TAP whose segment cannot be enforced must not forward (a bridge that
+// stopped filtering puts every port and the uplink on one segment). A TAP
+// that is not the stamp's, or not the agent's, is never touched.
+func (b *netBackend) downOnSegmentRefusal(name string, s netlife.Stamp, o netOutcome) netOutcome {
+	if guard.Off(guard.HelperNetSegmentRefusalSetsDown) {
+		return o
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l, err := b.ops.link(name, 0)
+	if err != nil || owns(l, s, false) != nil || !l.Up {
+		return o
+	}
+	if err := b.ops.setUp(l.Index, false); err != nil {
+		o.err = errors.Join(o.err, fmt.Errorf("set the TAP down: %w", err))
+		return o
+	}
+	b.log.Info("TAP set down: its segment cannot be enforced on its bridge now", "role", role.Net.String(), "target", name)
 	return o
 }
 
@@ -787,8 +827,10 @@ func (b *netBackend) list() netOutcome {
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 	}
 	names := map[int32]string{}
+	byIndex := map[int32]link{}
 	for _, l := range ls {
 		names[l.Index] = l.Name
+		byIndex[l.Index] = l
 	}
 	// The VLANs of every port, read once: a list whose VLANs cannot be read
 	// fails rather than answer TAPs without them.
@@ -809,7 +851,9 @@ func (b *netBackend) list() netOutcome {
 		stamp, _ := splitAlias(l.Alias)
 		ti := &pb.TapInfo{Name: l.Name, Stamp: stamp, Up: l.Up, Mac: l.MAC, Mtu: l.MTU, Ifindex: l.Index, Master: names[l.Master],
 			AddrGenMode: l.AddrGenMode}
-		if l.Master != 0 {
+		// As info: a port's VLANs only on a bridge that filters VLANs.
+		if m, ok := byIndex[l.Master]; l.Master != 0 &&
+			(masterFilters(m, nil) && ok || guard.Off(guard.HelperNetVLANReadbackFiltering)) {
 			ti.Vlans = tapVlans(vlans[l.Index])
 		}
 		if l.Tun.HasOwner {

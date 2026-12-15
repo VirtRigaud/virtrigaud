@@ -2011,6 +2011,14 @@ const (
 	NetReportVLANFiltering Name = "net-report-vlan-filtering"
 	// AdmitAccessVLANReported: the agent admits a network authorisation naming an access VLAN only when the NIC's physical network is reported ready, filtering VLANs and listing that VLAN now.
 	AdmitAccessVLANReported Name = "admit-access-vlan-reported"
+	// HelperNetSegmentRefusalSetsDown: a TAP_ENSURE refused for its segment (a VLAN no longer allowed, a VLAN on a bridge that does not filter VLANs with 802.1Q, no VLAN on one that does) sets the existing up TAP down.
+	HelperNetSegmentRefusalSetsDown Name = "helper-net-segment-refusal-sets-down"
+	// HelperNetVLANReadbackFiltering: a TAP's bridge VLANs are answered only while its master bridge filters VLANs with 802.1Q.
+	HelperNetVLANReadbackFiltering Name = "helper-net-vlan-readback-filtering"
+	// CHNetVLANFilteringNow: the network reconcile sets a NIC on an access VLAN down, and leaves it out, while its physical network's current report does not show the bridge filtering with that VLAN listed.
+	CHNetVLANFilteringNow Name = "ch-net-vlan-filtering-now"
+	// CHNetNICStateVLANReported: the signed NIC state names a NIC's access VLAN only while its physical network's current report shows the bridge filtering with that VLAN listed.
+	CHNetNICStateVLANReported Name = "ch-net-nic-state-vlan-reported"
 	// NetReportVLANHelperAllowed: the network report lists an access VLAN only when the net helper's configuration allows it on the physical network's bridge.
 	NetReportVLANHelperAllowed Name = "net-report-vlan-helper-allowed"
 )
@@ -2258,7 +2266,8 @@ func All() []Name {
 		CHNetBridgeOncePerPhysnet, CHNetOneGateway,
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
-		NetReportVLANHelperAllowed, AdmitAccessVLANReported,
+		NetReportVLANHelperAllowed, AdmitAccessVLANReported, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
+		CHNetVLANFilteringNow, CHNetNICStateVLANReported,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,
