@@ -3488,20 +3488,39 @@ cloud-init network configuration, or frames larger than the physical
 network's are dropped at the bridge.
 
 The VLAN and the MTU are recorded with the NIC when the Create first makes
-it. A recorded NIC is never moved: when the host's physical network is
-reconfigured with another VLAN or MTU, a power-on of an existing VM is not
-performed (the backend refuses the recorded segment) and the reconcile
-reports the TAP as drift and leaves it as it is; a new Create of the VM
-releases the earlier TAP and makes it on the new VLAN and MTU.
+it: the physical network's own `accessVLAN` for a NIC without a network
+authorisation, the authorisation's VLAN (one of `accessVLANs`, or
+`accessVLAN`) for an authorised NIC. A recorded NIC is never moved, and is
+failed closed when it cannot stay where it is:
 
-A VLAN change, or the removal of a VLAN from the helper's
-`network.accessVLANs`, therefore takes effect for a VM only after it stops:
-a running VM keeps forwarding on its old (or revoked) VLAN until then. Once
-it stops, the helper refuses to set its TAP up again (`TAP_SET_STATE`
-re-reads the TAP's VLANs and the bridge's filtering, and refuses unless the
-TAP is exactly an access port of a VLAN still allowed), so the VM needs a
-new Create on the new VLAN. To cut a running VM off a revoked VLAN at once,
-stop it.
+- When the agent's configuration of the physical network changes (another
+  VLAN or MTU, an authorised NIC's VLAN withdrawn from `accessVLANs`), the
+  network reconcile (at start and every 30 seconds) sets the NIC's TAP down
+  at once and never re-asserts it on any VLAN; a power-on or reboot is not
+  performed (the backend refuses the recorded segment). A new Create of the
+  VM releases the earlier TAP and makes it on the new VLAN and MTU.
+- When the bridge of a NIC on an access VLAN stops filtering VLANs with
+  802.1Q at runtime (filtering turned off, another VLAN protocol), every port
+  and the uplink become one segment whatever VLAN entries the ports keep. The
+  network report then shows the physical network `NOT_FILTERING`; the next
+  reconcile sets every such NIC's TAP down (and the net helper, asked to
+  re-assert one, refuses and sets it down itself); the VM's signed NIC state
+  names no VLAN for it from the moment the report shows it, so the manager
+  shows it `Degraded`. Once the bridge filters again, the reconcile
+  re-asserts each NIC on its recorded VLAN, and a running VM's NIC forwards
+  again.
+- A VLAN removed from the helper's `network.accessVLANs` is refused at the
+  helper's next re-assertion of the TAP, which sets it down, and at
+  `TAP_SET_STATE` up (which re-reads the TAP's VLANs and the bridge's
+  filtering, and refuses unless the TAP is exactly an access port of a VLAN
+  still allowed). The agent reads the helper configuration only when it
+  attaches its network: restart the agent after shrinking the allow-list
+  (it then refuses to attach while its own configuration still names the
+  VLAN), or remove the VLAN from the agent's configuration first.
+
+A power-on or reboot whose authorisation names another VLAN than the
+recorded one is not performed either. See
+[Access VLAN entries on the host](network-catalogue.md#access-vlan-entries-on-the-host).
 
 **How the VMM gets it.** Cloud Hypervisor takes a network descriptor only
 with `vm.add-net` by `SCM_RIGHTS` (descriptors named in a `vm.create` body are
@@ -3632,9 +3651,9 @@ to an existing device, `TUNSETOWNER` root, `TUNSETPERSIST`). Its verbs refuse:
 | `NOT_YET` / `network` | the helper configuration has no `network` section |
 | `BAD_REQUEST` / `invalid` | a stamp outside its grammar, a name that is not the one derived from the stamp, a stamp naming another VM uid than `TAP_ENSURE`'s, a guest MAC that is not locally administered unicast, an access VLAN above 4094 or an MTU outside 68 to 65535 |
 | `OUT_OF_RANGE` / `range` | an owner uid outside the VM uid range |
-| `OUT_OF_RANGE` / `vlan` | an access VLAN the configuration does not allow on the bridge (`network.accessVLANs`) |
+| `OUT_OF_RANGE` / `vlan` | an access VLAN the configuration does not allow on the bridge (`network.accessVLANs`); an existing TAP of the request's stamp that is up is set down |
 | `UNSUPPORTED_HOST` / `bridge` | a bridge the configuration does not name, or that the host does not have as a bridge; at `TAP_SET_STATE` up, a TAP whose master is not a Linux bridge (a bond, a VRF, an Open vSwitch port) |
-| `UNSUPPORTED_HOST` / `vlan` | an access VLAN on a bridge that does not filter VLANs with 802.1Q, or no access VLAN on a bridge that filters VLANs or that has access VLANs configured; at `TAP_SET_STATE` up, a TAP that is not exactly an access port of a VLAN the configuration allows on its filtering bridge, or that carries VLANs (other than the bridge's default PVID) on a bridge that does not filter VLANs, or whose bridge has access VLANs configured and does not filter them |
+| `UNSUPPORTED_HOST` / `vlan` | an access VLAN on a bridge that does not filter VLANs with 802.1Q, or no access VLAN on a bridge that filters VLANs or that has access VLANs configured; at `TAP_SET_STATE` up, a TAP that is not exactly an access port of a VLAN the configuration allows on its filtering bridge, or that carries VLANs (other than the bridge's default PVID) on a bridge that does not filter VLANs, or whose bridge has access VLANs configured and does not filter them. At `TAP_ENSURE`, an existing TAP of the request's stamp that is up is set down (its segment cannot be enforced) |
 | `TARGET_MISMATCH` / `bridge` | `TAP_ENSURE` of an existing TAP enslaved to another bridge (it is never moved; one on no bridge is set down before it is enslaved) |
 | `UNSUPPORTED_HOST` / `mtu` | an MTU that is not the bridge's, or larger than a port of the bridge has |
 | `INTERNAL` / `internal` | among others: the TAP's VLANs could not be made or read back exactly (the TAP is then down) |

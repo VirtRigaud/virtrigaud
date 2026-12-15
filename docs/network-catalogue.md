@@ -525,8 +525,18 @@ host does with each NIC:
   is no longer in the agent's configuration, or is not the VLAN of its
   recorded authorisation, is failed closed: its TAP is set down and never
   re-asserted on any VLAN, and its VM cannot be started again on this host.
-  The net helper also refuses to set up a TAP whose VLAN it no longer
-  allows.
+  The net helper also refuses to set up, or re-assert, a TAP whose VLAN it
+  no longer allows, and sets it down.
+- **Bridge stops filtering.** When the bridge stops filtering VLANs with
+  802.1Q at runtime, every port and the uplink become one segment. The
+  physical network is then reported `NOT_FILTERING` (its entry labels go),
+  the VM's signed NIC state names no VLAN for its NICs there (the manager
+  shows them `Degraded`, with no address `Authorized`), and the next network
+  reconcile sets their TAPs down; the net helper refuses to re-assert them
+  and sets them down too. Once the bridge filters again, they are
+  re-asserted on their recorded VLAN only and forward again. A NIC on the
+  host's own access VLAN (without a catalogue entry) is set down the same
+  way.
 - **Verified status.** The VM's signed NIC state carries the VLAN the host
   reads the NIC's TAP back on. A NIC its host shows active on another VLAN
   than its entry's is shown `Degraded` (treat it as unprotected), and none of
