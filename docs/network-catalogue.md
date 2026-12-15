@@ -17,8 +17,9 @@
 > host signed it reads back, and an attachment's
 > [status](#vmnetworkattachment-status) whether its entry is usable. A VM may
 > have up to ten NICs, each on its own entry (see
-> [Several NICs](#several-nics-per-vm)). **Not implemented
-> yet:** VLAN access ports. The fields are additive: existing objects
+> [Several NICs](#several-nics-per-vm)), on the untagged segment or on an
+> access VLAN (see [Access VLAN entries on the host](#access-vlan-entries-on-the-host)).
+> The fields are additive: existing objects
 > and the vSphere, libvirt and Proxmox Providers are unaffected.
 >
 > **Development builds only.** The fields are part of the v1beta1 API in every
@@ -304,11 +305,16 @@ In this release the agent reports every physical network of its configuration
 (one to eight, each a bridge of its own; see
 [VM networking](per-host-agent-development.md#vm-networking-development-builds)),
 each on its own (a bridge that is missing or has another MTU leaves only its own
-physical network not ready), on the untagged segment only. It reports `antispoof-mac`, `antispoof-ipv4` and
+physical network not ready). A physical network configured without access
+VLANs is reported untagged, and only while its bridge does not filter VLANs
+(`FILTERING` otherwise). One configured with access VLANs is reported with
+the VLANs its agent configuration permits and its net helper's allow-list
+allows on the bridge, and only while its bridge filters VLANs with 802.1Q
+(`NOT_FILTERING` otherwise): an `Access` entry is labelled only on such a
+host, for a VLAN it lists. It reports `antispoof-mac`, `antispoof-ipv4` and
 `antispoof-ipv6` (all three, or none) only while its net helper enforces TAP
-filters ([What the host enforces](#what-the-host-enforces)), so only
-`Untagged` entries can be labelled, and `MACOnly` or `Strict` ones only on
-such a host. The capabilities in an answer are those of the net helper's
+filters ([What the host enforces](#what-the-host-enforces)), so `MACOnly` or
+`Strict` entries are labelled only on such a host. The capabilities in an answer are those of the net helper's
 latest `TAP_LIST` answer (the agent lists the TAPs at least every 30
 seconds; a list that fails counts as not filtering), not of the previous
 report: they are withdrawn, or given back, by the first list that says so,
@@ -411,7 +417,9 @@ is never sent on an unsigned call. The agent
 checks it before admitting the operation and refuses it definitely
 (`GRANT_MISMATCH`, with ErrorInfo metadata
 `cause: network_authorization_not_realisable`) when it asks for anything the
-agent cannot realise exactly: an access VLAN, `MACOnly` or `Strict` on a
+agent cannot realise exactly: an access VLAN that the NIC's physical
+network does not report now (ready, filtering VLANs, the VLAN listed),
+`MACOnly` or `Strict` on a
 physical network that does not report the mode's capabilities now (all three
 for `Strict`), a MAC
 that is not exactly six bytes, unicast, locally administered and non-zero (or
@@ -433,9 +441,12 @@ under the same rules per VM and host, and once more after a manager restart
 cause is fixed.
 When it runs, the agent checks that every NIC is on
 the physical network its authorisation names, which must be one of the host's
-configured physical networks, reported ready, not VLAN-filtering and at
-exactly the authorised MTU, and that a power-on's NICs are the ones the VM was
-created with. Each NIC records the authorisation it
+configured physical networks, reported ready and at exactly the authorised
+MTU; an untagged NIC's bridge must not filter VLANs, and an access VLAN
+NIC's VLAN must be one the agent's configuration permits on that physical
+network and its current report lists. It also checks that a power-on's NICs
+are the ones the VM was created with, on the access VLAN (or the untagged
+segment) they were created with. Each NIC records the authorisation it
 was realised under (at its Create, or at the first authorised start of a VM
 created without one), and a power-on or restart that carries no
 authorisation is refused for a VM whose NICs have one. A power-on or restart
@@ -470,9 +481,67 @@ restart of a running VM may not (a running NIC's allow-set is never
 narrowed or widened in place). A power-on resumed without its request never
 starts a `Strict` NIC from its recorded addresses (they may have been
 released while it was stopped): it is not performed, and the manager sends
-a new attempt. In this release, therefore, only `Untagged` entries can be
-realised: `None` in the Provider's own namespace (**no isolation**), and
-`MACOnly` or `Strict` on hosts that enforce them.
+a new attempt. In this release, therefore, `Untagged` and `Access` entries
+can be realised: `None` in the Provider's own namespace (**no isolation**), and
+`MACOnly` or `Strict` on hosts that enforce them; `Access` entries only on
+hosts configured for their VLAN (see
+[Access VLAN entries on the host](#access-vlan-entries-on-the-host)).
+
+### Access VLAN entries on the host
+
+An entry with `segmentation.mode: Access` puts each of its NICs on its
+`vlanID`: the agent makes the NIC's TAP exactly an access port of that VLAN
+on the physical network's bridge (the VLAN as its PVID, egress untagged, and
+no other VLAN, the bridge's default PVID removed), read back before the NIC
+forwards. The host must be configured for it twice, and the bridge must
+filter VLANs with 802.1Q:
+
+- the agent's configuration lists the VLAN in the physical network's
+  `accessVLANs` (see
+  [VM networking](per-host-agent-development.md#vm-networking-development-builds));
+- the net helper's configuration allows it on the bridge
+  (`network.accessVLANs`).
+
+The agent reports the VLAN (and the manager labels the entry) only when both
+allow it and the bridge filters VLANs; an agent whose configuration lists a
+VLAN the net helper does not allow refuses to start its network. What the
+host does with each NIC:
+
+- **Refused, not performed.** A Create, power-on or reboot whose NIC asks
+  for a VLAN the host does not report, a VLAN on an untagged physical
+  network, or the untagged segment on a physical network whose bridge filters
+  VLANs, is refused before anything is made or started.
+- **Recorded, never moved.** The VLAN is recorded with the NIC at its
+  Create. A power-on or reboot whose authorisation names another VLAN (or
+  the untagged segment) is refused, not performed: a NIC is never moved to
+  another VLAN, running or stopped. An entry whose VLAN changed under a
+  placed VM is `EntryChanged` on the manager; the VM needs a new Create.
+- **Several VLANs.** Several NICs of one VM may be on different VLANs of
+  one physical network, or on different physical networks: each is its own
+  access port, with its own anti-spoofing filter.
+- **Recovery.** After an agent restart or a host reboot, the network
+  reconcile (at start and every 30 seconds) makes each recorded TAP again,
+  or re-asserts it, exactly on its recorded VLAN. A NIC whose recorded VLAN
+  is no longer in the agent's configuration, or is not the VLAN of its
+  recorded authorisation, is failed closed: its TAP is set down and never
+  re-asserted on any VLAN, and its VM cannot be started again on this host.
+  The net helper also refuses to set up a TAP whose VLAN it no longer
+  allows.
+- **Verified status.** The VM's signed NIC state carries the VLAN the host
+  reads the NIC's TAP back on. A NIC its host shows active on another VLAN
+  than its entry's is shown `Degraded` (treat it as unprotected), and none of
+  its addresses `Authorized` (see
+  [`status.networks[]`](#virtualmachine-statusnetworks)). The VLAN itself is
+  not shown in the VM's status.
+
+Address uniqueness is per segment: a configured address is claimed on its
+physical network and access VLAN (or the untagged segment), so the same
+address may be used once on each VLAN of one physical network; a MAC is
+claimed per physical network, whatever its VLAN.
+
+A NIC without a catalogue entry (legacy mode) is refused on a physical
+network that has catalogue VLANs and no `accessVLAN` of its own: it would
+have no VLAN.
 
 ### Several NICs per VM
 
@@ -497,8 +566,9 @@ two NICs may use the same entry or entries on different physical networks.
   host reboot. Reordering, adding or removing a NIC of a placed VM is
   refused with `NetworkChangeNeedsRecreate`.
 - **On the host.** The agent checks every NIC against its own physical
-  network (configured on the host, ready, untagged, at the authorised MTU,
-  enforcing the NIC's anti-spoofing mode now) before anything is made. At the
+  network (configured on the host, ready, on the NIC's access VLAN or
+  untagged as its entry says, at the authorised MTU, enforcing the NIC's
+  anti-spoofing mode now) before anything is made. At the
   launch it prepares, opens, adds (`vm.add-net`) and reads back each NIC in
   order; a failure at any NIC discards the VMM and releases every TAP of the
   launch (the Create is not performed), or, when a TAP cannot be released,
@@ -631,7 +701,7 @@ created VM shows:
 | Value | Meaning |
 |---|---|
 | `Current` | The host's latest verified answer shows the NIC active, enforcing `antiSpoof`, at least as strong as its entry asks. |
-| `Degraded` | That answer shows the NIC active with weaker enforcement than its entry asks (its filter is missing or not intact): treat the NIC as unprotected. A `NICEnforcementDegraded` Warning event marks the change. |
+| `Degraded` | That answer shows the NIC active with weaker enforcement than its entry asks (its filter is missing or not intact), or on another access VLAN than its entry's (or not exactly an access port of it): treat the NIC as unprotected; no address is shown `Authorized`. A `NICEnforcementDegraded` Warning event marks the change. |
 | `Inactive` | That answer shows the NIC down, deny-all or absent: it forwards nothing. |
 | `Stale` | No fresh verified answer was had for the VM's placement in the last 2 minutes (host or Provider unreachable, answer not verified, VM held for any reason): `antiSpoof` is the last verified value and may no longer hold. |
 | `Unknown` | No verified answer shows the NIC's enforcement for its current placement (the VM has no hypervisor VM, its binding changed, or the host's agent is older than API 9; `antiSpoof` is then empty), or the NIC's entry does not resolve now (`EntryChanged`, `GrantRevoked`, ...), so what the host reads back cannot be compared with what the entry asks. |

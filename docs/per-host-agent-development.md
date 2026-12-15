@@ -1913,9 +1913,13 @@ network in every signed answer to a `GetHostInfo` that asks for it (see
 every heartbeat. The agent reads the bridge of each physical network of the storage
 configuration's `cloudHypervisor.network` or `cloudHypervisor.networks` section from
 sysfs every 30 seconds, off the request path, and changes nothing: a physical network
-is ready when its bridge exists, is a Linux bridge, has an MTU from 1280 to 9216 and
-does not filter VLANs. Each is reported on its own, sorted by name: one whose bridge
-is missing leaves the others as they are. It reports no
+is ready when its bridge exists, is a Linux bridge and has an MTU from 1280 to 9216,
+and, for a physical network configured without access VLANs, does not filter VLANs
+(it is then reported untagged; `FILTERING` otherwise), or, for one configured with
+access VLANs (`accessVLAN` or `accessVLANs`), filters VLANs with 802.1Q (it is then
+reported with the configured VLANs the net helper's `network.accessVLANs` allows on
+the bridge; `NOT_FILTERING` otherwise). Each is reported on its own, sorted by name:
+one whose bridge is missing leaves the others as they are. It reports no
 anti-spoofing capability, because it enforces none yet. The report names the physical
 network only, never the bridge.
 
@@ -3380,6 +3384,23 @@ bridges must be isolated development networks.
    a `network` section never asks it) and refuses to start when the helper
    configuration does not name the bridge too, or does not allow the access
    VLAN on it.
+
+   For catalogue entries with `segmentation.mode: Access`, list the VLANs
+   the host carries on the physical network in `accessVLANs` (1 to 4094,
+   each once, at most 256; the bridge must filter VLANs with 802.1Q, and the
+   helper configuration must allow each on the bridge):
+
+   ```json
+   { "cloudHypervisor": { "firmware": "...", "network": { "physnet": "lab", "bridge": "vrtgbr0", "accessVLANs": [120, 121] } } }
+   ```
+
+   A NIC whose catalogue authorisation names one of these VLANs (or the
+   physical network's own `accessVLAN`) is made exactly an access port of
+   it; the physical network is reported with them, so the manager places
+   such NICs only on this host's physical network. A physical network with
+   `accessVLANs` and no `accessVLAN` realises no NIC without an
+   authorisation. See
+   [Access VLAN entries on the host](network-catalogue.md#access-vlan-entries-on-the-host).
 
    A host with several physical networks lists them in `networks` instead
    (never both), one to eight, each named once and each on a bridge of its
