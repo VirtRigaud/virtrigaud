@@ -271,7 +271,7 @@ func TestNetReporter_LiveCapabilities(t *testing.T) {
 func TestNetReportReconcilesPeriodically(t *testing.T) {
 	dir := t.TempDir()
 	fakeBridge(t, dir, "br0", "1500", "0")
-	r := newNetReporter(&config.CloudHypervisorNetwork{Physnet: "datacenter", Bridge: "br0"}, dir, time.Now, nil)
+	r := newNetReports([]config.CloudHypervisorNetwork{{Physnet: "datacenter", Bridge: "br0"}}, dir, time.Now, nil, nil)
 	r.every = time.Millisecond
 	repaired := make(chan struct{}, 8)
 	r.repair = func(context.Context) {
@@ -294,4 +294,46 @@ func TestNetReportReconcilesPeriodically(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// TestNetworkState_SeveralPhysnets: every configured physical network is
+// reported, sorted by name, each from its own bridge: a missing bridge or an
+// MTU mismatch on one leaves the others ready.
+func TestNetworkState_SeveralPhysnets(t *testing.T) {
+	sc := &config.StorageConfig{CloudHypervisor: &config.CloudHypervisorConfig{Networks: []config.CloudHypervisorNetwork{
+		{Physnet: "san", Bridge: "br1"}, {Physnet: "dev", Bridge: "br0"}, {Physnet: "gone", Bridge: "br9"}}}}
+	s := &agentStorage{sc: sc}
+	got := s.netSource().NetworkState(context.Background())
+	if len(got) != 3 || got[0].GetName() != "dev" || got[1].GetName() != "gone" || got[2].GetName() != "san" {
+		t.Fatalf("not attached: %v", got)
+	}
+	for _, st := range got {
+		if st.GetReady() || st.GetReason() != hostidentity.PhysnetHelperUnavailable {
+			t.Fatalf("not attached: %v", st)
+		}
+	}
+
+	dir := t.TempDir()
+	fakeBridge(t, dir, "br0", "1500", "0")
+	fakeBridge(t, dir, "br1", "9000", "0")
+	fakePort(t, dir, "br1", "uplink1", "1500", false) // an uplink smaller than the bridge
+	r := newNetReports(sc.CloudHypervisor.PhysicalNetworks(), dir, time.Now, nil, nil)
+	r.refresh()
+	s.netReport.Store(r)
+	got = s.NetworkState(context.Background())
+	if len(got) != 3 {
+		t.Fatalf("%v", got)
+	}
+	if !got[0].GetReady() || got[0].GetMtu() != 1500 || !got[0].GetUntagged() {
+		t.Errorf("dev: %v", got[0])
+	}
+	if got[1].GetReady() || got[1].GetReason() != hostidentity.PhysnetBridgeMissing {
+		t.Errorf("gone: %v", got[1])
+	}
+	if got[2].GetReady() || got[2].GetReason() != hostidentity.PhysnetMTUMismatch {
+		t.Errorf("san: %v", got[2])
+	}
+	if states := s.physnetStates(); len(states) != 3 || !states[0].GetReady() {
+		t.Errorf("the executor's view: %v", states)
+	}
 }

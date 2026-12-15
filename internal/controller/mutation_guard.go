@@ -235,6 +235,20 @@ const (
 	// Create an approved operation_release ended has its own); any other
 	// dirty failure keeps the operator recovery.
 	guardDirtyCreateDeleteGuidance mutationGuard = "dirty-create-delete-guidance"
+	// guardNICFreshAfterWrite: a fresh verified NIC answer counts as shown
+	// only once the stored status shows it; a failed status write drops it
+	// (off: it is noted before the write and kept).
+	guardNICFreshAfterWrite mutationGuard = "nic-status-fresh-after-write"
+	// guardNICExpiryOnDeletion: unconfirmed NIC status of a VM being
+	// deleted is expired too.
+	guardNICExpiryOnDeletion mutationGuard = "nic-status-expiry-on-deletion"
+	// guardNICExpiryKeepsImmediate: the NIC status expiry requeue never
+	// turns an immediate requeue into a delayed one.
+	guardNICExpiryKeepsImmediate mutationGuard = "nic-status-expiry-keeps-immediate"
+	// guardMultiNICAgentLabel: a VM with more than one NIC is placed (and
+	// sent) only to a host whose verified answer shows an agent that
+	// realises several NICs.
+	guardMultiNICAgentLabel mutationGuard = "multi-nic-agent-label"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -253,5 +267,7 @@ func mutationGuards() []mutationGuard {
 		guardGenerationAgentUnsupported, guardHostActionActivatedScoped, guardHostActionJudgeAction, guardHostActionFencingOnly,
 		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported, guardHostActionJumpUsed,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff,
-		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff, guardDirtyCreateDeleteGuidance}
+		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff, guardDirtyCreateDeleteGuidance,
+		guardNICFreshAfterWrite, guardNICExpiryOnDeletion, guardNICExpiryKeepsImmediate,
+		guardMultiNICAgentLabel}
 }

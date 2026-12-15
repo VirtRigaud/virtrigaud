@@ -128,8 +128,10 @@ const (
 	// (hostidentity.NetworkAgentAPIVersion); version 9 answers a Describe
 	// that asks for it (network_version) with the state of the VM's NICs,
 	// as read back from the host, in its VMAnswer
-	// (hostidentity.VMNetworkAgentAPIVersion).
-	AgentAPIVersion uint32 = 9
+	// (hostidentity.VMNetworkAgentAPIVersion); version 10 realises a VM with
+	// more than one NIC, each on one of its physical networks
+	// (hostidentity.MultiNICAgentAPIVersion).
+	AgentAPIVersion uint32 = 10
 	// GrantVersion is the one operation grant version the agent implements:
 	// the host ledger protocol's.
 	GrantVersion = grantverify.LedgerGrantVersion

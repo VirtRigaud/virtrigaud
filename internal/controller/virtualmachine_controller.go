@@ -577,7 +577,10 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Handle deletion
 	if k8s.IsBeingDeleted(vm) {
-		return r.handleDeletion(ctx, vm)
+		// A VM being deleted can stay blocked a long time: NIC state no
+		// fresh verified answer confirms is expired on this path too.
+		res, err := r.handleDeletion(ctx, vm)
+		return capForNetworkExpiry(res, err, r.expireNetworkStatus(ctx, vm)), err
 	}
 
 	// Add finalizer if not present
@@ -596,8 +599,7 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// verified answer confirms is then shown Stale or Unknown
 	// (virtualmachine_network_status.go).
 	res, err := r.reconcileVM(ctx, vm)
-	r.expireNetworkStatus(ctx, vm)
-	return res, err
+	return capForNetworkExpiry(res, err, r.expireNetworkStatus(ctx, vm)), err
 }
 
 // reconcileVM handles the main reconciliation logic
@@ -2599,7 +2601,7 @@ func (r *VirtualMachineReconciler) resolveClusterPlacement(
 		RequiredNetworks: requiredNetworksForScheduling(networks),
 		// A VM on network catalogue entries needs hosts whose verified
 		// report shows they can realise them (Host.status.reportedLabels).
-		RequiredReportedLabels: requiredEntryLabels(req.NetworkAuthorization),
+		RequiredReportedLabels: requiredPlacementLabels(providerCR, req.NetworkAuthorization, len(vm.Spec.Networks)),
 		ReportedLabelsPool:     pool.Name,
 		// A migration target needs room for its source disk on the host its
 		// import lands on (ADR-0007 Addendum B, B7.4).

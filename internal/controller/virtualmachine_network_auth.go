@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -440,9 +441,13 @@ func antiSpoofModeOf(mode string) providerv1.AntiSpoofMode {
 
 // requiredEntryLabels are the Host.status.reportedLabels a host needs to be
 // a placement for a Create carrying auth: one entry label per distinct
-// catalogue entry.
+// catalogue entry, and, for more than one NIC, the label of an agent that
+// realises several NICs (netcatalog.RequiredNICLabels).
 func requiredEntryLabels(auth *providerv1.NetworkAuthorization) []string {
-	var out []string
+	out := slices.Clone(netcatalog.RequiredNICLabels(len(auth.GetNics())))
+	if mutationOff(guardMultiNICAgentLabel) {
+		out = nil
+	}
 	seen := map[string]bool{}
 	for _, n := range auth.GetNics() {
 		if seen[n.GetCatalogEntry()] {
@@ -890,4 +895,20 @@ func withoutClaims(auth *providerv1.NetworkAuthorization) *providerv1.NetworkAut
 		n.Mac, n.Addresses = nil, nil
 	}
 	return c
+}
+
+// requiredPlacementLabels are the Host.status.reportedLabels a host needs to
+// be a placement for vm's Create: those of its network authorisation
+// (requiredEntryLabels), and, for a cloudhypervisor VM with more than one
+// NIC and no authorisation (legacy mode), the label of an agent that
+// realises several NICs: an older agent refuses such a Create on every
+// attempt.
+func requiredPlacementLabels(providerCR *infravirtrigaudiov1beta1.Provider, auth *providerv1.NetworkAuthorization, nics int) []string {
+	if auth != nil {
+		return requiredEntryLabels(auth)
+	}
+	if providerType(providerCR) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor || mutationOff(guardMultiNICAgentLabel) {
+		return nil
+	}
+	return netcatalog.RequiredNICLabels(nics)
 }

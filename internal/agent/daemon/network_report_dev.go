@@ -24,6 +24,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -52,8 +54,8 @@ const (
 	sysClassNet = "/sys/class/net"
 )
 
-// netReporter keeps the network report's snapshot for the storage
-// configuration's one physical network.
+// netReporter keeps the network report's snapshot of one physical network
+// of the storage configuration.
 type netReporter struct {
 	physnet string
 	bridge  string
@@ -70,11 +72,6 @@ type netReporter struct {
 	// them in place of the snapshot's, so they follow the helper's
 	// filtering at once rather than one refresh late.
 	live func() []string
-	// repair, when set, reconciles the VM network before each refresh of
-	// run (the network reconcile).
-	repair func(context.Context)
-	// every is run's period (netReportEvery; tests set their own).
-	every time.Duration
 }
 
 // netCapsTimeout bounds the net helper's answer about its filters.
@@ -86,33 +83,15 @@ type netSnapshot struct {
 	state *providerv1.PhysnetState
 }
 
-// newNetReporter returns the reporter of the network section n; caps (nil:
+// newNetReporter returns the reporter of physical network n; caps (nil:
 // none) reports the anti-spoofing capabilities the net helper enforces.
 func newNetReporter(n *config.CloudHypervisorNetwork, sysfs string, now func() time.Time, caps func(context.Context) []string) *netReporter {
-	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now, caps: caps, every: netReportEvery}
+	return &netReporter{physnet: n.Physnet, bridge: n.Bridge, sysfs: sysfs, now: now, caps: caps}
 }
 
 // refresh takes a new snapshot.
 func (r *netReporter) refresh() {
 	r.snap.Store(&netSnapshot{at: r.now(), state: r.check()})
-}
-
-// run refreshes the snapshot every r.every until ctx ends, after the
-// network reconcile (repair) when there is one.
-func (r *netReporter) run(ctx context.Context) {
-	t := time.NewTicker(r.every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			if r.repair != nil && !guard.Off(guard.NetFilterPeriodicReconcile) {
-				r.repair(ctx)
-			}
-			r.refresh()
-		}
-	}
 }
 
 // notReady is the state of the physical network, not ready for reason.
@@ -219,11 +198,82 @@ func (r *netReporter) state() *providerv1.PhysnetState {
 	return st
 }
 
+// netReports are the network reports of every configured physical network,
+// sorted by name, refreshed together.
+type netReports struct {
+	reps []*netReporter
+	// repair, when set, reconciles the VM network before each refresh of
+	// run (the network reconcile), once for all physical networks.
+	repair func(context.Context)
+	// every is run's period (netReportEvery; tests set their own).
+	every time.Duration
+}
+
+// newNetReports returns the reports of physnets (sorted by name), each
+// read from sysfs at now, with caps.
+func newNetReports(physnets []config.CloudHypervisorNetwork, sysfs string, now func() time.Time,
+	caps func(context.Context) []string, live func() []string) *netReports {
+	ps := slices.Clone(physnets)
+	sort.Slice(ps, func(i, j int) bool { return ps[i].Physnet < ps[j].Physnet })
+	out := &netReports{every: netReportEvery}
+	for i := range ps {
+		r := newNetReporter(&ps[i], sysfs, now, caps)
+		r.live = live
+		out.reps = append(out.reps, r)
+	}
+	return out
+}
+
+// refresh takes a new snapshot of every physical network.
+func (s *netReports) refresh() {
+	for _, r := range s.reps {
+		r.refresh()
+	}
+}
+
+// states is every physical network's state from its snapshot, sorted by
+// name: each one truthful on its own (a bridge missing on one does not
+// change another's).
+func (s *netReports) states() []*providerv1.PhysnetState {
+	out := make([]*providerv1.PhysnetState, 0, len(s.reps))
+	for _, r := range s.reps {
+		out = append(out, r.state())
+	}
+	return out
+}
+
+// run refreshes the snapshots every s.every until ctx ends, after the
+// network reconcile (repair) when there is one.
+func (s *netReports) run(ctx context.Context) {
+	t := time.NewTicker(s.every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if s.repair != nil && !guard.Off(guard.NetFilterPeriodicReconcile) {
+				s.repair(ctx)
+			}
+			s.refresh()
+		}
+	}
+}
+
+// physnets is the storage configuration's physical networks (none without
+// a network section).
+func (s *agentStorage) physnets() []config.CloudHypervisorNetwork {
+	if s == nil || s.sc == nil || s.sc.CloudHypervisor == nil {
+		return nil
+	}
+	return s.sc.CloudHypervisor.PhysicalNetworks()
+}
+
 // netSource is the agent's network report as the server's NetworkSource;
 // nil when the storage configuration has no network section (the server
 // then answers with no physical networks).
 func (s *agentStorage) netSource() server.NetworkSource {
-	if s == nil || s.sc == nil || s.sc.CloudHypervisor == nil || s.sc.CloudHypervisor.Network == nil {
+	if len(s.physnets()) == 0 {
 		return nil
 	}
 	return s
@@ -253,16 +303,22 @@ func (a vmNetAdapter) VMNetworkState(ctx context.Context, vm string, binding []b
 	return v.VMNetworkState(ctx, vm, binding)
 }
 
-// NetworkState implements server.NetworkSource from the snapshot, without
-// waiting for anything. Before the network is attached (or when attaching
-// it failed: the cause is in the agent log) and after the storage is
-// closed, the physical network is reported not ready (HELPER_UNAVAILABLE).
+// NetworkState implements server.NetworkSource from the snapshots, without
+// waiting for anything: one state per configured physical network, sorted
+// by name. Before the network is attached (or when attaching it failed: the
+// cause is in the agent log) and after the storage is closed, every
+// physical network is reported not ready (HELPER_UNAVAILABLE).
 func (s *agentStorage) NetworkState(context.Context) []*providerv1.PhysnetState {
 	r := s.netReport.Load()
 	if r == nil {
-		return []*providerv1.PhysnetState{{Name: s.sc.CloudHypervisor.Network.Physnet, Reason: hostidentity.PhysnetHelperUnavailable}}
+		var out []*providerv1.PhysnetState
+		for _, n := range s.physnets() {
+			out = append(out, &providerv1.PhysnetState{Name: n.Physnet, Reason: hostidentity.PhysnetHelperUnavailable})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].GetName() < out[j].GetName() })
+		return out
 	}
-	return []*providerv1.PhysnetState{r.state()}
+	return r.states()
 }
 
 // startNetReport starts the network report once the network is attached;
@@ -275,16 +331,15 @@ func (s *agentStorage) startNetReport(ctx context.Context, log logr.Logger) {
 	if !s.netAttached || s.netSource() == nil {
 		return
 	}
-	r := newNetReporter(s.sc.CloudHypervisor.Network, sysClassNet, time.Now, s.netCaps)
-	r.live = s.netLiveCaps
+	r := newNetReports(s.physnets(), sysClassNet, time.Now, s.netCaps, s.netLiveCaps)
 	r.repair = func(ctx context.Context) { s.repairNetwork(ctx, log) }
 	r.refresh()
 	s.netReport.Store(r)
 	// The executor realises a network authorisation only against the
-	// physical network's current reported state (none once the storage is
+	// physical networks' current reported state (none once the storage is
 	// closed).
 	if px, ok := s.exec.(physnetStateSetter); ok {
-		px.SetPhysnetState(s.physnetState)
+		px.SetPhysnetStates(s.physnetStates)
 	}
 	s.netReportDone = make(chan struct{})
 	go func() {
@@ -294,17 +349,17 @@ func (s *agentStorage) startNetReport(ctx context.Context, log logr.Logger) {
 }
 
 // physnetStateSetter is an executor that realises network authorisations
-// against the physical network's state (the cloudhypervisor executor).
+// against the physical networks' state (the cloudhypervisor executor).
 type physnetStateSetter interface {
-	SetPhysnetState(f func() *providerv1.PhysnetState)
+	SetPhysnetStates(f func() []*providerv1.PhysnetState)
 }
 
-// physnetState is the physical network's state from the report's snapshot
+// physnetStates is the physical networks' state from the reports' snapshots
 // (nil: no report).
-func (s *agentStorage) physnetState() *providerv1.PhysnetState {
+func (s *agentStorage) physnetStates() []*providerv1.PhysnetState {
 	r := s.netReport.Load()
 	if r == nil {
 		return nil
 	}
-	return r.state()
+	return r.states()
 }

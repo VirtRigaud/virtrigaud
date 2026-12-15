@@ -254,11 +254,18 @@ func refuse(catalogue bool, reason, format string, args ...any) Decision {
 //     needs an address claim, so without Request.ClaimsAvailable it is
 //     refused (ClaimStoreUnavailable).
 //
+// In both modes a VM that sets a gateway on more than one NIC is refused
+// (MultipleGateways): the guest gets one default route, and a second
+// gateway is never silently dropped.
+//
 // A placed VM with no record (placed before the catalogue existed) is
 // authorised against the current entries and recorded then; a placed VM
 // with a record is refused when the catalogue is gone (EntryNotFound).
 func Resolve(req Request) Decision {
 	catalogue := HasCatalogue(req.Networks)
+	if d, refused := checkGateways(req, catalogue); refused {
+		return d
+	}
 	if !catalogue {
 		// A VM placed on catalogue entries never falls back to the legacy
 		// (host-configured) network when the catalogue is removed.
@@ -542,4 +549,20 @@ func lastAddr(p netip.Prefix) netip.Addr {
 	var out [4]byte
 	binary.BigEndian.PutUint32(out[:], v)
 	return netip.AddrFrom4(out)
+}
+
+// checkGateways refuses req's VM when more than one of its NICs sets a
+// gateway (spec.networks[].gateway).
+func checkGateways(req Request, catalogue bool) (Decision, bool) {
+	refs := make([]infrav1beta1.VMNetworkRef, len(req.NICs))
+	for i := range req.NICs {
+		refs[i] = req.NICs[i].Ref
+	}
+	gws := infrav1beta1.NICsWithGateway(refs)
+	if len(gws) < 2 {
+		return Decision{}, false
+	}
+	return refuse(catalogue, k8s.ReasonNetworkMultipleGateways,
+		"spec.networks[%d] (%s) and spec.networks[%d] (%s) both set a gateway: the guest gets one default route, so "+
+			"set the gateway on one NIC only", gws[0], req.NICs[gws[0]].Ref.Name, gws[1], req.NICs[gws[1]].Ref.Name), true
 }

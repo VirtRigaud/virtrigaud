@@ -5,6 +5,42 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 22:00] - Several NICs per Cloud Hypervisor VM, on several physical networks per host (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/executor/cloudhypervisor/network_linux.go`: a VM may have up to `MaxNICs` = 10 NICs (the API's bound on `spec.networks` and on a network authorisation; Cloud Hypervisor puts every virtio device on one PCI segment of 31 device slots, and ten NICs keep every NIC name one digit). The `i`-th network is NIC `net<i>`, so names, TAPs and derived MACs are stable across power cycles, recovery and agent restarts. Each NIC is on its own physical network: the one its authorisation names, or, without one, the host's only physical network; a host with several physical networks realises no NIC without an authorisation. `AttachNetworks` takes the host's physical networks (at most `MaxPhysnets` = 8, the net helper's bridge bound), each with its segment.
+- `internal/agent/executor/cloudhypervisor/network_auth_linux.go`: `SetPhysnetStates`; every authorised NIC is checked against its own physical network (configured on the host, reported ready, untagged, at the authorised MTU, enforcing its anti-spoofing mode now) before anything is made: one NIC that cannot be realised refuses the whole Create, power-on or reboot.
+- `internal/agent/config/storage_dev.go`: `cloudHypervisor.networks[]` (exclusive with `cloudHypervisor.network`): 1 to 8 physical networks, each named once and on a bridge of its own, each with its own access VLAN and MTU.
+- `internal/agent/daemon/network_dev.go`, `internal/agent/daemon/network_report_dev.go`: the Linux bridge backend gets every configured physical network (each bridge and VLAN checked against the helper's allow-list, or the agent does not start); the network report states each physical network on its own, sorted by name.
+- `internal/agent/internal/guard/guard.go`: mutation guards `ch-net-max-nics`, `ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic` and `ch-net-bridge-once-per-physnet`, each killed by a test.
+- `internal/controller/mutation_guard.go`: manager mutation guards `nic-status-fresh-after-write`, `nic-status-expiry-on-deletion`, `nic-status-expiry-keeps-immediate` and `multi-nic-agent-label`, and agent guard `ch-net-one-gateway`, each killed by a test.
+- `internal/hostidentity/network.go`, `internal/agent/answer/answer.go`, `internal/providers/cloudhypervisor/hello.go`: agent API version 10 (`MultiNICAgentAPIVersion`): the agent realises a VM with more than one NIC; the Cloud Hypervisor Provider speaks 10 and routes agents of versions 10 and 9 (update Providers before agents).
+- `internal/netcatalog/labels.go`, `internal/controller/host_network.go`, `internal/controller/host_controller_answer.go`, `internal/controller/virtualmachine_network_auth.go`, `internal/controller/virtualmachine_controller.go`: a Host whose verified answer comes from an agent of API 10 or later gets the reported label `agent.net.virtrigaud.io/multi-nic`; a Cloud Hypervisor VM with more than one NIC (with a network authorisation, or in legacy mode) is placed, and its authorisation sent, only to a host with it, so an older agent never refuses a second NIC on every retry.
+- `api/infra.virtrigaud.io/v1beta1/network_gateway.go`, `api/infra.virtrigaud.io/v1beta1/virtualmachine_webhook.go`, `internal/netcatalog/resolve.go`, `internal/k8s/conditions.go`, `internal/agent/executor/cloudhypervisor/network_linux.go`: a Cloud Hypervisor VM that sets `spec.networks[].gateway` on more than one NIC is refused, never given only one: by the VirtualMachine webhook for a Provider in its namespace (advisory; an update that keeps it is admitted), by the manager before anything is sent (`NetworkAuthorized` reason `MultipleGateways`, catalogue and legacy mode, naming both NICs), and by the agent (not performed).
+- `api/infra.virtrigaud.io/v1beta1/network_gateway_test.go`, `internal/netcatalog/resolve_test.go`, `internal/netcatalog/multinic_labels_test.go`, `internal/controller/virtualmachine_network_multinic_test.go`: tests for the gateway refusal and the multi-NIC placement labels; the envtest also covers a host without the multi-NIC label and a VM with two gateways.
+- `internal/agent/executor/cloudhypervisor/network_multinic_linux_test.go`, `internal/agent/config/cloudhypervisor_linux_test.go`, `internal/agent/daemon/network_internal_dev_test.go`, `internal/agent/daemon/network_report_internal_dev_test.go`: 2 to 4 NICs on two physical networks, the NIC limit, a failure at NIC `k` (prepare, open, `vm.add-net`, read-back, one TAP's filter refused) releasing every TAP of the launch, a failed release left in doubt, recovery after an agent restart and of a launch in doubt with every NIC, per-physical-network reports and configuration checks.
+- `internal/controller/virtualmachine_network_multinic_envtest_test.go`: a two-NIC VM on two entries is placed only on a host that reports both, is refused whole (nothing sent) when one NIC's entry is not granted, claims one MAC per NIC on its own physical network, shows each NIC's status, and refuses a reorder or a removed NIC (`NetworkChangeNeedsRecreate`).
+- `internal/controller/virtualmachine_network_status_fresh_test.go`: tests for the network status fixes below.
+- `examples/hostpool-network-catalog.yaml`: a second entry on another physical network and a VM with two NICs.
+
+### Fixed
+- `internal/controller/virtualmachine_network_status.go`: a fresh verified NIC answer is noted only once the stored status shows it (after a successful status write, or when nothing changed), and a failed write drops it, so a status the answer did not reach is expired on time; fresh answers are pruned on their own, not only with the refresh marks, and forgotten for a VM that is gone.
+- `internal/controller/virtualmachine_controller.go`: NIC status no fresh verified answer confirms is expired on the deletion path too (a VM being deleted can stay blocked a long time), and a reconcile of a VM showing fresh NIC state is requeued no later than the end of its fresh window; an immediate requeue (`Requeue` with no `RequeueAfter`) or a shorter one is never lengthened by it.
+
+### Changed
+- `internal/agent/server/network_auth.go`: the admission's GoDoc says each NIC is realised on the physical network its authorisation names.
+- `docs/network-catalogue.md`, `docs/per-host-agent-development.md`: several NICs per VM, several physical networks in the agent's configuration and report, failure semantics.
+
+### Why
+VMs need more than one NIC, including NICs on different physical networks, and each NIC must be authorised, claimed, enforced and reported on its own, all or nothing, so a VM never runs with fewer NICs than it asks for and a request's name never chooses a physical network.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 19:00] - Per-NIC network status of Cloud Hypervisor VMs and VMNetworkAttachment status (development builds only)
 **Author:** @wrkode (William Rizzo)
 

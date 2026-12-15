@@ -18,9 +18,10 @@ limitations under the License.
 
 package cloudhypervisor
 
-// A VM's network (development builds only): at most one virtio-net NIC, on
-// the host's one configured physical network (a preconfigured Linux bridge),
-// through the agent's backend-neutral attachment lifecycle (netlife).
+// A VM's network (development builds only): up to MaxNICs virtio-net NICs,
+// each on one of the host's configured physical networks (a preconfigured
+// Linux bridge each), through the agent's backend-neutral attachment
+// lifecycle (netlife).
 //
 //   - Intent: the launch step records the NIC (its name, its MAC derived
 //     from the VM UID, the physical network with its access VLAN and MTU,
@@ -58,12 +59,26 @@ package cloudhypervisor
 // none and the guest learns its MTU from DHCP or its cloud-init network
 // configuration; the TAP and the bridge carry the physical network's.
 //
-// The Create request's networks carry nothing the executor honours: a
-// network's name is empty or the host's physical network, and a MAC, a
-// bridge, a network name, a VLAN or a NIC model (other than virtio) is
-// refused rather than ignored (no request field selects a bridge or a
-// VLAN: the physical network's VLAN is the host's configuration), and so is a second network, a member the
-// manager's NetworkAttachment does not have, or a member named twice.
+// Several NICs (at most MaxNICs) are realised in the request's order: the
+// i-th network is NIC net<i>, so the names, the TAPs and the derived MACs
+// are the same at every launch, power cycle, recovery and agent restart.
+// Each NIC is on its own physical network (a host may configure several,
+// each a bridge with its own access VLAN and MTU): with a network
+// authorisation, the one the authorisation names for it; without one, the
+// host's only physical network (a host with several realises no NIC
+// without an authorisation: a physical network is chosen per NIC only by
+// the manager's catalogue and grant, never by a request's name). Every NIC
+// is checked, prepared, added and read back; one that fails fails the whole
+// launch (released, or in doubt), and a VM is never booted with fewer NICs
+// than it asks for.
+//
+// The Create request's networks carry nothing else the executor honours: a
+// network's name (without an authorisation) is empty or the host's
+// physical network, and a MAC, a bridge, a network name, a VLAN or a NIC
+// model (other than virtio) is refused rather than ignored (no request field
+// selects a bridge or a VLAN: a physical network's VLAN is the host's
+// configuration), and so is a member the manager's NetworkAttachment does
+// not have, or a member named twice.
 
 import (
 	"bytes"
@@ -75,6 +90,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -95,8 +111,26 @@ type Network interface {
 	netlife.EndpointOpener
 }
 
-// MaxNICs is the number of NICs a VM may have.
-const MaxNICs = 1
+// MaxNICs is the number of NICs a VM may have: the API's bound on a VM's
+// networks and on a network authorisation (10). Cloud Hypervisor puts every
+// virtio device on PCI segment 0, which has 31 device slots; ten NICs leave
+// room for the root, seed and data disks the agent attaches today, and keep
+// every NIC name one digit (net0 to net9).
+const MaxNICs = 10
+
+// MaxPhysnets is the number of physical networks one host's agent may
+// configure: the net helper's bound on its bridges (each physical network
+// has a bridge of its own).
+const MaxPhysnets = 8
+
+// Physnet is one physical network of the host, as the executor realises
+// NICs on it: its name and its segment (access VLAN and MTU).
+type Physnet struct {
+	// Name is the physical network's name.
+	Name string
+	// Segment is its access VLAN (or none) and MTU (or the bridge's).
+	Segment netlife.Segment
+}
 
 // nicRecord is one NIC in a VM record.
 type nicRecord struct {
@@ -120,31 +154,59 @@ type nicRecord struct {
 	Authorized *nicAuthorization `json:"authorized,omitempty"`
 }
 
-// AttachNetwork gives the executor its network backend, the physical network
-// every NIC attaches to and that network's segment (access VLAN and MTU).
-// Without one, a Create that asks for a network is refused.
+// AttachNetwork gives the executor its network backend and one physical
+// network with its segment (AttachNetworks).
 func (e *Executor) AttachNetwork(b Network, physnet string, seg netlife.Segment) error {
-	if b == nil || !netlife.ValidPhysnet(physnet) || seg.Validate() != nil {
-		return errors.New("cloudhypervisor: a network backend, a valid physical network and a valid segment are required")
+	return e.AttachNetworks(b, []Physnet{{Name: physnet, Segment: seg}})
+}
+
+// AttachNetworks gives the executor its network backend and the host's
+// physical networks (1 to MaxPhysnets, each named once), each with its
+// segment (access VLAN and MTU). Without them, a Create that asks for a
+// network is refused.
+func (e *Executor) AttachNetworks(b Network, physnets []Physnet) error {
+	if b == nil || len(physnets) == 0 || len(physnets) > MaxPhysnets {
+		return fmt.Errorf("cloudhypervisor: a network backend and 1 to %d physical networks are required", MaxPhysnets)
+	}
+	m := make(map[string]netlife.Segment, len(physnets))
+	for _, p := range physnets {
+		if _, dup := m[p.Name]; dup || !netlife.ValidPhysnet(p.Name) || p.Segment.Validate() != nil {
+			return errors.New("cloudhypervisor: every physical network needs a valid name, used once, and a valid segment")
+		}
+		m[p.Name] = p.Segment
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.net, e.physnet, e.segment = b, physnet, seg
+	e.net, e.physnets = b, m
 	return nil
 }
 
-// network returns the backend and physical network (nil: none).
-func (e *Executor) network() (Network, string) {
+// network returns the backend (nil: none).
+func (e *Executor) network() Network {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.net, e.physnet
+	return e.net
 }
 
-// networkSegment returns the physical network's segment.
-func (e *Executor) networkSegment() netlife.Segment {
+// physnetSegment returns the configured segment of physical network name,
+// and whether this host has it.
+func (e *Executor) physnetSegment(name string) (netlife.Segment, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.segment
+	seg, ok := e.physnets[name]
+	return seg, ok
+}
+
+// physnetNames returns the host's physical networks, sorted.
+func (e *Executor) physnetNames() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]string, 0, len(e.physnets))
+	for p := range e.physnets {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // networkJSON is an entry of the Create request's networks_json: every
@@ -238,11 +300,12 @@ func checkNetworkKeys(raw string) error {
 	return err
 }
 
-// nicIntent returns the NICs a Create asks for: none, or one on the host's
-// physical network with its derived MAC. With host it also checks them
-// against the host's current state (a network backend, the physical
-// network's report, the anti-spoofing capabilities); without, only the
-// request itself (the same answer for the same request at every run).
+// nicIntent returns the NICs a Create asks for: none, or one per network,
+// in order (NICName(i) for the i-th), each on its physical network with its
+// MAC (claimed, or derived). With host it also checks them against the
+// host's current state (a network backend, each physical network's report,
+// the anti-spoofing capabilities); without, only the request itself and the
+// host's configuration (the same answer for the same request at every run).
 func (e *Executor) nicIntent(op executor.Operation, host bool) ([]nicRecord, error) {
 	var req providerv1.CreateRequest
 	if err := proto.Unmarshal(op.Payload, &req); err != nil {
@@ -260,50 +323,102 @@ func (e *Executor) nicIntent(op executor.Operation, host bool) ([]nicRecord, err
 	if len(nets) == 0 {
 		return nil, checkNoAuthorizedNICs(auth)
 	}
+	if len(nets) > MaxNICs && !guard.Off(guard.CHNetMaxNICs) {
+		return nil, fmt.Errorf("%w: %d networks, at most %d are supported", errRequest, len(nets), MaxNICs)
+	}
 	if !guard.Off(guard.CHNetTenantFieldsRefused) {
-		if len(nets) > MaxNICs {
-			return nil, fmt.Errorf("%w: %d networks, at most %d is supported", errRequest, len(nets), MaxNICs)
-		}
-		n := nets[0]
-		if n.MacAddress != "" || n.Bridge != "" || n.NetworkName != "" || n.Portgroup != "" || n.VLAN != 0 || n.PCISlotNumber != nil ||
-			(n.Model != "" && n.Model != "virtio") {
-			return nil, fmt.Errorf("%w: a network names a MAC, bridge, network, VLAN, slot or model, which this executor does not honour", errRequest)
+		for i, n := range nets {
+			if n.MacAddress != "" || n.Bridge != "" || n.NetworkName != "" || n.Portgroup != "" || n.VLAN != 0 || n.PCISlotNumber != nil ||
+				(n.Model != "" && n.Model != "virtio") {
+				return nil, fmt.Errorf("%w: network %d names a MAC, bridge, network, VLAN, slot or model, which this executor does not honour",
+					errRequest, i)
+			}
 		}
 	}
-	b, physnet := e.network()
-	if b == nil && host {
+	// One default route: a second gateway is refused, never dropped.
+	if !guard.Off(guard.CHNetOneGateway) {
+		first := -1
+		for i, n := range nets {
+			if strings.TrimSpace(n.Gateway) == "" {
+				continue
+			}
+			if first >= 0 {
+				return nil, fmt.Errorf("%w: networks %d and %d both set a gateway; the guest gets one default route", errRequest, first, i)
+			}
+			first = i
+		}
+	}
+	if e.network() == nil && host {
 		return nil, fmt.Errorf("%w: a network is requested and this host has none configured", errRequest)
 	}
-	// With a network authorisation, the NICs are the authorised ones on
-	// the host's physical network (authorisedNICs); without one, a network
-	// names the host's physical network, or none.
+	// With a network authorisation, each NIC is on the physical network
+	// its authorisation names (checkAuthorizedNICs); without one, on the
+	// host's only physical network (unauthorizedPhysnet).
+	physnets := make([]string, len(nets))
 	if auth != nil {
-		if err := e.checkAuthorizedNICs(auth, nets, physnet, host); err != nil {
+		if err := e.checkAuthorizedNICs(auth, nets, host); err != nil {
 			return nil, err
 		}
-	} else if n := nets[0].Name; n != "" && n != physnet && !guard.Off(guard.CHNetRequestStrict) {
-		return nil, fmt.Errorf("%w: a network names another physical network than the host's", errRequest)
-	}
-	id := netlife.AttachmentID{VMUID: op.VMUID, NIC: netlife.NICName(0)}
-	if !id.Valid() {
-		return nil, fmt.Errorf("%w: the VM UID", errRequest)
-	}
-	mac := netlife.DeriveMAC(id).String()
-	if auth != nil {
-		// A claimed MAC is the NIC's MAC; without one the derived MAC is
-		// (a VM created before claims keeps its MAC).
-		if c := canonicalMAC(auth.GetNics()[0].GetMac()); c != "" {
-			mac = c
+		for i := range nets {
+			physnets[i] = auth.GetNics()[i].GetPhysicalNetwork()
+		}
+	} else {
+		for i, n := range nets {
+			if physnets[i], err = e.unauthorizedPhysnet(i, n.Name); err != nil {
+				return nil, err
+			}
 		}
 	}
-	n := nicRecord{Name: id.NIC, MAC: mac, Physnet: physnet, Op: hex.EncodeToString(op.OpID)}
-	if !guard.Off(guard.CHNetSegmentRecorded) {
-		n.Segment = e.networkSegment()
+	out := make([]nicRecord, 0, len(nets))
+	for i := range nets {
+		id := netlife.AttachmentID{VMUID: op.VMUID, NIC: netlife.NICName(i)}
+		if !id.Valid() {
+			return nil, fmt.Errorf("%w: the VM UID", errRequest)
+		}
+		mac := netlife.DeriveMAC(id).String()
+		if auth != nil {
+			// A claimed MAC is the NIC's MAC; without one the derived MAC is
+			// (a VM created before claims keeps its MAC).
+			if c := canonicalMAC(auth.GetNics()[i].GetMac()); c != "" {
+				mac = c
+			}
+		}
+		n := nicRecord{Name: id.NIC, MAC: mac, Physnet: physnets[i], Op: hex.EncodeToString(op.OpID)}
+		if !guard.Off(guard.CHNetSegmentRecorded) {
+			// The segment of the NIC's own physical network (a host's
+			// physical networks may differ in VLAN and MTU).
+			n.Segment, _ = e.physnetSegment(physnets[i])
+		}
+		if auth != nil {
+			n.Authorized = recordedAuthorization(auth.GetNics()[i])
+		}
+		out = append(out, n)
 	}
-	if auth != nil {
-		n.Authorized = recordedAuthorization(auth.GetNics()[0])
+	return out, nil
+}
+
+// unauthorizedPhysnet is the physical network of network i, named name, of
+// a Create without a network authorisation: the host's only one. A host
+// with several realises no NIC without an authorisation (which network a
+// NIC is on is chosen only by the manager's catalogue and grant, never by
+// a name in the request); a name other than the host's physical network is
+// refused. A host with none (no backend, checked without the host) gives
+// none.
+func (e *Executor) unauthorizedPhysnet(i int, name string) (string, error) {
+	names := e.physnetNames()
+	if len(names) > 1 && !guard.Off(guard.CHNetUnauthorizedOnePhysnet) {
+		return "", fmt.Errorf("%w: network %d carries no network authorisation and this host has %d physical networks: "+
+			"a NIC's physical network is chosen only by an authorisation", errRequest, i, len(names))
 	}
-	return []nicRecord{n}, nil
+	switch {
+	case name != "" && slices.Contains(names, name):
+		return name, nil
+	case name != "" && !guard.Off(guard.CHNetRequestStrict):
+		return "", fmt.Errorf("%w: network %d names another physical network than the host's", errRequest, i)
+	case len(names) == 0:
+		return "", nil
+	}
+	return names[0], nil
 }
 
 // antiSpoof is the anti-spoofing mode n is realised with: its recorded
@@ -373,7 +488,7 @@ func (e *Executor) addNICs(ctx context.Context, c *Client, vm string, rec *vmRec
 	if len(want) == 0 {
 		return nil
 	}
-	b, _ := e.network()
+	b := e.network()
 	if b == nil {
 		return errNoNetwork
 	}
@@ -515,7 +630,7 @@ func (e *Executor) setForwarding(ctx context.Context, vm string, up bool) error 
 	if err != nil || !ok || len(rec.NICs) == 0 {
 		return err
 	}
-	b, _ := e.network()
+	b := e.network()
 	if b == nil {
 		return errNoNetwork
 	}
@@ -595,7 +710,7 @@ func (e *Executor) releaseNICs(ctx context.Context, vm string, rec *vmRecord) er
 	if len(rec.NICs) == 0 {
 		return nil
 	}
-	b, _ := e.network()
+	b := e.network()
 	if b == nil {
 		return errNoNetwork
 	}
@@ -701,7 +816,7 @@ func (e *Executor) releaseLaunchNICs(ctx context.Context, vm string, cause error
 // out (reported as drift). The TAPs are listed again before a VM's actions
 // when a step ran since the last listing.
 func (e *Executor) ReconcileNetwork(ctx context.Context) (netlife.Report, error) {
-	b, _ := e.network()
+	b := e.network()
 	if b == nil {
 		return netlife.Report{}, nil
 	}
@@ -856,7 +971,7 @@ func (e *Executor) VMNetworkState(ctx context.Context, vm string, binding []byte
 	if !ok {
 		rec = vmRecord{}
 	}
-	b, _ := e.network()
+	b := e.network()
 	if b == nil {
 		if len(rec.NICs) == 0 {
 			return nil, nil

@@ -12,10 +12,10 @@
 # CEL rules) and the HostPool admission webhook vhostpool.kb.io checks the
 # address policies (CIDR syntax, canonical form, IP family, overlapping
 # prefixes, reserved addresses inside a prefix) and that an entry's
-# physicalNetwork, segmentation, mtu and antiSpoof never change. No controller
-# resolves, grants or enforces an entry yet, and the cloudhypervisor Provider
-# does not read the cloudHypervisor block or spec.networks[].addresses yet.
-# Cloud Hypervisor networking is for development builds only: release builds
+# physicalNetwork, segmentation, mtu and antiSpoof never change. In development
+# builds the manager resolves and grants each VM NIC's entry and the host
+# realises and enforces it (Access VLAN entries are not realised by the host
+# agent yet). Cloud Hypervisor networking is for development builds only: release builds
 # validate these fields but never act on them.
 # See docs/network-catalogue.md.
 #
@@ -58,6 +58,17 @@ spec:
           - 2001:db8:120::1
       macPolicy:
         tenantSupplied: Deny
+      consumerNamespaceSelector:
+        matchLabels:
+          team: payments
+    # A second entry on another physical network (its own bridge on each
+    # host), for a VM's second NIC.
+    - name: payments-storage
+      physicalNetwork: storage
+      segmentation:
+        mode: Untagged
+      mtu: 9000
+      antiSpoof: MACOnly
       consumerNamespaceSelector:
         matchLabels:
           team: payments
@@ -109,3 +120,43 @@ spec:
           prefix: 24
         - address: 2001:db8:120::10
           prefix: 64
+---
+# The attachment of the second entry.
+apiVersion: infra.virtrigaud.io/v1beta1
+kind: VMNetworkAttachment
+metadata:
+  name: payments-storage
+  namespace: payments
+spec:
+  network:
+    cloudHypervisor:
+      catalogEntry: payments-storage
+---
+# A VM with two NICs on two physical networks (at most ten NICs). Each NIC is
+# resolved, granted and claimed on its own; the VM is placed only on a host
+# that reports both entries, and one NIC that is refused refuses the whole
+# VM. The i-th NIC is the host's net<i>: reordering, adding or removing a NIC
+# of a placed VM is refused (NetworkChangeNeedsRecreate).
+apiVersion: infra.virtrigaud.io/v1beta1
+kind: VirtualMachine
+metadata:
+  name: payments-db
+  namespace: payments
+spec:
+  providerRef:
+    name: ch-cluster
+    namespace: virtrigaud-system
+  classRef:
+    name: small
+  imageRef:
+    name: ubuntu-24-04
+  networks:
+    - name: net0
+      networkRef:
+        name: payments
+      addresses:
+        - address: 10.120.0.11
+          prefix: 24
+    - name: net1
+      networkRef:
+        name: payments-storage

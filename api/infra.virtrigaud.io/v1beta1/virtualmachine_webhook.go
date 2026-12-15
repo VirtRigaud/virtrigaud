@@ -139,7 +139,7 @@ func (v *VirtualMachineValidator) ValidateCreate(ctx context.Context, obj runtim
 	if !ok {
 		return nil, fmt.Errorf("expected a VirtualMachine object but got %T", obj)
 	}
-	return v.unattachedDisksWarnings(ctx, vm), v.validate(nil, vm)
+	return v.unattachedDisksWarnings(ctx, vm), v.validate(ctx, nil, vm)
 }
 
 // ValidateUpdate refuses a VirtualMachine update that sets or changes
@@ -163,7 +163,7 @@ func (v *VirtualMachineValidator) ValidateUpdate(ctx context.Context, oldObj, ne
 	if !old.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
-	return v.unattachedDisksWarnings(ctx, vm), v.validate(old, vm)
+	return v.unattachedDisksWarnings(ctx, vm), v.validate(ctx, old, vm)
 }
 
 // ValidateDelete always admits.
@@ -171,15 +171,17 @@ func (v *VirtualMachineValidator) ValidateDelete(_ context.Context, _ runtime.Ob
 	return nil, nil
 }
 
-// validate checks vm's spec.rebootRequestedAt against the clock and its
-// spec.disks against the ceiling (if any); old (nil on create) supplies the
+// validate checks vm's spec.rebootRequestedAt against the clock, its
+// spec.disks against the ceiling (if any) and its gateways (gatewayErrors);
+// old (nil on create) supplies the
 // reboot request and the disk sizes it already had.
-func (v *VirtualMachineValidator) validate(old, vm *VirtualMachine) error {
+func (v *VirtualMachineValidator) validate(ctx context.Context, old, vm *VirtualMachine) error {
 	now := time.Now
 	if v.Now != nil {
 		now = v.Now
 	}
 	errs := v.diskSizeErrors(old, vm)
+	errs = append(errs, v.gatewayErrors(ctx, old, vm)...)
 	if ferr := ValidateRebootRequest(old, vm, now()); ferr != nil {
 		errs = append(errs, ferr)
 	}

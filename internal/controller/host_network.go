@@ -33,13 +33,15 @@ import (
 
 // applyReportedLabels sets Host.status.reportedLabels from the network state
 // nw of a verified signed host answer and the catalogue of the Host's
-// HostPool (netcatalog.ReportedLabels). syncHostStatus clears the labels at
+// HostPool (netcatalog.ReportedLabels), with the labels that follow from the
+// answer's agent API version (netcatalog.WithAgentLabels). syncHostStatus clears the labels at
 // the start of every pass, so they hold only while each heartbeat verifies a
 // fresh answer: a missing, stale or unverified answer, an unreachable
 // Provider, a revoked or expired host all leave the Host with none. When the
 // HostPool cannot be read, only the physical network labels are set (no
 // catalogue entry is claimed realisable).
-func (r *HostReconciler) applyReportedLabels(ctx context.Context, host *infravirtrigaudiov1beta1.Host, nw *providerv1.HostNetwork) {
+func (r *HostReconciler) applyReportedLabels(ctx context.Context, host *infravirtrigaudiov1beta1.Host, nw *providerv1.HostNetwork,
+	agentAPI uint32) {
 	if nw == nil {
 		host.Status.ReportedLabels = nil
 		return
@@ -56,7 +58,7 @@ func (r *HostReconciler) applyReportedLabels(ctx context.Context, host *infravir
 				"host", host.Name, "pool", name, "error", err.Error())
 		}
 	}
-	host.Status.ReportedLabels = netcatalog.ReportedLabels(nw, networks)
+	host.Status.ReportedLabels = netcatalog.WithAgentLabels(netcatalog.ReportedLabels(nw, networks), agentAPI)
 }
 
 // hostsOfPool maps a HostPool to the Hosts of its namespace whose

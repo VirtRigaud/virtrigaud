@@ -19,6 +19,7 @@ limitations under the License.
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,6 +146,46 @@ func TestCloudHypervisorNetworkSegment(t *testing.T) {
 	} {
 		if _, err := config.ParseStorageConfig([]byte(withCH(sec))); err != nil {
 			t.Errorf("%s: %v", sec, err)
+		}
+	}
+}
+
+// The networks section names several physical networks, each on its own
+// bridge; it excludes the network section, and is bounded.
+func TestCloudHypervisorNetworksSection(t *testing.T) {
+	sc, err := config.ParseStorageConfig([]byte(withCH(`{"firmware":"/fw.bin","networks":[` +
+		`{"physnet":"dev","bridge":"vrtgbr0"},{"physnet":"san","bridge":"vrtgbr1","mtu":9000},` +
+		`{"physnet":"lab","bridge":"vrtgbr2","accessVLAN":120}]}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sc.CloudHypervisor.PhysicalNetworks()
+	if len(got) != 3 || got[0].Physnet != "dev" || got[1].MTU != 9000 || got[2].AccessVLAN != 120 || got[2].Bridge != "vrtgbr2" {
+		t.Fatalf("%+v", got)
+	}
+	one, err := config.ParseStorageConfig([]byte(withCH(`{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"vrtgbr0"}}`)))
+	if err != nil || len(one.CloudHypervisor.PhysicalNetworks()) != 1 || one.CloudHypervisor.PhysicalNetworks()[0].Physnet != "dev" {
+		t.Fatalf("the network section is one physical network: %+v %v", one, err)
+	}
+	var nine []string
+	for i := range config.MaxPhysnets + 1 {
+		nine = append(nine, fmt.Sprintf(`{"physnet":"p%d","bridge":"br%d"}`, i, i))
+	}
+	for name, sec := range map[string]string{
+		"both":             `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0"},"networks":[{"physnet":"san","bridge":"br1"}]}`,
+		"empty":            `{"firmware":"/fw.bin","networks":[]}`,
+		"too many":         `{"firmware":"/fw.bin","networks":[` + strings.Join(nine, ",") + `]}`,
+		"physnet twice":    `{"firmware":"/fw.bin","networks":[{"physnet":"dev","bridge":"br0"},{"physnet":"dev","bridge":"br1"}]}`,
+		"bridge twice":     `{"firmware":"/fw.bin","networks":[{"physnet":"dev","bridge":"br0"},{"physnet":"san","bridge":"br0"}]}`,
+		"bad entry":        `{"firmware":"/fw.bin","networks":[{"physnet":"dev","bridge":"br0"},{"physnet":"San","bridge":"br1"}]}`,
+		"entry VLAN 4095":  `{"firmware":"/fw.bin","networks":[{"physnet":"dev","bridge":"br0"},{"physnet":"san","bridge":"br1","accessVLAN":4095}]}`,
+		"entry MTU small":  `{"firmware":"/fw.bin","networks":[{"physnet":"dev","bridge":"br0","mtu":576}]}`,
+		"entry unknown":    `{"firmware":"/fw.bin","networks":[{"physnet":"dev","bridge":"br0","trunk":true}]}`,
+		"entry no bridge":  `{"firmware":"/fw.bin","networks":[{"physnet":"dev"}]}`,
+		"entry no physnet": `{"firmware":"/fw.bin","networks":[{"bridge":"br0"}]}`,
+	} {
+		if _, err := config.ParseStorageConfig([]byte(withCH(sec))); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }

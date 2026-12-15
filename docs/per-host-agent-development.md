@@ -1907,19 +1907,23 @@ kubectl get host <name> -n <namespace> -o jsonpath='{.status.agentStorage.pools}
 
 ### Network state on the Host (development builds)
 
-An agent of API version 8 or later reports the state of its configured physical
+An agent of API version 8 or later reports the state of each configured physical
 network in every signed answer to a `GetHostInfo` that asks for it (see
 [Network state](operation-grants-wire-shape.md#network-state)); the manager asks on
-every heartbeat. The agent reads the bridge of the storage configuration's
-`cloudHypervisor.network` section from sysfs every 30 seconds, off the request path,
-and changes nothing: the physical network is ready when the bridge exists, is a Linux
-bridge, has an MTU from 1280 to 9216 and does not filter VLANs. It reports no
+every heartbeat. The agent reads the bridge of each physical network of the storage
+configuration's `cloudHypervisor.network` or `cloudHypervisor.networks` section from
+sysfs every 30 seconds, off the request path, and changes nothing: a physical network
+is ready when its bridge exists, is a Linux bridge, has an MTU from 1280 to 9216 and
+does not filter VLANs. Each is reported on its own, sorted by name: one whose bridge
+is missing leaves the others as they are. It reports no
 anti-spoofing capability, because it enforces none yet. The report names the physical
 network only, never the bridge.
 
 From each verified report and the catalogue of the Host's `HostPool`, the manager sets
 `Host.status.reportedLabels` (see
-[network-catalogue.md](network-catalogue.md#hoststatusreportedlabels)). The labels are
+[network-catalogue.md](network-catalogue.md#hoststatusreportedlabels)); an agent of API
+version 10 or later also gets `agent.net.virtrigaud.io/multi-nic`, without which no VM
+with more than one NIC is placed on the host. The labels are
 cleared on every heartbeat that does not verify a fresh answer (no answer, a refused
 answer, an unreachable Provider, a revoked or expired host, an agent older than API
 version 8), and recomputed when the `HostPool` changes. They are never copied from
@@ -2725,7 +2729,8 @@ goes through a named durability point and that no `flock` is used.
 ### Cloud Hypervisor executor (development builds)
 
 `--executor=cloudhypervisor` runs real Cloud Hypervisor VMs on the agent's
-local storage: one host, at most one NIC on a preconfigured Linux bridge
+local storage: one host, up to ten NICs, each on one of the host's
+preconfigured Linux bridges
 (see [VM networking](#vm-networking-development-builds)), development builds on Linux only
 (package `internal/agent/executor/cloudhypervisor`). It needs
 `--dev-storage-config` with a `cloudHypervisor` section and
@@ -3194,13 +3199,14 @@ allocator. Networking is limited to the first NIC (below).
 
 ### VM networking (development builds)
 
-A Cloud Hypervisor VM can have one virtio-net NIC, attached through a TAP to
-one Linux bridge the host's administrator made beforehand, optionally as an
-access port of one VLAN with a set MTU. This is an early slice of
-networking: there is no trunk, no second NIC, no MAC or IP authorisation
-and no anti-spoofing yet, so a guest can send any frame into its VLAN (or
-onto the bridge without one). Use it only on disposable development hosts
-and isolated bridges.
+A Cloud Hypervisor VM can have up to ten virtio-net NICs, each attached
+through a TAP to one of the Linux bridges the host's administrator made
+beforehand (one bridge per physical network), optionally as an access port of
+the physical network's VLAN with a set MTU. A NIC without a catalogue
+authorisation (see [network-catalogue.md](network-catalogue.md)) has no MAC or
+IP authorisation and no anti-spoofing, so its guest can send any frame into
+its VLAN (or onto the bridge without one). Use it only on disposable
+development hosts and isolated bridges.
 
 **What the access VLAN isolates, and what it does not.** The access VLAN is
 the host administrator's choice, per host, for every VM NIC on that host;
@@ -3355,7 +3361,8 @@ bridges must be isolated development networks.
    `nft` is not set. It says at `IDENTIFY` that it understands TAP filters
    (`tap_filters`); the agent sends a filter to no other helper.
 3. Name the physical network and its bridge in the storage configuration's
-   `cloudHypervisor` section:
+   `cloudHypervisor` section (one physical network: `network`; several:
+   `networks`, below):
 
    ```json
    { "cloudHypervisor": { "firmware": "...", "network": { "physnet": "dev", "bridge": "vrtgbr0" } } }
@@ -3374,24 +3381,57 @@ bridges must be isolated development networks.
    configuration does not name the bridge too, or does not allow the access
    VLAN on it.
 
+   A host with several physical networks lists them in `networks` instead
+   (never both), one to eight, each named once and each on a bridge of its
+   own (two physical networks on one bridge would be one wire with two
+   address-uniqueness domains, so the agent refuses it), each with its own
+   optional access VLAN and MTU:
+
+   ```json
+   { "cloudHypervisor": { "firmware": "...", "networks": [
+       { "physnet": "dev", "bridge": "vrtgbr0" },
+       { "physnet": "storage", "bridge": "vrtgbr1", "mtu": 9000 } ] } }
+   ```
+
+   with the helper configuration naming every bridge:
+
+   ```json
+   { "network": { "bridges": ["vrtgbr0", "vrtgbr1"] } }
+   ```
+
+   The agent refuses to start when one physical network does not fit the
+   helper configuration. Each physical network is reported on its own (see
+   [Network state on the Host](#network-state-on-the-host-development-builds)).
+   A VM's NICs may be on different physical networks, each chosen by the
+   NIC's catalogue authorisation; a host with several physical networks
+   realises no NIC without one.
+
 **What a Create asks for.** The Create request's `networks_json` (the
 manager's list of `spec.networks`) is decoded strictly: an array of objects
 with the members of the manager's network attachment and no other, no member
 named twice (in any case), nothing after the array. No entry, `[]` or
-`null` makes no NIC. One entry makes one NIC on the host's physical network;
-its name must be empty or that physical network's name (`dev` in the
-example), so a VirtualMachine names it in `spec.networks[].name`. Every
-field that would choose something on the host is refused, not ignored: an entry with a MAC, a bridge, a network name, a portgroup, a VLAN,
-a PCI slot or a NIC model other than `virtio`, or a second entry, fails the
-launch as not performed. So does a network on a host without a `network`
+`null` makes no NIC. Each entry makes one NIC, in order (at most ten
+entries). With a network authorisation, the `i`-th NIC is on the physical
+network the authorisation names for it. Without one, every NIC is on the
+host's physical network, and its name must be empty or that physical
+network's name (`dev` in the example), so a VirtualMachine names it in
+`spec.networks[].name`; a host with several physical networks refuses a NIC
+without an authorisation. Every field that would choose something on the
+host is refused, not ignored: an entry with a MAC, a bridge, a network name,
+a portgroup, a VLAN, a PCI slot or a NIC model other than `virtio`, or more
+than ten entries, or more than one entry with a `Gateway` (the guest gets one
+default route), fails the launch as not performed. So does a network on a host without a `network`
 section. The static IP, prefix, gateway and DNS fields are the guest's
 business (cloud-init) and are not checked or enforced.
 
-**The NIC.** Its name is `net0`. Its MAC is derived from the VM UID and the
+**The NIC.** The `i`-th NIC's name is `net<i>` (`net0` to `net9`), in the
+order of the request, so a NIC keeps its name, MAC, TAP and place in the
+guest's device order across power cycles, relaunches, agent restarts and
+host reboots. Its MAC is derived from the VM UID and the
 NIC name (locally administered unicast, `02:` and 40 bits of a SHA-256), so it
 stays the same across restarts and relaunches; it is recorded in the VM
 record and not reported to the manager yet. Its TAP is named `vr` and 13
-base32 characters of `sha256(<vm-uid>/net0)` (15 bytes): deterministic, so
+base32 characters of `sha256(<vm-uid>/<nic>)` (15 bytes): deterministic, so
 the agent finds it again from its record after a restart, and independent of
 the placement, so two placements of one VM cannot both hold a TAP on one
 host. The TAP is persistent, in TAP mode with a virtio-net header, one queue
@@ -3454,8 +3494,12 @@ proves that the descriptor is that TAP's attached queue (a character device
 packet information, virtio-net header, persistent; a queue attached to
 nothing answers `EBADFD` and is refused), and sends it with
 `vm.add-net` `{"id":"net0","mac":...,"num_queues":2,"queue_size":256}` on its
-API connection; then `vm.info` must show exactly that NIC and MAC, or the VMM
-is discarded. The VMM never opens `/dev/net/tun`, makes no socket and holds no
+API connection, one NIC after the other in order; then `vm.info` must show
+exactly the recorded NICs, in order, with their names and MACs, or the VMM is
+discarded. A failure at any NIC (its TAP, its queue, its `vm.add-net`, or the
+read-back) fails the whole launch: the VMM is discarded and every TAP of the
+launch released (not performed), or the launch is in doubt with the TAPs kept
+recorded when one cannot be released. The VMM never opens `/dev/net/tun`, makes no socket and holds no
 capability: it cannot create a network device or attach to another TAP. The
 cloud-hypervisor profile allows the five tun requests it makes on a passed
 queue (see [The cloud-hypervisor profile](#the-cloud-hypervisor-profile-development-builds));
@@ -3596,7 +3640,9 @@ the stamp alone.
 `net-activate-empty-allow`, `helper-net-tap-name-derived`,
 `helper-net-bridge-configured`, `helper-net-owner-range`,
 `helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
-`ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-add-net-verified`,
+`ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-max-nics`,
+`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`, `ch-net-one-gateway`,
+`ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid`,
 `ch-net-deactivate-on-stop`, `helper-net-vlan-allowed`, `helper-net-vlan-enforceable`,
 `helper-net-access-port-exact`, `helper-net-segment-fail-closed`, `helper-net-mtu-checked`,
@@ -3616,15 +3662,10 @@ the stamp alone.
 fail when it is switched off
 (`hack/agent-mutation.sh`).
 
-**Not implemented yet.** Trunk segmentation, a VLAN or a physical network
-chosen per VM (every NIC of a host is on the host's one physical network and
-its one access VLAN), per-namespace network grants, telling the guest its MTU
-(through the virtio-net device or the cloud-init network configuration), a
-drift monitor that repairs a TAP's VLANs between operations, more than one
-NIC, multi-queue TAPs, a manager-supplied or tenant MAC (and reporting the
-MAC in the VM's status), MAC and IP authorisation and anti-spoofing (the
-backend refuses any allow-set at activation rather than claim one), per-NIC
-status, an Open vSwitch backend, named TAPs for live migration, removal of
+**Not implemented yet.** Trunk segmentation, a VLAN chosen per VM (every NIC
+on a physical network is on that physical network's one access VLAN), telling
+the guest its MTU through the virtio-net device, a drift monitor that repairs
+a TAP's VLANs between operations, multi-queue TAPs, an Open vSwitch backend, named TAPs for live migration, removal of
 orphaned TAPs through a fenced operation, and a lab-validated run (the
 nested lab script `test/agent-lab/ch-boot/network.sh` is written but has not
 been run).

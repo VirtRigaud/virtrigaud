@@ -1947,7 +1947,7 @@ const (
 	HelperNetNoIPv6First Name = "helper-net-no-ipv6-first"
 	// HelperNetTunOnly: the net helper acts on (and lists) only tun devices in TAP mode with the agent's prefix.
 	HelperNetTunOnly Name = "helper-net-tun-only"
-	// CHNetTenantFieldsRefused: a cloudhypervisor Create whose networks carry a MAC, bridge, network name or VLAN, or name more than one network, is refused (none is honoured yet).
+	// CHNetTenantFieldsRefused: a cloudhypervisor Create whose networks carry a MAC, bridge, network name, VLAN, slot or model is refused (none is honoured).
 	CHNetTenantFieldsRefused Name = "ch-net-tenant-fields-refused"
 	// CHNetAddNetVerified: after vm.add-net the VMM's configuration must show exactly the recorded NIC with the recorded MAC, or the VMM is discarded.
 	CHNetAddNetVerified Name = "ch-net-add-net-verified"
@@ -1981,6 +1981,16 @@ const (
 	NetSegmentReadBack Name = "net-segment-read-back"
 	// CHNetSegmentRecorded: a cloudhypervisor launch records each NIC's VLAN and MTU, and a relaunch whose segment changed releases the earlier TAP.
 	CHNetSegmentRecorded Name = "ch-net-segment-recorded"
+	// CHNetMaxNICs: a cloudhypervisor Create that asks for more than MaxNICs networks is refused.
+	CHNetMaxNICs Name = "ch-net-max-nics"
+	// CHNetUnauthorizedOnePhysnet: a host with several physical networks realises no NIC without a network authorisation (a request's name never chooses one).
+	CHNetUnauthorizedOnePhysnet Name = "ch-net-unauthorized-one-physnet"
+	// CHNetPhysnetPerNIC: every authorised NIC is checked against its own physical network (configured, ready, untagged, MTU, anti-spoofing), never another NIC's.
+	CHNetPhysnetPerNIC Name = "ch-net-physnet-per-nic"
+	// CHNetBridgeOncePerPhysnet: the agent's storage configuration refuses two physical networks on one bridge (one wire, two address-uniqueness domains).
+	CHNetBridgeOncePerPhysnet Name = "ch-net-bridge-once-per-physnet"
+	// CHNetOneGateway: a cloudhypervisor Create whose networks set a gateway on more than one NIC is refused (the guest gets one default route).
+	CHNetOneGateway Name = "ch-net-one-gateway"
 )
 
 // All lists every guard, in a fixed order.
@@ -2222,7 +2232,8 @@ func All() []Name {
 		HelperNetFilterMark, HelperNetFilterDownWhenNotReady, HelperNetFilterModeMatch, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
 		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
-		CHNetFilterAskedNow, CHNetAdmitFreshOnly,
+		CHNetFilterAskedNow, CHNetAdmitFreshOnly, CHNetMaxNICs, CHNetUnauthorizedOnePhysnet, CHNetPhysnetPerNIC,
+		CHNetBridgeOncePerPhysnet, CHNetOneGateway,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,

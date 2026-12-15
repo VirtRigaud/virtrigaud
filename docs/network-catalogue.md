@@ -15,8 +15,10 @@
 > and `Strict` on each NIC; `None` provides no isolation. The VM's
 > [per-NIC status](#virtualmachine-statusnetworks) shows the enforcement the
 > host signed it reads back, and an attachment's
-> [status](#vmnetworkattachment-status) whether its entry is usable. **Not implemented
-> yet:** VLAN access ports, and more than one NIC per VM. The fields are additive: existing objects
+> [status](#vmnetworkattachment-status) whether its entry is usable. A VM may
+> have up to ten NICs, each on its own entry (see
+> [Several NICs](#several-nics-per-vm)). **Not implemented
+> yet:** VLAN access ports. The fields are additive: existing objects
 > and the vSphere, libvirt and Proxmox Providers are unaffected.
 >
 > **Development builds only.** The fields are part of the v1beta1 API in every
@@ -289,6 +291,7 @@ each verified answer and the catalogue of the Host's `HostPool`, sets:
 |-------|----------|
 | `physnet.net.virtrigaud.io/<physicalNetwork>: "true"` | the host reports the physical network ready |
 | `cap.net.virtrigaud.io/<physicalNetwork>.<capability>: "true"` | the host reports it enforces `antispoof-mac`, `antispoof-ipv4` or `antispoof-ipv6` on that physical network |
+| `agent.net.virtrigaud.io/multi-nic: "true"` | the answer comes from an agent of API version 10 or later, which realises a VM with more than one NIC |
 | `entry.net.virtrigaud.io/<entry>: "true"` | the entry is valid (the webhook's checks), its physical network is ready, its segment is available (an `Access` VLAN in the host's allow-list on a bridge that filters VLANs, or `Untagged` on one that does not), the host's MTU equals the entry's, and the host reports every protection the entry's `antiSpoof` needs (`MACOnly`: `antispoof-mac`; `Strict`: `antispoof-mac`, plus `antispoof-ipv4` with IPv4 prefixes and `antispoof-ipv6` with IPv6 prefixes; `None`: none) |
 
 The labels come only from the verified report, never from `Host.spec.labels`.
@@ -297,8 +300,11 @@ removed on any heartbeat that does not (no answer, a refused answer, an
 unreachable Provider, a revoked or expired host, an agent that does not report
 its network), and recomputed when the `HostPool` changes.
 
-In this release the agent reports one physical network, on the untagged
-segment only. It reports `antispoof-mac`, `antispoof-ipv4` and
+In this release the agent reports every physical network of its configuration
+(one to eight, each a bridge of its own; see
+[VM networking](per-host-agent-development.md#vm-networking-development-builds)),
+each on its own (a bridge that is missing or has another MTU leaves only its own
+physical network not ready), on the untagged segment only. It reports `antispoof-mac`, `antispoof-ipv4` and
 `antispoof-ipv6` (all three, or none) only while its net helper enforces TAP
 filters ([What the host enforces](#what-the-host-enforces)), so only
 `Untagged` entries can be labelled, and `MACOnly` or `Strict` ones only on
@@ -342,6 +348,7 @@ mode*; without one it is in *legacy mode*:
 |--------|------|
 | `CatalogEntryRequired` | the NIC has no `networkRef`, or its attachment has no `cloudHypervisor` block |
 | `NetworkChangeNeedsRecreate` | the VM was placed and its NICs changed since (count, order, names or catalogue entry): a NIC is never moved |
+| `MultipleGateways` | more than one NIC sets `gateway` (checked first, in legacy mode too): the guest gets one default route |
 | `EntryNotFound` | no catalogue entry has the name |
 | `EntryInvalid` | the entry fails the webhook's checks (a cluster without the webhook fails closed here) |
 | `EntryChanged` | the VM was placed and the entry now has another physical network, segmentation, MTU or anti-spoofing mode than when the NIC was placed on it (it was removed and re-added under the same name) |
@@ -425,9 +432,10 @@ under the same rules per VM and host, and once more after a manager restart
 (the refusal is remembered in memory only), until the VM is deleted or the
 cause is fixed.
 When it runs, the agent checks that every NIC is on
-its configured physical network, which must be reported ready, not
-VLAN-filtering and at exactly the authorised MTU, and that a power-on's NICs
-are the ones the VM was created with. Each NIC records the authorisation it
+the physical network its authorisation names, which must be one of the host's
+configured physical networks, reported ready, not VLAN-filtering and at
+exactly the authorised MTU, and that a power-on's NICs are the ones the VM was
+created with. Each NIC records the authorisation it
 was realised under (at its Create, or at the first authorised start of a VM
 created without one), and a power-on or restart that carries no
 authorisation is refused for a VM whose NICs have one. A power-on or restart
@@ -465,6 +473,50 @@ released while it was stopped): it is not performed, and the manager sends
 a new attempt. In this release, therefore, only `Untagged` entries can be
 realised: `None` in the Provider's own namespace (**no isolation**), and
 `MACOnly` or `Strict` on hosts that enforce them.
+
+### Several NICs per VM
+
+A VM of a `cloudhypervisor` Provider may have up to ten NICs
+(`spec.networks` allows ten): Cloud Hypervisor places every virtio device
+on one PCI segment of 31 device slots, and ten NICs leave room for the root,
+seed and data disks the agent attaches. Each NIC is resolved, granted,
+claimed and authorised on its own, against the entry its attachment names;
+two NICs may use the same entry or entries on different physical networks.
+
+- **All or nothing.** One NIC that does not pass a check refuses the whole
+  VM: nothing is placed or sent, not even the NICs that pass, and the
+  condition names the NIC (`spec.networks[<i>] (<name>)`).
+- **Placement.** A host is a placement only when its verified report carries
+  the entry label of every entry the VM's NICs use and, for more than one
+  NIC, `agent.net.virtrigaud.io/multi-nic` (an older agent refuses a second
+  NIC on every attempt). A Cloud Hypervisor VM with more than one NIC and no
+  catalogue (legacy mode) needs that label too.
+- **Order and names.** The `i`-th item of `spec.networks` is the host's NIC
+  `net<i>`, so its TAP, its derived MAC and its place in the guest's PCI
+  order are the same at every power-on, after an agent restart and after a
+  host reboot. Reordering, adding or removing a NIC of a placed VM is
+  refused with `NetworkChangeNeedsRecreate`.
+- **On the host.** The agent checks every NIC against its own physical
+  network (configured on the host, ready, untagged, at the authorised MTU,
+  enforcing the NIC's anti-spoofing mode now) before anything is made. At the
+  launch it prepares, opens, adds (`vm.add-net`) and reads back each NIC in
+  order; a failure at any NIC discards the VMM and releases every TAP of the
+  launch (the Create is not performed), or, when a TAP cannot be released,
+  leaves the Create in doubt with the TAPs recorded. A VM is never started
+  with fewer NICs than it asks for. A host with several physical networks
+  realises no NIC without an authorisation: which physical network a NIC is
+  on is chosen by its catalogue entry, never by a name in the request.
+- **Status.** `status.networks` has one item per NIC, in spec order, each
+  with its own MAC, MTU and enforcement.
+
+The guest's cloud-init network configuration matches each NIC by its MAC.
+The guest gets one default route: at most one NIC may set
+`spec.networks[].gateway`. A VM that sets it on more than one NIC is
+refused before anything is sent, never given only one of them: by the
+VirtualMachine webhook when its Provider is in its own namespace (advisory),
+by the manager in every case (`MultipleGateways`, in catalogue and legacy
+mode, naming both NICs), and by the host's agent (the Create is not
+performed).
 
 ### Claimed MACs and addresses on the agent
 

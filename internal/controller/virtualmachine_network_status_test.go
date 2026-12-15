@@ -210,25 +210,25 @@ func TestNetworkStatusPacer(t *testing.T) {
 func TestNetworkStatusPacer_Freshness(t *testing.T) {
 	var p networkStatusPacer
 	uid, now := types.UID("u"), time.Unix(1000, 0)
-	if fresh, other := p.freshness(uid, "h/b", now); fresh || other {
+	if fresh, other, _ := p.freshness(uid, "h/b", now); fresh || other {
 		t.Fatal("never answered: not fresh")
 	}
 	p.done(uid, "k", now)
-	if fresh, _ := p.freshness(uid, "h/b", now); fresh {
+	if fresh, _, _ := p.freshness(uid, "h/b", now); fresh {
 		t.Fatal("an attempt is not a fresh answer")
 	}
 	p.noteFresh(uid, "h/b", now)
-	if fresh, _ := p.freshness(uid, "h/b", now.Add(networkStatusRefreshInterval)); !fresh {
+	if fresh, _, _ := p.freshness(uid, "h/b", now.Add(networkStatusRefreshInterval)); !fresh {
 		t.Fatal("fresh within the window")
 	}
-	if fresh, _ := p.freshness(uid, "h/b", now.Add(networkStatusRefreshInterval+time.Second)); fresh {
+	if fresh, _, _ := p.freshness(uid, "h/b", now.Add(networkStatusRefreshInterval+time.Second)); fresh {
 		t.Fatal("stale after the window")
 	}
-	if _, other := p.freshness(uid, "h2/b2", now); !other {
+	if _, other, _ := p.freshness(uid, "h2/b2", now); !other {
 		t.Fatal("another binding")
 	}
 	p.setTiming(-1, time.Second)
-	if fresh, _ := p.freshness(uid, "h/b", now.Add(2*time.Second)); fresh {
+	if fresh, _, _ := p.freshness(uid, "h/b", now.Add(2*time.Second)); fresh {
 		t.Fatal("staleAfter replaces the window")
 	}
 }

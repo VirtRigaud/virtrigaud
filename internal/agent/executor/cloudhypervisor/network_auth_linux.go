@@ -51,24 +51,45 @@ import (
 // Create's at its prepare-storage step (admitNetwork), before its uid is
 // claimed, so it fails clean; a power-on's or reboot's at its first step.
 
-// SetPhysnetState gives the executor the physical network's current state
-// (the agent's network report). Without it no network authorisation is
-// realised.
+// SetPhysnetState gives the executor the current state of a host's one
+// physical network (SetPhysnetStates).
 func (e *Executor) SetPhysnetState(f func() *providerv1.PhysnetState) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.physnetState = f
+	if f == nil {
+		e.SetPhysnetStates(nil)
+		return
+	}
+	e.SetPhysnetStates(func() []*providerv1.PhysnetState {
+		if st := f(); st != nil {
+			return []*providerv1.PhysnetState{st}
+		}
+		return nil
+	})
 }
 
-// currentPhysnet is the physical network's current state, or nil.
-func (e *Executor) currentPhysnet() *providerv1.PhysnetState {
+// SetPhysnetStates gives the executor the physical networks' current state
+// (the agent's network report). Without it no network authorisation is
+// realised.
+func (e *Executor) SetPhysnetStates(f func() []*providerv1.PhysnetState) {
 	e.mu.Lock()
-	f := e.physnetState
+	defer e.mu.Unlock()
+	e.physnetStates = f
+}
+
+// currentPhysnet is physical network name's current state, or nil (no
+// report, or none for it).
+func (e *Executor) currentPhysnet(name string) *providerv1.PhysnetState {
+	e.mu.Lock()
+	f := e.physnetStates
 	e.mu.Unlock()
 	if f == nil {
 		return nil
 	}
-	return f()
+	for _, st := range f() {
+		if st.GetName() == name {
+			return st
+		}
+	}
+	return nil
 }
 
 // checkNoAuthorizedNICs refuses an authorisation of NICs for a Create that
@@ -81,19 +102,30 @@ func checkNoAuthorizedNICs(auth *providerv1.NetworkAuthorization) error {
 }
 
 // checkSegment checks that every NIC of auth can be realised exactly on
-// this host's physical network physnet.
-func (e *Executor) checkSegment(auth *providerv1.NetworkAuthorization, physnet string) error {
-	st := e.currentPhysnet()
+// this host, each on the physical network its authorisation names: one this
+// host configures, reported ready, untagged, at the authorised MTU and
+// enforcing the NIC's anti-spoofing mode now. One NIC that cannot be is a
+// refusal of all of them.
+func (e *Executor) checkSegment(auth *providerv1.NetworkAuthorization) error {
 	for i, n := range auth.GetNics() {
+		_, configured := e.physnetSegment(n.GetPhysicalNetwork())
+		st := e.currentPhysnet(n.GetPhysicalNetwork())
+		if guard.Off(guard.CHNetPhysnetPerNIC) {
+			// The mutation: every NIC checked against the first NIC's
+			// physical network.
+			_, configured = e.physnetSegment(auth.GetNics()[0].GetPhysicalNetwork())
+			st = e.currentPhysnet(auth.GetNics()[0].GetPhysicalNetwork())
+		}
 		switch {
-		case n.GetPhysicalNetwork() != physnet:
-			return fmt.Errorf("%w: authorised NIC %d is on another physical network than the host's", errRequest, i)
+		case !configured:
+			return fmt.Errorf("%w: authorised NIC %d is on a physical network this host does not have", errRequest, i)
 		case n.GetAccessVlan() != 0:
 			return fmt.Errorf("%w: authorised NIC %d asks for what this host does not realise", errRequest, i)
-		case st == nil || !st.GetReady() || st.GetName() != physnet:
-			return fmt.Errorf("%w: the physical network is not ready", errRequest)
+		case st == nil || !st.GetReady():
+			return fmt.Errorf("%w: authorised NIC %d's physical network is not ready", errRequest, i)
 		case !st.GetUntagged():
-			return fmt.Errorf("%w: the physical network's bridge filters VLANs; the untagged segment is not realised", errRequest)
+			return fmt.Errorf("%w: authorised NIC %d's physical network's bridge filters VLANs; the untagged segment is not realised",
+				errRequest, i)
 		case st.GetMtu() != n.GetMtu():
 			return fmt.Errorf("%w: authorised NIC %d's MTU is not the physical network's", errRequest, i)
 		case !enforces(st, n.GetAntiSpoof()):
@@ -171,7 +203,7 @@ func (e *Executor) checkFilteringNow(ctx context.Context, modes []providerv1.Ant
 	}
 	var caps []string
 	var perr error
-	b, _ := e.network()
+	b := e.network()
 	if p, ok := b.(FilterProber); ok {
 		pctx, cancel := context.WithTimeout(ctx, filterProbeTimeout)
 		caps, perr = p.ProbeFilterCapabilities(pctx)
@@ -251,7 +283,7 @@ func (e *Executor) admitNetwork(ctx context.Context, op executor.Operation) erro
 // checkAuthorizedNICs checks a Create's networks against its authorisation:
 // one authorised NIC per network, in order and by name, and, with host,
 // each realisable here (checkSegment: the host's current state).
-func (e *Executor) checkAuthorizedNICs(auth *providerv1.NetworkAuthorization, nets []networkJSON, physnet string, host bool) error {
+func (e *Executor) checkAuthorizedNICs(auth *providerv1.NetworkAuthorization, nets []networkJSON, host bool) error {
 	if len(auth.GetNics()) != len(nets) {
 		return fmt.Errorf("%w: the network authorisation names %d NICs, the request %d", errRequest, len(auth.GetNics()), len(nets))
 	}
@@ -266,7 +298,7 @@ func (e *Executor) checkAuthorizedNICs(auth *providerv1.NetworkAuthorization, ne
 	if !host {
 		return nil
 	}
-	return e.checkSegment(auth, physnet)
+	return e.checkSegment(auth)
 }
 
 // nicAuthorization is the part of a NIC's network authorisation the VM
@@ -415,7 +447,6 @@ func (e *Executor) checkPowerAuthorization(ctx context.Context, op executor.Oper
 		}
 		return nil
 	}
-	_, physnet := e.network()
 	if len(rec.NICs) != len(auth.GetNics()) {
 		return fmt.Errorf("%w: %w: the network authorisation names %d NICs, the VM has %d", executor.ErrNotPerformed, errRequest,
 			len(auth.GetNics()), len(rec.NICs))
@@ -434,7 +465,7 @@ func (e *Executor) checkPowerAuthorization(ctx context.Context, op executor.Oper
 			recordNew = true
 		}
 	}
-	if err := e.checkSegment(auth, physnet); err != nil {
+	if err := e.checkSegment(auth); err != nil {
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	if err := e.checkFilteringNow(ctx, authorizedModes(auth)); err != nil {
@@ -481,13 +512,13 @@ func (e *Executor) checkRecordedAuthorization(ctx context.Context, op executor.O
 	if err != nil {
 		return err
 	}
-	_, physnet := e.network()
 	auth := &providerv1.NetworkAuthorization{Version: 1}
 	for i, n := range rec.NICs {
 		if n.Authorized == nil {
-			st := e.currentPhysnet()
+			_, configured := e.physnetSegment(n.Physnet)
+			st := e.currentPhysnet(n.Physnet)
 			switch {
-			case n.Physnet != physnet || st == nil || st.GetName() != n.Physnet || !st.GetReady():
+			case !configured || st == nil || !st.GetReady():
 				return fmt.Errorf("%w: %w: NIC %d's physical network is not this host's, or not reported ready (checked without "+
 					"the request: it was not kept)", executor.ErrNotPerformed, errRequest, i)
 			case n.Segment.AccessVLAN == 0 && !st.GetUntagged():
@@ -520,7 +551,7 @@ func (e *Executor) checkRecordedAuthorization(ctx context.Context, op executor.O
 	if len(auth.GetNics()) == 0 {
 		return nil
 	}
-	if err := e.checkSegment(auth, physnet); err != nil {
+	if err := e.checkSegment(auth); err != nil {
 		return fmt.Errorf("%w: %w (checked against the NICs' recorded authorisation: the request was not kept)", executor.ErrNotPerformed, err)
 	}
 	if err := e.checkFilteringNow(ctx, authorizedModes(auth)); err != nil {

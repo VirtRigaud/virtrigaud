@@ -195,7 +195,7 @@ type agentStorage struct {
 
 	// netReport keeps the network report's snapshot, set once the network
 	// is attached and cleared when the storage is closed.
-	netReport     atomic.Pointer[netReporter]
+	netReport     atomic.Pointer[netReports]
 	netReportDone chan struct{}
 }
 

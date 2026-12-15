@@ -80,30 +80,31 @@ func TestNewNetBackend(t *testing.T) {
 	f := &fakeNetHelper{}
 	h := &hostHelpers{cfg: &hsconfig.Config{Network: &hsconfig.Network{Bridges: []string{"vrtgbr0"}}}, net: f, log: logr.Discard()}
 
-	if b, _, _, err := h.newNetBackend(ctx, &config.StorageConfig{CloudHypervisor: &config.CloudHypervisorConfig{}}); b != nil || err != nil {
+	if b, _, err := h.newNetBackend(ctx, &config.StorageConfig{CloudHypervisor: &config.CloudHypervisorConfig{}}); b != nil || err != nil {
 		t.Fatalf("no network section: %v %v", b, err)
 	}
 	if len(f.identified) != 0 {
 		t.Fatal("the net role was identified without a network section")
 	}
-	b, physnet, seg, err := h.newNetBackend(ctx, withNet)
-	if err != nil || b == nil || physnet != "dev" || seg != (netlife.Segment{}) || len(f.identified) != 1 || f.identified[0] != role.Net {
-		t.Fatalf("backend %v %q %v, identified %v", b, physnet, err, f.identified)
+	b, physnets, err := h.newNetBackend(ctx, withNet)
+	if err != nil || b == nil || len(physnets) != 1 || physnets[0].Name != "dev" || physnets[0].Segment != (netlife.Segment{}) ||
+		len(f.identified) != 1 || f.identified[0] != role.Net {
+		t.Fatalf("backend %v %v %v, identified %v", b, physnets, err, f.identified)
 	}
 	other := &hostHelpers{cfg: &hsconfig.Config{Network: &hsconfig.Network{Bridges: []string{"br-other"}}}, net: f, log: logr.Discard()}
-	if _, _, _, err := other.newNetBackend(ctx, withNet); err == nil {
+	if _, _, err := other.newNetBackend(ctx, withNet); err == nil {
 		t.Error("a bridge the helper configuration does not name")
 	}
 	none := &hostHelpers{cfg: &hsconfig.Config{}, net: f, log: logr.Discard()}
-	if _, _, _, err := none.newNetBackend(ctx, withNet); err == nil {
+	if _, _, err := none.newNetBackend(ctx, withNet); err == nil {
 		t.Error("a helper configuration without a network section")
 	}
 	bad := &hostHelpers{cfg: h.cfg, net: &fakeNetHelper{idErr: client.ErrConfig}, log: logr.Discard()}
-	if _, _, _, err := bad.newNetBackend(ctx, withNet); !errors.Is(err, client.ErrConfig) {
+	if _, _, err := bad.newNetBackend(ctx, withNet); !errors.Is(err, client.ErrConfig) {
 		t.Errorf("a net role that does not identify: %v", err)
 	}
 	var nilHelpers *hostHelpers
-	if _, _, _, err := nilHelpers.newNetBackend(ctx, withNet); err == nil {
+	if _, _, err := nilHelpers.newNetBackend(ctx, withNet); err == nil {
 		t.Error("no host helpers")
 	}
 }
@@ -117,9 +118,10 @@ func TestNewNetBackendSegment(t *testing.T) {
 		Network: &config.CloudHypervisorNetwork{Physnet: "lab", Bridge: "vrtgbr0", AccessVLAN: 120, MTU: 9000}}}
 	allowed := &hsconfig.Network{Bridges: []string{"vrtgbr0"}, AccessVLANs: map[string][]uint16{"vrtgbr0": {120}}}
 	h := &hostHelpers{cfg: &hsconfig.Config{Network: allowed}, net: &fakeNetHelper{}, log: logr.Discard()}
-	b, physnet, seg, err := h.newNetBackend(ctx, withVLAN)
-	if err != nil || b == nil || physnet != "lab" || seg != (netlife.Segment{AccessVLAN: 120, MTU: 9000}) {
-		t.Fatalf("backend %v %q %+v %v", b, physnet, seg, err)
+	b, physnets, err := h.newNetBackend(ctx, withVLAN)
+	seg := netlife.Segment{AccessVLAN: 120, MTU: 9000}
+	if err != nil || b == nil || len(physnets) != 1 || physnets[0].Name != "lab" || physnets[0].Segment != seg {
+		t.Fatalf("backend %v %+v %v", b, physnets, err)
 	}
 	if got, ok := b.Segment("lab"); !ok || got != seg {
 		t.Fatalf("the backend's segment %+v", got)
@@ -131,11 +133,54 @@ func TestNewNetBackendSegment(t *testing.T) {
 		"another bridge's": {Bridges: []string{"vrtgbr0", "br1"}, AccessVLANs: map[string][]uint16{"br1": {120}}},
 	} {
 		h := &hostHelpers{cfg: &hsconfig.Config{Network: n}, net: f, log: logr.Discard()}
-		if _, _, _, err := h.newNetBackend(ctx, withVLAN); err == nil {
+		if _, _, err := h.newNetBackend(ctx, withVLAN); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	if len(f.identified) != 0 {
 		t.Error("the net role was identified for a VLAN the helper does not allow")
+	}
+}
+
+// Several physical networks become one backend with each network's bridge
+// and segment, sorted by name; one that the helper configuration does not
+// allow refuses them all, before the net role is identified.
+func TestNewNetBackendSeveralPhysnets(t *testing.T) {
+	ctx := context.Background()
+	sc := &config.StorageConfig{CloudHypervisor: &config.CloudHypervisorConfig{Networks: []config.CloudHypervisorNetwork{
+		{Physnet: "san", Bridge: "vrtgbr1", MTU: 9000},
+		{Physnet: "dev", Bridge: "vrtgbr0"},
+		{Physnet: "lab", Bridge: "vrtgbr2", AccessVLAN: 120},
+	}}}
+	allowed := &hsconfig.Network{Bridges: []string{"vrtgbr0", "vrtgbr1", "vrtgbr2"}, AccessVLANs: map[string][]uint16{"vrtgbr2": {120}}}
+	h := &hostHelpers{cfg: &hsconfig.Config{Network: allowed}, net: &fakeNetHelper{}, log: logr.Discard()}
+	b, physnets, err := h.newNetBackend(ctx, sc)
+	if err != nil || b == nil || len(physnets) != 3 {
+		t.Fatalf("backend %v %+v %v", b, physnets, err)
+	}
+	want := []struct {
+		name string
+		seg  netlife.Segment
+	}{{"dev", netlife.Segment{}}, {"lab", netlife.Segment{AccessVLAN: 120}}, {"san", netlife.Segment{MTU: 9000}}}
+	for i, w := range want {
+		if physnets[i].Name != w.name || physnets[i].Segment != w.seg {
+			t.Fatalf("physnet %d = %+v, want %s %+v", i, physnets[i], w.name, w.seg)
+		}
+		if got, ok := b.Segment(w.name); !ok || got != w.seg {
+			t.Fatalf("the backend's segment of %s: %+v", w.name, got)
+		}
+	}
+	f := &fakeNetHelper{}
+	for name, n := range map[string]*hsconfig.Network{
+		"one bridge not named": {Bridges: []string{"vrtgbr0", "vrtgbr1"}, AccessVLANs: map[string][]uint16{"vrtgbr2": {120}}},
+		"one VLAN not allowed": {Bridges: []string{"vrtgbr0", "vrtgbr1", "vrtgbr2"}},
+	} {
+		h := &hostHelpers{cfg: &hsconfig.Config{Network: n}, net: f, log: logr.Discard()}
+		if _, _, err := h.newNetBackend(ctx, sc); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if len(f.identified) != 0 {
+		t.Error("the net role was identified for a configuration the helper does not allow")
 	}
 }

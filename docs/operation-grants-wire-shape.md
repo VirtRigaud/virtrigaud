@@ -1269,9 +1269,11 @@ without renumbering anything above.
   asked.
 - The network state (`GetHostInfoRequest.network_version`, `HostAnswer.network`,
   `HostNetwork`, `PhysnetState`, `VLANRange`) is additive in the same way. Agent API
-  version 8 marks an agent that always answers it when asked. The Cloud Hypervisor
-  Provider speaks agent API version 8 and routes agents of versions 8 and 7; update
-  Providers before agents.
+  version 8 marks an agent that always answers it when asked. Agent API version 10
+  marks an agent that realises a VM with more than one NIC (no wire change; the
+  manager places such a VM only on a host of version 10 or later). The Cloud
+  Hypervisor Provider speaks agent API version 10 and routes agents of versions 10
+  and 9; update Providers before agents.
 - The host ledger reservation is additive in the same way: new messages, enums and a
   new file and service, and fields at unused numbers only. `GrantBody` 19 stays
   unassigned and 27 reserved. Because generated code now knows the reserved fields,
