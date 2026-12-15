@@ -368,6 +368,23 @@ hosts.
   (`--dev-crash-at`, through a runtime drop-in that also sets `Restart=no`),
   `crash-wait` waits for its exit (code 86) and the next leader, and
   `crash-disarm` starts it again without the flag.
+- A point that only a new leader reaches (for example the retirement of an
+  attempt the previous leader prepared but never sent) needs two armed
+  replicas: `crash-arm after-prepared`, then `crash-arm-next
+  before-retire-cover` arms the follower too. After the first exit,
+  `crash-disarm` starts the first replica again unarmed (so a replica is
+  there to take the Lease at the second exit), then `CRASH_SLOT=next
+  crash-wait` and `CRASH_SLOT=next crash-disarm` do the same for the second.
+
+```bash
+./leader-kill.sh crash-arm after-prepared
+./leader-kill.sh crash-arm-next before-retire-cover
+kubectl -n infra patch vm VM --type merge -p '{"spec":{"powerState":"Off"}}'
+./leader-kill.sh crash-wait 240 120
+./leader-kill.sh crash-disarm
+CRASH_SLOT=next ./leader-kill.sh crash-wait 300 120
+CRASH_SLOT=next ./leader-kill.sh crash-disarm
+```
 
 `mh-ctl.sh vm NAME - GUEST_ADDR` creates a VM that is not pinned: the
 scheduler chooses its host. `mh-ctl.sh vm NAME policy:POLICY GUEST_ADDR`
