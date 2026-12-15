@@ -486,10 +486,11 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Organizations using VirtRigaud are listed in [ADOPTERS.md](ADOPTERS.md). If you use it, please add yours.
 
-## Authors
+## Maintainers
 
-- **William Rizzo** ([@wrkode](https://github.com/wrkode)) — project maintainer
-- **Erick Bourgeois** ([@ebourgeois](https://github.com/ebourgeois)) — project maintainer
+VirtRigaud is maintained by **William Rizzo** ([@wrkode](https://github.com/wrkode)).
+The authoritative list of active maintainers is [MAINTAINERS.md](MAINTAINERS.md);
+former maintainers are acknowledged in [EMERITUS.md](EMERITUS.md).
 
 ## License
 
