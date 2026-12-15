@@ -188,7 +188,7 @@ rules:
   verbs: ["get", "list", "watch"]
 - apiGroups: ["infra.virtrigaud.io"]
   resources: ["providers/fencing"]
-  verbs: ["operation_reinspect", "operation_release"]
+  verbs: ["operation_reinspect", "operation_release", "claim_release"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
