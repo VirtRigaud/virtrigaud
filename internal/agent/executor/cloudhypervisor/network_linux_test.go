@@ -66,6 +66,9 @@ type fakeNetwork struct {
 	calls      []string
 	releaseErr error
 	activeErr  error
+	// prepareErr, when set, is every Prepare's error (a net helper that
+	// stopped answering).
+	prepareErr error
 	// onRelease runs at every successful release, with the TAP's name.
 	onRelease func(name string)
 	// seg, when set, is the physical network's configured segment: an
@@ -128,6 +131,12 @@ func (n *fakeNetwork) owned(id netlife.AttachmentID, binding []byte) (*fakeTap, 
 }
 
 func (n *fakeNetwork) Prepare(_ context.Context, a netlife.Attachment) (netlife.Endpoint, error) {
+	n.mu.Lock()
+	err := n.prepareErr
+	n.mu.Unlock()
+	if err != nil {
+		return netlife.Endpoint{}, err
+	}
 	return n.ensure(a, true)
 }
 

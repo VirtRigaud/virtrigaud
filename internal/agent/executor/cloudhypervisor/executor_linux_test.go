@@ -78,6 +78,9 @@ type crashing struct {
 	// beforeInspect, when set, runs before each inspection or goal check
 	// of a step that failed (a hook between the step and its resolution).
 	beforeInspect func(step string)
+	// beforeRun, when set, runs before each step's Run (a hook between
+	// two steps of an operation).
+	beforeRun func(op executor.Operation, step string)
 }
 
 func (c *crashing) hook(step string) {
@@ -100,6 +103,12 @@ func (c *crashing) Goal(ctx context.Context, op executor.Operation, step executo
 }
 
 func (c *crashing) Run(ctx context.Context, op executor.Operation, step executor.Step) error {
+	c.mu.Lock()
+	br := c.beforeRun
+	c.mu.Unlock()
+	if br != nil {
+		br(op, step.Name)
+	}
 	c.mu.Lock()
 	hit := c.step == step.Name && c.cancel != nil
 	cancel := c.cancel
