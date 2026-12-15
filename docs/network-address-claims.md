@@ -9,9 +9,9 @@ an address is to be authorised on a NIC only while its VM holds its claim.
 > **Status.** The kind, its admission policy, the claim store, the claim
 > controller and the VirtualMachine controller's claims (see
 > [Claims of a VirtualMachine](#claims-of-a-virtualmachine)) are
-> implemented. The recovery action that releases orphaned claims is not
-> implemented yet: an `Orphaned` claim stays (its address taken) until it
-> is.
+> implemented, and so is the `claim_release` recovery action that releases
+> `Orphaned` claims on their host's signed proof (see
+> [Releasing an orphaned claim](#releasing-an-orphaned-claim)).
 > Every install has the CRD; only a development manager (built with the
 > `virtrigaud_dev` tag and started with `--dev-network-claims`) acts on
 > claims. A release manager refuses that flag.
@@ -100,17 +100,17 @@ pass).
 | `Releasing` | signed proof from the claim's binding that the VM is deleted on its host, or that no active NIC there carries the address in its enforced allow-set (no attempt in flight, no pending host); or the VM was never placed | released |
 | `Releasing` | no such proof | held (`holdReason`) |
 | `InUse`, `Releasing` | its VM object is gone, or the name now holds another VM | `Orphaned` (`OwnerGone`), Warning event `NetworkClaimOrphaned`, metric `virtrigaud_network_claims_orphaned_total` |
-| `Orphaned` | anything but an approved recovery request | kept: never released, never reused |
+| `Orphaned` | an approved `claim_release` recovery request whose claims' host signs, fresh, that the VM's placement of the claims' binding is deleted | released |
+| `Orphaned` | anything else | kept: never released, never reused |
 | `Released` | any | deleted and finalized (a release resumed) |
 | any but `Released`, deleted | any | finalizer kept, Warning event, metric |
 | any | a delete by anyone but the manager | refused by the admission policy |
 
 An orphaned address is never released or reused automatically: a VM deleted
 with orphan-on-delete, or force-deleted, may still run on a host the manager
-cannot reach. Only an approved recovery request (see
-[fencing recovery requests](fencing-recovery-requests.md)), with fencing or
-quarantine evidence of the old host or a signed answer that the VM is gone,
-will release it; that action is not implemented yet.
+cannot reach. Only an approved `claim_release` recovery request releases it,
+with a signed answer of its host that the VM is gone (see
+[Releasing an orphaned claim](#releasing-an-orphaned-claim)).
 
 In this release the claim controller applies the rows for a gone owner and
 completes the releases the manager recorded; the rows that need the VM's signed
@@ -198,6 +198,30 @@ statement of what it enforces now, never of what it was asked for.
 Without `--dev-network-claims`, nothing is claimed: a VM whose NICs use only
 the derived MAC is created as before, and one with a tenant MAC or a
 configured address is refused `ClaimStoreUnavailable` with nothing sent.
+
+### Releasing an orphaned claim
+
+An `Orphaned` claim carries the condition `RecoveryRequired` (`True`, reason
+`OwnerGone`), whose message names the way out: a `claim_release`
+[fencing recovery request](fencing-recovery-requests.md#orphaned-network-address-claims)
+naming the claims (name and uid), their owner uid, their binding id and, as
+its one host, the binding's host. A requester and a distinct approver file
+and approve it; the manager releases the claims only when the claims' host
+signs, for a request made after the claims were read `Orphaned` and at most 2
+minutes before the release, that the VM's placement of that binding is
+`DELETED` (its VM tombstone). It writes the release to the Provider's
+authority log (the request, its approvers, the claims and the proof's
+digest) before it changes any claim, then releases each claim with
+`resourceVersion` and uid preconditions.
+
+Nothing else releases an orphaned claim: not a host that is unreachable,
+quarantined, revoked or retired (its VMs keep running on the network), not a
+placement the host still signs present (`PRESENT`, `CREATING`,
+`OTHER_BINDING`) or does not know (`NO_RECORD`), and not a NIC on an
+`antiSpoof: None` entry (which enforces nothing). Remove the VM on its host
+first. The request needs a development manager with the fencing authority,
+an external authority log, per-host agent enrolment and
+`--dev-network-claims`.
 
 ## Who may write claims
 

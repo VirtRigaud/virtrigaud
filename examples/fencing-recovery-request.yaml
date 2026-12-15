@@ -93,3 +93,39 @@ spec:
   reason: the host lost power during a power-on; checking what the host has before resuming
   ticket: INC-5678
   notAfter: "2030-01-01T00:00:00Z"
+---
+# A release of the Orphaned network address claims of one gone VirtualMachine
+# (force-deleted, or deleted with orphan-on-delete after its claims were
+# sent). hosts names the claims' binding host (spec.owner.binding.host);
+# parameters.claimRelease names their owner uid (spec.owner.uid), binding id
+# (spec.owner.binding.id) and each claim by name and uid. The manager releases
+# them only when that host signs, fresh, that the VM's placement of that
+# binding is DELETED; otherwise they stay Orphaned and the request says why.
+# It is approved like the requests above, by someone other than the requester.
+apiVersion: infra.virtrigaud.io/v1alpha1
+kind: FencingRecoveryRequest
+metadata:
+  name: release-web-1-claims
+  namespace: tenant-a
+spec:
+  requester:
+    username: alice@example.com
+    groups:
+      - system:authenticated
+      - sre
+  action: claim_release
+  providerRef:
+    name: ch
+  providerUID: 00000000-0000-0000-0000-000000000000
+  hosts:
+    - host-a
+  parameters:
+    claimRelease:
+      ownerUID: 00000000-0000-0000-0000-000000000002
+      bindingID: 0123456789abcdef0123456789abcdef
+      claims:
+        - name: ip4-0123456789abcdef0123456789abcdef
+          uid: 00000000-0000-0000-0000-000000000003
+  reason: web-1 was force-deleted while host-a was unreachable; host-a has deleted it since
+  ticket: INC-5679
+  notAfter: "2030-01-01T00:00:00Z"
