@@ -964,6 +964,8 @@ only if it is started with the flag again: start the replacement leader without 
 | Point | Where the manager stops |
 |---|---|
 | `after-prepared` | The attempt's marker is `Prepared` and its intent Secret stored; nothing is sent. |
+| `after-claims-acquired` | A Create's network address claims are acquired (`Reserved`), not yet `InUse`; no marker is written and nothing is sent. |
+| `after-claims-in-use` | A Create's network address claims are `InUse`; no marker is written and nothing is sent. |
 | `after-send` | The operation was delivered to the Provider; its answer is not recorded on the marker. |
 | `after-reply` | A signed outcome of the attempt was read and verified; the marker is not `Terminal` yet. |
 | `before-retire-cover` | An applied retirement answer was verified; the host ledger is not yet raised over it. |
