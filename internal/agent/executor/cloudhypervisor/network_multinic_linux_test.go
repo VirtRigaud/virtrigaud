@@ -352,3 +352,47 @@ func TestMultiNICRecoveryAfterRestart(t *testing.T) {
 	assert.Equal(t, netlife.AntiSpoofMACOnly, n.tapN(running, 0).mode, "the filter mode is re-applied")
 	assert.Len(t, rep.Activated, 3)
 }
+
+// The agent stops after a three-NIC launch, in the middle of the NICs'
+// vm.add-net (NIC 1 refused, so the VMM holds NIC 0 only) or before a host
+// reboot: after the restart the launch's inspection counts it done (all
+// three NICs recorded), and the boot runs the VM with all three NICs, in
+// order, each on its own physical network; never with fewer.
+func TestMultiNICLaunchInDoubtRecovered(t *testing.T) {
+	for name, tc := range map[string]struct {
+		knobs, after func(f *fakeVMM)
+		vmmGone      bool
+	}{
+		"host reboot": {vmmGone: true},
+		"in the middle of add-net": {knobs: func(f *fakeVMM) { f.addNetFailID, f.killNoop = "net1", true },
+			after: func(f *fakeVMM) { f.addNetFailID, f.killNoop = "", false }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, n := newMultiHx(t)
+			x.onNewExec = func(e *ch.Executor) {
+				require.NoError(t, e.AttachNetworks(n, []ch.Physnet{{Name: "dev", Segment: multiSegs["dev"]},
+					{Name: "san", Segment: multiSegs["san"]}}))
+				e.SetPhysnetStates(multiPhysnets)
+			}
+			vm, b := "vm-a", rid()
+			auth := threeNICs()
+			ref := x.crashedLaunch(vm, b, authPayload(t, netsFor(auth), auth), tc.knobs, tc.after)
+			p := x.vmm.proc(vm)
+			require.NotNil(t, p, "a VMM of the launch is there")
+			if tc.vmmGone {
+				x.vmm.exit(p)
+			}
+			x.restart()
+			v := x.view(ref)
+			require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+			require.NotNil(t, x.vmm.proc(vm))
+			nets := x.vmm.proc(vm).nets
+			require.Len(t, nets, 3, "the VM runs with every NIC")
+			for i, physnet := range []string{"dev", "san", "dev"} {
+				assert.Equal(t, netlife.NICName(i), nets[i].cfg.ID)
+				assert.Equal(t, physnet, n.tapN(vm, i).physnet)
+				assert.True(t, n.tapN(vm, i).up)
+			}
+		})
+	}
+}
