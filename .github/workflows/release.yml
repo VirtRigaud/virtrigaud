@@ -984,20 +984,6 @@ jobs:
           echo "=== SBOM directories ==="
           ls -la sbom-* 2>/dev/null || echo "No sbom-* directories found"
 
-      - name: Create checksums
-        run: |
-          # Create checksums for all available release artifacts
-          FILES=$(find . -type f \( -name "*.tgz" -o -name "*.spdx.json" -o -name "vrtg-*" -o -name "vcts-*" -o -name "virtrigaud-loadgen-*" \) 2>/dev/null | sort)
-
-          if [ -n "$FILES" ]; then
-            echo "$FILES" | xargs sha256sum > checksums.txt
-            echo "Generated checksums for $(echo "$FILES" | wc -l) files:"
-            cat checksums.txt
-          else
-            echo "Warning: No files found for checksum generation - creating empty checksums.txt"
-            touch checksums.txt
-          fi
-
       - name: Prepare release files
         run: |
           # Create a release directory and copy available files
@@ -1014,11 +1000,38 @@ jobs:
           find . -name "vcts-*" -type f -exec cp {} release-files/ \; 2>/dev/null || echo "No vcts tools found"
           find . -name "virtrigaud-loadgen-*" -type f -exec cp {} release-files/ \; 2>/dev/null || echo "No loadgen tools found"
 
-          # Copy checksums
-          cp checksums.txt release-files/ 2>/dev/null || echo "No checksums file found"
-
           echo "Release files prepared:"
           ls -la release-files/
+
+      # Checksums are computed over the files exactly as they are published,
+      # by file name, so that `sha256sum --check --ignore-missing
+      # checksums.txt` works in a directory of downloaded release files.
+      - name: Create checksums
+        working-directory: release-files
+        run: |
+          shopt -s nullglob
+          files=(*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::no release files to checksum"
+            exit 1
+          fi
+          sha256sum -- "${files[@]}" > checksums.txt
+          echo "Generated checksums for ${#files[@]} files:"
+          cat checksums.txt
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+        with:
+          # Same cosign as the image signing in merge-and-sign (#172).
+          cosign-release: 'v2.6.3'
+
+      # Keyless signature of checksums.txt with the release workflow's OIDC
+      # identity, the same identity that signs the images. The bundle holds
+      # the signature, the certificate and the transparency log entry.
+      # Verifying it covers every file listed in checksums.txt.
+      - name: Sign checksums
+        working-directory: release-files
+        run: cosign sign-blob --yes --bundle checksums.txt.bundle checksums.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
