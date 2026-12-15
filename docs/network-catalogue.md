@@ -428,7 +428,17 @@ physical network (the NIC's, reported ready, and untagged, or
 VLAN-filtering for a NIC on an access VLAN of the host's own
 configuration). A NIC's anti-spoofing mode is checked again at every
 power-on and restart against the then current report, and never changes
-under a NIC. A power-on of a stopped VM may carry other addresses than the
+under a NIC. Because the report (and the labels the manager schedules on)
+can lag the host by up to a report period and a heartbeat, the agent also
+asks its net helper, at that moment, whether it filters: at a Create's
+first step, before anything of the VM is claimed or made, at its launch
+before the VMM is started, and at a power-on's or restart's first step. A
+helper that does not filter now (or does not answer) refuses the operation
+as not performed: a Create fails clean (signed `FailedClean`,
+`not_performed`) leaving nothing on the host, and the manager sends a new
+attempt after its usual backoff; a power-on or restart fails clean before it
+starts anything. A mode is never realised weaker than authorised.
+A power-on of a stopped VM may carry other addresses than the
 ones recorded (they replace them; its NIC forwards nothing meanwhile); a
 restart of a running VM may not (a running NIC's allow-set is never
 narrowed or widened in place). A power-on resumed without its request never
