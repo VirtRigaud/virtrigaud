@@ -24,7 +24,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -55,16 +54,22 @@ func (e *netEnv) addAttachment(ctx context.Context, name, entry string) {
 }
 
 // createVMOn creates a tenant VM whose NIC eth0, on attachment, configures
-// address.
+// address (created on it, never moved to it: a placed NIC's attachment does
+// not change).
 func (e *netEnv) createVMOn(ctx context.Context, name, attachment, address string) client.ObjectKey {
-	key := e.createAddressedVM(ctx, name, address)
-	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		vm := &infravirtrigaudiov1beta1.VirtualMachine{}
-		Expect(k8sClient.Get(ctx, key, vm)).To(Succeed())
-		vm.Spec.Networks[0].NetworkRef.Name = attachment
-		return k8sClient.Update(ctx, vm)
-	})).To(Succeed())
-	return key
+	vm := &infravirtrigaudiov1beta1.VirtualMachine{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: e.tenant},
+		Spec: infravirtrigaudiov1beta1.VirtualMachineSpec{
+			ProviderRef: infravirtrigaudiov1beta1.ObjectRef{Name: e.provider.Name, Namespace: e.ns},
+			ClassRef:    infravirtrigaudiov1beta1.ObjectRef{Name: "small"},
+			ImageRef:    &infravirtrigaudiov1beta1.ObjectRef{Name: "test-image"},
+			PowerState:  infravirtrigaudiov1beta1.PowerStateOff,
+			Networks: []infravirtrigaudiov1beta1.VMNetworkRef{{Name: "eth0", IPAddress: address, Prefix: 24,
+				NetworkRef: &infravirtrigaudiov1beta1.ObjectRef{Name: attachment}}},
+		},
+	}
+	Expect(k8sClient.Create(ctx, vm)).To(Succeed())
+	return client.ObjectKeyFromObject(vm)
 }
 
 var _ = Describe("Access VLAN catalogue entries of Cloud Hypervisor VMs (envtest, development build)", func() {
