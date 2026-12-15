@@ -784,7 +784,13 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		// with none has nothing here: a fresh run.
 		_, _, had, err := e.rec.claimOf(op.VMUID)
 		if err != nil {
-			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+			// A claim that cannot be read may be this VM's own, with its
+			// leaf or binding, from an earlier run: in doubt, never a clean
+			// failure (Inspect decides, and holds the VM when it cannot).
+			if guard.Off(guard.CHPrepareInspectClaim) {
+				return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+			}
+			return fmt.Errorf("cloudhypervisor: read the VM's uid claim: %w", err)
 		}
 		// Only a fresh run checks the host's current state here (the
 		// NICs realisable now, their anti-spoofing enforced): its
@@ -1315,6 +1321,16 @@ func (e *Executor) ensureBooted(ctx context.Context, op executor.Operation) erro
 			if nicErr != nil {
 				return e.discard(ctx, v, vm, hd.h, nicErr)
 			}
+			// A Create's held VMM is checked against the helper's
+			// filtering now, as a respawn is (beforeSpawn): the helper may
+			// have stopped enforcing since the launch. Nothing is booted;
+			// discard kills and confirms the VMM gone before it reports
+			// not performed (and reports in doubt when it cannot).
+			if op.Kind == providerv1.OperationKind_OPERATION_KIND_CREATE && !guard.Off(guard.CHBootHeldFilterChecked) {
+				if ferr := e.checkFilteringNow(ctx, recordedModes(rec.NICs)); ferr != nil {
+					return e.discard(ctx, v, vm, hd.h, ferr)
+				}
+			}
 			return e.bootHeld(ctx, v, vm, hd.h)
 		}
 		// Created (or a VMM without a VM, or shut down) and no handle: the
@@ -1632,7 +1648,22 @@ func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step exec
 		if err != nil {
 			return executor.EvidenceUnknown, err
 		}
-		return s.ResolvePrepare(ctx, ref)
+		ev, err := s.ResolvePrepare(ctx, ref)
+		if err != nil || ev != executor.EvidenceAbsent || guard.Off(guard.CHPrepareInspectClaim) {
+			return ev, err
+		}
+		// The binding is absent. A claim of this VM for this binding means an
+		// earlier run of the step got at least as far as claiming: the leaf
+		// or the binding may exist after all, so absence is not evidence. A
+		// claim that cannot be read is in doubt the same way.
+		_, c, had, cerr := e.rec.claimOf(op.VMUID)
+		switch {
+		case cerr != nil:
+			return executor.EvidenceUnknown, cerr
+		case had && c.Binding == hex.EncodeToString(op.BindingID):
+			return executor.EvidenceUnknown, nil
+		}
+		return ev, nil
 	case StepStorageDelete, StepKill:
 		return goalEvidence(e.Goal(ctx, op, step))
 	case StepForget:
@@ -1745,6 +1776,10 @@ func (e *Executor) inspectLaunch(ctx context.Context, v VMM, op executor.Operati
 	switch {
 	case err != nil:
 		return executor.EvidenceUnknown, err
+	case !found && known && e.hasHeld(vm) && !guard.Off(guard.CHLaunchHeldAbsentUnknown):
+		// A kept handle means a VMM this agent could not confirm killed; a
+		// find that sees none contradicts it. In doubt, never present.
+		return executor.EvidenceUnknown, nil
 	case !found:
 		return evidence(known), nil
 	case known && !e.hasHeld(vm):

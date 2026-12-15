@@ -2874,7 +2874,13 @@ above 256 KiB.
   cannot be removed keeps the claim and leaves the step in doubt. The NIC
   intent is recorded later, by `launch`, so a cap refusal at this step
   leaves no NIC record and no TAP: the network backend is never asked
-  anything. Guards:
+  anything. A uid claim that cannot be read (the listing fails, or a claim
+  file is unreadable or corrupt) may be this VM's own, with its leaf or
+  binding from an earlier run: the step then fails in doubt, never
+  `not_performed`, and its inspection is unknown (the VM is held
+  `OUTCOME_UNKNOWN`) when the claim cannot be read, or when it finds the
+  binding absent while a claim of this VM for this binding exists (guard
+  `ch-prepare-inspect-claim`). Guards:
   `ch-prepare-reserves-leaf`, `ch-prepare-removes-own-leaf`.
 - `launch` writes the VM record, verifies the binding for a boot (the
   storage API's `Boot`), spawns the VMM, waits for `vmm.ping` and sends
@@ -2995,7 +3001,13 @@ above 256 KiB.
   restart its state may differ from what the launch checked); when it does
   not, the boot is not performed and nothing is spawned (guard
   `ch-boot-respawn-filter-checked`; a power-on or restart asks the same in
-  its network authorisation check). A boot whose `vm.boot` was sent (its
+  its network authorisation check). A Create's boot of a created VMM it
+  holds is checked the same way before anything is booted: a helper that
+  stopped filtering since the launch gets the VMM discarded and the boot
+  refused, not performed (guard `ch-boot-held-filter-checked`). A launch
+  inspection that finds no VMM while a boot handle of the VM is kept (a kill
+  the agent could not confirm) is unknown, never done (guard
+  `ch-launch-held-absent-unknown`). A boot whose `vm.boot` was sent (its
   answer failed, or the VMM then did not hold the verified files) is in
   doubt even once its VMM is discarded: the guest may have run (guard
   `ch-boot-sent-in-doubt`). A power-on whose NIC's TAP cannot be made
@@ -3119,6 +3131,7 @@ and the rest are removed at the next start.
 `ch-response-bounded`, `ch-launch-refuses-live`, `ch-discard-clears-pid`,
 `ch-launch-inspect-vmm`, `ch-launch-inspect-nics`, `ch-boot-refuses-missing-nic`,
 `ch-launch-inspect-request`, `ch-boot-respawn-filter-checked`, `ch-boot-sent-in-doubt`,
+`ch-launch-held-absent-unknown`, `ch-boot-held-filter-checked`, `ch-prepare-inspect-claim`,
 `ch-relaunch-kill-confirmed`, `ch-serial-bounded`,
 `ch-uid-claim-exclusive`, `ch-held-boot-unknown`, `ch-api-peer-checked`,
 `ch-firmware-root-owned`, `ch-reboot-confirms-held`,

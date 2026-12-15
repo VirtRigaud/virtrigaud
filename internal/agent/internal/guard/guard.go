@@ -1655,6 +1655,12 @@ const (
 	CHUIDClaimExclusive Name = "ch-uid-claim-exclusive"
 	// CHTempSweepOnlyTemps: the start-up sweep of the executor's directories removes only the temporary names a crash leaves (a VM record's "<vm>.json.tmp", a uid claim's ".claim-<vm>"), never a VM record, a uid claim or anything else.
 	CHTempSweepOnlyTemps Name = "ch-temp-sweep-only-temps"
+	// CHLaunchHeldAbsentUnknown: a launch inspection that finds no VMM while a boot handle of the VM is kept (a kill not confirmed) is unknown, never present.
+	CHLaunchHeldAbsentUnknown Name = "ch-launch-held-absent-unknown"
+	// CHBootHeldFilterChecked: before a Create boots the held, created VMM, the executor asks the net helper, at that moment, whether it enforces the recorded NICs' anti-spoofing modes, and refuses (not performed, the VMM discarded) when it does not.
+	CHBootHeldFilterChecked Name = "ch-boot-held-filter-checked"
+	// CHPrepareInspectClaim: an unreadable uid claim at the prepare step is in doubt, not a clean failure, and the step's inspection is unknown when it finds the binding absent while a claim for it exists or the claim cannot be read.
+	CHPrepareInspectClaim Name = "ch-prepare-inspect-claim"
 	// CHHeldBootUnknown: while a boot handle of the VM is kept (a lock confirmation not finished, or a failed VMM not confirmed gone), an inspection of a boot, reboot or wait-running step is unknown, never present.
 	CHHeldBootUnknown Name = "ch-held-boot-unknown"
 	// CHAPIPeerChecked: every cloudhypervisor API connection is refused unless its peer credentials are the expected listener's (the agent, which binds and listens on the socket itself).
@@ -2181,7 +2187,7 @@ func All() []Name {
 		CHSpawnRetryHelperLost, CHSpawnRetryAwaitsHelper, CHLeafCapIsCapacity, CHSpawnLostClassified,
 		CHBootReadSettles, CHBootUnreadDiscarded, StepErrorBounded, StepErrorRedacted,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
-		CHUIDClaimExclusive, CHHeldBootUnknown, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
+		CHUIDClaimExclusive, CHHeldBootUnknown, CHLaunchHeldAbsentUnknown, CHBootHeldFilterChecked, CHPrepareInspectClaim, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
 		HelperFSMaxLifetime, FSHelperPoolIdentityBackoff,
 		StorageRegulatedQuota, StorageQuotaBeforeFiles, StorageProjectReleaseAfterRemoval, StorageQuotaNeverLowered,

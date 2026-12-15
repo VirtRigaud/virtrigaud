@@ -681,6 +681,9 @@ type fakeStorage struct {
 	// notPerformed makes a prepare with a request fail definitely, nothing
 	// of the binding made (a pool not ready, no space, an image failure).
 	notPerformed bool
+	// prepareErr, when set, makes a prepare with a request fail with it
+	// (not a definite refusal), nothing of the binding made.
+	prepareErr error
 }
 
 // crash drops every open handle, as the death of the agent's process does
@@ -726,6 +729,9 @@ func (s *fakeStorage) PrepareBinding(_ context.Context, ref binding.StepRef, spe
 	}
 	if s.notPerformed {
 		return fmt.Errorf("fake storage: no space: %w", executor.ErrNotPerformed)
+	}
+	if s.prepareErr != nil {
+		return s.prepareErr
 	}
 	if err := os.MkdirAll(s.vmDir(spec.VMUID), 0o700); err != nil {
 		return err
