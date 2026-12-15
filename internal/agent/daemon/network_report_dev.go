@@ -227,27 +227,36 @@ func (r *netReporter) checkPorts(dir string, mtu uint64) string {
 	return ""
 }
 
+// readSysAttr reads a sysfs attribute, without surrounding space.
+func readSysAttr(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
 // readSysUint reads a sysfs attribute holding one unsigned decimal number.
 func readSysUint(path string) (uint64, error) {
-	b, err := os.ReadFile(path)
+	s, err := readSysAttr(path)
 	if err != nil {
 		return 0, err
 	}
-	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 32)
+	return strconv.ParseUint(s, 10, 32)
 }
 
 // readSysHex reads a sysfs attribute holding one hexadecimal number with
 // its 0x prefix (a bridge's vlan_protocol).
 func readSysHex(path string) (uint64, error) {
-	b, err := os.ReadFile(path)
+	s, err := readSysAttr(path)
 	if err != nil {
 		return 0, err
 	}
-	s, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0x")
+	h, ok := strings.CutPrefix(s, "0x")
 	if !ok {
 		return 0, errors.New("not a hexadecimal number")
 	}
-	return strconv.ParseUint(s, 16, 32)
+	return strconv.ParseUint(h, 16, 32)
 }
 
 // state returns the physical network's state from the snapshot: not ready
