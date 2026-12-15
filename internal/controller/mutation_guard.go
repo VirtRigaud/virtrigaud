@@ -242,6 +242,9 @@ const (
 	// guardNICExpiryOnDeletion: unconfirmed NIC status of a VM being
 	// deleted is expired too.
 	guardNICExpiryOnDeletion mutationGuard = "nic-status-expiry-on-deletion"
+	// guardNICExpiryKeepsImmediate: the NIC status expiry requeue never
+	// turns an immediate requeue into a delayed one.
+	guardNICExpiryKeepsImmediate mutationGuard = "nic-status-expiry-keeps-immediate"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -261,5 +264,5 @@ func mutationGuards() []mutationGuard {
 		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported, guardHostActionJumpUsed,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff,
 		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff, guardDirtyCreateDeleteGuidance,
-		guardNICFreshAfterWrite, guardNICExpiryOnDeletion}
+		guardNICFreshAfterWrite, guardNICExpiryOnDeletion, guardNICExpiryKeepsImmediate}
 }

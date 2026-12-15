@@ -100,6 +100,8 @@ func TestCapForNetworkExpiry(t *testing.T) {
 		want time.Duration
 	}{
 		{"no requeue gets the window", ctrl.Result{}, nil, left, limit},
+		{"an immediate requeue stays immediate", ctrl.Result{Requeue: true}, nil, left, 0},
+		{"a requeue with a longer RequeueAfter is capped", ctrl.Result{Requeue: true, RequeueAfter: time.Hour}, nil, left, limit},
 		{"a longer requeue is capped", ctrl.Result{RequeueAfter: time.Hour}, nil, left, limit},
 		{"a shorter requeue is kept", ctrl.Result{RequeueAfter: time.Second}, nil, left, time.Second},
 		{"nothing fresh: unchanged", ctrl.Result{RequeueAfter: time.Hour}, nil, 0, time.Hour},

@@ -671,10 +671,14 @@ const networkStatusExpiryMargin = time.Second
 
 // capForNetworkExpiry returns res requeued no later than left (plus
 // networkStatusExpiryMargin) when left is positive and res would wait
-// longer or not requeue at all. An error result is returned as it is (it is
-// retried with backoff anyway).
+// longer or not requeue at all. It never lengthens a requeue: an immediate
+// one (Requeue with no RequeueAfter, which a RequeueAfter would override)
+// and a shorter one are returned as they are, and so is an error result
+// (it is retried with backoff anyway).
 func capForNetworkExpiry(res ctrl.Result, err error, left time.Duration) ctrl.Result {
-	if err != nil || left <= 0 {
+	//nolint:staticcheck // Requeue is still honoured by controller-runtime; a RequeueAfter would replace it.
+	immediate := res.Requeue && res.RequeueAfter == 0
+	if err != nil || left <= 0 || (immediate && !mutationOff(guardNICExpiryKeepsImmediate)) {
 		return res
 	}
 	limit := left + networkStatusExpiryMargin
