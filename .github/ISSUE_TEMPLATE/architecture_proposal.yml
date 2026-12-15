@@ -1,0 +1,43 @@
+---
+name: Architecture proposal
+description: Propose a significant design change before writing an ADR.
+labels: ["Triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this for changes that need an Architecture Decision Record: new
+        CRDs, incompatible API or provider contract changes, new provider
+        categories, or cross-cutting changes. See
+        [docs/adr/README.md](https://github.com/VirtRigaud/virtrigaud/blob/main/docs/adr/README.md).
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: The problem and the constraints.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility and upgrade impact
+      description: Effects on the Kubernetes API, the provider contract, the SDK, the Helm chart and existing installations.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security considerations
+      description: Credentials, trust boundaries, RBAC and tenant isolation.

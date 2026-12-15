@@ -1,0 +1,29 @@
+# Code owners for VirtRigaud.
+#
+# Code owners are requested for review automatically. The active maintainers
+# are listed in MAINTAINERS.md; keep this file in step with it. Rules are
+# evaluated top to bottom and the last matching pattern wins.
+
+# Default owner for everything in the repository.
+*                                   @wrkode
+
+# Kubernetes API and generated CRDs.
+/api/                               @wrkode
+/config/crd/                        @wrkode
+
+# Provider gRPC contract and SDK.
+/proto/                             @wrkode
+/sdk/                               @wrkode
+
+# Security-sensitive components: transport, RBAC, admission, chart.
+/internal/transport/                @wrkode
+/config/rbac/                       @wrkode
+/charts/                            @wrkode
+
+# CI and release workflows.
+/.github/                           @wrkode
+
+# Governance and security policy.
+/GOVERNANCE.md                      @wrkode
+/MAINTAINERS.md                     @wrkode
+/SECURITY.md                        @wrkode

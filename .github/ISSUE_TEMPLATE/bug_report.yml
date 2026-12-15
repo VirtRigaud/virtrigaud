@@ -1,0 +1,99 @@
+---
+name: Bug report
+description: Something does not work as documented.
+labels: ["bug", "Triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. **Do not post credentials, tokens, private
+        keys, kubeconfigs, certificates, Secret contents, internal hostnames
+        or IP addresses, or customer data.** Redact them from manifests and
+        logs. Report security vulnerabilities privately as described in
+        [SECURITY.md](https://github.com/VirtRigaud/virtrigaud/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: VirtRigaud version
+      description: The manager image tag or chart version, for example v0.4.3.
+    validations:
+      required: true
+  - type: input
+    id: kubernetes
+    attributes:
+      label: Kubernetes version and distribution
+      description: For example 1.34 on kubeadm, k3s or a managed service.
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      multiple: true
+      options:
+        - vSphere
+        - Libvirt/KVM
+        - Libvirt/KVM (clustered)
+        - Proxmox VE
+        - Mock
+        - External provider
+        - Not provider-specific
+    validations:
+      required: true
+  - type: input
+    id: hypervisor
+    attributes:
+      label: Hypervisor and provider versions
+      description: For example vCenter 8.0U3, libvirt 10.0 on Ubuntu 24.04, Proxmox VE 8.3; and the provider image tag if it differs from the manager.
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation method
+      options:
+        - Helm chart
+        - Kustomize (config/)
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Observed behaviour
+      description: What happened, including error messages.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Minimal manifests and commands. Redact sensitive values.
+    validations:
+      required: true
+  - type: textarea
+    id: conditions
+    attributes:
+      label: Resource conditions
+      description: The status conditions of the affected resources, for example from `kubectl get virtualmachine <name> -o yaml` (status section only).
+      render: yaml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: From the manager and the provider. Redact sensitive values.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I have searched existing issues, including closed ones.
+          required: true
+        - label: I have removed credentials and other sensitive information from this report.
+          required: true

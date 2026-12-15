@@ -1,0 +1,40 @@
+---
+name: Provider request
+description: Ask for support of another hypervisor or platform, or propose a provider.
+labels: ["enhancement", "Triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Providers can be written outside this repository with the SDK. See
+        [docs/provider-development.md](https://github.com/VirtRigaud/virtrigaud/blob/main/docs/provider-development.md)
+        for how in-tree and external providers differ.
+  - type: input
+    id: platform
+    attributes:
+      label: Hypervisor or platform
+      description: Name and the versions you use.
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: What you want to manage with VirtRigaud on this platform.
+    validations:
+      required: true
+  - type: textarea
+    id: api
+    attributes:
+      label: Management interface
+      description: The API or interface a provider would use, and its licence if known.
+  - type: dropdown
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - I am asking for the provider
+        - I would like to write or help write it
+        - I maintain an external provider and would like it listed in the catalog
+    validations:
+      required: true

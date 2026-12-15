@@ -1,0 +1,24 @@
+---
+name: Question
+description: Ask how to use VirtRigaud.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the documentation at https://virtrigaud.io/ and the existing
+        issues first. Do not post credentials or other sensitive information.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: VirtRigaud version
+  - type: input
+    id: provider
+    attributes:
+      label: Provider and hypervisor
