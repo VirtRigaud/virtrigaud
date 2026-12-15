@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -129,30 +130,59 @@ func (p *networkStatusPacer) setTiming(interval, staleAfter time.Duration) {
 	p.interval, p.staleAfter = interval, staleAfter
 }
 
-// noteFresh records that a fresh verified answer for binding was had at now.
+// noteFresh records that a fresh verified answer for binding was had at now
+// and that the VM's stored status.networks shows it (the caller wrote it, or
+// it was already so).
 func (p *networkStatusPacer) noteFresh(uid types.UID, binding string, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.fresh == nil {
 		p.fresh = map[types.UID]networkStatusMark{}
 	}
+	p.pruneLocked(now)
 	p.fresh[uid] = networkStatusMark{at: now, key: binding}
 }
 
 // freshness reports whether the VM uid had a fresh verified answer for
 // binding within freshFor of now (fresh), and whether its last one was for
-// another binding (otherBinding).
-func (p *networkStatusPacer) freshness(uid types.UID, binding string, now time.Time) (fresh, otherBinding bool) {
+// another binding (otherBinding). left is how long the answer stays fresh
+// (zero unless fresh).
+func (p *networkStatusPacer) freshness(uid types.UID, binding string, now time.Time) (fresh, otherBinding bool, left time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	m, ok := p.fresh[uid]
 	if !ok {
-		return false, false
+		return false, false, 0
 	}
 	if m.key != binding {
-		return false, true
+		return false, true, 0
 	}
-	return now.Sub(m.at) <= p.freshFor(), false
+	age := now.Sub(m.at)
+	if age > p.freshFor() {
+		return false, false, 0
+	}
+	return true, false, p.freshFor() - age
+}
+
+// pruneLocked forgets, once either map holds networkStatusPacerPrune VMs,
+// every refresh and fresh answer older than twice the longer of the refresh
+// interval and the freshness (p.mu held). Each map is pruned on its own: a
+// VM may have a fresh answer and no refresh mark (forget) or the reverse.
+func (p *networkStatusPacer) pruneLocked(now time.Time) {
+	if len(p.last) < networkStatusPacerPrune && len(p.fresh) < networkStatusPacerPrune {
+		return
+	}
+	keep := 2 * max(p.every(), p.freshFor())
+	for k, m := range p.last {
+		if now.Sub(m.at) >= keep {
+			delete(p.last, k)
+		}
+	}
+	for k, m := range p.fresh {
+		if now.Sub(m.at) >= keep {
+			delete(p.fresh, k)
+		}
+	}
 }
 
 // networkBindingKey is the binding a VM's NIC state is observed for.
@@ -176,23 +206,17 @@ func (p *networkStatusPacer) done(uid types.UID, key string, now time.Time) {
 	if p.last == nil {
 		p.last = map[types.UID]networkStatusMark{}
 	}
-	if len(p.last) >= networkStatusPacerPrune {
-		keep := 2 * max(p.every(), p.freshFor())
-		for k, m := range p.last {
-			if now.Sub(m.at) >= keep {
-				delete(p.last, k)
-				delete(p.fresh, k)
-			}
-		}
-	}
+	p.pruneLocked(now)
 	p.last[uid] = networkStatusMark{at: now, key: key}
 }
 
-// forget makes the VM uid due at its next reconcile.
+// forget makes the VM uid due at its next reconcile and drops its fresh
+// answer: what its stored status shows is no longer known to be confirmed.
 func (p *networkStatusPacer) forget(uid types.UID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.last, uid)
+	delete(p.fresh, uid)
 }
 
 // networkStatusKey is what a refresh of vm's NIC state is for: its spec
@@ -232,9 +256,6 @@ func (r *VirtualMachineReconciler) observeNetworkStatus(ctx context.Context, vm 
 		// position is not persisted for it (it is verified all the same).
 		o.state = r.placementNetworkState(ctx, vm, ia, boundHost(vm), binding, false)
 	}
-	if o.state != nil {
-		r.networkStatus.noteFresh(vm.UID, networkBindingKey(vm), now)
-	}
 	if r.NetworkClaims != nil {
 		view, err := r.nicClaims(ctx, vm, o.resolved)
 		if err != nil {
@@ -245,15 +266,31 @@ func (r *VirtualMachineReconciler) observeNetworkStatus(ctx context.Context, vm 
 	}
 	next := observedNetworks(vm.Spec.Networks, vm.Status.Networks, o)
 	r.networkStatus.done(vm.UID, key, now)
+	r.commitObservedNetworks(ctx, vm, next, o.state != nil, now)
+}
+
+// commitObservedNetworks writes next as vm's status.networks when it
+// changed. A fresh verified answer (fresh) is noted only once the stored
+// status shows it: after a successful write, or when nothing changed. A
+// failed write forgets the VM (due at once, no fresh answer), so the stored
+// status, which the answer did not reach, is expired as usual.
+func (r *VirtualMachineReconciler) commitObservedNetworks(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	next []infravirtrigaudiov1beta1.VMNetworkInterfaceStatus, fresh bool, now time.Time) {
 	if equality.Semantic.DeepEqual(vm.Status.Networks, next) {
+		if fresh {
+			r.networkStatus.noteFresh(vm.UID, networkBindingKey(vm), now)
+		}
 		return
 	}
 	degraded := newlyDegraded(vm.Status.Networks, next)
 	vm.Status.Networks = next
 	if err := r.writeStatus(ctx, vm); err != nil {
-		logger.Info("The VM's network status was not written", "error", err.Error())
+		log.FromContext(ctx).Info("The VM's network status was not written", "error", err.Error())
 		r.networkStatus.forget(vm.UID)
 		return
+	}
+	if fresh {
+		r.networkStatus.noteFresh(vm.UID, networkBindingKey(vm), now)
 	}
 	for _, name := range degraded {
 		r.recordEvent(vm, corev1.EventTypeWarning, eventReasonNICEnforcementDegraded, fmt.Sprintf(
@@ -576,40 +613,70 @@ func newlyDegraded(prev, next []infravirtrigaudiov1beta1.VMNetworkInterfaceStatu
 	return out
 }
 
-// expireNetworkStatus ends every reconcile of a VM that is not being
-// deleted: when its status.networks shows observed NIC state this manager
-// has not confirmed recently, it is downgraded (expiredNetworks) and only
-// status.networks is written, on the latest stored VM with its
-// resourceVersion as precondition (a conflict waits for the next
-// reconcile). It is unknown for a VM with no hypervisor VM (status.id empty
-// in vm as reconciled or as stored) or whose binding changed since the last
-// fresh answer; stale when no fresh verified answer was had for its binding
-// within the freshness window (none at all since this manager started
-// counts as none).
-func (r *VirtualMachineReconciler) expireNetworkStatus(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) {
-	if vm == nil || len(vm.Status.Networks) == 0 || !vm.DeletionTimestamp.IsZero() {
-		return
+// expireNetworkStatus ends every reconcile of a VM, the deletion path
+// included (a VM being deleted can stay blocked a long time, and its NICs
+// are never refreshed then): when its status.networks shows observed NIC
+// state this manager has not confirmed recently, it is downgraded
+// (expiredNetworks) and only status.networks is written, on the latest
+// stored VM with its resourceVersion as precondition (a conflict waits for
+// the next reconcile). It is unknown for a VM with no hypervisor VM
+// (status.id empty in vm as reconciled or as stored) or whose binding
+// changed since the last fresh answer; stale when no fresh verified answer
+// was had for its binding within the freshness window (none at all since
+// this manager started counts as none). A VM that is gone is forgotten.
+//
+// It returns how long the shown state stays fresh (zero when nothing
+// observed is shown fresh): the reconcile is requeued no later than that,
+// so the state is expired on time even when nothing else happens.
+func (r *VirtualMachineReconciler) expireNetworkStatus(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) time.Duration {
+	if vm == nil || len(vm.Status.Networks) == 0 {
+		return 0
 	}
 	stored := &infravirtrigaudiov1beta1.VirtualMachine{}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(vm), stored); err != nil || stored.UID != vm.UID ||
-		!stored.DeletionTimestamp.IsZero() || !hasObservedNICState(stored.Status.Networks) {
-		return
+	err := r.Get(ctx, client.ObjectKeyFromObject(vm), stored)
+	if apierrors.IsNotFound(err) || (err == nil && stored.UID != vm.UID) {
+		r.networkStatus.forget(vm.UID)
+		return 0
 	}
-	fresh, otherBinding := r.networkStatus.freshness(vm.UID, networkBindingKey(vm), r.now())
+	if err != nil || !hasObservedNICState(stored.Status.Networks) {
+		return 0
+	}
+	fresh, otherBinding, left := r.networkStatus.freshness(vm.UID, networkBindingKey(vm), r.now())
 	unknown := vm.Status.ID == "" || stored.Status.ID == "" || boundHost(vm) == "" || otherBinding ||
 		networkBindingKey(stored) != networkBindingKey(vm)
 	if fresh && !unknown {
-		return
+		return left
 	}
 	next := expiredNetworks(stored.Status.Networks, unknown)
 	if equality.Semantic.DeepEqual(stored.Status.Networks, next) {
-		return
+		return 0
 	}
 	stored.Status.Networks = next
 	if err := r.Status().Update(ctx, stored); err != nil {
 		log.FromContext(ctx).Info("The VM's expired network status was not written; retried at the next reconcile",
 			"error", err.Error())
 	}
+	return 0
+}
+
+// networkStatusExpiryMargin is added to the remaining fresh window when a
+// reconcile is requeued for expiry, so the requeue lands past the window.
+const networkStatusExpiryMargin = time.Second
+
+// capForNetworkExpiry returns res requeued no later than left (plus
+// networkStatusExpiryMargin) when left is positive and res would wait
+// longer or not requeue at all. An error result is returned as it is (it is
+// retried with backoff anyway).
+func capForNetworkExpiry(res ctrl.Result, err error, left time.Duration) ctrl.Result {
+	if err != nil || left <= 0 {
+		return res
+	}
+	limit := left + networkStatusExpiryMargin
+	if res.RequeueAfter > 0 && res.RequeueAfter <= limit {
+		return res
+	}
+	res.RequeueAfter = limit
+	return res
 }
 
 // hasObservedNICState reports whether nics show an AntiSpoof, an observed
