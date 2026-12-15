@@ -533,7 +533,10 @@ host does with each NIC:
   the VM's signed NIC state names no VLAN for its NICs there (the manager
   shows them `Degraded`, with no address `Authorized`), and the next network
   reconcile sets their TAPs down; the net helper refuses to re-assert them
-  and sets them down too. Once the bridge filters again, they are
+  and sets them down too. Until that reconcile, at most one network report
+  period (about 30 seconds), the TAPs keep forwarding across the merged
+  segment: this is the fail-closed latency, because the agent does not
+  watch the bridge's netlink events. Once the bridge filters again, they are
   re-asserted on their recorded VLAN only and forward again. A NIC on the
   host's own access VLAN (without a catalogue entry) is set down the same
   way.
