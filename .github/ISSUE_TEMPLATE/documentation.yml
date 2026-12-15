@@ -1,0 +1,22 @@
+---
+name: Documentation issue
+description: Something in the documentation is wrong, missing or unclear.
+labels: ["documentation", "Triage"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Page or file
+      description: The URL or the path in this repository.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested correction

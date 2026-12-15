@@ -1,0 +1,260 @@
+# VirtRigaud Governance
+
+This document describes how VirtRigaud is run: who makes decisions, how they
+are made, and how people take on and hand over responsibility. It is written
+for the project as it is today, with one active maintainer, and is meant to
+keep working unchanged as more maintainers join.
+
+## Project purpose
+
+VirtRigaud brings the Kubernetes declarative model and reconciliation loop to
+virtual machines on existing hypervisors. It provides a Kubernetes API for
+virtual machines, a manager that reconciles that API, and a documented gRPC
+contract through which hypervisor providers carry out the work.
+
+## Scope
+
+This document applies to the
+[VirtRigaud/virtrigaud](https://github.com/VirtRigaud/virtrigaud) repository:
+the source code, the Go modules published from it, the container images,
+Helm chart and binaries built from it, and its documentation. The project
+website and any other repository the project maintains follow the same rules
+unless that repository says otherwise.
+
+## Principles
+
+- Technical decisions are made in the open wherever practical: in issues,
+  pull requests and Architecture Decision Records (ADRs).
+- Consensus is preferred. A decision is reached by discussion first and by a
+  vote only when discussion does not settle it.
+- Anyone may propose a change, comment on a proposal or review a pull
+  request.
+- Maintainer status is based on sustained contribution, technical judgement
+  and conduct. It is held by individuals, not by organisations.
+- Employer affiliation alone grants no governance rights. Financial
+  contributions grant no technical authority.
+- Security-sensitive matters may be discussed privately until a coordinated
+  disclosure, as described in [SECURITY.md](SECURITY.md).
+- Decisions that change governance are recorded in this file through a pull
+  request.
+
+## Roles
+
+### Contributors
+
+A contributor is anyone who takes part in the project: by opening issues,
+submitting pull requests, reviewing, writing documentation, testing or
+helping other users. Contributors are expected to:
+
+- follow the [Code of Conduct](CODE_OF_CONDUCT.md);
+- follow [CONTRIBUTING.md](CONTRIBUTING.md), including the Developer
+  Certificate of Origin sign-off on every commit;
+- report security vulnerabilities privately, as described in
+  [SECURITY.md](SECURITY.md).
+
+### Reviewers
+
+A reviewer is a contributor whom the maintainers have asked to review pull
+requests in one or more areas. Reviewers are expected to give timely,
+constructive reviews, to check that changes have tests and documentation, and
+to escalate API, security and compatibility questions to a maintainer.
+A reviewer's approval is advisory: merging remains a maintainer decision.
+Reviewers are listed in [MAINTAINERS.md](MAINTAINERS.md) when the project has
+any.
+
+### Maintainers
+
+Maintainers are listed in [MAINTAINERS.md](MAINTAINERS.md). They are
+responsible for:
+
+- reviewing and merging pull requests;
+- the technical direction of the project and the ADR record;
+- keeping the API, the provider contract and the Helm chart compatible as
+  described in [docs/compatibility.md](docs/compatibility.md);
+- releases, as described in [RELEASING.md](RELEASING.md);
+- handling security reports, as described in [SECURITY.md](SECURITY.md);
+- enforcing the Code of Conduct;
+- administering the project's repositories, registries and other accounts.
+
+### Emeritus maintainers
+
+A maintainer who steps down, or who is moved to emeritus status for
+inactivity, is listed in [EMERITUS.md](EMERITUS.md). Emeritus maintainers
+have no maintainer responsibilities or permissions. Their earlier work stays
+attributed to them in the Git history, the changelog and the ADRs.
+
+## Decision-making
+
+Decisions are approved by **a majority of the eligible maintainers**: more
+than half of the active maintainers, not counting any maintainer the decision
+is about. With one maintainer that is one approval; with two it is both; with
+three it is two. When a vote does not reach a majority, the proposal is not
+adopted and the current state stays in place, so a vote cannot deadlock the
+project.
+
+| Decision | How it is made |
+|----------|----------------|
+| Routine changes: bug fixes, features within the current design, tests, documentation, dependency updates | A pull request reviewed and merged by a maintainer. |
+| Significant architectural changes | An ADR in [`docs/adr/`](docs/adr/), proposed in a pull request with status **Proposed**, discussed in the open, and accepted by a maintainer majority. |
+| Incompatible changes to the Kubernetes API, the provider gRPC contract, the SDK or the Helm chart | As for architectural changes, plus the deprecation and upgrade rules in [docs/compatibility.md](docs/compatibility.md). |
+| Appointing or removing a maintainer | A maintainer majority, as described below. |
+| Changes to this document | A pull request that changes this file, open for public comment, and approved by a maintainer majority. |
+| Security emergencies | Any maintainer may act at once, as described below. |
+
+### Changes made while the project has one maintainer
+
+While the project has a single active maintainer, that maintainer may merge
+their own pull requests once the required CI checks pass. Such changes have
+not been independently reviewed, and the project does not describe them as
+independently reviewed. Contributors are welcome to review any pull request,
+including the maintainer's own, and review comments are addressed before or
+after merge.
+
+When the project has two or more maintainers, a pull request is merged after
+approval by a maintainer other than its author, except for security
+emergencies.
+
+### Security emergencies
+
+A maintainer may take immediate action to protect users when a vulnerability
+is being exploited or disclosure is imminent: for example merging a fix
+without the usual review period, publishing a release, revoking credentials
+or restricting access. The action and its reasons are recorded publicly once
+disclosure allows, normally in the security advisory and the changelog.
+
+## Maintainer lifecycle
+
+### Becoming a reviewer or a maintainer
+
+There is no fixed number of contributions that qualifies someone. The
+maintainers look for:
+
+- sustained, relevant contributions over time, in code, review, documentation,
+  testing or operations;
+- an understanding of the project's architecture: the API, the reconcilers,
+  the provider contract and the providers that the person works on;
+- careful code review that catches correctness, compatibility and security
+  problems;
+- operational understanding of how VirtRigaud is installed, upgraded and run;
+- constructive participation in discussions and conduct consistent with the
+  Code of Conduct;
+- security awareness, including the handling of credentials and private
+  reports;
+- willingness to take on the ongoing work of maintaining the project.
+
+### Nomination and appointment
+
+1. A maintainer nominates a contributor, or a contributor asks a maintainer
+   to consider them. Contributors may also suggest another contributor.
+2. A maintainer confirms privately that the nominee wishes to take on the
+   role.
+3. The nomination is opened as a public pull request that adds the nominee to
+   [MAINTAINERS.md](MAINTAINERS.md) (or as a reviewer), with a short summary
+   of their contributions.
+4. The appointment is approved by a maintainer majority.
+5. After the merge, the new maintainer is given the repository permissions
+   the role needs, and is introduced to the release, security and
+   administrative procedures.
+
+Reviewers are appointed the same way.
+
+### Stepping down
+
+A maintainer may step down at any time by opening a pull request that moves
+their entry from [MAINTAINERS.md](MAINTAINERS.md) to
+[EMERITUS.md](EMERITUS.md). They are asked, where they can, to hand over open
+work, release duties and any credentials or administrative access they hold.
+
+### Inactivity
+
+A maintainer who has not taken part in reviews, issues, releases or other
+project work for an extended period may be asked by another maintainer
+whether they wish to continue. If they do not wish to continue, or do not
+respond within a reasonable time, a maintainer majority may move them to
+emeritus status. Moving a maintainer to emeritus status for inactivity is not
+a judgement of their work.
+
+### Removal
+
+A maintainer may be removed for a serious or repeated breach of the Code of
+Conduct or of this document, or for acting against the interests of the
+project or its users. Removal is proposed privately to the other maintainers,
+the maintainer concerned is given the opportunity to respond, and the
+decision needs a maintainer majority, excluding the maintainer concerned. A
+removed maintainer is not listed in [EMERITUS.md](EMERITUS.md) unless the
+maintainers decide otherwise.
+
+### Reinstatement
+
+An emeritus maintainer may return to active status through the normal
+appointment process. Their earlier contributions count towards the criteria
+above.
+
+### Handing over responsibilities
+
+When a maintainer leaves active status, the remaining maintainers:
+
+- remove or reduce their repository, organisation, registry and service
+  permissions;
+- rotate any shared credentials they held;
+- reassign their review areas in [MAINTAINERS.md](MAINTAINERS.md) and
+  `.github/CODEOWNERS`.
+
+## Succession
+
+VirtRigaud currently depends on a single maintainer. To keep the project able
+to continue if that maintainer becomes unavailable:
+
+- the release, security and contribution procedures are documented in this
+  repository rather than held by one person;
+- the project's automation (CI, releases, signing) uses repository-scoped,
+  short-lived credentials where possible, so that it does not depend on a
+  personal secret;
+- the maintainers keep a private record of the project's administrative
+  accounts and who holds access to them.
+
+If no active maintainer is able to act, the owners of the VirtRigaud GitHub
+organisation may appoint maintainers using the criteria and the public
+nomination process above.
+
+## Release authority
+
+Releases are made by maintainers. A maintainer decides when a release is
+ready, prepares it and pushes the release tag; the release workflow then
+builds, signs and publishes the artefacts. The procedure is described in
+[RELEASING.md](RELEASING.md).
+
+## Security decisions
+
+Vulnerability reports are handled privately by the maintainers as described
+in [SECURITY.md](SECURITY.md). The maintainers decide on severity, the fix,
+the affected releases and the disclosure date, and coordinate with the
+reporter. Discussions about an undisclosed vulnerability are not held in
+public issues or pull requests.
+
+## Conflict resolution
+
+Disagreements are resolved first by discussion on the issue or pull request
+concerned, with the aim of consensus. If that does not settle it, any
+participant may ask the maintainers to decide. The maintainers decide by
+majority; when there is no majority, the current state stays in place. While
+the project has one maintainer, that maintainer's decision is final, and the
+reasons are given on the issue or pull request.
+
+Code of Conduct matters are handled under the
+[Code of Conduct](CODE_OF_CONDUCT.md), not through this process.
+
+## Conflicts of interest
+
+A maintainer discloses any interest that could affect their judgement on a
+decision, such as an employer's or a customer's interest in its outcome, and
+does not vote on decisions about themselves. Where other maintainers are able
+to decide, a maintainer with a conflict of interest recuses themselves. While
+the project has one maintainer, recusal is not possible; the maintainer
+discloses the interest on the issue or pull request instead.
+
+## Changes to this document
+
+This document is changed by pull request. The pull request stays open for
+public comment before it is merged and needs approval by a maintainer
+majority.

@@ -17,15 +17,18 @@ and is not an endorsement by the project.
    [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Only add an organization you are authorized to represent. Do not include
-internal hostnames, environment details, or other confidential information.
+internal hostnames, IP addresses, environment sizes, customer names, or other
+confidential information. The maintainers may ask the listed contact to
+confirm an entry before merging it.
 
 The columns are:
 
 - **Organization:** the organization's name, linked to its website.
 - **Contact:** a GitHub handle the maintainers can reach about this entry.
 - **Since:** the year and month you started using VirtRigaud (`YYYY-MM`).
-- **Stage:** `Production`, `Pre-production`, `Evaluation`, or `Product`
-  (VirtRigaud is part of something you ship to others).
+- **Stage:** `Evaluation`, `Pre-production`, `Production`, or
+  `Product integration` (VirtRigaud is part of a product or service you
+  provide to others).
 - **Description of use:** one or two sentences, for example which hypervisors
   you manage and what you use VirtRigaud for.
 

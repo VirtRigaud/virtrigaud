@@ -1,0 +1,9 @@
+---
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/VirtRigaud/virtrigaud/blob/main/SECURITY.md
+    about: Do not open a public issue for a vulnerability. Follow SECURITY.md.
+  - name: Documentation
+    url: https://virtrigaud.io/
+    about: User guides, operations and the API reference.

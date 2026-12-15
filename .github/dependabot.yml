@@ -60,3 +60,32 @@ updates:
         update-types:
           - minor
           - patch
+
+  # Go modules: the root module, the provider SDK and the proto module.
+  # Minor and patch updates are grouped into one weekly pull request per
+  # module; major updates come one by one. The in-repository modules
+  # (github.com/projectbeskar/virtrigaud/...) are versioned in lockstep by the
+  # release process (make set-module-versions) and are not updated here.
+  - package-ecosystem: gomod
+    directories:
+      - /
+      - /sdk
+      - /proto
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/Toronto
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      - dependency-name: "github.com/projectbeskar/virtrigaud*"
+    groups:
+      go-non-major:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch

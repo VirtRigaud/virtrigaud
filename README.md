@@ -2,7 +2,7 @@
 
 A Kubernetes operator for managing virtual machines across multiple hypervisors.
 
-**Version**: v0.4.2 — [CHANGELOG](CHANGELOG.md) | [Documentation](https://virtrigaud.github.io/virtrigaud)
+**Version**: v0.4.2 — [CHANGELOG](CHANGELOG.md) | [Documentation](https://virtrigaud.io/docs/)
 
 > **Upgrading from v0.3.11?** v0.4.0 carried a number of security fixes
 > since that release, several of which are breaking or change default
@@ -23,6 +23,8 @@ A Kubernetes operator for managing virtual machines across multiple hypervisors.
 VirtRigaud is a Kubernetes operator that enables declarative management of virtual machines across different hypervisor platforms. It provides a unified API for provisioning and managing VMs on vSphere, Libvirt/KVM, and Proxmox VE through a remote gRPC provider architecture.
 
 The manager reconciles Kubernetes custom resources; each hypervisor runs as a separate provider pod. Manager and provider pods communicate over gRPC. Credentials are scoped to the Provider CR and never flow through the manager.
+
+VirtRigaud is for teams that run virtual machines on existing hypervisors and want to manage them the way they manage the rest of their Kubernetes estate: declaratively, through GitOps and Kubernetes RBAC, with the same API across hypervisors. The hypervisors stay in place and keep their own capabilities; each provider reports what it supports, and the differences are documented rather than hidden. See [docs/architecture.md](docs/architecture.md) for what VirtRigaud manages and what it does not.
 
 ## Features
 
@@ -113,7 +115,7 @@ The following issues were open in v0.3.6 and resolved in v0.3.7; they are closed
 - **Provider gRPC auth enforced, fail-closed (#148, v0.3.7)**: provider pods require TLS credentials and fail closed (crash-loop) at startup if credentials are absent, unless explicitly opted into insecure mode via the provider runtime config.
 - **Libvirt SSH host-key verification ON by default (#149, v0.3.7)**: the `no_verify=1` flag is removed; `known_hosts` is sourced from the credentials Secret. Trust-on-first-use (TOFU) is no longer the default.
 
-Verify these controls are correctly configured before relying on them in regulated environments. For full security guidance, see the [Security Operations Guide](https://virtrigaud.github.io/virtrigaud/operations/security/).
+Verify these controls are correctly configured before relying on them in regulated environments. For full security guidance, see the [Security Operations Guide](https://virtrigaud.io/docs/security/).
 
 ### Since v0.3.11
 
@@ -138,7 +140,9 @@ user-data can be the `VMClone`'s own
 (`spec.customization.userData.cloudInit.inline`). See
 [VM ownership: a clone's host identity](docs/vm-ownership.md#a-clones-host-identity).
 
-## CRDs (12 total, all v1beta1)
+## CRDs
+
+The released CRDs, all `infra.virtrigaud.io/v1beta1`. API versions and compatibility rules are described in [docs/compatibility.md](docs/compatibility.md).
 
 | CRD | Short name | Controller | Description |
 |-----|-----------|------------|-------------|
@@ -159,7 +163,7 @@ Note: VMAdoption is a **controller** built into the manager, not a CRD.
 
 ## Provider Feature Matrix
 
-Per the [canonical capabilities matrix](https://virtrigaud.github.io/virtrigaud/providers/providers-capabilities/), verified against provider `GetCapabilities` responses (v0.3.11: the **NFS** migration staging backend is implemented across all three providers, both directions — alongside the **S3** backend; v0.3.9 added Libvirt Clone, ImagePrepare, online disk expansion, online reconfigure, and memory snapshots):
+Per the [provider documentation](https://virtrigaud.io/docs/providers/), verified against provider `GetCapabilities` responses (v0.3.11: the **NFS** migration staging backend is implemented across all three providers, both directions — alongside the **S3** backend; v0.3.9 added Libvirt Clone, ImagePrepare, online disk expansion, online reconfigure, and memory snapshots):
 
 | Feature | vSphere | Libvirt | Proxmox | Notes |
 |---------|---------|---------|---------|-------|
@@ -191,7 +195,7 @@ Per the [canonical capabilities matrix](https://virtrigaud.github.io/virtrigaud/
 
 ### Prerequisites
 
-- Kubernetes 1.25+
+- Kubernetes 1.25+ (1.30+ for the chart's admission policies; see the [compatibility matrix](docs/compatibility.md#compatibility-matrix))
 - Helm 3.10+
 - Go 1.26+ (for source builds only)
 
@@ -419,7 +423,7 @@ spec:
 > objects after applying the new CRDs and before rolling the manager. See
 > [`docs/cross-namespace-references.md`](docs/cross-namespace-references.md).
 
-For full migration documentation including provider restart behaviour, see the [Migration Guide](https://virtrigaud.github.io/virtrigaud/operations/vm-migration/).
+For full migration documentation including provider restart behaviour, see the [Migration Guide](https://virtrigaud.io/docs/migration/).
 
 ## Observability
 
@@ -427,7 +431,7 @@ The manager exposes Prometheus metrics at `:8080/metrics` (HTTP by default; flip
 
 11 of 12 `virtrigaud_*` metric families are active. `virtrigaud_queue_depth` was deprecated in v0.3.6 (use `workqueue_depth{name}` instead); it is still exposed in v0.4.2 and removal is scheduled for a later release.
 
-For the full metric catalog see [Observability](https://virtrigaud.github.io/virtrigaud/operations/observability/).
+For the full metric catalog see [Observability](https://virtrigaud.io/docs/operate/observability/).
 
 ## Troubleshooting
 
@@ -470,26 +474,35 @@ make generate manifests  # Regenerate CRDs and DeepCopy
 ./hack/test-helm-locally.sh
 ```
 
-See [Testing Workflows Locally](docs/TESTING_WORKFLOWS_LOCALLY.md) for detailed instructions.
+See [CONTRIBUTING.md](CONTRIBUTING.md#testing) for the full set of tests and local checks.
 
 ## Documentation
 
-Primary documentation: **[https://virtrigaud.github.io/virtrigaud](https://virtrigaud.github.io/virtrigaud)**
+Primary documentation: **[https://virtrigaud.io/docs/](https://virtrigaud.io/docs/)**
 
-In-tree design decisions: [`docs/adr/`](docs/adr/)
+In-tree references: [`docs/`](docs/README.md), including the [architecture overview](docs/architecture.md), the [security architecture and threat model](docs/security/threat-model.md), [compatibility and support](docs/compatibility.md) and the design decisions in [`docs/adr/`](docs/adr/README.md).
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and submit changes, and [docs/provider-development.md](docs/provider-development.md) for writing a provider. The [roadmap](ROADMAP.md) lists current priorities and areas where help is welcome.
+
+## Getting help
+
+See [SUPPORT.md](SUPPORT.md). Report security vulnerabilities privately, as described in [SECURITY.md](SECURITY.md); do not open a public issue.
+
+## Governance
+
+How the project makes decisions, and how contributors become maintainers, is described in [GOVERNANCE.md](GOVERNANCE.md). Releases follow [RELEASING.md](RELEASING.md). All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Adopters
 
 Organizations using VirtRigaud are listed in [ADOPTERS.md](ADOPTERS.md). If you use it, please add yours.
 
-## Authors
+## Maintainers
 
-- **William Rizzo** ([@wrkode](https://github.com/wrkode)) — project maintainer
-- **Erick Bourgeois** ([@ebourgeois](https://github.com/ebourgeois)) — project maintainer
+VirtRigaud is maintained by **William Rizzo** ([@wrkode](https://github.com/wrkode)).
+The authoritative list of active maintainers is [MAINTAINERS.md](MAINTAINERS.md);
+former maintainers are acknowledged in [EMERITUS.md](EMERITUS.md).
 
 ## License
 

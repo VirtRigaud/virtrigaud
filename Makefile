@@ -660,6 +660,41 @@ verify-golangci-lint-version: ## Fail if the CI workflow, helper scripts or .pre
 verify-no-lab-names: ## Fail if a tracked file names an internal lab host or address (fieldTesting/ excluded)
 	@./hack/verify-no-lab-names.sh
 
+# DCO_BASE is the revision the current branch is compared against.
+DCO_BASE ?= origin/main
+
+.PHONY: verify-dco
+verify-dco: ## Check that every commit since DCO_BASE (default origin/main) is signed off by its author
+	@./hack/check-dco.sh $(DCO_BASE) HEAD
+
+.PHONY: verify-licenses
+verify-licenses: ## Fail if a Go dependency of the root, sdk or proto module has a licence that is not allowed (see docs/licensing.md)
+	@./hack/check-licenses.sh check
+
+ACTIONLINT_VERSION ?= v1.7.12
+# Markdown files whose links are checked: everything tracked except the
+# changelog, whose historical entries name files that no longer exist.
+DOC_LINK_FILES = $(shell git ls-files '*.md' ':!:CHANGELOG.md')
+
+.PHONY: verify-doc-links
+verify-doc-links: ## Check the links between Markdown files of the repository
+	@python3 hack/check-doc-links.py $(DOC_LINK_FILES)
+
+.PHONY: verify-project-metadata
+verify-project-metadata: ## Check MAINTAINERS.md, EMERITUS.md and CODEOWNERS for consistency
+	@./hack/check-project-metadata.sh
+
+.PHONY: verify-workflows
+verify-workflows: ## Lint the GitHub Actions workflows with actionlint
+	@go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) -shellcheck= -pyflakes=
+
+.PHONY: verify-project
+verify-project: verify-doc-links verify-project-metadata verify-workflows ## Run the project documentation, metadata and workflow checks
+
+.PHONY: third-party-licenses
+third-party-licenses: ## Print a CSV of every Go dependency and its licence, for third-party attribution
+	@./hack/check-licenses.sh report
+
 ifndef ignore-not-found
   ignore-not-found = false
 endif

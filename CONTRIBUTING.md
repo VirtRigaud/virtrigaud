@@ -1,22 +1,74 @@
 # Contributing to VirtRigaud
 
-Thank you for your interest in contributing to VirtRigaud! This document provides guidelines and information for contributors.
+Thank you for your interest in contributing to VirtRigaud. This guide covers
+how to set up a development environment, how to build and test changes, and
+how pull requests are reviewed. How the project makes decisions and how
+contributors become reviewers and maintainers is described in
+[GOVERNANCE.md](GOVERNANCE.md).
 
-## Development Setup
+All participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Ways to contribute
+
+- **Report a bug or request a feature** through
+  [GitHub issues](https://github.com/VirtRigaud/virtrigaud/issues/new/choose).
+  The issue forms ask for the information the maintainers need.
+- **Report a security vulnerability privately**, never in a public issue. See
+  [SECURITY.md](SECURITY.md).
+- **Improve the documentation.** The in-tree references live in
+  [`docs/`](docs/README.md); user guides live in the website repository (see
+  [Documentation changes](#documentation-changes)).
+- **Fix a bug or implement a feature.** For anything larger than a small fix,
+  open an issue first so the approach can be agreed before you invest time.
+- **Review pull requests.** Reviews from contributors are welcome on any pull
+  request.
+- **Write a provider** for another hypervisor. See
+  [docs/provider-development.md](docs/provider-development.md).
+
+If you are new to the project, issues labelled
+[`good first issue`](https://github.com/VirtRigaud/virtrigaud/labels/good%20first%20issue)
+or [`help wanted`](https://github.com/VirtRigaud/virtrigaud/labels/help%20wanted),
+when there are any, are a good place to start. Usage questions are covered in
+[SUPPORT.md](SUPPORT.md).
+
+## Project architecture
+
+Start with [docs/architecture.md](docs/architecture.md) for the components and
+how they interact, then the [Architecture Decision Records](docs/adr/README.md)
+for the decisions that bind the codebase. The repository layout:
+
+| Path | Contents |
+|------|----------|
+| `api/infra.virtrigaud.io/` | Go types of the custom resources: the single source of truth for the CRDs |
+| `cmd/` | Binaries: the manager, the providers, the CLIs |
+| `internal/controller/` | The reconcilers |
+| `internal/providers/` | The in-tree provider implementations (vSphere, libvirt, Proxmox, mock, clustered) |
+| `internal/transport/grpc/` | The manager's gRPC client to providers |
+| `proto/` | Separate Go module: the provider gRPC contract and its generated code |
+| `sdk/` | Separate Go module: the SDK for provider authors |
+| `charts/virtrigaud/` | The Helm chart |
+| `config/` | Kustomize manifests and the generated CRDs |
+| `docs/` | In-tree references and ADRs |
+| `examples/` | Example manifests |
+| `test/` | Integration, end-to-end, conformance and performance tests |
+| `hack/` | Development and CI scripts |
+
+## Development setup
 
 ### Prerequisites
 
-- Go 1.26 (see `go.mod`)
-- Docker
-- Kubernetes cluster (kind, k3s, or remote)
+- Go, at the version in [`go.mod`](go.mod)
+- Docker (for images, kind and the end-to-end tests)
+- A Kubernetes cluster for running locally: [kind](https://kind.sigs.k8s.io/) is
+  what the development scripts use
 - kubectl
-- Helm 3.x
+- Helm 3
 - make
 
-### Clone and Setup
+### Clone and build
 
 ```bash
-git clone https://github.com/virtrigaud/virtrigaud.git
+git clone https://github.com/VirtRigaud/virtrigaud.git
 cd virtrigaud
 
 # Build once; the Makefile downloads the tools it needs (controller-gen,
@@ -28,72 +80,96 @@ pip install pre-commit
 pre-commit install
 ```
 
-## Development Workflow
+`make help` lists every target with a short description.
 
-### 1. Making Changes
-
-#### API Changes
-When modifying API types:
+### Running locally
 
 ```bash
-# Edit API types
-vim api/infra.virtrigaud.io/v1beta1/virtualmachine_types.go
+# Build the images and deploy to a local kind cluster
+make dev-deploy
 
-# Generate DeepCopy code and CRDs
-make generate
-make gen-crds gen-helm-crds
+# Rebuild and restart after code changes
+make dev-reload
+
+# Watch for changes and reload automatically
+make dev-watch
+
+# Status and logs
+make dev-status
+make dev-logs
+
+# Remove the deployment
+make dev-cleanup
 ```
 
-#### Code Changes
-For other code changes:
+`make run` runs the manager against the cluster in your current kubeconfig
+from your workstation, after `make install` has installed the CRDs.
+
+## Making changes
+
+### API changes
+
+The Go types in `api/infra.virtrigaud.io/` are the single source of truth for
+the CRDs. Never edit the generated files (`config/crd/bases/`,
+`zz_generated.deepcopy.go`) by hand.
 
 ```bash
-# Run tests
-make test
-
-# Lint code
-make lint
-
-# Format code
-make fmt
-```
-
-### 2. CRD Management
-
-**Important**: CRDs are generated from the Go types in `api/infra.virtrigaud.io/v1beta1/*_types.go` (the single source of truth) and are not duplicated in git.
-
-- `config/crd/bases/` - CRDs for local development and releases (**checked into git**)
-- `charts/virtrigaud/crds/` - CRDs for the Helm chart (**gitignored**, generated at package time)
-
-```bash
-# After ANY change to api/infra.virtrigaud.io/v1beta1/*_types.go:
+# After editing api/infra.virtrigaud.io/v1beta1/*_types.go
+make generate        # DeepCopy code
 make gen-crds        # regenerates config/crd/bases/ (committed)
 make gen-helm-crds   # regenerates charts/virtrigaud/crds/ (gitignored)
 ```
 
-**Why the chart CRDs are gitignored (and what that means for you):** storing a second
-copy of every CRD in the chart caused constant drift, so they are generated on demand
-instead. The official chart is always correct because `release.yml` runs
+`config/crd/bases/` is checked into git. `charts/virtrigaud/crds/` is
+gitignored and generated at package time: `release.yml` runs
 `make gen-helm-crds` immediately before `helm package`.
 
-> **Footgun — installing the chart from a checkout.** A fresh checkout has an *empty*
-> `charts/virtrigaud/crds/` (only `.gitkeep`). If you `helm install`/`helm upgrade`
-> straight from `charts/virtrigaud` without regenerating first, the chart ships **no**
-> (or stale) CRDs. Worse, on upgrade the `crd-upgrade-job` hook does
-> `kubectl apply --server-side --force-conflicts` of whatever CRDs were baked into the
-> package, so a **stale** set silently **prunes** fields from the live CRDs (this is how
-> `spec.topology` disappeared and Host/HostPool went missing on the lab). Always run
-> `make gen-helm-crds` first, or use `make helm-template` / `make helm-package` /
-> `make helm-lint`, which regenerate for you.
+> **Installing the chart from a checkout.** A fresh checkout has an empty
+> `charts/virtrigaud/crds/` (only `.gitkeep`). If you `helm install` or
+> `helm upgrade` straight from `charts/virtrigaud` without regenerating first,
+> the chart ships no CRDs, or stale ones. On upgrade the `crd-upgrade-job` hook
+> server-side applies whatever CRDs were packaged, so a stale set prunes fields
+> from the live CRDs. Always run `make gen-helm-crds` first, or use
+> `make helm-template`, `make helm-package` or `make helm-lint`, which
+> regenerate for you.
 
-**CI guard:** the *Verify Generated Files* job runs `make verify-helm-crds`, which
-regenerates both trees from the Go types and asserts `charts/virtrigaud/crds/` is
-byte-identical to `config/crd/bases/` (and covers the full set). A PR that adds/changes
-a CRD but breaks `gen-helm-crds` — or a type the chart generator no longer emits — fails
-CI. **Upgrading CRDs on an existing release** requires a fresh chart release, or
-`kubectl apply -f config/crd/bases` (the chart's native `crds/` dir is install-only).
+The *Verify Generated Files* CI job runs `make verify-helm-crds`, which
+regenerates both trees and checks that they match. Upgrading CRDs on an
+existing installation needs a new chart release or
+`kubectl apply -f config/crd/bases` (the chart's `crds/` directory is
+install-only).
 
-### 3. Testing
+API changes must follow [docs/compatibility.md](docs/compatibility.md).
+Incompatible changes need an ADR first.
+
+### Provider contract changes
+
+The provider gRPC contract is defined in `proto/`. After editing a `.proto`
+file:
+
+```bash
+make proto           # regenerate the Go code with buf
+make proto-lint      # buf lint
+make proto-breaking  # buf breaking-change check against main
+```
+
+A new RPC must be implemented, or answered with `Unimplemented` and declared
+through the capabilities mechanism, by every in-tree provider. Contract
+compatibility rules are in [docs/compatibility.md](docs/compatibility.md).
+
+### Code style
+
+- Format with `make fmt` and lint with `make lint` (golangci-lint, configured
+  in [`.golangci.yml`](.golangci.yml)).
+- Wrap errors with context, take `context.Context` as the first parameter of
+  any I/O function, and log through the structured logger.
+- Add GoDoc to exported identifiers.
+- Never log, store or expose credentials, including in resource status,
+  events or error messages.
+- YAML uses two-space indentation and is checked by `yamllint`
+  ([`.yamllint`](.yamllint)).
+
+## Testing
 
 ```bash
 # Unit tests (downloads the envtest binaries on first run; writes cover.out)
@@ -106,49 +182,56 @@ make test-dev
 # Integration tests under test/integration/ (no cluster needed)
 make test-integration
 
-# End-to-end tests (needs a running kind cluster)
+# End-to-end tests (needs kind; run against an isolated cluster)
 make test-e2e
 
-# One provider's tests
+# One package or one provider
+go test ./internal/controller/...
 go test ./internal/providers/vsphere/...
 ```
 
-### 4. Local Development
+### Provider conformance tests
 
 ```bash
-# Deploy to local cluster
-make dev-deploy
-
-# Watch for changes and auto-reload
-make dev-watch
-
-# Clean up
-make dev-cleanup
+# A clustered Provider's gRPC contract (host routing, owner checks,
+# HOST_UNAVAILABLE, task references, ListVMs): no cluster or hypervisor needed;
+# also part of make test
+make test-conformance-clustered
 ```
 
-## Contribution Guidelines
+A new clustered Provider reuses that suite by writing an adapter; see
+[`test/conformance/README.md`](test/conformance/README.md). The `vcts` tool
+validates conformance specifications and runs the conformance profiles
+against a provider; see [docs/cli-tools.md](docs/cli-tools.md#vcts).
 
-### Pull Request Process
+### Validating locally before a pull request
 
-1. **Fork and branch**: Create a feature branch from `main`
-2. **Make changes**: Follow the development workflow above
-3. **Test thoroughly**: Run all relevant tests
-4. **Update docs**: Update documentation if needed
-5. **CRD sync**: Ensure CRDs are synchronized (CI will verify)
-6. **Submit PR**: Create a pull request with clear description
+```bash
+make ci                       # tests, lint, proto lint, generation, CRDs, vet
+make verify-project           # project documentation and metadata checks
+./hack/test-ci-locally.sh     # a fuller local run of the CI workflow
+./hack/test-helm-locally.sh   # install the chart into a kind cluster
+```
 
-### PR Requirements
+## Documentation changes
 
-- [ ] All tests pass
-- [ ] CRDs are in sync (verified by CI)
-- [ ] Code is formatted (`make fmt`)
-- [ ] Code is linted (`make lint`)
-- [ ] Documentation updated if needed
-- [ ] Changelog entry added (for user-facing changes)
+- In-tree references (`docs/`, `README.md`, the files in the repository root)
+  are changed in this repository, in the same pull request as the code they
+  describe.
+- The user guides published at [virtrigaud.io](https://virtrigaud.io/) are
+  maintained in the website repository,
+  [projectbeskar/virtrigaud-website](https://github.com/projectbeskar/virtrigaud-website).
+- Verify every command, flag and field you document against the code, and
+  check that links resolve (`make verify-project` checks the links between
+  Markdown files in this repository).
+- User-visible changes need a [CHANGELOG.md](CHANGELOG.md) entry.
 
-### Commit Message Format
+## Commits
 
-Use conventional commit format:
+### Commit messages
+
+Use the [Conventional Commits](https://www.conventionalcommits.org/) form that
+the history follows:
 
 ```
 <type>(<scope>): <description>
@@ -158,180 +241,137 @@ Use conventional commit format:
 [optional footer(s)]
 ```
 
-Types:
-- `feat`: New feature
-- `fix`: Bug fix
-- `docs`: Documentation changes
-- `style`: Code style changes
-- `refactor`: Code refactoring
-- `test`: Test changes
-- `chore`: Maintenance tasks
+Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `chore`, `ci`,
+`build`. Examples:
 
-Examples:
 ```
 feat(vsphere): add graceful shutdown support
 fix(crd): resolve powerState validation conflict
 docs(upgrade): add CRD synchronization guide
 ```
 
-## Code Style
+### Developer Certificate of Origin
 
-### Go Code
+VirtRigaud uses the [Developer Certificate of Origin](https://developercertificate.org/)
+(DCO). By adding a `Signed-off-by` line to a commit you certify that you wrote
+the change or otherwise have the right to submit it under the project's
+licence, the Apache License 2.0. The project does not use a contributor
+licence agreement.
 
-- Follow standard Go conventions
-- Use `gofmt` and `golangci-lint`
-- Add meaningful comments for exported functions
-- Include unit tests for new functionality
-
-### YAML/Kubernetes
-
-- Use 2-space indentation
-- Follow Kubernetes API conventions
-- Add descriptions to CRD fields
-- Include examples in documentation
-
-### Documentation
-
-- Use clear, concise language
-- Include code examples
-- Update both API docs and user guides
-- Test documentation examples
-
-## Testing
-
-### Unit Tests
+Sign off each commit with `-s`:
 
 ```bash
-# Run all unit tests
-make test
-
-# Run tests for specific package
-go test ./internal/controller/...
-
-# Coverage: make test writes cover.out
-go tool cover -func=cover.out
+git commit -s -m "fix(libvirt): ..."
 ```
 
-### Integration Tests
+This adds a trailer with the name and email of your Git identity:
 
-```bash
-# test/integration/ needs no cluster
-make test-integration
-
-# End-to-end tests need a kind cluster and your KUBECONFIG pointing at it
-make test-e2e
+```
+Signed-off-by: Your Name <you@example.com>
 ```
 
-### Provider Tests
+The sign-off must match the commit's author. The **DCO** CI check verifies
+every commit of a pull request (merge commits and commits by GitHub bots are
+skipped) and names any commit that is missing a matching sign-off. To fix
+your own commits:
 
 ```bash
-# Unit tests of one provider (no hypervisor needed)
-go test ./internal/providers/vsphere/...
-go test ./internal/providers/libvirt/...
-go test ./internal/providers/proxmox/...
+# The last commit
+git commit --amend --signoff --no-edit
 
-# A clustered Provider's gRPC contract (host routing, owner checks, HOST_UNAVAILABLE,
-# task references, ListVMs): no cluster or hypervisor; also part of make test
-make test-conformance-clustered
+# Every commit of your branch
+git rebase --signoff origin/main
+
+git push --force-with-lease
 ```
 
-A new clustered Provider reuses that suite by writing an adapter only; see
-[`test/conformance/README.md`](test/conformance/README.md#clustered-provider-grpc-conformance-suite).
-
-## Release Process
-
-### For Maintainers
-
-1. **Prepare release**:
-   ```bash
-   # Generate CRDs for config directory (will be in release artifacts)
-   make gen-crds
-
-   # Update changelog and release notes
-   vim CHANGELOG.md
-
-   # Point the in-repo requires of go.mod and sdk/go.mod at the release
-   # (every release candidate and the final release), and commit them
-   make set-module-versions VERSION=v0.4.2
-   ```
-
-   Do not edit `charts/virtrigaud/Chart.yaml` or the image tags in
-   `charts/virtrigaud/values.yaml`: the release workflow sets the chart
-   `version`, `appVersion` and the image tags from the tag.
-
-2. **Create release**, from the merged preparation commit:
-   ```bash
-   make check-module-versions VERSION=v0.4.2
-   git tag v0.4.2
-   git push origin v0.4.2
-   ```
-
-   To re-run a release by hand (`workflow_dispatch`), start the workflow from
-   the tag ("Use workflow from: v0.4.2"), not from a branch: the run refuses
-   to build a commit other than the tag's.
-
-3. **CI handles**:
-   - Checking the Go module versions at the tag (the release stops before
-     building anything if they do not match)
-   - Building and pushing images
-   - Creating GitHub release
-   - Publishing Helm charts
-   - Generating CLI binaries
-   - Tagging the SDK and proto Go modules (`sdk/v0.4.2`, `proto/v0.4.2`) on
-     the release commit, after the GitHub release
-
-   See [`docs/go-modules.md`](docs/go-modules.md) for the module versioning
-   rule, why the module tags are never moved, and how to verify them.
-
-## Common Issues
-
-### CRD Generation Issues
-
-If you need to regenerate CRDs:
+Only sign off your own work. Never add a sign-off on behalf of someone else.
+You can run the same check locally:
 
 ```bash
-# For local development and config directory
-make gen-crds
-
-# For Helm chart packaging
-make gen-helm-crds
+hack/check-dco.sh origin/main HEAD
 ```
 
-Note: CRDs in `charts/virtrigaud/crds/` are generated during packaging and should not be committed to git.
+## Pull requests
 
-### Test Failures
+1. Fork the repository and create a branch from `main`.
+2. Make your change, with tests and documentation.
+3. Run the relevant local checks (see above).
+4. Open a pull request and complete the template.
+5. Respond to review comments. Push follow-up commits rather than force
+   pushing during review, so that reviewers can see what changed.
+
+### What reviewers look for
+
+- The change does what the pull request says, and no more.
+- Tests cover the new behaviour and the failure paths.
+- The generated files are current (`make generate gen-crds`, `make proto`).
+- Documentation and the changelog are updated for user-visible changes.
+- The change keeps API, provider contract and chart compatibility, or
+  documents the break and the upgrade path.
+- Credentials and other sensitive data are not logged, stored in status or
+  exposed in events.
+- Every commit is signed off.
+
+Pull requests are merged by a maintainer once CI passes and review comments
+are resolved. How reviews work while the project has a single maintainer is
+described in [GOVERNANCE.md](GOVERNANCE.md#changes-made-while-the-project-has-one-maintainer).
+The maintainers aim to respond to pull requests, but response times are
+best effort.
+
+## Proposing features and architecture changes
+
+- **Features:** open a feature request issue describing the problem, the use
+  case and the hypervisors it concerns.
+- **Significant design changes:** open an architecture proposal issue, then
+  an [ADR](docs/adr/README.md) in a pull request with status **Proposed**.
+  This applies to new CRDs, incompatible API or contract changes, new
+  provider categories and cross-cutting changes such as transport or
+  security models.
+- **New providers:** see [docs/provider-development.md](docs/provider-development.md),
+  and open a provider request issue to discuss whether the provider belongs
+  in this repository or in its own.
+
+## Contributor progression
+
+Contributors who take part regularly, in code, reviews, documentation,
+testing or support, may be invited to become reviewers and later
+maintainers. The criteria and the process are in
+[GOVERNANCE.md](GOVERNANCE.md#maintainer-lifecycle).
+
+## Releases
+
+Releases are made by maintainers. The procedure is in
+[RELEASING.md](RELEASING.md).
+
+## Common issues
+
+### CRD generation
 
 ```bash
-# Run one package, verbosely
+make gen-crds        # config/crd/bases/
+make gen-helm-crds   # charts/virtrigaud/crds/ (do not commit)
+```
+
+### Test failures
+
+```bash
 go test -v ./internal/controller/...
 ```
 
 `make test` downloads the envtest binaries into `bin/k8s/`; delete that
 directory to fetch them again.
 
-### Development Environment
+### Development environment
 
 ```bash
-# Reset development environment
 make dev-cleanup
 make dev-deploy
-
-# Check logs
 kubectl logs -n virtrigaud-system deployment/virtrigaud-manager
 ```
 
-## Getting Help
-
-- **GitHub Issues**: Bug reports and feature requests
-- **GitHub Discussions**: Questions and community support
-- **Documentation**: Check docs/ directory
-- **Code Review**: Maintainers will provide feedback on PRs
-
 ## Recognition
 
-Contributors are recognized in:
-- CHANGELOG.md for significant contributions
-- README.md contributors section
-- GitHub contributor graphs
-
-Thank you for contributing to VirtRigaud! 🚀
+Contributions are recorded in the Git history, in the
+[CHANGELOG.md](CHANGELOG.md) entries for the changes they made, and in the
+GitHub contributor graph.
