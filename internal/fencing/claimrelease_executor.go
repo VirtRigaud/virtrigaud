@@ -441,8 +441,10 @@ func judgeClaimProof(a ClaimPlacementAnswer, t claimTarget, readAt, now time.Tim
 	case (a.VMUID != t.ownerUID || !bytes.Equal(a.BindingID, t.bindingID)) && !mutationOff(guardClaimProofBinding):
 		return "the signed answer is about another VM or binding than the claims'"
 	case a.Presence != providerv1.VMPresence_VM_PRESENCE_DELETED && !mutationOff(guardClaimProofDeleted):
-		return fmt.Sprintf("the claims' host signs the placement %s, not DELETED: the previous VM may still use the addresses "+
-			"(delete it on its host first)", strings.TrimPrefix(a.Presence.String(), "VM_PRESENCE_"))
+		return fmt.Sprintf("the claims' host signs the placement %s, not DELETED: the previous VM may still use the addresses; "+
+			"the host signs DELETED only for a placement it completed a Delete of, and once the VirtualMachine object is gone "+
+			"no operator action removes the placement from its host, so these claims stay Orphaned "+
+			"(docs/network-address-claims.md, known limitations)", strings.TrimPrefix(a.Presence.String(), "VM_PRESENCE_"))
 	case a.VerifiedAt.Before(readAt) && !mutationOff(guardClaimProofAfterRead):
 		return "the signed answer predates this reading of the claims"
 	case now.Sub(a.VerifiedAt) > ClaimProofMaxAge && !mutationOff(guardClaimProofFresh):

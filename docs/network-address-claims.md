@@ -146,11 +146,13 @@ entry's physical network) and each configured address (`ipAddress`,
 5. **Release.** When the VM is deleted, the claims of a binding are released
    only with proof: the host signs that the VM's placement of that binding
    is deleted, or that no Create of it was ever performed. Until then the VM
-   keeps its finalizer (for example while its host is unreachable). A VM
-   removed without that proof (`virtrigaud.io/force-delete`,
-   `virtrigaud.io/orphan-on-delete`) leaves its sent claims `Orphaned` (hold
+   keeps its finalizer (for example while its host is unreachable). A
+   `virtrigaud.io/force-delete` while the host is reachable still sends the
+   signed Delete and releases the claims on the host's answer. A VM removed
+   without that proof (`virtrigaud.io/orphan-on-delete`, or a force-delete
+   while the host cannot be reached) leaves its sent claims `Orphaned` (hold
    reason `OwnerGone`): the address stays taken, because the old VM may still
-   run on an unreachable host. A claim never sent (`Reserved`) is released.
+   run on its host. A claim never sent (`Reserved`) is released.
    These two annotations are never blocked by the claims: when the claims
    admission policy cannot be verified, the VM is released and the claim
    controller orphans its sent claims once the policy is back.
@@ -221,13 +223,27 @@ quarantined, revoked or retired (its VMs keep running on the network), not a
 placement the host still signs present (`PRESENT`, `CREATING`,
 `OTHER_BINDING`) or does not know (`NO_RECORD`), and not a NIC on an
 `antiSpoof: None` entry (which enforces nothing). A `DELETED` answer exists
-only if a Delete of that placement completed on the host; once the VM object
-is gone the manager sends no Delete, so without one the claim stays
-`Orphaned` for good (see
+only if the host completed a Delete of that placement: in practice, a Delete
+the host completed while the manager could not reach it, followed by a
+force-delete of the VirtualMachine. After `orphan-on-delete` the host keeps
+the VM running and signs `PRESENT`, so the request is never carried out (see
+[Known limitations](#known-limitations) and
 [fencing-recovery-requests.md](fencing-recovery-requests.md#orphaned-network-address-claims)
 for what to do). The request needs a development manager with the fencing authority,
 an external authority log, per-host agent enrolment and
 `--dev-network-claims`.
+
+### Known limitations
+
+- Once a VirtualMachine object is gone, no operator action in this release
+  removes its placement from its host: the manager sends a Delete only for a
+  VirtualMachine that exists, and no recovery action, annotation or manager
+  command deletes the VM on its host afterwards. An `Orphaned` claim whose
+  host still signs the placement `PRESENT` (after `orphan-on-delete`, or a
+  force-delete of a VM whose Delete the host never completed) therefore stays
+  `Orphaned`, its address taken, for good. Give the new VM other addresses,
+  and prefer a plain delete over the two annotations whenever the host can be
+  reached.
 
 ## Who may write claims
 
