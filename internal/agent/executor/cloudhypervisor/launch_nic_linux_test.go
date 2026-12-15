@@ -272,7 +272,11 @@ func TestBootRespawnChecksFiltering(t *testing.T) {
 	ref := x.crashedLaunch(vm, b, pl, nil, nil)
 	x.vmm.exit(x.vmm.proc(vm))
 	n.set(func(n *fakeNetwork) { n.notFiltering = true })
+	// The agent restarts: the kept boot handle (memory only) is gone, so the
+	// launch inspection finds the VMM absent with none held.
+	x.keepNetwork(n)
 	spawns, _, _, _ := x.vmm.counts()
+	x.restart()
 	v, _ := x.s.Execute(context.Background(), ref, pl)
 	require.Equal(t, opstore.StateFailedDirty, v.State)
 	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
