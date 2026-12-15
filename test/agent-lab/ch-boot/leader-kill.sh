@@ -36,12 +36,21 @@
 #       Lease, and the old leader is started again as a follower, unarmed.
 #       Arm with no operation in flight: the armed replica's own takeover
 #       may already reach POINT.
+#   leader-kill.sh crash-arm-next POINT[:N]
+#       after crash-arm, arm the other replica too (it stays a follower):
+#       the replica that takes the Lease at the first crash exits at its own
+#       point. For a point only a new leader reaches, such as one in the
+#       handling of an attempt inherited from the previous leader.
 #   leader-kill.sh crash-wait [TIMEOUT_S]
 #       wait until the armed replica has exited with code 86, then until
 #       another replica holds the Lease; print both times.
 #   leader-kill.sh crash-disarm
 #       remove the drop-in and start the replica again, unarmed (it rejoins
 #       as a follower).
+#   CRASH_SLOT=next leader-kill.sh crash-wait|crash-disarm
+#       the same for the replica armed by crash-arm-next. Disarm the first
+#       replica (crash-disarm) as soon as it has exited, so that a replica
+#       is there to take the Lease at the second crash.
 #
 # Each step prints one line per event with the UTC time (millisecond) and the
 # unit, pid and matched line, so a run's log carries the trigger timing. A
@@ -52,7 +61,7 @@
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
-what=${1:?now|on-log|term-start|graceful|provider|wait-leader|crash-arm|crash-wait|crash-disarm}
+what=${1:?now|on-log|term-start|graceful|provider|wait-leader|crash-arm|crash-arm-next|crash-wait|crash-disarm}
 shift
 LAB=${LAB:-/root/lab}
 PROVIDER_NS=${PROVIDER_NS:-infra}
@@ -78,6 +87,13 @@ kill_exact() { local u=$1 p=$2
   kill -KILL "$p"; log "SIGKILL $u pid $p"; }
 CRASH_DROPIN=50-lab-dev-crash.conf
 CRASH_STATE=/run/vrtg-lab-crash-unit
+# CRASH_SLOT=next selects the second armed replica (crash-arm-next) for
+# crash-wait and crash-disarm.
+case "${CRASH_SLOT:-first}" in
+  first) ;;
+  next) CRASH_DROPIN=51-lab-dev-crash-next.conf; CRASH_STATE=/run/vrtg-lab-crash-unit-next ;;
+  *) echo "CRASH_SLOT must be first or next" >&2; exit 2 ;;
+esac
 # exec_start UNIT: the unit file's ExecStart line, continuation lines joined.
 exec_start() { awk '/^ExecStart=/ { f = 1 } f { l = l $0; if ($0 ~ /\\$/) { sub(/\\$/, "", l) } else { print l; exit } }' \
   "/etc/systemd/system/$1.service" | sed 's/^ExecStart=//; s/  */ /g'; }
@@ -178,6 +194,35 @@ crash-arm)
   log "$f holds the Lease"
   systemctl start "$lu"
   log "started $lu again (pid $(mainpid "$lu")), unarmed" ;;
+
+crash-arm-next)
+  # After crash-arm: arm the other replica (a follower) at a second point,
+  # so that the replica taking the Lease after the first crash exits at its
+  # own point. The Lease does not move.
+  pt=${1:?POINT[:N]}
+  case "$pt" in *[!a-z0-9:-]*) echo "bad crash point '$pt'" >&2; exit 2 ;; esac
+  first=$(cat /run/vrtg-lab-crash-unit 2>/dev/null || true)
+  [ -n "$first" ] || { echo "crash-arm first" >&2; exit 1; }
+  nd=51-lab-dev-crash-next.conf; ns=/run/vrtg-lab-crash-unit-next
+  [ ! -s "$ns" ] || { echo "already armed: $(cat "$ns") (CRASH_SLOT=next crash-disarm first)" >&2; exit 1; }
+  read -r lu _ < <(leader) || { echo "no replica holds the Lease" >&2; exit 1; }
+  [ "$lu" = "$first" ] || { echo "the leader $lu is not the armed replica $first" >&2; exit 1; }
+  f=$(units | tr -s " " "\n" | grep -v -x -e "$first" -e "" | head -n 1 || true)
+  [ -n "$f" ] || { echo "only one replica" >&2; exit 1; }
+  es=$(exec_start "$f"); [ -n "$es" ] || { echo "no ExecStart in $f's unit file" >&2; exit 1; }
+  install -d -m 0755 "/run/systemd/system/$f.service.d"
+  printf '[Service]\nExecStart=\nExecStart=%s --dev-crash-at=%s\nRestart=no\n' "$es" "$pt" > "/run/systemd/system/$f.service.d/$nd"
+  echo "$f" > "$ns"
+  systemctl daemon-reload
+  systemctl restart "$f"
+  armed=0
+  for _ in $(seq 1 100); do
+    armed=$(journalctl _SYSTEMD_UNIT="$f.service" _PID="$(mainpid "$f")" -o cat --no-pager | grep -c 'exits at an operation crash point' || true)
+    [ "${armed:-0}" -ge 1 ] && break; sleep 0.2
+  done
+  [ "${armed:-0}" -ge 1 ] || { echo "$f did not log that the crash hook is armed" >&2; exit 1; }
+  [ "$(leader | cut -d' ' -f1)" = "$first" ] || { echo "the Lease moved while arming $f" >&2; exit 1; }
+  log "$f pid $(mainpid "$f") armed at $pt as the follower; $first still holds the Lease" ;;
 
 crash-wait)
   f=$(cat "$CRASH_STATE" 2>/dev/null || true); [ -n "$f" ] || { echo "nothing armed" >&2; exit 1; }
