@@ -1240,6 +1240,8 @@ func (r *VirtualMachineReconciler) handleDeletion(ctx context.Context, vm *infra
 	logger := log.FromContext(ctx)
 	// A VM being deleted is never created: its create-refusal backoff is over.
 	r.createRefusals.forget(vm.UID)
+	// Its power state is no longer shown: the grace record goes with it.
+	r.unconfirmedPower.forget(vm.UID)
 
 	if !k8s.HasFinalizer(vm, infravirtrigaudiov1beta1.VirtualMachineFinalizer) {
 		return ctrl.Result{}, nil

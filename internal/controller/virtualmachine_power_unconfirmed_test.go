@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -80,4 +81,25 @@ func TestUnconfirmedPower_OnlyAgentHosts(t *testing.T) {
 	assert.False(t, u.keep(vm, true, "On", now))
 	vm.Status.PowerState = infravirtrigaudiov1beta1.ObservedPowerStateUnknown
 	assert.False(t, u.keep(vm, true, "Unknown", now), "no last known state")
+}
+
+// A VM deleted while its power state is unconfirmed leaves no grace record
+// behind: the record would otherwise stay for the rest of the leader's term,
+// one per such VM.
+func TestUnconfirmedPower_ForgottenOnDeletion(t *testing.T) {
+	r := &VirtualMachineReconciler{}
+	vm := &infravirtrigaudiov1beta1.VirtualMachine{}
+	vm.UID = "deleted-while-unknown"
+	vm.Status.PowerState = infravirtrigaudiov1beta1.ObservedPowerStateOn
+	other := vm.DeepCopy()
+	other.UID = "still-here"
+	now := time.Unix(1, 0)
+	require.True(t, r.unconfirmedPower.keep(vm, true, "Unknown", now))
+	require.True(t, r.unconfirmedPower.keep(other, true, "Unknown", now))
+	require.Equal(t, 2, r.unconfirmedPower.size())
+
+	_, err := r.handleDeletion(context.Background(), vm)
+	require.NoError(t, err)
+	assert.Equal(t, 1, r.unconfirmedPower.size(), "only the deleted VM's record goes")
+	assert.True(t, r.unconfirmedPower.keep(other, true, "Unknown", now), "the other VM keeps its grace")
 }

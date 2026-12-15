@@ -147,6 +147,21 @@ func (u *unconfirmedPower) keep(vm *infravirtrigaudiov1beta1.VirtualMachine, age
 	return now.Sub(first) < powerUnconfirmedGrace
 }
 
+// forget drops the record of the VM uid, so a VM deleted while its power
+// state was unconfirmed leaves no entry behind for the rest of the term.
+func (u *unconfirmedPower) forget(uid types.UID) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.since, uid)
+}
+
+// size returns how many VMs have a record.
+func (u *unconfirmedPower) size() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.since)
+}
+
 // powerUnconfirmedMessage is the Ready message of vm, whose power state is
 // unconfirmed (msgPowerStateUnconfirmed).
 func powerUnconfirmedMessage(vm *infravirtrigaudiov1beta1.VirtualMachine) string {
