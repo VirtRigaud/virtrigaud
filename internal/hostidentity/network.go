@@ -34,6 +34,13 @@ const NetworkVersion uint32 = 1
 // networking).
 const NetworkAgentAPIVersion uint32 = 8
 
+// MultiNICAgentAPIVersion is the agent API version from which an agent
+// realises a VM with more than one NIC (up to ten, on one or several of its
+// physical networks). An older agent refuses every Create that asks for a
+// second NIC, so a VM with several NICs is placed only on a host whose
+// verified answer comes from an agent of this version or later.
+const MultiNICAgentAPIVersion uint32 = 10
+
 // MaxPhysnets bounds the physical networks of one HostNetwork.
 const MaxPhysnets = 16
 

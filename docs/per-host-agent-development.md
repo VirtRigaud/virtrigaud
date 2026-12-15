@@ -1921,7 +1921,9 @@ network only, never the bridge.
 
 From each verified report and the catalogue of the Host's `HostPool`, the manager sets
 `Host.status.reportedLabels` (see
-[network-catalogue.md](network-catalogue.md#hoststatusreportedlabels)). The labels are
+[network-catalogue.md](network-catalogue.md#hoststatusreportedlabels)); an agent of API
+version 10 or later also gets `agent.net.virtrigaud.io/multi-nic`, without which no VM
+with more than one NIC is placed on the host. The labels are
 cleared on every heartbeat that does not verify a fresh answer (no answer, a refused
 answer, an unreachable Provider, a revoked or expired host, an agent older than API
 version 8), and recomputed when the `HostPool` changes. They are never copied from

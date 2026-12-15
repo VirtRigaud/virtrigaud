@@ -36,7 +36,35 @@ const (
 	LabelPrefixEntry = "entry.net.virtrigaud.io/"
 	// LabelValueTrue is the value of every reported label.
 	LabelValueTrue = "true"
+	// LabelMultiNIC is the label of a host whose agent realises a VM with
+	// more than one NIC (agent API hostidentity.MultiNICAgentAPIVersion or
+	// later, in a verified answer).
+	LabelMultiNIC = "agent.net.virtrigaud.io/multi-nic"
 )
+
+// WithAgentLabels returns labels (ReportedLabels of the same verified
+// answer) with the labels that follow from the answer's agent API version
+// agentAPI: LabelMultiNIC from hostidentity.MultiNICAgentAPIVersion. It
+// returns nil when there is no label.
+func WithAgentLabels(labels map[string]string, agentAPI uint32) map[string]string {
+	if agentAPI < hostidentity.MultiNICAgentAPIVersion {
+		return labels
+	}
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[LabelMultiNIC] = LabelValueTrue
+	return labels
+}
+
+// RequiredNICLabels are the reportedLabels a host needs for a VM with nics
+// NICs beyond its entries' labels: LabelMultiNIC for more than one.
+func RequiredNICLabels(nics int) []string {
+	if nics > 1 {
+		return []string{LabelMultiNIC}
+	}
+	return nil
+}
 
 // EntryLabel is the Host.status.reportedLabels key that says a host can
 // realise the catalogue entry named entry, as its own HostPool defines it.

@@ -94,12 +94,22 @@ func (e *netEnv) setNamespaceLabel(ctx context.Context, label string, set bool) 
 }
 
 // setReportedEntries sets host-a's verified reportedLabels to exactly the
-// entry labels of entries.
+// entry labels of entries, as an agent that realises several NICs reports
+// them.
 func (e *netEnv) setReportedEntries(ctx context.Context, entries ...string) {
+	e.setReportedLabels(ctx, true, entries...)
+}
+
+// setReportedLabels sets host-a's verified reportedLabels to exactly the
+// entry labels of entries, and the multi-NIC label when multiNIC.
+func (e *netEnv) setReportedLabels(ctx context.Context, multiNIC bool, entries ...string) {
 	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		h := &infravirtrigaudiov1beta1.Host{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "host-a"}, h)).To(Succeed())
 		h.Status.ReportedLabels = map[string]string{}
+		if multiNIC {
+			h.Status.ReportedLabels[netcatalog.LabelMultiNIC] = netcatalog.LabelValueTrue
+		}
 		for _, en := range entries {
 			h.Status.ReportedLabels[netcatalog.EntryLabel(en)] = netcatalog.LabelValueTrue
 		}
@@ -180,6 +190,23 @@ var _ = Describe("Cloud Hypervisor VMs with several NICs (envtest, development b
 		Expect(nics[1].GetAccessVlan()).To(BeZero())
 		Expect(nics[1].GetMtu()).To(Equal(uint32(9000)))
 		Expect(nics[1].GetAntiSpoof()).To(Equal(providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_MAC_ONLY))
+	})
+
+	It("does not place a two-NIC VM on a host whose agent does not realise several NICs", func() {
+		e := newMultiNICEnv(ctx, true)
+		e.setReportedLabels(ctx, false, netEnvEntry, multiNICEntry) // an older agent: both entries, one NIC per VM
+		e.startManager(ctx, nil)
+		key := e.createTwoNICVM(ctx, "older-agent", infravirtrigaudiov1beta1.PowerStateOff)
+		Consistently(func(g Gomega) {
+			g.Expect(e.called(providerv1.Provider_Create_FullMethodName)).To(BeZero(), "nothing is sent")
+			vm := getIdentityVM(ctx, g, key)
+			g.Expect(vm.Status.Placement == nil || (vm.Status.Placement.PendingHost == "" && vm.Status.Placement.Host == "")).
+				To(BeTrue(), "not placed on a host whose agent refuses a second NIC")
+		}, "3s", "200ms").Should(Succeed())
+
+		e.setReportedEntries(ctx, netEnvEntry, multiNICEntry)
+		e.waitCreated(ctx, key)
+		Expect(e.netAuthsOf(providerv1.Provider_Create_FullMethodName)[0].GetNics()).To(HaveLen(2))
 	})
 
 	It("refuses the whole VM, sending nothing, when one NIC's entry is not granted", func() {

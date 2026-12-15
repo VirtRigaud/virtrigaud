@@ -245,6 +245,10 @@ const (
 	// guardNICExpiryKeepsImmediate: the NIC status expiry requeue never
 	// turns an immediate requeue into a delayed one.
 	guardNICExpiryKeepsImmediate mutationGuard = "nic-status-expiry-keeps-immediate"
+	// guardMultiNICAgentLabel: a VM with more than one NIC is placed (and
+	// sent) only to a host whose verified answer shows an agent that
+	// realises several NICs.
+	guardMultiNICAgentLabel mutationGuard = "multi-nic-agent-label"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -264,5 +268,6 @@ func mutationGuards() []mutationGuard {
 		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported, guardHostActionJumpUsed,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff,
 		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff, guardDirtyCreateDeleteGuidance,
-		guardNICFreshAfterWrite, guardNICExpiryOnDeletion, guardNICExpiryKeepsImmediate}
+		guardNICFreshAfterWrite, guardNICExpiryOnDeletion, guardNICExpiryKeepsImmediate,
+		guardMultiNICAgentLabel}
 }

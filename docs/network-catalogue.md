@@ -291,6 +291,7 @@ each verified answer and the catalogue of the Host's `HostPool`, sets:
 |-------|----------|
 | `physnet.net.virtrigaud.io/<physicalNetwork>: "true"` | the host reports the physical network ready |
 | `cap.net.virtrigaud.io/<physicalNetwork>.<capability>: "true"` | the host reports it enforces `antispoof-mac`, `antispoof-ipv4` or `antispoof-ipv6` on that physical network |
+| `agent.net.virtrigaud.io/multi-nic: "true"` | the answer comes from an agent of API version 10 or later, which realises a VM with more than one NIC |
 | `entry.net.virtrigaud.io/<entry>: "true"` | the entry is valid (the webhook's checks), its physical network is ready, its segment is available (an `Access` VLAN in the host's allow-list on a bridge that filters VLANs, or `Untagged` on one that does not), the host's MTU equals the entry's, and the host reports every protection the entry's `antiSpoof` needs (`MACOnly`: `antispoof-mac`; `Strict`: `antispoof-mac`, plus `antispoof-ipv4` with IPv4 prefixes and `antispoof-ipv6` with IPv6 prefixes; `None`: none) |
 
 The labels come only from the verified report, never from `Host.spec.labels`.
@@ -486,7 +487,10 @@ two NICs may use the same entry or entries on different physical networks.
   VM: nothing is placed or sent, not even the NICs that pass, and the
   condition names the NIC (`spec.networks[<i>] (<name>)`).
 - **Placement.** A host is a placement only when its verified report carries
-  the entry label of every entry the VM's NICs use.
+  the entry label of every entry the VM's NICs use and, for more than one
+  NIC, `agent.net.virtrigaud.io/multi-nic` (an older agent refuses a second
+  NIC on every attempt). A Cloud Hypervisor VM with more than one NIC and no
+  catalogue (legacy mode) needs that label too.
 - **Order and names.** The `i`-th item of `spec.networks` is the host's NIC
   `net<i>`, so its TAP, its derived MAC and its place in the guest's PCI
   order are the same at every power-on, after an agent restart and after a
