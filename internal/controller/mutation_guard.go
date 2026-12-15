@@ -229,6 +229,11 @@ const (
 	// guardCHNetworkExistingKeptOff: such a VM that exists is powered off
 	// and kept off.
 	guardCHNetworkExistingKeptOff mutationGuard = "ch-network-existing-kept-off"
+	// guardDirtyCreateDeleteGuidance: only a Create that failed dirty with
+	// the host's not_performed reason (which does not hold the VM on its
+	// host) is shown the plain-delete recovery; any other dirty failure
+	// keeps the operator recovery.
+	guardDirtyCreateDeleteGuidance mutationGuard = "dirty-create-delete-guidance"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -247,5 +252,5 @@ func mutationGuards() []mutationGuard {
 		guardGenerationAgentUnsupported, guardHostActionActivatedScoped, guardHostActionJudgeAction, guardHostActionFencingOnly,
 		guardHostActionQuarantineConsumed, guardHostActionAgentUnsupported, guardHostActionJumpUsed,
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff,
-		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff}
+		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff, guardDirtyCreateDeleteGuidance}
 }

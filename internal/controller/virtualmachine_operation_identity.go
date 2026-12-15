@@ -296,6 +296,45 @@ func attemptRetryWait(a *infravirtrigaudiov1beta1.OperationAttempt, now time.Tim
 // (its VM leaf cap is reached).
 const operationOutcomeHostCapacity = "host_capacity"
 
+// operationOutcomeNotPerformed is the outcome reason a per-host agent signs
+// for an operation whose failing step it recorded definitely not performed.
+// A FailedDirty with this reason does not hold the VM on its host (every
+// earlier step is done and that step did nothing): the host admits the VM's
+// Delete, which removes what the earlier steps left.
+const operationOutcomeNotPerformed = "not_performed"
+
+// msgCreateFailedDirtyNotPerformed is the hold message of a VM whose Create
+// failed dirty with operationOutcomeNotPerformed. orphan-on-delete and
+// force-delete never reach the host: they would leave the prepared storage,
+// the VM's uid, cgroup leaf, records and runtime directory there (a uid
+// binding counts against the host's VM cap) and the address claims
+// Orphaned, while a plain delete removes all of it through the host.
+var msgCreateFailedDirtyNotPerformed = "the host reported that the Create failed on a step it did not perform, after earlier " +
+	"steps prepared the VM's storage and host resources; no new attempt is sent. Delete the VirtualMachine without " +
+	fmt.Sprintf("%s or %s: its host's Delete removes them and the VM's network address claims are released with the host's ",
+		infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation, forceDeleteAnnotation) +
+	"proof; orphan-on-delete and force-delete leave them on the host and the claims Orphaned (docs/operation-grants-manager.md)"
+
+// createDirtyNotPerformed reports whether a is a Create attempt that ended
+// FailedDirty with the host's not_performed reason (guard
+// dirty-create-delete-guidance: only that reason).
+func createDirtyNotPerformed(a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	return a != nil && a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate &&
+		a.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty &&
+		(a.OutcomeReason == operationOutcomeNotPerformed || mutationOff(guardDirtyCreateDeleteGuidance))
+}
+
+// failedDirtyMessage is the hold message of a, an attempt that ended
+// FailedDirty: a Create whose failing step was not performed is released by
+// a plain delete (createDirtyNotPerformed); every other one needs the
+// operator.
+func failedDirtyMessage(a *infravirtrigaudiov1beta1.OperationAttempt) string {
+	if createDirtyNotPerformed(a) {
+		return msgCreateFailedDirtyNotPerformed
+	}
+	return msgOperationFailedDirty
+}
+
 // retryBackoffCondition is the Ready reason and message of a VM whose latest
 // attempt a was not performed and whose next attempt is sent after wait:
 // ReasonOperationHostAtCapacity when the host refused it for capacity (a
@@ -593,7 +632,7 @@ func (r *VirtualMachineReconciler) reconcileIdentityGate(ctx context.Context, vm
 	}
 	if c := findAttempt(vm, contracts.OperationKindCreate); c != nil && vm.Status.ID == "" &&
 		c.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty {
-		return r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, msgOperationFailedDirty, operationHoldRecheckInterval), true, nil
+		return r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, failedDirtyMessage(c), operationHoldRecheckInterval), true, nil
 	}
 	if c := findAttempt(vm, contracts.OperationKindCreate); c != nil && vm.Status.ID == "" &&
 		c.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded {
@@ -647,7 +686,7 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 				return stepWaiting, ctrl.Result{}, err
 			}
 			if !acked {
-				return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, msgOperationFailedDirty, operationHoldRecheckInterval), nil
+				return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, failedDirtyMessage(prev), operationHoldRecheckInterval), nil
 			}
 		case notPerformed(prev.Outcome):
 			if wait := attemptRetryWait(prev, r.now()); wait > 0 {
@@ -1337,7 +1376,7 @@ func (r *VirtualMachineReconciler) closeAttempt(ctx context.Context, vm *infravi
 		}
 		return stepSucceeded, ctrl.Result{}, nil
 	case infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty:
-		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, msgOperationFailedDirty, operationHoldRecheckInterval), nil
+		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, failedDirtyMessage(&done), operationHoldRecheckInterval), nil
 	}
 	wait := attemptRetryWait(&done, r.now())
 	reason, msg := retryBackoffCondition(&done, wait)

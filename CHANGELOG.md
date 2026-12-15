@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 00:05] - A Create that failed dirty on a step not performed is released through its host, not orphaned (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_operation_identity.go`: a VM whose Create its host signed `FAILED_DIRTY` with reason `not_performed` is still held `OperationFailedDirty` (no new Create), but its message now says to delete the VirtualMachine without `orphan-on-delete` or `force-delete`. The host admits that VM's Delete, which removes what the Create left (the prepared disks and seed, the uid binding and cgroup leaf, the records and the runtime directory) and signs the placement `DELETED`, so the address claims are released with proof. The old message pointed to `orphan-on-delete` or `force-delete`, which never reach the host: they left all of this behind (the uid binding kept the host at its VM cap) and the claims `Orphaned`. Every other dirty failure keeps the operator recovery (guard `dirty-create-delete-guidance`).
+- `internal/controller/virtualmachine_operation_dirty_create_test.go`, `virtualmachine_network_claims_dirty_envtest_test.go`: tests for the message choice, for the Delete a plain delete sends, and (envtest) for the claims: released with proof after a plain delete, kept `InUse` under the operator recovery for an in-doubt dirty Create, and `Orphaned` after `orphan-on-delete`, which sends nothing.
+- `internal/agent/executor/cloudhypervisor/dirty_create_linux_test.go`: agent tests for a launch refused at `TAP_ENSURE` after the spawn and for one refused before the spawn: each fails dirty `not_performed`, leaves the leaf, uid binding, record, binding and runtime directory, and keeps the host at its VM cap; the VM's Delete removes all of them, the placement is answered `DELETED` and the host is back under its cap. A Create in doubt (a VMM not confirmed gone, or a launch interrupted after its witness) holds the VM and its Delete is refused `VM_BUSY`.
+- `docs/operation-grants-manager.md`, `docs/per-host-agent-development.md`: what a dirty `not_performed` Create leaves on the host, the plain delete that removes it, and why `orphan-on-delete` keeps its meaning (the signed answer does not prove that no VMM ran, and it must release a VM whose host is unreachable) and why the Create is not recorded `FAILED_CLEAN` instead (undoing its storage would tombstone the binding, refusing a later Create under it).
+
+### Why
+A lab run showed that the recovery the manager suggested for such a Create leaked its host resources and stranded its address claims, while the host already supported the release through a Delete.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-14 23:30] - MACOnly and Strict anti-spoofing enforced on Cloud Hypervisor NICs, and address release with proof P2 (development builds only)
 **Author:** @wrkode (William Rizzo)
 
