@@ -202,6 +202,38 @@ var _ = Describe("Cloud Hypervisor VMs with several NICs (envtest, development b
 		Expect(e.netAuthsOf(providerv1.Provider_Create_FullMethodName)[0].GetNics()).To(HaveLen(2))
 	})
 
+	It("refuses a VM whose two NICs both set a gateway (MultipleGateways), sending nothing", func() {
+		e := newMultiNICEnv(ctx, true)
+		e.startManager(ctx, nil)
+		vm := &infravirtrigaudiov1beta1.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{Name: "two-gateways", Namespace: e.tenant},
+			Spec: infravirtrigaudiov1beta1.VirtualMachineSpec{
+				ProviderRef: infravirtrigaudiov1beta1.ObjectRef{Name: e.provider.Name, Namespace: e.ns},
+				ClassRef:    infravirtrigaudiov1beta1.ObjectRef{Name: "small"},
+				ImageRef:    &infravirtrigaudiov1beta1.ObjectRef{Name: "test-image"},
+				PowerState:  infravirtrigaudiov1beta1.PowerStateOn,
+				Networks: []infravirtrigaudiov1beta1.VMNetworkRef{
+					{Name: "eth0", Gateway: "192.0.2.1", NetworkRef: &infravirtrigaudiov1beta1.ObjectRef{Name: "prod-net"}},
+					{Name: "eth1", Gateway: "198.51.100.1", NetworkRef: &infravirtrigaudiov1beta1.ObjectRef{Name: "storage-net"}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, vm)).To(Succeed())
+		key := client.ObjectKeyFromObject(vm)
+		expectNetworkReason(ctx, key, k8s.ReasonNetworkMultipleGateways)
+		Consistently(func(g Gomega) {
+			g.Expect(e.called(providerv1.Provider_Create_FullMethodName)).To(BeZero(), "nothing is sent")
+			c := networkCondition(ctx, g, key)
+			g.Expect(c.Message).To(ContainSubstring("eth0"))
+			g.Expect(c.Message).To(ContainSubstring("eth1"))
+		}, "3s", "200ms").Should(Succeed())
+
+		// One gateway: created with both NICs.
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.Networks[1].Gateway = "" })
+		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOn)
+		Expect(e.netAuthsOf(providerv1.Provider_Create_FullMethodName)[0].GetNics()).To(HaveLen(2))
+	})
+
 	It("claims one MAC per NIC, each on its own physical network", func() {
 		e := newMultiNICEnv(ctx, true)
 		e.claims = claimsPolicy()

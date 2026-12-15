@@ -369,3 +369,28 @@ func TestResolve_NoneIsNeverIsolation(t *testing.T) {
 		t.Fatalf("message = %q", d.Message)
 	}
 }
+
+// A VM that sets a gateway on more than one NIC is refused in both modes,
+// naming both NICs; one gateway passes.
+func TestResolve_MultipleGateways(t *testing.T) {
+	entries := []infrav1beta1.PoolNetworkRef{grantedEntry("prod", 120)}
+	teamA := tenantGrant(map[string]string{"team": "a"})
+	gw := func(name, gateway string) NIC {
+		n := nic(name, "prod")
+		n.Ref.Gateway = gateway
+		return n
+	}
+	d := Resolve(Request{Networks: entries, Grant: teamA, NICs: []NIC{gw("eth0", "10.0.0.1"), gw("eth1", ""), gw("eth2", "10.2.0.1")}})
+	if d.Reason != k8s.ReasonNetworkMultipleGateways || !d.Catalogue || len(d.NICs) != 0 ||
+		!strings.Contains(d.Message, "spec.networks[0] (eth0)") || !strings.Contains(d.Message, "spec.networks[2] (eth2)") {
+		t.Fatalf("catalogue: %+v", d)
+	}
+	legacy := []NIC{{Ref: infrav1beta1.VMNetworkRef{Name: "dev", Gateway: "10.0.0.1"}},
+		{Ref: infrav1beta1.VMNetworkRef{Name: "dev", Gateway: "10.0.0.2"}}}
+	if d := Resolve(Request{NICs: legacy}); d.Reason != k8s.ReasonNetworkMultipleGateways || d.Catalogue || d.Authorized() {
+		t.Fatalf("legacy: %+v", d)
+	}
+	if d := Resolve(Request{Networks: entries, Grant: teamA, NICs: []NIC{gw("eth0", "10.0.0.1"), gw("eth1", "")}}); !d.Authorized() {
+		t.Fatalf("one gateway: %+v", d)
+	}
+}

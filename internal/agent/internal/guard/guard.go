@@ -1989,6 +1989,8 @@ const (
 	CHNetPhysnetPerNIC Name = "ch-net-physnet-per-nic"
 	// CHNetBridgeOncePerPhysnet: the agent's storage configuration refuses two physical networks on one bridge (one wire, two address-uniqueness domains).
 	CHNetBridgeOncePerPhysnet Name = "ch-net-bridge-once-per-physnet"
+	// CHNetOneGateway: a cloudhypervisor Create whose networks set a gateway on more than one NIC is refused (the guest gets one default route).
+	CHNetOneGateway Name = "ch-net-one-gateway"
 )
 
 // All lists every guard, in a fixed order.
@@ -2231,7 +2233,7 @@ func All() []Name {
 		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
 		CHNetFilterAskedNow, CHNetAdmitFreshOnly, CHNetMaxNICs, CHNetUnauthorizedOnePhysnet, CHNetPhysnetPerNIC,
-		CHNetBridgeOncePerPhysnet,
+		CHNetBridgeOncePerPhysnet, CHNetOneGateway,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,

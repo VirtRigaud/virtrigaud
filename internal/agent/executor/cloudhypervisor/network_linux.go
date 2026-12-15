@@ -335,6 +335,19 @@ func (e *Executor) nicIntent(op executor.Operation, host bool) ([]nicRecord, err
 			}
 		}
 	}
+	// One default route: a second gateway is refused, never dropped.
+	if !guard.Off(guard.CHNetOneGateway) {
+		first := -1
+		for i, n := range nets {
+			if strings.TrimSpace(n.Gateway) == "" {
+				continue
+			}
+			if first >= 0 {
+				return nil, fmt.Errorf("%w: networks %d and %d both set a gateway; the guest gets one default route", errRequest, first, i)
+			}
+			first = i
+		}
+	}
 	if e.network() == nil && host {
 		return nil, fmt.Errorf("%w: a network is requested and this host has none configured", errRequest)
 	}

@@ -919,6 +919,10 @@ const (
 	// entry asks for (its agent does not take network authorisations, or
 	// does not enforce the entry's anti-spoofing mode).
 	ReasonNetworkHostCannotEnforce = "HostCannotEnforce"
+	// ReasonNetworkMultipleGateways: more than one NIC sets a gateway
+	// (spec.networks[].gateway); the guest gets one default route, so the
+	// VM is refused rather than given only one of them.
+	ReasonNetworkMultipleGateways = "MultipleGateways"
 	// ReasonNetworkDevelopmentOnly: this build does not act on network
 	// catalogue entries (they are acted on only by development builds).
 	ReasonNetworkDevelopmentOnly = "DevelopmentBuildRequired"

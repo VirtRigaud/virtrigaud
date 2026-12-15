@@ -3417,7 +3417,8 @@ network's name (`dev` in the example), so a VirtualMachine names it in
 without an authorisation. Every field that would choose something on the
 host is refused, not ignored: an entry with a MAC, a bridge, a network name,
 a portgroup, a VLAN, a PCI slot or a NIC model other than `virtio`, or more
-than ten entries, fails the launch as not performed. So does a network on a host without a `network`
+than ten entries, or more than one entry with a `Gateway` (the guest gets one
+default route), fails the launch as not performed. So does a network on a host without a `network`
 section. The static IP, prefix, gateway and DNS fields are the guest's
 business (cloud-init) and are not checked or enforced.
 
@@ -3638,7 +3639,7 @@ the stamp alone.
 `helper-net-bridge-configured`, `helper-net-owner-range`,
 `helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
 `ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-max-nics`,
-`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`,
+`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`, `ch-net-one-gateway`,
 `ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid`,
 `ch-net-deactivate-on-stop`, `helper-net-vlan-allowed`, `helper-net-vlan-enforceable`,

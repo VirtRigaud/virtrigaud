@@ -347,6 +347,7 @@ mode*; without one it is in *legacy mode*:
 |--------|------|
 | `CatalogEntryRequired` | the NIC has no `networkRef`, or its attachment has no `cloudHypervisor` block |
 | `NetworkChangeNeedsRecreate` | the VM was placed and its NICs changed since (count, order, names or catalogue entry): a NIC is never moved |
+| `MultipleGateways` | more than one NIC sets `gateway` (checked first, in legacy mode too): the guest gets one default route |
 | `EntryNotFound` | no catalogue entry has the name |
 | `EntryInvalid` | the entry fails the webhook's checks (a cluster without the webhook fails closed here) |
 | `EntryChanged` | the VM was placed and the entry now has another physical network, segmentation, MTU or anti-spoofing mode than when the NIC was placed on it (it was removed and re-added under the same name) |
@@ -505,8 +506,13 @@ two NICs may use the same entry or entries on different physical networks.
   with its own MAC, MTU and enforcement.
 
 The guest's cloud-init network configuration matches each NIC by its MAC.
-When several NICs configure a gateway, each gets a default route; give the
-gateway to one NIC only.
+The guest gets one default route: at most one NIC may set
+`spec.networks[].gateway`. A VM that sets it on more than one NIC is
+refused before anything is sent, never given only one of them: by the
+VirtualMachine webhook when its Provider is in its own namespace (advisory),
+by the manager in every case (`MultipleGateways`, in catalogue and legacy
+mode, naming both NICs), and by the host's agent (the Create is not
+performed).
 
 ### Claimed MACs and addresses on the agent
 

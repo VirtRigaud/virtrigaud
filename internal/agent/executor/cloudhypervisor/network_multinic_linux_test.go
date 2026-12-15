@@ -186,6 +186,34 @@ func TestMultiNICMax(t *testing.T) {
 	assert.Empty(t, n.calls)
 }
 
+// Two NICs that both set a gateway are refused before anything is made,
+// with or without an authorisation; one gateway is realised.
+func TestMultiNICOneGateway(t *testing.T) {
+	auth := multiAuth(nicOn("eth0", "dev", noneMode), nicOn("eth1", "san", noneMode))
+	for name, pl := range map[string]func(t *testing.T) []byte{
+		"authorised": func(t *testing.T) []byte {
+			return authPayload(t, `[{"Name":"eth0","Gateway":"10.0.0.1"},{"Name":"eth1","Gateway":"10.1.0.1"}]`, auth)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, n := newMultiHx(t)
+			v := x.run("vm-a", rid(), kCreate, pl(t))
+			assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+			assert.Nil(t, x.vmm.proc("vm-a"))
+			assert.Empty(t, n.calls)
+		})
+	}
+	x, n := newNetHx(t)
+	v := x.run("vm-a", rid(), kCreate, netPayload(t, `[{"Name":"dev","Gateway":"10.0.0.1"},{"Name":"dev","Gateway":"10.0.0.2"}]`))
+	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason, "without an authorisation")
+	assert.Empty(t, n.calls)
+
+	x, _ = newMultiHx(t)
+	v = x.run("vm-a", rid(), kCreate, authPayload(t, `[{"Name":"eth0","Gateway":"10.0.0.1"},{"Name":"eth1"}]`, auth))
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.Len(t, x.vmm.proc("vm-a").nets, 2)
+}
+
 // A Create without an authorisation asks for several NICs on the host's one
 // physical network: realised. On a host with several physical networks, a
 // NIC without an authorisation is refused, whatever it names: a request's
