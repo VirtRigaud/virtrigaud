@@ -20,6 +20,7 @@ package cloudhypervisor_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	ch "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -217,4 +219,74 @@ func TestNetworkStopInspectionWaitsForVMLock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, executor.EvidencePresent, ev)
 	assert.False(t, n.tap(vm).up)
+}
+
+// A prepare step run again after an earlier run of it claimed the VM's uid,
+// made its leaf and prepared its binding (the agent stopped before the step
+// was marked done) never ends the Create clean while those are left: the
+// manager sends no Delete after a clean failure. With the net helper no
+// longer filtering, the run leaves the host checks to the launch, which
+// refuses dirty (not performed), and a Delete removes everything.
+func TestNetworkResumedPrepareNeverCleanWithLeftovers(t *testing.T) {
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	vm, b := "vm-a", rid()
+	pl := authPayload(t, `[{"Name":"eth0"}]`, modeAuth(macOnlyMode))
+	ref := x.admit(vm, b, kCreate, pl)
+	// The first run claims, makes the leaf and prepares the binding; the
+	// agent stops before the step is marked done.
+	_, _ = x.s.Execute(x.crashAt(ch.StepPrepareStorage, false), ref, pl)
+	require.True(t, x.vmm.hasLeaf(vm), "the first run made the leaf")
+	require.True(t, x.stor.has(vm), "the first run prepared the binding")
+	n.set(func(n *fakeNetwork) { n.notFiltering = true })
+	v, _ := x.s.Execute(context.Background(), ref, pl)
+	require.NotEqual(t, opstore.StateFailedClean, v.State, "a clean failure would leave the claim, leaf and binding behind")
+	assert.Equal(t, opstore.StateFailedDirty, v.State)
+	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+	assert.Nil(t, n.tap(vm), "no TAP was made")
+	spawns, attempts, _, _ := x.vmm.counts()
+	assert.Zero(t, spawns+attempts, "no VMM was spawned")
+	d := x.run(vm, b, kDelete, nil)
+	require.Equal(t, opstore.StateCompleted, d.State, "reason %s", d.Reason)
+	x.nothingLeft(vm)
+}
+
+// The launch asks the net helper again: a helper that stops filtering
+// between the prepare step and the launch fails the Create dirty (not
+// performed) before the launch records or spawns anything, and a Delete
+// cleans up what the prepare step made.
+func TestNetworkLaunchRecheckRefusesDirty(t *testing.T) {
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	n.set(func(n *fakeNetwork) {
+		n.afterProbe = func(n *fakeNetwork, probes int) {
+			if probes == 1 {
+				n.notFiltering = true // after the prepare step's answer
+			}
+		}
+	})
+	vm, b := "vm-a", rid()
+	v := x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, modeAuth(macOnlyMode)))
+	assert.Equal(t, opstore.StateFailedDirty, v.State)
+	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+	assert.NoFileExists(t, filepath.Join(x.opts.StateDir, "vms", vm+".json"), "the launch recorded nothing")
+	assert.Nil(t, n.tap(vm), "no TAP was made")
+	spawns, attempts, _, _ := x.vmm.counts()
+	assert.Zero(t, spawns+attempts, "no VMM was spawned")
+	n.set(func(n *fakeNetwork) { assert.Equal(t, 2, n.probes, "asked at the prepare step and at the launch") })
+	d := x.run(vm, b, kDelete, nil)
+	require.Equal(t, opstore.StateCompleted, d.State, "reason %s", d.Reason)
+	x.nothingLeft(vm)
+}
+
+// A net helper whose TAP list overflows cannot say whether it filters: a
+// filtered Create is refused (clean), like one on a helper that does not
+// filter.
+func TestNetworkAntiSpoofListOverflowRefused(t *testing.T) {
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	n.set(func(n *fakeNetwork) { n.probeErr = fmt.Errorf("fake: %w", netlife.ErrListOverflow) })
+	vm := "vm-a"
+	v := x.run(vm, rid(), kCreate, authPayload(t, `[{"Name":"eth0"}]`, modeAuth(macOnlyMode)))
+	assertCleanRefusal(t, x, n, vm, v)
 }

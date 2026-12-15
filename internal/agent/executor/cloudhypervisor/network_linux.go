@@ -239,8 +239,11 @@ func checkNetworkKeys(raw string) error {
 }
 
 // nicIntent returns the NICs a Create asks for: none, or one on the host's
-// physical network with its derived MAC.
-func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
+// physical network with its derived MAC. With host it also checks them
+// against the host's current state (a network backend, the physical
+// network's report, the anti-spoofing capabilities); without, only the
+// request itself (the same answer for the same request at every run).
+func (e *Executor) nicIntent(op executor.Operation, host bool) ([]nicRecord, error) {
 	var req providerv1.CreateRequest
 	if err := proto.Unmarshal(op.Payload, &req); err != nil {
 		return nil, fmt.Errorf("%w: does not decode", errRequest)
@@ -268,14 +271,14 @@ func (e *Executor) nicIntent(op executor.Operation) ([]nicRecord, error) {
 		}
 	}
 	b, physnet := e.network()
-	if b == nil {
+	if b == nil && host {
 		return nil, fmt.Errorf("%w: a network is requested and this host has none configured", errRequest)
 	}
 	// With a network authorisation, the NICs are the authorised ones on
 	// the host's physical network (authorisedNICs); without one, a network
 	// names the host's physical network, or none.
 	if auth != nil {
-		if err := e.checkAuthorizedNICs(auth, nets, physnet); err != nil {
+		if err := e.checkAuthorizedNICs(auth, nets, physnet, host); err != nil {
 			return nil, err
 		}
 	} else if n := nets[0].Name; n != "" && n != physnet && !guard.Off(guard.CHNetRequestStrict) {
@@ -466,8 +469,12 @@ func (e *Executor) setForwarding(ctx context.Context, vm string, up bool) error 
 // configuration no longer has a network section) the NICs cannot be set
 // down, and the stop is done all the same. A missing backend does not mean
 // a missing TAP: the net helper's TAPs are persistent and outlive the
-// agent's configuration. What makes the stop safe is the rest: no guest of
-// the VM runs, so nothing is sent through its TAPs; the record keeps its
+// agent's configuration. What makes the stop safe is the rest, and it
+// relies on each part: no guest of the VM runs, and a TAP whose queue no
+// VMM holds (or whose VMM runs no guest) carries no frame from the guest
+// side, so nothing is sent through its TAPs; the VM's uid claim is kept (a
+// TAP is owned by that uid, which is never claimed again while the record
+// names the TAP, so no other VM can take it over); the record keeps its
 // NICs, so the forget step refuses to drop them and the VM's NIC state
 // stays unanswered (VMNetworkState: errNoNetwork), never "not active", so
 // the manager releases no address claim of them; and the next network

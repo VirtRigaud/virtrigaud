@@ -3417,15 +3417,35 @@ with a bounded wait, whether it filters (`TAP_LIST`). A helper that does not
 filter, does not answer, or whose answer lacks a capability the mode needs
 (`antispoof-mac` for `MACOnly`; all three for `Strict`, whose filter
 governs both address families whatever addresses the NIC has) refuses the
-operation as not performed: a Create fails clean (`FAILED_CLEAN`,
-`not_performed`) with no uid claim, VM leaf, binding, record, runtime
-directory, TAP or VMM left, and the manager sends a new attempt after its
-backoff (15 seconds, doubling up to 5 minutes); a power-on or restart fails
-clean before it starts anything (a stopped VM stays stopped, its TAP down).
-The launch asks again before it
-records or spawns anything (the prepare step may take long), and the
-helper's own refusal of a filtered TAP (`UNSUPPORTED_HOST` / `filter`) stays
-the last check. A NIC without a mode asks nothing.
+operation as not performed. Where that happens decides the outcome:
+
+- At a Create's prepare step, on its first run (no uid claim of the VM on
+  the host), the Create fails clean (`FAILED_CLEAN`, `not_performed`) with no
+  uid claim, VM leaf, binding, record, runtime directory, TAP or VMM left,
+  and the manager sends a new attempt after its backoff (15 seconds,
+  doubling up to 5 minutes).
+- A prepare step run again after an earlier run claimed the uid (the agent
+  stopped before the step was marked done) does not check the host here: a
+  clean failure would leave the claim, leaf and binding behind with no
+  Delete to follow. The launch checks instead.
+- The launch asks again before it records or spawns anything (the prepare
+  step may take long). Its refusal fails the Create dirty (`FAILED_DIRTY`,
+  `not_performed`): no record, TAP or VMM, but the prepared binding, uid
+  claim and leaf are left, the VM is not held, and a plain Delete removes
+  them (see [operation-grants-manager.md](operation-grants-manager.md)).
+- A power-on or restart fails clean before it starts anything. A restart
+  of a running VM with a filtered NIC is therefore refused while the helper
+  does not filter (fail closed: the VM keeps running as it is; its TAP is
+  set down by the helper or the next network reconcile anyway).
+
+The helper's own refusal of a filtered TAP (`UNSUPPORTED_HOST` / `filter`)
+stays the last check. A NIC without a mode asks nothing. Each refusal is
+logged with its cause: `anti-spoofing refused: the net helper does not
+filter now`, `... could not be asked whether it filters` (with the error),
+or `... the net helper's TAP list overflowed`. The last means the host has
+more TAPs with the agent's name shape than one `TAP_LIST` answer holds
+(256): whether the helper filters is then unknown, and every filtered
+Create, power-on and restart is refused until TAPs are removed.
 
 **Stops.** A stop step (stop, shutdown, power-off, kill) sets a stopped VM's
 TAPs down before it counts as done, also when it is resolved by inspection
@@ -3508,7 +3528,7 @@ the stamp alone.
 `net-filter-periodic-reconcile`, `ch-net-antispoof-capability`,
 `ch-net-nic-state-enforced`, `ch-net-nic-active-unless-denied`,
 `ch-net-nic-state-unrecorded`, `ch-net-resumed-power-on-strict`,
-`ch-net-filter-asked-now`, `ch-net-stop-on-inspection` and
+`ch-net-filter-asked-now`, `ch-net-admit-fresh-only`, `ch-net-stop-on-inspection` and
 `ch-stop-no-network-done`; each makes a test
 fail when it is switched off
 (`hack/agent-mutation.sh`).

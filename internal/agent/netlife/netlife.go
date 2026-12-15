@@ -328,4 +328,8 @@ var (
 	// is not its physical network's configured one: its endpoint is never
 	// moved to another VLAN or MTU.
 	ErrSegment = errors.New("netlife: the attachment's VLAN or MTU is not its physical network's")
+	// ErrListOverflow is a list of endpoints larger than the backend's
+	// answer holds: an endpoint missing from it is unknown, and so is
+	// whether the host filters.
+	ErrListOverflow = errors.New("netlife: more endpoints than one list answer holds")
 )

@@ -20,6 +20,7 @@ package cloudhypervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -33,6 +34,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -131,10 +133,11 @@ func enforces(st *providerv1.PhysnetState, m providerv1.AntiSpoofMode) bool {
 
 // FilterProber is a network backend that asks the host's net helper, when
 // called, which anti-spoofing capabilities it enforces (the Linux bridge
-// backend's FilterCapabilities): none when it does not filter or does not
-// answer.
+// backend's ProbeFilterCapabilities): none and no error when it answered
+// that it does not filter; an error when it could not be asked, wrapping
+// netlife.ErrListOverflow when its list overflowed.
 type FilterProber interface {
-	FilterCapabilities(ctx context.Context) []string
+	ProbeFilterCapabilities(ctx context.Context) ([]string, error)
 }
 
 // filterProbeTimeout bounds the net helper's answer to checkFilteringNow.
@@ -148,7 +151,11 @@ const filterProbeTimeout = 5 * time.Second
 // rather than by the TAP's own refusal after the VMM was spawned. A backend
 // that cannot be asked, an answer that does not come in time and an answer
 // without a capability the mode needs are all "not enforced" (fail
-// closed). NICs without a mode ask nothing.
+// closed). NICs without a mode ask nothing. Each refusal is logged with
+// its cause, one line per cause: the helper does not filter, it could not
+// be asked, or its TAP list overflowed (too many TAPs on the host for one
+// answer: until that is fixed, every filtered Create, power-on and reboot is
+// refused).
 func (e *Executor) checkFilteringNow(ctx context.Context, modes []providerv1.AntiSpoofMode) error {
 	if guard.Off(guard.CHNetFilterAskedNow) {
 		return nil
@@ -163,17 +170,35 @@ func (e *Executor) checkFilteringNow(ctx context.Context, modes []providerv1.Ant
 		return nil
 	}
 	var caps []string
+	var perr error
 	b, _ := e.network()
 	if p, ok := b.(FilterProber); ok {
 		pctx, cancel := context.WithTimeout(ctx, filterProbeTimeout)
-		caps = p.FilterCapabilities(pctx)
+		caps, perr = p.ProbeFilterCapabilities(pctx)
 		cancel()
+	} else {
+		perr = errors.New("the network backend cannot be asked whether it filters")
 	}
 	now := &providerv1.PhysnetState{Capabilities: caps}
 	for i, m := range modes {
-		if !enforces(now, m) {
-			return fmt.Errorf("%w: NIC %d's anti-spoofing mode %s is not enforced by the host's net helper now", errRequest, i, m)
+		if enforces(now, m) {
+			continue
 		}
+		switch {
+		case errors.Is(perr, netlife.ErrListOverflow):
+			e.log.Info("anti-spoofing refused: the net helper's TAP list overflowed (more TAPs than one answer holds), "+
+				"so whether it filters is unknown", "nic", i, "mode", m.String())
+		case perr != nil:
+			e.log.Info("anti-spoofing refused: the net helper could not be asked whether it filters", "nic", i,
+				"mode", m.String(), "error", perr.Error())
+		default:
+			e.log.Info("anti-spoofing refused: the net helper does not filter now", "nic", i, "mode", m.String())
+		}
+		if perr != nil {
+			return fmt.Errorf("%w: NIC %d's anti-spoofing mode %s is not known to be enforced by the host's net helper now: %w",
+				errRequest, i, m, perr)
+		}
+		return fmt.Errorf("%w: NIC %d's anti-spoofing mode %s is not enforced by the host's net helper now", errRequest, i, m)
 	}
 	return nil
 }
@@ -210,10 +235,13 @@ func recordedModes(nics []nicRecord) []providerv1.AntiSpoofMode {
 // its live anti-spoofing capabilities), and the net helper must enforce
 // every NIC's mode when asked now (checkFilteringNow). A refusal here is a
 // clean failure (not performed, before any once-only step): the manager
-// sends a new attempt after its backoff. The launch checks both again; the
-// TAP's own refusal (the net helper's) stays the last one.
+// sends a new attempt after its backoff. It runs only for a first run of
+// the step, with nothing of the VM on the host (runPrepare); a run that
+// finds an earlier run's uid claim leaves the host checks to the launch,
+// whose refusal is a dirty one that a Delete cleans up. The launch checks
+// both again; the TAP's own refusal (the net helper's) stays the last one.
 func (e *Executor) admitNetwork(ctx context.Context, op executor.Operation) error {
-	nics, err := e.nicIntent(op)
+	nics, err := e.nicIntent(op, true)
 	if err != nil {
 		return err
 	}
@@ -221,9 +249,9 @@ func (e *Executor) admitNetwork(ctx context.Context, op executor.Operation) erro
 }
 
 // checkAuthorizedNICs checks a Create's networks against its authorisation:
-// one authorised NIC per network, in order and by name, each realisable
-// here.
-func (e *Executor) checkAuthorizedNICs(auth *providerv1.NetworkAuthorization, nets []networkJSON, physnet string) error {
+// one authorised NIC per network, in order and by name, and, with host,
+// each realisable here (checkSegment: the host's current state).
+func (e *Executor) checkAuthorizedNICs(auth *providerv1.NetworkAuthorization, nets []networkJSON, physnet string, host bool) error {
 	if len(auth.GetNics()) != len(nets) {
 		return fmt.Errorf("%w: the network authorisation names %d NICs, the request %d", errRequest, len(auth.GetNics()), len(nets))
 	}
@@ -234,6 +262,9 @@ func (e *Executor) checkAuthorizedNICs(auth *providerv1.NetworkAuthorization, ne
 	}
 	if err := checkStaticIPs(auth, nets); err != nil {
 		return err
+	}
+	if !host {
+		return nil
 	}
 	return e.checkSegment(auth, physnet)
 }
