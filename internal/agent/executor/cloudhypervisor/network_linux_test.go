@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,10 +44,12 @@ import (
 
 // fakeTap is one TAP of the fake network.
 type fakeTap struct {
-	stamp  netlife.Stamp
-	owner  uint32
-	up     bool
-	opened int
+	stamp netlife.Stamp
+	// physnet is the physical network it was last prepared on.
+	physnet string
+	owner   uint32
+	up      bool
+	opened  int
 	// seg is the segment it was last prepared on.
 	seg netlife.Segment
 	// mode is the anti-spoofing mode it was prepared with, allow the
@@ -86,6 +89,17 @@ type fakeNetwork struct {
 	afterProbe func(n *fakeNetwork, probes int)
 	// probes counts the ProbeFilterCapabilities questions.
 	probes int
+	// segs, when set, are the host's physical networks with their
+	// configured segments: an attachment on another physical network, or
+	// recorded with another segment, is refused (as the Linux bridge
+	// backend refuses it).
+	segs map[string]netlife.Segment
+	// failNIC, when set, fails the named stage ("prepare" or "open") of
+	// the NIC with the given agent name, of any VM.
+	failNIC map[string]string
+	// refuseFilter, when set, refuses a filtered TAP of the named NIC (the
+	// net helper's UNSUPPORTED_HOST filter answer for that one TAP).
+	refuseFilter map[string]bool
 }
 
 func newFakeNetwork() *fakeNetwork { return &fakeNetwork{taps: map[string]*fakeTap{}} }
@@ -152,6 +166,21 @@ func (n *fakeNetwork) ensure(a netlife.Attachment, down bool) (netlife.Endpoint,
 	if n.seg != nil && a.Segment != *n.seg {
 		return netlife.Endpoint{}, netlife.ErrSegment
 	}
+	if n.segs != nil {
+		seg, ok := n.segs[a.Physnet]
+		if !ok {
+			return netlife.Endpoint{}, fmt.Errorf("%w: physical network %q is not configured", netlife.ErrInvalid, a.Physnet)
+		}
+		if a.Segment != seg {
+			return netlife.Endpoint{}, netlife.ErrSegment
+		}
+	}
+	if down && n.failNIC[a.ID.NIC] == "prepare" {
+		return netlife.Endpoint{}, errors.New("fake: TAP_ENSURE failed for " + a.ID.NIC)
+	}
+	if n.refuseFilter[a.ID.NIC] && a.AntiSpoof != netlife.AntiSpoofNone {
+		return netlife.Endpoint{}, errors.New("fake: UNSUPPORTED_HOST filter on " + a.ID.NIC)
+	}
 	if n.notFiltering && a.AntiSpoof != netlife.AntiSpoofNone {
 		return netlife.Endpoint{}, errors.New("fake: UNSUPPORTED_HOST filter: the net helper does not filter")
 	}
@@ -163,7 +192,7 @@ func (n *fakeNetwork) ensure(a netlife.Attachment, down bool) (netlife.Endpoint,
 		t = &fakeTap{stamp: a.Stamp(), owner: a.OwnerUID}
 		n.taps[name] = t
 	}
-	t.seg = a.Segment
+	t.seg, t.physnet = a.Segment, a.Physnet
 	t.mode = a.AntiSpoof
 	if down {
 		t.up = false
@@ -180,6 +209,9 @@ func (n *fakeNetwork) OpenEndpoint(_ context.Context, a netlife.Attachment) ([]*
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.call("open")
+	if n.failNIC[a.ID.NIC] == "open" {
+		return nil, errors.New("fake: TAP_OPEN failed for " + a.ID.NIC)
+	}
 	t, _, err := n.owned(a.ID, a.BindingID)
 	if err != nil {
 		return nil, err
@@ -277,10 +309,13 @@ func (n *fakeNetwork) Reconcile(ctx context.Context, desired []netlife.Desired) 
 	return netlife.RunPlan(ctx, n, netlife.Plan(desired, obs))
 }
 
-func (n *fakeNetwork) tap(vm string) *fakeTap {
+func (n *fakeNetwork) tap(vm string) *fakeTap { return n.tapN(vm, 0) }
+
+// tapN is a copy of vm's i-th NIC's TAP (nil: none).
+func (n *fakeNetwork) tapN(vm string, i int) *fakeTap {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	name, _ := netlife.TapName(netlife.AttachmentID{VMUID: vm, NIC: netlife.FirstNIC})
+	name, _ := netlife.TapName(netlife.AttachmentID{VMUID: vm, NIC: netlife.NICName(i)})
 	t := n.taps[name]
 	if t == nil {
 		return nil
@@ -456,7 +491,7 @@ func TestNetworkNoneRequested(t *testing.T) {
 }
 
 // A network that names a MAC, a bridge, a network, a VLAN, a slot or a
-// non-virtio model, a second network, or a network on a host without one is
+// non-virtio model, more than MaxNICs networks, or a network on a host without one is
 // refused: the launch is not performed and no TAP is made.
 func TestNetworkRequestRefusals(t *testing.T) {
 	for name, nets := range map[string]string{
@@ -467,7 +502,7 @@ func TestNetworkRequestRefusals(t *testing.T) {
 		"vlan":         `[{"Name":"a","VLAN":120}]`,
 		"slot":         `[{"Name":"a","PCISlotNumber":3}]`,
 		"model":        `[{"Name":"a","Model":"e1000"}]`,
-		"two":          `[{"Name":"dev"},{"Name":"dev"}]`,
+		"eleven":       "[" + strings.Repeat(`{"Name":"dev"},`, 10) + `{"Name":"dev"}]`,
 		"malformed":    `{`,
 		"an object":    `{"Name":"dev"}`,
 		"other name":   `[{"Name":"prod"}]`,

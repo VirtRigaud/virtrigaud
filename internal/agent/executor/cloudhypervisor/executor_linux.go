@@ -229,15 +229,14 @@ type Executor struct {
 	// log reports the output drains' waits and ends (discards before
 	// AttachOutputs).
 	log logr.Logger
-	// net is the network backend, physnet the physical network every NIC
-	// attaches to and segment its access VLAN and MTU (nil: no network;
-	// AttachNetwork).
-	net     Network
-	physnet string
-	segment netlife.Segment
-	// physnetState reports the physical network's current state (nil:
-	// unknown, so no network authorisation is realised; SetPhysnetState).
-	physnetState func() *providerv1.PhysnetState
+	// net is the network backend and physnets the host's physical
+	// networks, each with its access VLAN and MTU (nil: no network;
+	// AttachNetworks).
+	net      Network
+	physnets map[string]netlife.Segment
+	// physnetStates reports the physical networks' current state (nil:
+	// unknown, so no network authorisation is realised; SetPhysnetStates).
+	physnetStates func() []*providerv1.PhysnetState
 	// vmLocks are the VMs' locks: every step holds its VM's, and the
 	// network reconcile takes the ones that are free.
 	vmLocks vmLocks

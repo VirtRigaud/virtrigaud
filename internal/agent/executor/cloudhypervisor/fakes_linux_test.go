@@ -103,7 +103,10 @@ type fakeVMM struct {
 	noLock       bool // vm.boot takes no disk lock
 	addNetDrop   bool // vm.add-net answers 204 and keeps nothing
 	addNetFail   bool // vm.add-net answers 500
-	shutdownLost bool // vmm.shutdown exits the VMM before it answers (v55: a fatal vCPU stop or thread join during shutdown exits 1)
+	// addNetFailID and addNetDropID make vm.add-net of the NIC with that
+	// id answer 500, or answer 204 and keep nothing.
+	addNetFailID, addNetDropID string
+	shutdownLost               bool // vmm.shutdown exits the VMM before it answers (v55: a fatal vCPU stop or thread join during shutdown exits 1)
 	// shutdownStuck are the VMs whose VMM answers vmm.shutdown and does not
 	// exit (a slow or hung VMM).
 	shutdownStuck map[string]bool
@@ -539,10 +542,18 @@ func (f *fakeVMM) handler(p *fakeProc) http.Handler {
 			files = conn.take()
 		}
 		var drop, fail bool
-		knob(func() bool { f.addNets++; drop, fail = f.addNetDrop, f.addNetFail; return false })
+		var failID, dropID string
+		knob(func() bool {
+			f.addNets++
+			drop, fail, failID, dropID = f.addNetDrop, f.addNetFail, f.addNetFailID, f.addNetDropID
+			return false
+		})
 		var nc ch.NetConfig
 		b, _ := io.ReadAll(r.Body)
-		if fail || json.Unmarshal(b, &nc) != nil || len(files) != 1 || nc.NumQueues != 2*len(files) {
+		jerr := json.Unmarshal(b, &nc)
+		fail = fail || (failID != "" && nc.ID == failID)
+		drop = drop || (dropID != "" && nc.ID == dropID)
+		if fail || jerr != nil || len(files) != 1 || nc.NumQueues != 2*len(files) {
 			for _, f := range files {
 				_ = f.Close()
 			}
