@@ -768,6 +768,13 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		if err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
+		// The NICs it asks for must be realisable here now, their
+		// anti-spoofing enforced: a Create this host cannot realise is
+		// refused before its uid is claimed (a clean failure), never at
+		// its launch after the VMM was spawned.
+		if err := e.admitNetwork(ctx, op); err != nil {
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+		}
 		// A Create under a network authorisation configures the guest's NICs
 		// through the seed's network-config; a request it cannot render is
 		// refused before anything is claimed.
@@ -911,6 +918,11 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 	}
 	nics, err := e.nicIntent(op)
 	if err != nil {
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
+	// The net helper may have stopped filtering since the prepare step:
+	// asked again before anything of the launch is recorded or spawned.
+	if err := e.checkFilteringNow(ctx, recordedModes(nics)); err != nil {
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	// NICs an earlier launch recorded and this one does not ask for are
@@ -1503,6 +1515,14 @@ func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 }
 
 // Inspect implements executor.Executor.
+//
+// It is not read-only for the stop steps (stop, shutdown, power-off): under
+// the VM's lock (waited for within ctx; an error when ctx ends first), a VM
+// found stopped has its NICs set not forwarding before the step counts as
+// done (stopForwarding). That side effect happens whoever inspects: the
+// operation store's resolution of a failed step, recovery after a restart,
+// and an operator's reinspection alike. It only ever stops a stopped VM's
+// NICs; it never starts anything.
 func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step executor.Step) (executor.Evidence, error) {
 	switch step.Name {
 	case StepPrepareStorage:
@@ -1611,6 +1631,13 @@ func goalEvidence(ok bool, err error) (executor.Evidence, error) {
 }
 
 // Goal implements executor.Executor.
+//
+// It is not read-only for the kill step: under the VM's lock (waited for
+// within ctx; an error when ctx ends first), a VMM found gone has its kept
+// boot handle dropped and its NICs set not forwarding (stopForwarding)
+// before the kill counts as reached, whoever checks: the operation store's
+// resolution, recovery, or an operator's reinspection. The prepare-storage
+// step's goal is its inspection.
 func (e *Executor) Goal(ctx context.Context, op executor.Operation, step executor.Step) (bool, error) {
 	switch step.Name {
 	case StepKill:

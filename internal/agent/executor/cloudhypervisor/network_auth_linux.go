@@ -26,6 +26,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -41,9 +42,12 @@ import (
 // kind (a VLAN, an anti-spoofing mode, a malformed MAC or address); the executor
 // checks it against this host: every NIC is on the host's physical network,
 // which must be ready, not filtering VLANs, and at exactly the authorised
-// MTU, and a power-on's or reboot's NICs are the ones the VM was created
-// with. A mismatch is a definite refusal, before anything is made or
-// started.
+// MTU, its anti-spoofing mode must be enforced there now (the network
+// report's live capabilities, and the net helper asked at that moment), and
+// a power-on's or reboot's NICs are the ones the VM was created with. A
+// mismatch is a definite refusal, before anything is made or started: a
+// Create's at its prepare-storage step (admitNetwork), before its uid is
+// claimed, so it fails clean; a power-on's or reboot's at its first step.
 
 // SetPhysnetState gives the executor the physical network's current state
 // (the agent's network report). Without it no network authorisation is
@@ -123,6 +127,100 @@ func enforces(st *providerv1.PhysnetState, m providerv1.AntiSpoofMode) bool {
 		}
 	}
 	return true
+}
+
+// FilterProber is a network backend that asks the host's net helper, when
+// called, which anti-spoofing capabilities it enforces (the Linux bridge
+// backend's FilterCapabilities): none when it does not filter or does not
+// answer.
+type FilterProber interface {
+	FilterCapabilities(ctx context.Context) []string
+}
+
+// filterProbeTimeout bounds the net helper's answer to checkFilteringNow.
+const filterProbeTimeout = 5 * time.Second
+
+// checkFilteringNow refuses NICs whose anti-spoofing mode (modes, in NIC
+// order) the host's net helper does not enforce at this moment. It asks the
+// helper now (FilterProber), not the network report's last answer, which
+// may be up to a report period old: a helper that stopped filtering since
+// is refused here, before anything of the operation is made or started,
+// rather than by the TAP's own refusal after the VMM was spawned. A backend
+// that cannot be asked, an answer that does not come in time and an answer
+// without a capability the mode needs are all "not enforced" (fail
+// closed). NICs without a mode ask nothing.
+func (e *Executor) checkFilteringNow(ctx context.Context, modes []providerv1.AntiSpoofMode) error {
+	if guard.Off(guard.CHNetFilterAskedNow) {
+		return nil
+	}
+	filtered := false
+	for _, m := range modes {
+		if m != providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE {
+			filtered = true
+		}
+	}
+	if !filtered {
+		return nil
+	}
+	var caps []string
+	b, _ := e.network()
+	if p, ok := b.(FilterProber); ok {
+		pctx, cancel := context.WithTimeout(ctx, filterProbeTimeout)
+		caps = p.FilterCapabilities(pctx)
+		cancel()
+	}
+	now := &providerv1.PhysnetState{Capabilities: caps}
+	for i, m := range modes {
+		if !enforces(now, m) {
+			return fmt.Errorf("%w: NIC %d's anti-spoofing mode %s is not enforced by the host's net helper now", errRequest, i, m)
+		}
+	}
+	return nil
+}
+
+// authorizedModes is the anti-spoofing mode of every NIC auth names, in
+// order.
+func authorizedModes(auth *providerv1.NetworkAuthorization) []providerv1.AntiSpoofMode {
+	out := make([]providerv1.AntiSpoofMode, 0, len(auth.GetNics()))
+	for _, n := range auth.GetNics() {
+		out = append(out, n.GetAntiSpoof())
+	}
+	return out
+}
+
+// recordedModes is the authorised anti-spoofing mode of every NIC of nics
+// (NONE for a NIC realised without an authorisation), in order.
+func recordedModes(nics []nicRecord) []providerv1.AntiSpoofMode {
+	out := make([]providerv1.AntiSpoofMode, 0, len(nics))
+	for _, n := range nics {
+		m := providerv1.AntiSpoofMode_ANTI_SPOOF_MODE_NONE
+		if n.Authorized != nil {
+			m = providerv1.AntiSpoofMode(n.Authorized.AntiSpoof)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// admitNetwork is a Create's network admission, run by its prepare-storage
+// step before anything is claimed, made or started (no uid claim, VM leaf,
+// binding, record, TAP or VMM): the NICs the request asks for must be
+// realisable on this host now, exactly as its launch will check them
+// (nicIntent: the authorisation, the physical network's reported state and
+// its live anti-spoofing capabilities), and the net helper must enforce
+// every NIC's mode when asked now (checkFilteringNow). A refusal here is a
+// clean failure (not performed, before any once-only step): the manager
+// sends a new attempt after its backoff. The launch checks both again; the
+// TAP's own refusal (the net helper's) stays the last one.
+func (e *Executor) admitNetwork(ctx context.Context, op executor.Operation) error {
+	if guard.Off(guard.CHNetAdmitBeforePrepare) {
+		return nil
+	}
+	nics, err := e.nicIntent(op)
+	if err != nil {
+		return err
+	}
+	return e.checkFilteringNow(ctx, recordedModes(nics))
 }
 
 // checkAuthorizedNICs checks a Create's networks against its authorisation:
@@ -267,7 +365,7 @@ func (e *Executor) checkPowerAuthorization(ctx context.Context, op executor.Oper
 		return nil
 	}
 	if len(op.Payload) == 0 {
-		return e.checkRecordedAuthorization(op)
+		return e.checkRecordedAuthorization(ctx, op)
 	}
 	var req providerv1.PowerRequest
 	if err := proto.Unmarshal(op.Payload, &req); err != nil {
@@ -311,6 +409,9 @@ func (e *Executor) checkPowerAuthorization(ctx context.Context, op executor.Oper
 	if err := e.checkSegment(auth, physnet); err != nil {
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
+	if err := e.checkFilteringNow(ctx, authorizedModes(auth)); err != nil {
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
 	if !recordNew {
 		return nil
 	}
@@ -347,7 +448,7 @@ func (e *Executor) mayRun(ctx context.Context, vm string) bool {
 // current physical network: it must be the NIC's, reported ready, and
 // untagged (VLAN-filtering for a NIC recorded on an access VLAN of the
 // host's configuration). Anything else is not performed.
-func (e *Executor) checkRecordedAuthorization(op executor.Operation) error {
+func (e *Executor) checkRecordedAuthorization(ctx context.Context, op executor.Operation) error {
 	rec, err := e.record(op)
 	if err != nil {
 		return err
@@ -392,6 +493,9 @@ func (e *Executor) checkRecordedAuthorization(op executor.Operation) error {
 		return nil
 	}
 	if err := e.checkSegment(auth, physnet); err != nil {
+		return fmt.Errorf("%w: %w (checked against the NICs' recorded authorisation: the request was not kept)", executor.ErrNotPerformed, err)
+	}
+	if err := e.checkFilteringNow(ctx, authorizedModes(auth)); err != nil {
 		return fmt.Errorf("%w: %w (checked against the NICs' recorded authorisation: the request was not kept)", executor.ErrNotPerformed, err)
 	}
 	return nil

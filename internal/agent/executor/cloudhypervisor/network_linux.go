@@ -460,15 +460,33 @@ func (e *Executor) setForwarding(ctx context.Context, vm string, up bool) error 
 }
 
 // stopForwarding stops vm's NICs forwarding once its VM no longer runs.
+// Every caller has confirmed the VM stopped first.
+//
+// Without a network backend (the host-shutdown stop, or an agent whose
+// configuration no longer has a network section) the NICs cannot be set
+// down, and the stop is done all the same. A missing backend does not mean
+// a missing TAP: the net helper's TAPs are persistent and outlive the
+// agent's configuration. What makes the stop safe is the rest: no guest of
+// the VM runs, so nothing is sent through its TAPs; the record keeps its
+// NICs, so the forget step refuses to drop them and the VM's NIC state
+// stays unanswered (VMNetworkState: errNoNetwork), never "not active", so
+// the manager releases no address claim of them; and the next network
+// reconcile with a backend sets them down (a NIC is active only while its
+// VM runs). Leaving the stop undecided instead would hold the operation
+// until an operator resolved it, for a VM that is stopped.
 func (e *Executor) stopForwarding(ctx context.Context, vm string) error {
 	if guard.Off(guard.CHNetDeactivateOnStop) {
 		return nil
 	}
 	err := e.setForwarding(ctx, vm, false)
-	if errors.Is(err, errNoNetwork) && e.shutdownOnly() && !guard.Off(guard.CHShutdownNoNetworkQuiet) {
-		// The host-shutdown stop has no network backend: the VM is stopped,
-		// and its TAPs go with the host.
-		e.log.V(1).Info("the stopped VM's NIC forwarding is left to the host shutdown", "vm", vm)
+	if errors.Is(err, errNoNetwork) && !guard.Off(guard.CHStopNoNetworkDone) {
+		if e.shutdownOnly() {
+			// The host-shutdown stop: its TAPs go with the host.
+			e.log.V(1).Info("the stopped VM's NIC forwarding is left to the host shutdown", "vm", vm)
+		} else {
+			e.log.Info("the stopped VM's NICs were not set down: the agent has no network backend; they stay recorded, "+
+				"their state unanswered, until a network reconcile with one sets them down", "vm", vm)
+		}
 		return nil
 	}
 	return err
