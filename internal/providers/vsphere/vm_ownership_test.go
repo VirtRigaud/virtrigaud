@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -157,7 +158,10 @@ func newOwnershipSim(t *testing.T, opts ...func(*simulator.Model)) (*Provider, *
 	}
 	client, err := createVSphereClient(cfg)
 	require.NoError(t, err)
-	client.RoundTripper = &vcenterCloneSemantics{RoundTripper: client.RoundTripper, c: client.Client}
+	client.RoundTripper = &simTaskSerializer{
+		RoundTripper: &vcenterCloneSemantics{RoundTripper: client.RoundTripper, c: client.Client},
+		c:            client.Client,
+	}
 	t.Cleanup(func() {
 		_ = client.Logout(context.Background())
 		server.Close()
@@ -680,4 +684,54 @@ func TestCreate_OwnershipOverTheWire(t *testing.T) {
 
 	_, err = c.Create(ctx, req("vm-12", ownerTeamA))
 	assert.True(t, contracts.IsInvalidSpec(err), "got %v", err)
+}
+
+// simTaskSerializer makes the govmomi v0.52.0 simulator safe for concurrent
+// ImagePrepare tests. The simulator runs each task on its own goroutine, and
+// VirtualMachine.Destroy_Task (UnregisterVM -> RemoveReference on
+// Datastore.Vm, under the VM lock) races with
+// FileManager.DeleteDatastoreFile_Task (Datastore.resolve copies the whole
+// Datastore struct, Vm included, under the FileManager lock): two different
+// locks guard one field, so `go test -race` reports a race that lives inside
+// the simulator, not in the provider. This wrapper runs those two task kinds
+// one at a time, holding the slot until the task finishes. Every other call,
+// and the provider concurrency, is untouched.
+type simTaskSerializer struct {
+	soap.RoundTripper
+	c  *vim25.Client
+	mu sync.Mutex
+}
+
+// RoundTrip serialises Destroy_Task and DeleteDatastoreFile_Task and waits for
+// their task to finish before releasing the slot.
+func (r *simTaskSerializer) RoundTrip(ctx context.Context, req, res soap.HasFault) error {
+	var task func() *types.ManagedObjectReference
+	switch b := res.(type) {
+	case *methods.Destroy_TaskBody:
+		task = func() *types.ManagedObjectReference {
+			if b.Res == nil {
+				return nil
+			}
+			return &b.Res.Returnval
+		}
+	case *methods.DeleteDatastoreFile_TaskBody:
+		task = func() *types.ManagedObjectReference {
+			if b.Res == nil {
+				return nil
+			}
+			return &b.Res.Returnval
+		}
+	default:
+		return r.RoundTripper.RoundTrip(ctx, req, res)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.RoundTripper.RoundTrip(ctx, req, res); err != nil {
+		return err
+	}
+	if ref := task(); ref != nil {
+		// The caller own Wait reports a task failure.
+		_, _ = object.NewTask(r.c, *ref).WaitForResult(ctx, nil)
+	}
+	return nil
 }
