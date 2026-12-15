@@ -38,7 +38,8 @@ for line in sys.stdin:
         e = json.loads(line)
     except ValueError:
         continue
-    i = e.get("op")
+    # The agent names the operation "op_id" (older builds: "op").
+    i = e.get("op_id") or e.get("op")
     if not i:
         continue
     o = op(i)
