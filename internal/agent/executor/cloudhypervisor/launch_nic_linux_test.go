@@ -32,6 +32,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	ch "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -150,25 +151,191 @@ func TestLaunchVMMWithoutNICNotDone(t *testing.T) {
 	x.vmm.knobs(func(f *fakeVMM) { f.killNoop = false })
 }
 
-// A launch whose VMM died after the launch ended (before the step was
-// recorded done) is not done on the strength of its recorded pid: the
-// recovery's inspection finds no VMM, and the Create holds the VM
-// OutcomeUnknown instead of booting a VM whose launch it cannot prove.
-func TestLaunchInspectionNeedsTheVMM(t *testing.T) {
-	x, _ := newNetHx(t)
-	vm, b := "vm-a", rid()
-	pl := netPayload(t, oneNetwork)
+// crashedLaunch runs a Create of vm whose agent stops right after its
+// launch step ran (knobs set before it, undone by after), so the launch is
+// left to recovery.
+func (x *hx) crashedLaunch(vm string, b, pl []byte, knobs, after func(f *fakeVMM)) opstore.OpRef {
+	x.t.Helper()
+	if knobs != nil {
+		x.vmm.knobs(knobs)
+	}
 	ctx := x.crashAt(ch.StepLaunch, false)
 	ref := x.admit(vm, b, kCreate, pl)
 	_, _ = x.s.Execute(ctx, ref, pl)
-	p := x.vmm.proc(vm)
-	require.NotNil(t, p)
-	require.NotZero(t, x.record(vm).PID)
-	x.vmm.exit(p)
+	if after != nil {
+		x.vmm.knobs(after)
+	}
+	return ref
+}
+
+// keepNetwork attaches n to every executor a restart makes, before its
+// recovery (the agent attaches its network at start).
+func (x *hx) keepNetwork(n *fakeNetwork) {
+	x.onNewExec = func(e *ch.Executor) {
+		require.NoError(x.t, e.AttachNetwork(n, "dev", netlife.Segment{}))
+		e.SetPhysnetState(devPhysnet)
+	}
+}
+
+// rewriteRecord edits vm's record on disk (a record of another agent
+// version, or one a crash left at a given point).
+func (x *hx) rewriteRecord(vm string, edit func(m map[string]any)) {
+	x.t.Helper()
+	p := filepath.Join(x.opts.StateDir, "vms", vm+".json")
+	b, err := os.ReadFile(p)
+	require.NoError(x.t, err)
+	m := map[string]any{}
+	require.NoError(x.t, json.Unmarshal(b, &m))
+	edit(m)
+	b, err = json.Marshal(m)
+	require.NoError(x.t, err)
+	require.NoError(x.t, os.WriteFile(p, b, 0o600))
+}
+
+// The agent stops after a launch and the host reboots (the VMM is gone):
+// the recovery's inspection counts the launch done (its record says which
+// NICs the VM asks for, all recorded), and the boot spawns a new VMM with
+// every NIC. Likewise when the agent stopped between the spawn and
+// vm.create, or in the middle of the NICs' vm.add-net (a VMM is found and
+// no boot handle is kept: the boot kills it and spawns a new one).
+func TestLaunchInDoubtRecoveredCompletesWithNICs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		knobs, after func(f *fakeVMM)
+		vmmGone      bool
+	}{
+		"host reboot":              {vmmGone: true},
+		"before vm.create":         {knobs: func(f *fakeVMM) { f.failCreate, f.killNoop = true, true }, after: func(f *fakeVMM) { f.failCreate, f.killNoop = false, false }},
+		"in the middle of add-net": {knobs: func(f *fakeVMM) { f.addNetFail, f.killNoop = true, true }, after: func(f *fakeVMM) { f.addNetFail, f.killNoop = false, false }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, n := newNetHx(t)
+			x.keepNetwork(n)
+			vm, b := "vm-a", rid()
+			ref := x.crashedLaunch(vm, b, netPayload(t, oneNetwork), tc.knobs, tc.after)
+			p := x.vmm.proc(vm)
+			require.NotNil(t, p, "a VMM of the launch is there")
+			if tc.vmmGone {
+				x.vmm.exit(p)
+			}
+			x.restart()
+			v := x.view(ref)
+			require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+			require.NotNil(t, x.vmm.proc(vm))
+			assert.Len(t, x.vmm.proc(vm).nets, 1, "the VM runs with its NIC")
+			assert.True(t, n.tap(vm).up)
+		})
+	}
+}
+
+// A launch in doubt whose record holds fewer NICs than its launch recorded
+// (the launch's release of its NIC finished, and the agent stopped before
+// the step's failure was recorded) is never counted done.
+func TestLaunchInspectionRequestedNICsMissing(t *testing.T) {
+	x, n := newNetHx(t)
+	x.keepNetwork(n)
+	n.set(func(n *fakeNetwork) { n.prepareErr = errors.New("net helper: connection refused") })
+	vm, b := "vm-a", rid()
+	ref := x.crashedLaunch(vm, b, netPayload(t, oneNetwork), nil, nil)
+	require.Empty(t, x.record(vm).NICs, "the release finished")
+	n.set(func(n *fakeNetwork) { n.prepareErr = nil })
 	x.restart()
 	v := x.view(ref)
 	require.Equal(t, opstore.StateOutcomeUnknown, v.State, "reason %s", v.Reason)
 	assert.Nil(t, x.vmm.proc(vm), "nothing was booted")
+}
+
+// A launch in doubt whose record does not say which NICs the VM asks for
+// (written before it did) and that is read without the Create's request is
+// counted done only with its VMM found: after a host reboot the Create is
+// held OutcomeUnknown.
+func TestLaunchInspectionLegacyRecordNeedsTheVMM(t *testing.T) {
+	x, n := newNetHx(t)
+	x.keepNetwork(n)
+	vm, b := "vm-a", rid()
+	ref := x.crashedLaunch(vm, b, netPayload(t, oneNetwork), nil, nil)
+	x.vmm.exit(x.vmm.proc(vm))
+	x.rewriteRecord(vm, func(m map[string]any) { delete(m, "requestedNICs") })
+	x.restart()
+	v := x.view(ref)
+	require.Equal(t, opstore.StateOutcomeUnknown, v.State, "reason %s", v.Reason)
+	assert.Nil(t, x.vmm.proc(vm), "nothing was booted")
+}
+
+// A Create's boot that would spawn a new VMM asks the net helper again
+// whether it enforces the NIC's anti-spoofing mode: after a helper restart
+// that stopped filtering, the boot is not performed and no VMM is spawned.
+func TestBootRespawnChecksFiltering(t *testing.T) {
+	x, n := newNetHx(t)
+	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+	vm, b := "vm-a", rid()
+	pl := authPayload(t, `[{"Name":"eth0"}]`, modeAuth(macOnlyMode))
+	ref := x.crashedLaunch(vm, b, pl, nil, nil)
+	x.vmm.exit(x.vmm.proc(vm))
+	n.set(func(n *fakeNetwork) { n.notFiltering = true })
+	spawns, _, _, _ := x.vmm.counts()
+	v, _ := x.s.Execute(context.Background(), ref, pl)
+	require.Equal(t, opstore.StateFailedDirty, v.State)
+	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+	after, _, _, _ := x.vmm.counts()
+	assert.Equal(t, spawns, after, "no VMM was spawned")
+	assert.Nil(t, x.vmm.proc(vm))
+}
+
+// A Create's boot whose kept VMM no longer holds its NIC discards it: the
+// boot is not performed and nothing runs.
+func TestBootHeldVMMWithoutNICDiscarded(t *testing.T) {
+	x, _ := newNetHx(t)
+	x.wrap.mu.Lock()
+	x.wrap.beforeRun = func(op executor.Operation, step string) {
+		if step != ch.StepBoot {
+			return
+		}
+		if p := x.vmm.proc(op.VMUID); p != nil {
+			// The VMM's configuration no longer shows the NIC.
+			p.mu.Lock()
+			var cfg map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(p.cfg, &cfg))
+			delete(cfg, "net")
+			p.cfg, _ = json.Marshal(cfg)
+			p.nets = nil
+			p.mu.Unlock()
+		}
+	}
+	x.wrap.mu.Unlock()
+	vm := "vm-a"
+	v := x.run(vm, rid(), kCreate, netPayload(t, oneNetwork))
+	require.Equal(t, opstore.StateFailedDirty, v.State)
+	assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+	assert.Nil(t, x.vmm.proc(vm), "the VMM is discarded, never booted")
+}
+
+// A discard whose record cannot be cleared of the killed VMM leaves the
+// launch in doubt (never not performed): it goes to inspection, which
+// counts it done once the record is writable again, and the Create
+// completes.
+func TestDiscardClearFailureInDoubt(t *testing.T) {
+	x := newHx(t)
+	vms := filepath.Join(x.opts.StateDir, "vms")
+	var once sync.Once
+	x.vmm.knobs(func(f *fakeVMM) {
+		f.failCreate = true
+		f.afterKill = func() {
+			once.Do(func() {
+				require.NoError(t, os.Chmod(vms, 0o500))
+				x.vmm.knobs(func(f *fakeVMM) { f.failCreate = false })
+			})
+		}
+	})
+	var inspected []string
+	x.wrap.mu.Lock()
+	x.wrap.beforeInspect = func(step string) {
+		inspected = append(inspected, step)
+		require.NoError(t, os.Chmod(vms, 0o700))
+	}
+	x.wrap.mu.Unlock()
+	v := x.run("vm-a", rid(), kCreate, payload(t, smallClass))
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	assert.Equal(t, []string{ch.StepLaunch}, inspected, "the launch was in doubt")
 }
 
 // A power-on of a stopped VM whose NIC's TAP cannot be made (the net

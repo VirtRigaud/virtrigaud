@@ -447,12 +447,12 @@ func (e *Executor) checkCreatedNICs(ctx context.Context, vm string, rec *vmRecor
 var errNICNotRecorded = errors.New("cloudhypervisor: a NIC the VM asks for is being released, not recorded or not held by its VMM")
 
 // checkBootNICs refuses a boot of op's VM, before anything is booted or
-// spawned (the caller reports the step not performed), when a NIC of its record rec is being released
-// (addNICs would leave it out, and the VM would start without it), or,
-// for a Create, when a NIC its request asks for is not in the record. The
-// NIC is never silently dropped: the boot fails, and the VM's record keeps
-// what is left of its NICs for the Delete (or the network reconcile) to
-// release.
+// spawned (the caller reports the step not performed), when a NIC of its
+// record rec is being released (addNICs would leave it out, and the VM
+// would start without it), or when a NIC it asks for is not in the record
+// (requestedNICsErr). The NIC is never silently dropped: the boot fails,
+// and the VM's record keeps what is left of its NICs for the Delete (or the
+// network reconcile) to release.
 func (e *Executor) checkBootNICs(op executor.Operation, rec *vmRecord) error {
 	if guard.Off(guard.CHBootRefusesMissingNIC) {
 		return nil
@@ -462,12 +462,30 @@ func (e *Executor) checkBootNICs(op executor.Operation, rec *vmRecord) error {
 			return fmt.Errorf("%w: NIC %s", errNICNotRecorded, n.Name)
 		}
 	}
+	_, err := e.requestedNICsErr(op, rec)
+	return err
+}
+
+// requestedNICsErr checks vm record rec against the NICs the VM asks for:
+// the record holds as many NICs as its launch recorded (RequestedNICs; a
+// NIC leaves the record only once released), and, for a Create with its
+// request, every NIC the request asks for is recorded. known reports
+// whether either could be checked (a record written before RequestedNICs,
+// read without the Create's request, cannot be).
+func (e *Executor) requestedNICsErr(op executor.Operation, rec *vmRecord) (known bool, err error) {
+	if rec.RequestedNICs != nil {
+		known = true
+		if len(rec.NICs) != *rec.RequestedNICs {
+			return true, fmt.Errorf("%w: the record holds %d NICs, its launch recorded %d", errNICNotRecorded,
+				len(rec.NICs), *rec.RequestedNICs)
+		}
+	}
 	if op.Kind != providerv1.OperationKind_OPERATION_KIND_CREATE || len(op.Payload) == 0 {
-		return nil
+		return known, nil
 	}
 	nics, err := e.nicIntent(op, false)
 	if err != nil {
-		return err
+		return true, err
 	}
 	for _, want := range nics {
 		found := false
@@ -478,10 +496,10 @@ func (e *Executor) checkBootNICs(op executor.Operation, rec *vmRecord) error {
 			}
 		}
 		if !found {
-			return fmt.Errorf("%w: NIC %s", errNICNotRecorded, want.Name)
+			return true, fmt.Errorf("%w: NIC %s", errNICNotRecorded, want.Name)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func closeFiles(fs []*os.File) {

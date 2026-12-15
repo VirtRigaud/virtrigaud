@@ -143,6 +143,9 @@ type hx struct {
 	wrap    *crashing
 	s       *opstore.Store
 	attempt map[string]uint64
+	// onNewExec, when set, configures each new executor before the store
+	// recovers on it (as the agent attaches its network at start).
+	onNewExec func(e *ch.Executor)
 }
 
 func testOptions(t *testing.T) ch.Options {
@@ -172,6 +175,9 @@ func (x *hx) newExec() {
 	require.NoError(x.t, e.AttachVMM(x.vmm))
 	x.exec = e
 	x.wrap = &crashing{Executor: e}
+	if x.onNewExec != nil {
+		x.onNewExec(e)
+	}
 }
 
 func (x *hx) boot(fresh bool) {
@@ -500,13 +506,15 @@ func TestCrashAfterLaunchEffect(t *testing.T) {
 }
 
 // A VMM that does not lock the verified files fails the boot: it is killed
-// and the boot handle dropped, never released.
+// and the boot handle dropped, never released. vm.boot was sent, so the
+// guest may have run: the boot is in doubt, never not performed.
 func TestBootWithoutLocksFails(t *testing.T) {
 	x := newHx(t)
 	x.vmm.knobs(func(f *fakeVMM) { f.noLock = true })
 	vm := "vm-a"
 	v := x.run(vm, rid(), kCreate, payload(t, smallClass))
 	assert.Equal(t, opstore.StateFailedDirty, v.State)
+	assert.NotEqual(t, opstore.ReasonNotPerformed, v.Reason)
 	assert.Nil(t, x.vmm.proc(vm))
 	_, open, released, aborted := x.stor.handles()
 	assert.Zero(t, open)
