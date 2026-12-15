@@ -23,6 +23,7 @@ import (
 	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -378,16 +379,38 @@ func (s *Store) Apply(ctx context.Context, c *infrav1beta1.NetworkAddressClaim, 
 		if d.Action == ActionOrphan {
 			phase = infrav1beta1.NetworkClaimPhaseOrphaned
 		}
-		if c.Status.Phase == phase && c.Status.HoldReason == d.HoldReason {
+		recovery := d.Action == ActionOrphan && !orphanConditionSet(c)
+		if c.Status.Phase == phase && c.Status.HoldReason == d.HoldReason && !recovery {
 			return nil
 		}
 		c.Status.Phase, c.Status.HoldReason = phase, d.HoldReason
+		if d.Action == ActionOrphan {
+			meta.SetStatusCondition(&c.Status.Conditions, metav1.Condition{Type: ConditionRecoveryRequired, Status: metav1.ConditionTrue,
+				Reason: infrav1beta1.NetworkClaimHoldOwnerGone, Message: MsgOrphanedRecovery, ObservedGeneration: c.Generation})
+		}
 		if err := s.Client.Status().Update(ctx, c); err != nil {
 			return fmt.Errorf("set claim %s %s: %w", c.Name, phase, err)
 		}
 		return nil
 	}
 	return fmt.Errorf("unknown claim action %d", d.Action)
+}
+
+// ConditionRecoveryRequired is True on an Orphaned claim: only an approved
+// claim_release recovery request releases it.
+const ConditionRecoveryRequired = "RecoveryRequired"
+
+// MsgOrphanedRecovery is the RecoveryRequired message of an Orphaned claim
+// (it names no tenant object).
+const MsgOrphanedRecovery = "the owner VirtualMachine is gone without proof that no host still authorises this address; it is " +
+	"never reused until an approved claim_release FencingRecoveryRequest (naming this claim, its owner uid and binding, and the " +
+	"binding's host) releases it on that host's signed answer that the VM's placement is deleted (docs/network-address-claims.md)"
+
+// orphanConditionSet reports whether c carries the RecoveryRequired
+// condition as an Orphaned claim does.
+func orphanConditionSet(c *infrav1beta1.NetworkAddressClaim) bool {
+	cond := meta.FindStatusCondition(c.Status.Conditions, ConditionRecoveryRequired)
+	return cond != nil && cond.Status == metav1.ConditionTrue && cond.Message == MsgOrphanedRecovery
 }
 
 // finalize removes the claim finalizer from c, which the manager released
