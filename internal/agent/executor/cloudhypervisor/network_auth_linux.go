@@ -213,9 +213,6 @@ func recordedModes(nics []nicRecord) []providerv1.AntiSpoofMode {
 // sends a new attempt after its backoff. The launch checks both again; the
 // TAP's own refusal (the net helper's) stays the last one.
 func (e *Executor) admitNetwork(ctx context.Context, op executor.Operation) error {
-	if guard.Off(guard.CHNetAdmitBeforePrepare) {
-		return nil
-	}
 	nics, err := e.nicIntent(op)
 	if err != nil {
 		return err

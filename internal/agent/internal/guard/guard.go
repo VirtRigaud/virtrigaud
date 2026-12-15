@@ -1899,8 +1899,6 @@ const (
 	NetFilterActivated Name = "net-filter-activated"
 	// NetFilterDriftReactivates: a reconcile activates again an Active filtered attachment whose filter read back is not the desired one.
 	NetFilterDriftReactivates Name = "net-filter-drift-reactivates"
-	// CHNetAdmitBeforePrepare: a Create's NICs are checked against the host (the authorisation, the physical network's state and its anti-spoofing capabilities) at its prepare-storage step, before anything is claimed or made, so a refusal is a clean failure.
-	CHNetAdmitBeforePrepare Name = "ch-net-admit-before-prepare"
 	// CHNetFilterAskedNow: before a Create's prepare and launch, a power-on or a reboot realises an anti-spoofing mode, the executor asks the net helper, at that moment, whether it enforces the mode's capabilities (no answer: not enforced).
 	CHNetFilterAskedNow Name = "ch-net-filter-asked-now"
 	// CHNetAntiSpoofCapability: the executor realises an anti-spoofing mode only on a physical network that reports its capabilities.
@@ -2200,6 +2198,6 @@ func All() []Name {
 		HelperNetFilterMark, HelperNetFilterDownWhenNotReady, HelperNetFilterModeMatch, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
 		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
-		CHNetAdmitBeforePrepare, CHNetFilterAskedNow,
+		CHNetFilterAskedNow,
 	}
 }
