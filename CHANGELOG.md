@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 09:00] - Launch and prepare inspections hold a VM in doubt instead of reporting it done or clean (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/executor/cloudhypervisor/executor_linux.go` (`inspectLaunch`): a launch inspection that finds no VMM while a boot handle of the VM is kept (a kill the agent could not confirm) is unknown, no longer done.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go` (`ensureBooted`): a Create's boot of a created VMM the agent holds asks the net helper, at that moment, whether it enforces the recorded anti-spoofing modes, as a respawn already did; when it does not, the VMM is discarded and the boot is refused `not_performed` with nothing booted.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go` (`runPrepare`, `Inspect`): a uid claim that cannot be read at the prepare step is in doubt, no longer a clean failure, and the step's inspection is unknown when the claim cannot be read or when the binding is absent while a claim of this VM for this binding exists, so the Create is held `OUTCOME_UNKNOWN`.
+
+### Added
+- `internal/agent/internal/guard/guard.go`: mutation guards `ch-launch-held-absent-unknown`, `ch-boot-held-filter-checked`, `ch-prepare-inspect-claim`.
+- `internal/agent/executor/cloudhypervisor/launch_hardening_linux_test.go`: a held handle with no VMM found, a helper that stops filtering between the launch and the boot, an unreadable claim, a claim kept with the binding absent; `fakes_linux_test.go`: a `prepareErr` storage knob.
+
+### Changed
+- `docs/per-host-agent-development.md`: the prepare, launch and boot inspections and the guard list.
+
+### Why
+An outcome must never be reported cleaner than the agent can prove: a contradiction between a kept boot handle and an absent VMM, or a claim that may be this VM's own, is held in doubt, and a Create's boot never skips the filtering check a respawn makes.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 07:30] - A Create whose launch lost its NIC is never completed, and a VM never boots without a NIC it asks for (development builds only)
 **Author:** @wrkode (William Rizzo)
 
