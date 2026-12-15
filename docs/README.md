@@ -1,12 +1,17 @@
 # docs/
 
 VirtRigaud's primary documentation lives on the website:
-**[https://virtrigaud.github.io/virtrigaud](https://virtrigaud.github.io/virtrigaud)**
+**[https://virtrigaud.io/docs/](https://virtrigaud.io/docs/)**
 
 This directory holds in-tree references that are most useful alongside the source code:
 
 | Path | Contents |
 |------|----------|
+| [`docs/architecture.md`](architecture.md) | Architecture overview for contributors: what VirtRigaud manages and does not, the components, how the resources relate, reconciliation, ownership and adoption, scheduling and accounting, providers, observability |
+| [`docs/security/threat-model.md`](security/threat-model.md) | Security architecture and threat model: trust boundaries, assets, trust assumptions, implemented safeguards, known limitations and recommended operational controls |
+| [`docs/compatibility.md`](compatibility.md) | Versioning, supported releases, Kubernetes API, provider contract, SDK and Helm chart compatibility, and the compatibility matrix with the evidence behind each entry |
+| [`docs/provider-development.md`](provider-development.md) | In-tree and external providers, how to write a provider, and how a provider becomes part of this repository |
+| [`docs/licensing.md`](licensing.md) | The project licence, the dependency licence check (`make verify-licenses`), container image packages and third-party notices |
 | [`docs/upgrading.md`](upgrading.md) | Upgrade guides from v0.4.1 to v0.4.2, from v0.4.0 to v0.4.1 and from v0.3.11: breaking changes, required upgrade order (CRDs → manager → providers), new required privileges/config, non-breaking-but-visible behavior changes, a post-upgrade verification checklist, and rollback caveats |
 | [`docs/release-notes/v0.4.2.md`](release-notes/v0.4.2.md) | Archived release notes for v0.4.2 (cumulative since v0.4.1): highlights, fault isolation, validation, compatibility, known limitations and upgrade pointers |
 | [`docs/release-notes/v0.4.1.md`](release-notes/v0.4.1.md) | Archived release notes for v0.4.1 (cumulative since v0.4.0) |

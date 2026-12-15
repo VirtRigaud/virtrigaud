@@ -38,8 +38,9 @@ needs. To propose a change to the roadmap, open an issue.
   ([#150](https://github.com/VirtRigaud/virtrigaud/issues/150)); retiring the
   Proxmox VE unstamped-name rule
   ([ADR-0012](docs/adr/0012-proxmox-legacy-unstamped-name-rule.md)).
-- **Migrated guests.** Keeping a migrated guest's identity and network
-  working on the target ([ADR-0014](docs/adr/0014-migrated-guest-network.md)).
+- **Migrated guests.** The remaining slices of
+  [ADR-0014](docs/adr/0014-migrated-guest-network.md), which keep a migrated
+  guest's identity and network working on the target.
 
 ## Longer-term opportunities
 

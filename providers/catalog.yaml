@@ -81,7 +81,7 @@ providers:
       - proxmox
       - kvm
       - containers
-    documentation: "https://virtrigaud.github.io/virtrigaud/providers/proxmox/"
+    documentation: "https://virtrigaud.io/docs/providers/proxmox/"
 
   # Official vSphere provider
   - name: vsphere
@@ -113,7 +113,7 @@ providers:
       - vmware
       - vsphere
       - enterprise
-    documentation: "https://virtrigaud.github.io/virtrigaud/providers/vsphere/"
+    documentation: "https://virtrigaud.io/docs/providers/vsphere/"
 
   # Official libvirt provider
   - name: libvirt
@@ -144,7 +144,7 @@ providers:
       - kvm
       - qemu
       - open-source
-    documentation: "https://virtrigaud.github.io/virtrigaud/providers/libvirt/"
+    documentation: "https://virtrigaud.io/docs/providers/libvirt/"
 
 # Schema information
 schema:
