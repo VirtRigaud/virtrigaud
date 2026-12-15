@@ -1075,19 +1075,30 @@ other evidence is accepted:
 | The host is quarantined, its enrolment revoked or retired, or the Provider fenced | no | nothing in this release proves that a host's running VMs left the network: a quarantined or revoked host keeps running its VMs, so this is never taken as isolation |
 | `antiSpoof: None` on the NIC | no | `None` enforces nothing and is never isolation |
 
-**When is there a `DELETED` answer?** Only when a Delete of that very placement (VM uid
-and binding) completed on the host: the host writes the tombstone when it completes the
-Delete. That is the case, for example, for a VM force-deleted while its Delete was already
-accepted by the host and completed later, or deleted with `orphan-on-delete` after a Delete
-of it completed. The manager sends a Delete only for a VirtualMachine that exists, so once
-the VM object is gone **nothing in this release can make the host delete that placement**:
-if no Delete of it ever completed on the host, the host answers `PRESENT` (or `NO_RECORD`
-once its records are gone) and the claims stay `Orphaned` for good, their addresses taken.
-That is deliberate (fail closed): the previous VM may still run there. What to do then:
-give the new VM other addresses; keep the old VM's host and its records until it can be
-cleaned up by hand; and prefer a plain delete (which waits for the host) over
-`force-delete` and `orphan-on-delete` whenever the host can be reached. A claim whose host's
-tombstone was pruned stays `Orphaned` too.
+**When is there a `DELETED` answer?** Only when the claims' host itself completed a
+Delete of that very placement (VM uid and binding): it writes the tombstone when it
+completes the Delete. How the VirtualMachine was removed decides whether that ever happens:
+
+| How the VM was removed | Claims | Does the host sign `DELETED`? |
+|---|---|---|
+| Plain delete, or `virtrigaud.io/force-delete` while the host is reachable | released by the VirtualMachine controller | yes: the manager sends a signed Delete, the host completes it, and the claims are released on its `DELETED` answer; they never become `Orphaned` |
+| `virtrigaud.io/orphan-on-delete` | `Orphaned` | no: nothing is sent to the host, which keeps the VM running and signs `PRESENT`, so `claim_release` is refused (`ClaimProofMissing`) for as long as the VM exists there |
+| `virtrigaud.io/force-delete` while the manager cannot reach the host | `Orphaned` | only if the host completed a Delete of the placement anyway (one it had accepted before the manager lost its link to it); otherwise it signs `PRESENT` |
+
+So the one case `claim_release` resolves today is a Delete the host completed while the
+manager could not reach it, followed by a force-delete of the VirtualMachine.
+
+**Known limitation.** Once the VirtualMachine object is gone, the manager sends no
+Delete, and **no operator action in this release removes the placement from its host**:
+no recovery action, annotation or manager command deletes a VM whose object is gone.
+If no Delete of the placement ever completed on the host, the host answers `PRESENT` (or
+`NO_RECORD` once its records are gone) and the claims stay `Orphaned` for good, their
+addresses taken. That is deliberate (fail closed): the previous VM may still run there.
+What to do then: give the new VM other addresses; keep the old VM's host and its records;
+and prefer a plain delete (which waits for the host) over `force-delete` and
+`orphan-on-delete` whenever the host can be reached. Use `orphan-on-delete` on a VM with
+sent claims only if its addresses may stay taken for good. A claim whose host's tombstone
+was pruned stays `Orphaned` too.
 
 **Which Host.** A Host name is unique only per namespace, and a VM may use a Provider of
 another namespace. Every claim therefore records, when the manager creates it, the
@@ -1395,6 +1406,12 @@ Against envtest's API server (`internal/fencing`):
   host's running VMs on the network), so `claim_release` accepts only the host's signed
   `DELETED` placement. A VM still present on an unreachable or lost host keeps its
   addresses taken.
+- Removing a placement from its host once its VirtualMachine object is gone: no
+  recovery action, annotation or manager command deletes such a VM on its host, so an
+  `Orphaned` claim whose host still signs the placement `PRESENT` (after
+  `orphan-on-delete`, or a force-delete of a VM whose Delete the host never completed)
+  can never be released by `claim_release` (see
+  [Orphaned network address claims](#orphaned-network-address-claims)).
 
 - Settling an operation held `OutcomeUnknown` by resuming it: a reinspection that proves
   some steps but finds a later one never begun keeps the hold (`step_not_started`); only a

@@ -114,6 +114,10 @@ const (
 	// WakeReasonHostSendReady: a host became ready to be sent operations (VMs
 	// held for it).
 	WakeReasonHostSendReady = "host_send_ready"
+	// WakeReasonHostNetworkReport: a Host's verified network report
+	// (reportedLabels) or its AgentAnswerVerified status changed (VMs held
+	// HostCannotEnforce on it, an agent's network refusal among them).
+	WakeReasonHostNetworkReport = "host_network_report"
 )
 
 var (

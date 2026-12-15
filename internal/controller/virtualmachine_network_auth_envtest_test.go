@@ -469,6 +469,47 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 		Expect(e.eventsOf(k8s.ReasonNetworkHostCannotEnforce)).To(Equal(1), e.allEvents)
 	})
 
+	It("sends a refused power-on again once the host reports its entries again, never while it does not", func() {
+		e := newNetEnv(ctx, true)
+		e.startManager(ctx, nil)
+		key := startedThenOff(e, "agent-refused-wake")
+		st, err := status.New(codes.FailedPrecondition, "NIC 0 asks for what this agent does not realise").WithDetails(
+			&errdetails.ErrorInfo{Reason: contracts.GrantMismatchReason, Domain: contracts.ErrorInfoDomain,
+				Metadata: map[string]string{contracts.GrantMismatchCauseKey: contracts.GrantMismatchCauseNetwork}})
+		Expect(err).NotTo(HaveOccurred())
+		refused := st.Err()
+		e.failPower.Store(&refused)
+		before := e.delivered(providerv1.Provider_Power_FullMethodName)
+		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+		})
+		expectNetworkReason(ctx, key, k8s.ReasonNetworkHostCannotEnforce)
+		Eventually(func(g Gomega) {
+			ready := meta.FindStatusCondition(getIdentityVM(ctx, g, key).Status.Conditions, k8s.ConditionReady)
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.Message).To(ContainSubstring("until the host's verified network report changes"), "a truthful hold")
+			g.Expect(ready.Message).NotTo(ContainSubstring("is sent in"))
+		}, "20s", "100ms").Should(Succeed())
+		Expect(e.delivered(providerv1.Provider_Power_FullMethodName) - before).To(BeNumerically("==", 1))
+
+		// The host's agent can enforce again; its report first drops the
+		// entry: nothing is sent while it does not report it.
+		e.failPower.Store(nil)
+		e.setReportedEntry(ctx, false)
+		Eventually(func(g Gomega) {
+			g.Expect(networkCondition(ctx, g, key).Message).To(ContainSubstring(netcatalog.EntryLabel(netEnvEntry)))
+		}, "20s", "100ms").Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName)-before).To(BeNumerically("==", 1), "nothing is sent")
+		}, "3s", "200ms").Should(Succeed())
+
+		// The report covers the entry again: the power-on is sent at once,
+		// long before the refusal's hold would end.
+		e.setReportedEntry(ctx, true)
+		e.waitPowerState(ctx, key, infravirtrigaudiov1beta1.ObservedPowerStateOn)
+		expectNetworkReason(ctx, key, k8s.ReasonNetworkAuthorized)
+	})
+
 	It("keeps a HostCannotEnforce hold without rewriting the VM or repeating its event", func() {
 		// The host's agent is of an API version that does not take network
 		// authorisations: the Create is placed, then held.

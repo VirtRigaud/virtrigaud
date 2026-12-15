@@ -426,6 +426,21 @@ func TestClaimRelease_RefusedWithoutProof(t *testing.T) {
 	}
 }
 
+// A placement the host still signs present is refused with a reason that
+// points to no step an operator cannot take: it says when a DELETED proof
+// exists and that nothing removes the placement once its VM object is gone.
+func TestJudgeClaimProof_PresentNamesTheLimitation(t *testing.T) {
+	binding := bytes.Repeat([]byte{0x02}, 16)
+	tgt := claimTarget{host: "h1", ownerUID: "uid-1", bindingID: binding}
+	now := time.Now()
+	why := judgeClaimProof(ClaimPlacementAnswer{Verified: true, HostID: "h1", VMUID: "uid-1", BindingID: binding,
+		Presence: providerv1.VMPresence_VM_PRESENCE_PRESENT, VerifiedAt: now}, tgt, now.Add(-time.Second), now)
+	assert.Contains(t, why, "signs the placement PRESENT, not DELETED")
+	assert.Contains(t, why, "only for a placement it completed a Delete of")
+	assert.Contains(t, why, "no operator action removes the placement from its host")
+	assert.NotContains(t, why, "delete it on its host first", "names a step that does not exist")
+}
+
 // Refused by the authorisation every recovery request gets: a request
 // nobody approved, or one only its requester approved, is never consumed.
 func TestClaimRelease_RefusedUnapprovedOrSelfApproved(t *testing.T) {

@@ -36,6 +36,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
 	"github.com/projectbeskar/virtrigaud/internal/netclaim"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 )
 
 var _ = Describe("NetworkAddressClaim controller", func() {
@@ -180,6 +181,45 @@ var _ = Describe("NetworkAddressClaim controller", func() {
 		newVM("db")
 		reconcileClaim(n)
 		Expect(getClaim(n).Status.Phase).To(Equal(infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned))
+	})
+
+	It("reports a claim the VirtualMachine controller orphans once, with one event and one metric increment", func() {
+		orphanedTotal := func() float64 {
+			families, err := metrics.GetRegistry().Gather()
+			Expect(err).NotTo(HaveOccurred())
+			for _, f := range families {
+				if f.GetName() == "virtrigaud_network_claims_orphaned_total" && len(f.GetMetric()) == 1 {
+					return f.GetMetric()[0].GetCounter().GetValue()
+				}
+			}
+			return 0
+		}
+		vm := newVM("orphaned-by-vm")
+		inUse := acquire(vm, 50, infravirtrigaudiov1beta1.NetworkClaimPhaseInUse)
+		releasing := acquire(vm, 51, infravirtrigaudiov1beta1.NetworkClaimPhaseReleasing)
+		vmr := &VirtualMachineReconciler{NetworkClaims: &netclaim.Store{Client: k8sClient, Reader: k8sClient}, Recorder: recorder}
+		start := orphanedTotal()
+
+		// The VM goes away without proof (force-delete, orphan-on-delete).
+		for _, n := range []string{inUse, releasing} {
+			Expect(vmr.settleClaim(ctx, getClaim(n), false, netclaim.ProofNone)).To(Succeed())
+			Expect(getClaim(n).Status.Phase).To(Equal(infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned))
+			Expect(recorder.Events).To(Receive(ContainSubstring(EventReasonNetworkClaimOrphaned)))
+		}
+		Expect(orphanedTotal() - start).To(BeEquivalentTo(2))
+
+		// Settled again, and seen by the claim controller once the owner is
+		// gone: neither counts nor reports the claims again.
+		for _, n := range []string{inUse, releasing} {
+			Expect(vmr.settleClaim(ctx, getClaim(n), false, netclaim.ProofNone)).To(Succeed())
+		}
+		deleteVM(vm)
+		for _, n := range []string{inUse, releasing} {
+			reconcileClaim(n)
+			Expect(getClaim(n).Status.Phase).To(Equal(infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned))
+		}
+		Expect(orphanedTotal() - start).To(BeEquivalentTo(2))
+		Expect(recorder.Events).NotTo(Receive())
 	})
 
 	It("finishes a release the manager started, and does not act on a mismatched object", func() {

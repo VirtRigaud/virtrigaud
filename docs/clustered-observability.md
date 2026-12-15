@@ -38,6 +38,7 @@ The `reason` label of the wake metrics names the set of waiters consulted:
 | `host_ready` | A Host became Ready for a power-on (VMs held until it is). |
 | `epoch_committed` | An epoch was committed for the Provider (VMs held for a host answer). |
 | `host_send_ready` | A host became ready to be sent operations (VMs held for it). |
+| `host_network_report` | A Host's verified network report (`reportedLabels`) or its `AgentAnswerVerified` status changed (VMs held `HostCannotEnforce` on it, including after its agent refused their network authorisation). |
 
 The wake is not rate-bounded. A flapping Host shows as a rate of
 `virtrigaud_vm_wake_events_total` with a large `virtrigaud_vm_wake_vms` sum.

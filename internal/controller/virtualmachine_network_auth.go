@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -42,6 +43,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/netcatalog"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	"github.com/projectbeskar/virtrigaud/internal/scheduler"
@@ -293,10 +295,22 @@ func (r *VirtualMachineReconciler) networkHostRefusal(ctx context.Context, vm *i
 		return "", fmt.Errorf("get Host %s/%s: %w", providerCR.Namespace, hostID, err)
 	}
 	if why := scheduler.ReportedLabelsRejection(host, poolName, requiredEntryLabels(auth)); why != "" {
+		// A refusal remembered for this VM there is lifted once the host
+		// reports the entries again (never before).
+		r.networkRefusals.lapse(providerCR, hostID, vm)
 		return fmt.Sprintf(msgNetworkHostNotReporting, hostID, why), nil
 	}
-	if why, ok := r.networkRefusals.refused(providerCR, hostID, vm, auth, r.now()); ok {
-		return fmt.Sprintf(msgNetworkAgentRefused, hostID, why), nil
+	var labels map[string]string
+	if host != nil {
+		labels = host.Status.ReportedLabels
+	}
+	why, until, ok, woke := r.networkRefusals.refused(providerCR, hostID, vm, auth, labels, r.now())
+	if ok {
+		return fmt.Sprintf(msgNetworkAgentRefused, hostID, why, until.UTC().Format(time.RFC3339)), nil
+	}
+	if woke {
+		log.FromContext(ctx).Info("The host's verified network report changed since its agent refused the VM's network "+
+			"authorisation, and covers the VM's entries; the authorisation is sent to it again", "host", hostID)
 	}
 	return "", nil
 }
@@ -307,9 +321,11 @@ const msgNetworkHostNotReporting = "host %s has not shown in a verified report t
 	"entries (%s); nothing is sent until it does"
 
 // msgNetworkAgentRefused is the HostCannotEnforce message of a host whose
-// agent refused the VM's network authorisation.
-const msgNetworkAgentRefused = "the agent of host %s refused the VM's network authorisation (%s); the same authorisation is " +
-	"not sent to it again for a while, nor until it changes"
+// agent refused the VM's network authorisation (host, the agent's reason,
+// the latest time it is held until).
+const msgNetworkAgentRefused = "the agent of host %s refused the VM's network authorisation (%s); nothing is sent to it until " +
+	"the host's verified network report changes and still covers the VM's entries, or the VM's authorisation changes, " +
+	"or at the latest until %s"
 
 // holdNetworkUnauthorized holds vm, whose realisation g refuses: nothing is
 // sent. The refusal is on NetworkAuthorized and, for a VM not created yet,
@@ -329,6 +345,12 @@ func (r *VirtualMachineReconciler) holdNetworkUnauthorized(ctx context.Context, 
 		k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, g.decision.Reason, msg, vm.Generation)
 	default:
 		setCreateFailure(vm, g.decision.Reason, msg)
+		// A Ready message that promises the next attempt after a backoff
+		// is not true while the VM is held here: Ready says the hold.
+		if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c != nil &&
+			(c.Reason == k8s.ReasonOperationRetryBackoff || c.Reason == k8s.ReasonOperationHostAtCapacity) {
+			k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, g.decision.Reason, msg, vm.Generation)
+		}
 	}
 	r.updateStatus(ctx, vm)
 	// A host that cannot enforce, or a claim another VM may release (or a
@@ -661,8 +683,13 @@ const networkAgentRefusalHold = 10 * time.Minute
 // authorisation the host's agent refused before admission (an unsigned
 // GRANT_MISMATCH with cause contracts.GrantMismatchCauseNetwork): the same
 // authorisation is then HostCannotEnforce on that host
-// (networkHostRefusal) until it changes or networkAgentRefusalHold passes,
-// instead of being delivered again on every reconcile. It is only ever a
+// (networkHostRefusal) until it changes, networkAgentRefusalHold passes,
+// or the host's verified network report changes since the refusal while
+// covering the VM's entries (the host may enforce now: a report that
+// stopped covering them and covers them again, or other reported labels),
+// instead of being delivered again on every reconcile. It is lifted only
+// by a report that covers the entries: networkHostRefusal checks that
+// first, so nothing is sent before the host reports them. It is only ever a
 // reason not to send (a forged refusal can only delay), never evidence of
 // what ran. In memory: a manager that restarts delivers it once more. The
 // zero value is ready.
@@ -676,6 +703,14 @@ type hostNetworkRefusal struct {
 	auth  *providerv1.NetworkAuthorization
 	why   string
 	until time.Time
+	// labels are the host's reported labels when the refusal was
+	// remembered; labelsKnown is false when they could not be read (then
+	// only a lapse lifts the refusal early).
+	labels      map[string]string
+	labelsKnown bool
+	// lapsed: since the refusal, the host's verified report was seen not
+	// covering the authorisation's entries.
+	lapsed bool
 }
 
 func hostNetworkRefusalKey(provider *infravirtrigaudiov1beta1.Provider, hostID string, vm *infravirtrigaudiov1beta1.VirtualMachine) string {
@@ -683,9 +718,11 @@ func hostNetworkRefusalKey(provider *infravirtrigaudiov1beta1.Provider, hostID s
 }
 
 // remember records that host hostID's agent refused auth for vm (why: its
-// message, shortened).
+// message, shortened), the host then reporting labels (labelsKnown false:
+// not read).
 func (n *hostNetworkRefusals) remember(provider *infravirtrigaudiov1beta1.Provider, hostID string,
-	vm *infravirtrigaudiov1beta1.VirtualMachine, auth *providerv1.NetworkAuthorization, why string, now time.Time) {
+	vm *infravirtrigaudiov1beta1.VirtualMachine, auth *providerv1.NetworkAuthorization, why string,
+	labels map[string]string, labelsKnown bool, now time.Time) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.m == nil {
@@ -697,20 +734,44 @@ func (n *hostNetworkRefusals) remember(provider *infravirtrigaudiov1beta1.Provid
 		}
 	}
 	n.m[hostNetworkRefusalKey(provider, hostID, vm)] = hostNetworkRefusal{auth: withoutClaims(auth),
-		why: truncateForLog(why, 200), until: now.Add(networkAgentRefusalHold)}
+		why: truncateForLog(why, 200), until: now.Add(networkAgentRefusalHold), labels: maps.Clone(labels),
+		labelsKnown: labelsKnown}
+}
+
+// lapse records that host hostID's verified report does not cover vm's
+// entries now: a refusal remembered for vm there is lifted once it does
+// again (refused).
+func (n *hostNetworkRefusals) lapse(provider *infravirtrigaudiov1beta1.Provider, hostID string,
+	vm *infravirtrigaudiov1beta1.VirtualMachine) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	k := hostNetworkRefusalKey(provider, hostID, vm)
+	if v, ok := n.m[k]; ok {
+		v.lapsed = true
+		n.m[k] = v
+	}
 }
 
 // refused reports whether host hostID's agent refused auth for vm within
-// networkAgentRefusalHold, and its message.
+// networkAgentRefusalHold, with its message and the end of the hold. The
+// caller has checked that the host's verified report (labels) covers the
+// entries auth needs: a refusal is lifted (woke) when that report changed
+// since the refusal, or stopped covering them in between (lapse).
 func (n *hostNetworkRefusals) refused(provider *infravirtrigaudiov1beta1.Provider, hostID string,
-	vm *infravirtrigaudiov1beta1.VirtualMachine, auth *providerv1.NetworkAuthorization, now time.Time) (string, bool) {
+	vm *infravirtrigaudiov1beta1.VirtualMachine, auth *providerv1.NetworkAuthorization, labels map[string]string,
+	now time.Time) (why string, until time.Time, ok, woke bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	v, ok := n.m[hostNetworkRefusalKey(provider, hostID, vm)]
-	if !ok || !now.Before(v.until) || !proto.Equal(v.auth, withoutClaims(auth)) {
-		return "", false
+	k := hostNetworkRefusalKey(provider, hostID, vm)
+	v, found := n.m[k]
+	if !found || !now.Before(v.until) || !proto.Equal(v.auth, withoutClaims(auth)) {
+		return "", time.Time{}, false, false
 	}
-	return v.why, true
+	if v.lapsed || (v.labelsKnown && !maps.Equal(v.labels, labels)) {
+		delete(n.m, k)
+		return "", time.Time{}, false, true
+	}
+	return v.why, v.until, true, false
 }
 
 // noteAgentNetworkRefusal remembers the network authorisation of the
@@ -729,7 +790,11 @@ func (r *VirtualMachineReconciler) noteAgentNetworkRefusal(ctx context.Context, 
 	}
 	log.FromContext(ctx).Info("The host's agent refused the VM's network authorisation; it is not delivered again unchanged",
 		"kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)
-	r.networkRefusals.remember(ia.providerCR, a.HostID, vm, auth, why, r.now())
+	// The host's report now: a later report that differs (the host may
+	// enforce now) lifts the refusal early.
+	host := &infravirtrigaudiov1beta1.Host{}
+	labelsKnown := r.Get(ctx, types.NamespacedName{Namespace: ia.providerCR.Namespace, Name: a.HostID}, host) == nil
+	r.networkRefusals.remember(ia.providerCR, a.HostID, vm, auth, why, host.Status.ReportedLabels, labelsKnown, r.now())
 }
 
 // vmsForHostPoolChange maps a HostPool spec change to the VMs of its
@@ -775,6 +840,8 @@ func (r *VirtualMachineReconciler) vmsForHostNetworkChange(ctx context.Context, 
 		}
 		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: vm.Namespace, Name: vm.Name}})
 	}
+	metrics.RecordVMWake(types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.ProviderRef.Name}.String(),
+		metrics.WakeReasonHostNetworkReport, len(out))
 	return out
 }
 

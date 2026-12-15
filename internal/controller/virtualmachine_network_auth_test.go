@@ -220,19 +220,26 @@ func TestHostNetworkRefusals(t *testing.T) {
 	auth := &providerv1.NetworkAuthorization{Version: 1, Nics: []*providerv1.NICAuthorization{{Name: "eth0", Mtu: 1500}}}
 	changed := proto.CloneOf(auth)
 	changed.Nics[0].Mtu = 9000
+	labels := map[string]string{"entry.net.virtrigaud.io/e": "true"}
 	now := time.Unix(1_000_000, 0)
-	if _, ok := n.refused(prov, "h", vm, auth, now); ok {
+	held := func(host string, vm *infravirtrigaudiov1beta1.VirtualMachine, auth *providerv1.NetworkAuthorization,
+		at time.Time) bool {
+		_, _, ok, _ := n.refused(prov, host, vm, auth, labels, at)
+		return ok
+	}
+	if held("h", vm, auth, now) {
 		t.Fatal("the zero value holds something")
 	}
-	n.remember(prov, "h", vm, auth, "not realisable", now)
-	if why, ok := n.refused(prov, "h", vm, auth, now.Add(time.Minute)); !ok || why != "not realisable" {
-		t.Fatalf("refused = %q, %v", why, ok)
+	n.remember(prov, "h", vm, auth, "not realisable", labels, true, now)
+	why, until, ok, woke := n.refused(prov, "h", vm, auth, labels, now.Add(time.Minute))
+	if !ok || woke || why != "not realisable" || !until.Equal(now.Add(networkAgentRefusalHold)) {
+		t.Fatalf("refused = %q, %s, %v, %v", why, until, ok, woke)
 	}
 	for name, ok := range map[string]bool{
-		"changed": func() bool { _, ok := n.refused(prov, "h", vm, changed, now); return ok }(),
-		"host":    func() bool { _, ok := n.refused(prov, "h2", vm, auth, now); return ok }(),
-		"vm":      func() bool { _, ok := n.refused(prov, "h", other, auth, now); return ok }(),
-		"expired": func() bool { _, ok := n.refused(prov, "h", vm, auth, now.Add(networkAgentRefusalHold)); return ok }(),
+		"changed": held("h", vm, changed, now),
+		"host":    held("h2", vm, auth, now),
+		"vm":      held("h", other, auth, now),
+		"expired": held("h", vm, auth, now.Add(networkAgentRefusalHold)),
 	} {
 		if ok {
 			t.Errorf("%s: still held", name)
@@ -244,12 +251,97 @@ func TestHostNetworkRefusals(t *testing.T) {
 	claimed := proto.CloneOf(auth)
 	claimed.Nics[0].Mac = []byte{2, 1, 2, 3, 4, 5}
 	claimed.Nics[0].Addresses = []*providerv1.AuthorizedAddress{{Ip: []byte{192, 0, 2, 10}, PrefixLen: 24}}
-	n.remember(prov, "h3", vm, claimed, "refused", now)
-	if _, ok := n.refused(prov, "h3", vm, auth, now); !ok {
+	n.remember(prov, "h3", vm, claimed, "refused", labels, true, now)
+	if !held("h3", vm, auth, now) {
 		t.Error("a refusal of the claimed authorisation is not found for the resolved one")
 	}
 	if len(claimed.Nics[0].Mac) == 0 {
 		t.Error("remember changed the caller's authorisation")
+	}
+}
+
+// TestHoldNetworkUnauthorized_ReplacesStaleBackoffReady: a Create held by
+// the network gate after an attempt that was not performed does not leave
+// Ready promising the next attempt after the backoff; another Ready is left
+// as it is.
+func TestHoldNetworkUnauthorized_ReplacesStaleBackoffReady(t *testing.T) {
+	for _, tc := range []struct {
+		reason      string
+		wantReplace bool
+	}{
+		{k8s.ReasonOperationRetryBackoff, true},
+		{k8s.ReasonOperationHostAtCapacity, true},
+		{k8s.ReasonOperationOutcomeUnknown, false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "tenant"}}
+			k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, tc.reason,
+				"Create attempt 1 was not performed (FailedClean); attempt 2 is sent in 30s", vm.Generation)
+			c := fake.NewClientBuilder().WithScheme(coverageTestScheme(t)).WithObjects(vm).WithStatusSubresource(vm).Build()
+			r := &VirtualMachineReconciler{Client: c}
+			r.holdNetworkUnauthorized(t.Context(), vm, hostCannotEnforce("the agent of host h refused it"), false)
+			ready := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady)
+			if tc.wantReplace {
+				if ready.Reason != k8s.ReasonNetworkHostCannotEnforce || ready.Message != "Networks not authorised: the agent of host h refused it" {
+					t.Fatalf("Ready = %s: %q", ready.Reason, ready.Message)
+				}
+				return
+			}
+			if ready.Reason != tc.reason {
+				t.Fatalf("Ready reason %s was replaced by %s", tc.reason, ready.Reason)
+			}
+		})
+	}
+}
+
+// TestHostNetworkRefusals_WakeOnReport:a remembered refusal is lifted
+// before networkAgentRefusalHold when the host's verified report changes
+// since the refusal, or stops covering the VM's entries and covers them
+// again (the host may enforce now); the same report keeps it, and a refusal
+// whose report was not read is lifted only by such a lapse.
+func TestHostNetworkRefusals_WakeOnReport(t *testing.T) {
+	prov := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{UID: "p"}}
+	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{UID: "v"}}
+	auth := &providerv1.NetworkAuthorization{Version: 1, Nics: []*providerv1.NICAuthorization{{Name: "eth0", CatalogEntry: "e"}}}
+	labels := map[string]string{"entry.net.virtrigaud.io/e": "true"}
+	more := map[string]string{"entry.net.virtrigaud.io/e": "true", "cap.net.virtrigaud.io/phys.antispoof-ipv4": "true"}
+	now := time.Unix(1_000_000, 0)
+	at := now.Add(time.Minute)
+
+	var n hostNetworkRefusals
+	n.remember(prov, "h", vm, auth, "refused", labels, true, now)
+	if _, _, ok, _ := n.refused(prov, "h", vm, auth, labels, at); !ok {
+		t.Fatal("the same report lifts the refusal")
+	}
+	if _, _, ok, woke := n.refused(prov, "h", vm, auth, more, at); ok || !woke {
+		t.Fatalf("a changed report keeps the refusal (ok %v, woke %v)", ok, woke)
+	}
+	if _, _, ok, woke := n.refused(prov, "h", vm, auth, labels, at); ok || woke {
+		t.Fatalf("a lifted refusal is held again (ok %v, woke %v)", ok, woke)
+	}
+
+	// The report stops covering the entry, then covers it again with the
+	// same labels as at the refusal.
+	n.remember(prov, "h", vm, auth, "refused", labels, true, now)
+	n.lapse(prov, "h", vm)
+	if _, _, ok, woke := n.refused(prov, "h", vm, auth, labels, at); ok || !woke {
+		t.Fatalf("a report that lapsed and came back keeps the refusal (ok %v, woke %v)", ok, woke)
+	}
+
+	// Unknown labels at the refusal: any report keeps it, a lapse lifts it.
+	n.remember(prov, "h", vm, auth, "refused", nil, false, now)
+	if _, _, ok, _ := n.refused(prov, "h", vm, auth, more, at); !ok {
+		t.Fatal("a refusal whose report was not read is lifted by a report")
+	}
+	n.lapse(prov, "h", vm)
+	if _, _, ok, _ := n.refused(prov, "h", vm, auth, labels, at); ok {
+		t.Fatal("a lapse does not lift a refusal whose report was not read")
+	}
+	// A lapse of another VM or host lifts nothing.
+	n.remember(prov, "h", vm, auth, "refused", labels, true, now)
+	n.lapse(prov, "h2", vm)
+	if _, _, ok, _ := n.refused(prov, "h", vm, auth, labels, at); !ok {
+		t.Fatal("another host's lapse lifts the refusal")
 	}
 }
 

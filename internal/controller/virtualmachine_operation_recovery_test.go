@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,7 +49,17 @@ func heldPowerOn(t *testing.T) (*identityStub, *VirtualMachineReconciler, func(c
 	})
 	reconcileN(t, r, req, 3)
 	require.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(idVM(t, r)))
-	require.Contains(t, k8s.GetCondition(idVM(t, r).Status.Conditions, k8s.ConditionReady).Message, "operation_reinspect")
+	msg := k8s.GetCondition(idVM(t, r).Status.Conditions, k8s.ConditionReady).Message
+	require.Contains(t, msg, "operation_reinspect")
+	// The safe operator path comes first; the annotations last, with what
+	// they leave behind.
+	reinspect, release := strings.Index(msg, "operation_reinspect"), strings.Index(msg, "operation_release")
+	orphan := strings.Index(msg, infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation)
+	force := strings.Index(msg, forceDeleteAnnotation)
+	require.True(t, reinspect >= 0 && release > reinspect && orphan > release && force > orphan,
+		"the recovery requests come before the annotations: %q", msg)
+	require.Contains(t, msg, "may stay on the host unmanaged")
+	require.Contains(t, msg, "left Orphaned")
 	sent := len(stub.sent())
 	return stub, r, func(s contracts.TaskStatus) {
 			st = s

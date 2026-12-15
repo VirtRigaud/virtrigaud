@@ -51,8 +51,8 @@ const (
 )
 
 // devCrashPoints are the points --dev-crash-at accepts, in lifecycle order.
-var devCrashPoints = []operationCrashPoint{crashAfterPrepared, crashAfterSend, crashAfterReply, crashBeforeRetireCover,
-	crashAfterTerminal}
+var devCrashPoints = []operationCrashPoint{crashAfterPrepared, crashAfterClaimsAcquired, crashAfterClaimsInUse,
+	crashAfterSend, crashAfterReply, crashBeforeRetireCover, crashAfterTerminal}
 
 // errDevCrashNotCompiled is ParseDevCrash's refusal in a release build.
 var errDevCrashNotCompiled = errors.New("the development crash hook is not compiled into this build (it needs the " +
