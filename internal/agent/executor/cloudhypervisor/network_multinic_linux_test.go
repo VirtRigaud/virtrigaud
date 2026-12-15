@@ -176,6 +176,9 @@ func TestMultiNICMax(t *testing.T) {
 	v := x.run("vm-a", rid(), kCreate, netPayload(t, nets))
 	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
 	assert.Len(t, x.vmm.proc("vm-a").nets, ch.MaxNICs)
+	for i := range ch.MaxNICs {
+		assert.NotNil(t, n.tapN("vm-a", i), "NIC %d", i)
+	}
 
 	x, n = newNetHx(t)
 	v = x.run("vm-a", rid(), kCreate, netPayload(t, "["+strings.Repeat(`{"Name":"dev"},`, ch.MaxNICs)+`{"Name":"dev"}]`))
