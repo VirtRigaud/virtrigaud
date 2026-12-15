@@ -5,6 +5,18 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 12:00] - vSphere concurrent-prepare test no longer trips the race detector on the govmomi simulator
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/providers/vsphere/vm_ownership_test.go` (`simTaskSerializer`, `newOwnershipSim`): the test simulator serialises `Destroy_Task` and `DeleteDatastoreFile_Task` and waits for each to finish. govmomi v0.52.0 runs them on separate goroutines under different locks while both touch `Datastore.Vm` (`UnregisterVM` removes a reference, `Datastore.resolve` copies the struct), so `TestIdentityPrepare_LowestMOIDConvergence/concurrent_prepares_converge_on_one_template` failed intermittently under `go test -race`. The race is inside the simulator; the provider and the test's assertions are unchanged.
+
+### Why
+A recurring CI flake. The provider code is not racy; the simulator is not safe for concurrent destroy and datastore-file delete.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
 ## [2026-12-15 09:00] - Launch and prepare inspections hold a VM in doubt instead of reporting it done or clean (development builds only)
 **Author:** @wrkode (William Rizzo)
 
