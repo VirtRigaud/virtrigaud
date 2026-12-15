@@ -35,7 +35,9 @@
 #       is stopped (it releases the Lease), the armed replica takes the
 #       Lease, and the old leader is started again as a follower, unarmed.
 #       Arm with no operation in flight: the armed replica's own takeover
-#       may already reach POINT.
+#       may already reach POINT. A replica that does not start with the
+#       flag (for example a point this build does not accept) is started
+#       again unarmed, and the step fails with the replica's last error.
 #   leader-kill.sh crash-arm-next POINT[:N]
 #       after crash-arm, arm the other replica too (it stays a follower):
 #       the replica that takes the Lease at the first crash exits at its own
@@ -98,6 +100,20 @@ esac
 exec_start() { awk '/^ExecStart=/ { f = 1 } f { l = l $0; if ($0 ~ /\\$/) { sub(/\\$/, "", l) } else { print l; exit } }' \
   "/etc/systemd/system/$1.service" | sed 's/^ExecStart=//; s/  */ /g'; }
 ms_sleep() { if [ "${1:-0}" -gt 0 ]; then sleep "$(awk -v m="$1" 'BEGIN { printf "%.3f", m / 1000 }')"; fi; }
+# arm_refused UNIT DROPIN STATE: when the armed replica is not running (it
+# refused the flag, for example a crash point this build does not accept),
+# print its last error, remove the drop-in and the state file, start it
+# again unarmed and fail; otherwise return.
+arm_refused() { local u=$1 d=$2 s=$3
+  [ "$(mainpid "$u")" = 0 ] || return 0
+  echo "$u is not running with the crash hook armed; its last error:" >&2
+  journalctl -u "$u" -n 50 -o cat --no-pager | grep -E 'ERROR|error' | tail -n 1 | cut -c1-400 >&2 || true
+  rm -f "/run/systemd/system/$u.service.d/$d" "$s"
+  systemctl daemon-reload
+  systemctl reset-failed "$u" 2>/dev/null || true
+  systemctl restart "$u"
+  log "$u started again, unarmed (pid $(mainpid "$u"))"
+  exit 1; }
 
 case "$what" in
 now)
@@ -179,7 +195,8 @@ crash-arm)
   echo "$f" > "$CRASH_STATE"
   systemctl daemon-reload
   systemctl restart "$f"
-  for _ in $(seq 1 300); do [ -n "$(identity "$f")" ] && break; sleep 0.2; done
+  for _ in $(seq 1 300); do [ -n "$(identity "$f")" ] && break; [ "$(mainpid "$f")" != 0 ] || break; sleep 0.2; done
+  arm_refused "$f" "$CRASH_DROPIN" "$CRASH_STATE"
   fid=$(identity "$f"); [ -n "$fid" ] || { echo "$f did not log its identity" >&2; exit 1; }
   armed=0
   for _ in $(seq 1 50); do
@@ -218,8 +235,9 @@ crash-arm-next)
   armed=0
   for _ in $(seq 1 100); do
     armed=$(journalctl _SYSTEMD_UNIT="$f.service" _PID="$(mainpid "$f")" -o cat --no-pager | grep -c 'exits at an operation crash point' || true)
-    [ "${armed:-0}" -ge 1 ] && break; sleep 0.2
+    [ "${armed:-0}" -ge 1 ] && break; [ "$(mainpid "$f")" != 0 ] || break; sleep 0.2
   done
+  arm_refused "$f" "$nd" "$ns"
   [ "${armed:-0}" -ge 1 ] || { echo "$f did not log that the crash hook is armed" >&2; exit 1; }
   [ "$(leader | cut -d' ' -f1)" = "$first" ] || { echo "the Lease moved while arming $f" >&2; exit 1; }
   log "$f pid $(mainpid "$f") armed at $pt as the follower; $first still holds the Lease" ;;
