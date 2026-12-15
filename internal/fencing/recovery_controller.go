@@ -164,6 +164,9 @@ type RecoveryReconciler struct {
 	// generation batches (without it such a request stays Approved until it
 	// expires).
 	Reset *ResetExecutor
+	// ClaimReleases, when set, carries out approved claim_release requests
+	// (without it such a request stays Approved until it expires).
+	ClaimReleases *ClaimReleaseExecutor
 
 	impersonation impersonationCache
 }
@@ -223,6 +226,11 @@ func (r *RecoveryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return err
 		}
 	}
+	if r.ClaimReleases != nil {
+		if err := r.ClaimReleases.check(); err != nil {
+			return err
+		}
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fencingrecoveryrequest").
 		For(&infrav1alpha1.FencingRecoveryRequest{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -268,6 +276,8 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		ev = r.HostActions.Run(ctx, r, fr)
 	case r.Reset != nil && fr.Spec.Action == infrav1alpha1.ActionClockFloorReset:
 		ev = r.Reset.Run(ctx, r, fr)
+	case r.ClaimReleases != nil && fr.Spec.Action == infrav1alpha1.ActionClaimRelease:
+		ev = r.ClaimReleases.Run(ctx, r, fr)
 	default:
 		ev = r.Evaluate(ctx, fr)
 	}
