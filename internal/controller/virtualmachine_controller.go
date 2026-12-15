@@ -442,6 +442,9 @@ type VirtualMachineReconciler struct {
 	// NetworkClaimPolicy verifies the claims admission policy before any
 	// claim is made, checked or released.
 	NetworkClaimPolicy *netclaim.PolicyGate
+	// networkStatus paces the refresh of the VMs' status.networks
+	// (virtualmachine_network_status.go).
+	networkStatus networkStatusPacer
 }
 
 // now returns the reconciler's current time (clock, or time.Now).

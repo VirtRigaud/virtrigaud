@@ -102,6 +102,9 @@ type identityEnv struct {
 	// policy gate.
 	claims      *netclaim.PolicyGate
 	claimClient func(client.Client) client.Client
+	// netStatusInterval, when set, replaces the pacing of the VMs'
+	// network status refresh (negative: every reconcile).
+	netStatusInterval time.Duration
 }
 
 // allEvents lists the events drained so far (a failure message).
@@ -406,6 +409,7 @@ func (e *identityEnv) startManager(ctx context.Context, hook func(context.Contex
 		RemoteResolver: identityResolver{p: e.client}, Recorder: e.recorder,
 		HostAnswers: e.hostAnswers(ctx, e.trust), OperationIntentAuth: e.auth, operationCrashHook: hook,
 		NetworkClaims: e.claimStore(mgr), NetworkClaimPolicy: e.claims,
+		networkStatus: networkStatusPacer{interval: e.netStatusInterval},
 	}).SetupWithManager(mgr)).To(Succeed())
 	done := make(chan struct{})
 	go func() {

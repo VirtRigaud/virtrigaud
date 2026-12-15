@@ -1,0 +1,494 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/netcatalog"
+	"github.com/projectbeskar/virtrigaud/internal/netclaim"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+)
+
+// The observed state of the NICs of a created VM of a cloudhypervisor
+// Provider whose NICs are on catalogue entries (status.networks, development
+// builds). The VirtualMachine reconciler is its only writer. Its sources are
+// authoritative only:
+//   - MAC: the VM's own MAC claim for the NIC (the claim store, read
+//     uncached), or, without the claim store, the MAC the host signed it
+//     configured;
+//   - MTU: the guest MTU the NIC was authorised with, once the VM exists;
+//   - AntiSpoof and Enforcement: the NIC's enforcement the host read back
+//     from its filter, from a fresh signed answer the manager verified
+//     (VMAnswer.network, for the VM's current binding); when none can be had
+//     the last verified value is shown Stale (or the NIC Unknown), never
+//     carried as current and never inferred from the entry's definition;
+//   - Addresses: the VM's own address claims for the NIC's binding; an
+//     address another VM holds is shown Conflict with no name.
+// The host is asked again at most every networkStatusRefreshInterval per VM
+// (sooner when its spec or binding changes), and the status is written only
+// when it changes.
+
+// networkStatusRefreshInterval is how often, at most, the NIC state of one
+// VM is refreshed from its host.
+const networkStatusRefreshInterval = 2 * time.Minute
+
+// networkStatusPacerPrune is the number of VMs the pacer remembers before it
+// forgets those not refreshed for a while.
+const networkStatusPacerPrune = 4096
+
+// eventReasonNICEnforcementDegraded is the Warning event of a NIC whose host
+// enforces less than its catalogue entry asks.
+const eventReasonNICEnforcementDegraded = "NICEnforcementDegraded"
+
+// networkStatusPacer remembers, per VM, when its NIC state was last
+// refreshed and for what (networkStatusKey).
+type networkStatusPacer struct {
+	mu sync.Mutex
+	// interval replaces networkStatusRefreshInterval when non-zero; a
+	// negative interval refreshes on every reconcile (tests).
+	interval time.Duration
+	last     map[types.UID]networkStatusMark
+}
+
+// networkStatusMark is one VM's last refresh.
+type networkStatusMark struct {
+	at  time.Time
+	key string
+}
+
+func (p *networkStatusPacer) every() time.Duration {
+	if p.interval != 0 {
+		return p.interval
+	}
+	return networkStatusRefreshInterval
+}
+
+// due reports whether the VM uid, whose state is now key, is to be
+// refreshed at now.
+func (p *networkStatusPacer) due(uid types.UID, key string, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m, ok := p.last[uid]
+	return !ok || m.key != key || p.every() < 0 || now.Sub(m.at) >= p.every()
+}
+
+// done records that the VM uid was refreshed for key at now.
+func (p *networkStatusPacer) done(uid types.UID, key string, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.last == nil {
+		p.last = map[types.UID]networkStatusMark{}
+	}
+	if len(p.last) >= networkStatusPacerPrune {
+		for k, m := range p.last {
+			if now.Sub(m.at) >= 2*p.every() {
+				delete(p.last, k)
+			}
+		}
+	}
+	p.last[uid] = networkStatusMark{at: now, key: key}
+}
+
+// forget makes the VM uid due at its next reconcile.
+func (p *networkStatusPacer) forget(uid types.UID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.last, uid)
+}
+
+// networkStatusKey is what a refresh of vm's NIC state is for: its spec
+// generation and its binding. A change of either refreshes at once.
+func networkStatusKey(vm *infravirtrigaudiov1beta1.VirtualMachine) string {
+	return strconv.FormatInt(vm.Generation, 10) + "/" + boundHost(vm) + "/" + claimBindingID(vm)
+}
+
+// observeNetworkStatus refreshes vm's status.networks (see above) and writes
+// it when it changed. It runs for a created VM of a cloudhypervisor
+// Provider with recorded catalogue NICs, not being deleted, with no attempt
+// in flight (reconcileIdentityGate). Failures are logged and leave the
+// status as it is; a NIC whose host enforces less than its entry asks is
+// marked by a Warning event when it becomes so.
+func (r *VirtualMachineReconciler) observeNetworkStatus(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ia identityAttempt, networks []*infravirtrigaudiov1beta1.VMNetworkAttachment) {
+	if !netcatalog.ActsOnCatalogue || len(vm.Status.Networks) == 0 || vm.Status.ID == "" || !vm.DeletionTimestamp.IsZero() ||
+		boundHost(vm) == "" || providerType(ia.providerCR) != infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
+		return
+	}
+	logger := log.FromContext(ctx)
+	key, now := networkStatusKey(vm), r.now()
+	if !r.networkStatus.due(vm.UID, key, now) {
+		return
+	}
+	g, err := r.resolveNetworkGate(ctx, vm, ia.providerCR, networks)
+	if err != nil {
+		logger.Info("The VM's network status is not refreshed: its networks could not be resolved", "error", err.Error())
+		return
+	}
+	var o nicObservation
+	if g.applies && g.decision.Catalogue && g.decision.Authorized() {
+		o.resolved = g.decision.NICs
+	}
+	if binding := claimBindingID(vm); binding != "" {
+		o.state = r.placementNetworkState(ctx, vm, ia, boundHost(vm), binding)
+	}
+	if r.NetworkClaims != nil {
+		view, err := r.nicClaims(ctx, vm, o.resolved)
+		if err != nil {
+			logger.Info("The VM's address claims could not be read; their status is kept", "error", err.Error())
+		} else {
+			o.claims = view
+		}
+	}
+	next := observedNetworks(vm.Spec.Networks, vm.Status.Networks, o)
+	r.networkStatus.done(vm.UID, key, now)
+	if equality.Semantic.DeepEqual(vm.Status.Networks, next) {
+		return
+	}
+	degraded := newlyDegraded(vm.Status.Networks, next)
+	vm.Status.Networks = next
+	if err := r.writeStatus(ctx, vm); err != nil {
+		logger.Info("The VM's network status was not written", "error", err.Error())
+		r.networkStatus.forget(vm.UID)
+		return
+	}
+	for _, name := range degraded {
+		r.recordEvent(vm, corev1.EventTypeWarning, eventReasonNICEnforcementDegraded, fmt.Sprintf(
+			"the host of NIC %s reports, in a verified answer, weaker anti-spoofing than its catalogue entry asks: "+
+				"treat the NIC as unprotected", name))
+	}
+}
+
+// nicObservation is what observedNetworks derives a VM's NIC state from.
+type nicObservation struct {
+	// resolved are the VM's NICs as its catalogue authorises them now, in
+	// spec order; nil when they do not resolve (the NetworkAuthorized
+	// condition says why).
+	resolved []netcatalog.ResolvedNIC
+	// state is the NICs' state from a fresh, verified signed answer of the
+	// VM's host for its current binding; nil when none was had.
+	state *providerv1.VMNetworkState
+	// claims are the VM's address claims; nil when they are not known (no
+	// claim store, or it could not be read): MAC and addresses are kept.
+	claims *nicClaimView
+}
+
+// nicClaimView is the claim state of a VM's NICs, by NIC name.
+type nicClaimView struct {
+	// macs is the MAC each NIC holds a claim on.
+	macs map[string]string
+	// ips is the phase of each address claim each NIC holds.
+	ips map[string]map[netip.Addr]string
+	// conflicts are the configured addresses of each NIC whose claim another
+	// VM holds.
+	conflicts map[string]map[netip.Addr]bool
+}
+
+// nicClaims reads vm's claims for its current binding (uncached), and, for
+// each configured address of a resolved NIC that vm does not hold, whether
+// another VM holds it (its claim exists for another owner).
+func (r *VirtualMachineReconciler) nicClaims(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	resolved []netcatalog.ResolvedNIC) (*nicClaimView, error) {
+	owned, err := r.ownedClaims(ctx, vm)
+	if err != nil {
+		return nil, fmt.Errorf("list the VM's address claims: %w", err)
+	}
+	v := &nicClaimView{macs: map[string]string{}, ips: map[string]map[netip.Addr]string{},
+		conflicts: map[string]map[netip.Addr]bool{}}
+	binding := infravirtrigaudiov1beta1.NetworkClaimBinding{Host: boundHost(vm), ID: claimBindingID(vm)}
+	for i := range owned {
+		c := &owned[i]
+		if _, err := netclaim.Check(c); err != nil || !c.DeletionTimestamp.IsZero() || c.Spec.Owner.Binding != binding ||
+			c.Spec.Owner.Namespace != vm.Namespace || c.Spec.Owner.Name != vm.Name {
+			continue
+		}
+		nic := c.Spec.Owner.Interface
+		phase := c.Status.Phase
+		if phase == "" {
+			phase = infravirtrigaudiov1beta1.NetworkClaimPhaseReserved
+		}
+		if c.Spec.Type == infravirtrigaudiov1beta1.NetworkClaimTypeMAC {
+			if phase == infravirtrigaudiov1beta1.NetworkClaimPhaseInUse || v.macs[nic] == "" {
+				v.macs[nic] = c.Spec.Address
+			}
+			continue
+		}
+		a, err := netip.ParseAddr(c.Spec.Address)
+		if err != nil {
+			continue
+		}
+		if v.ips[nic] == nil {
+			v.ips[nic] = map[netip.Addr]string{}
+		}
+		v.ips[nic][a.Unmap()] = phase
+	}
+	for _, n := range resolved {
+		vlan := int32(0)
+		if n.Identity.Mode == infravirtrigaudiov1beta1.NetworkSegmentationAccess {
+			vlan = n.Identity.VLANID
+		}
+		for _, a := range n.Addresses {
+			if _, ok := v.ips[n.Name][a.Addr]; ok {
+				continue
+			}
+			k, err := netclaim.IPKey(n.Identity.PhysicalNetwork, vlan, a.Addr.String())
+			if err != nil {
+				continue
+			}
+			c, err := r.NetworkClaims.Get(ctx, netclaim.Name(k))
+			switch {
+			case apierrors.IsNotFound(err):
+				continue
+			case err != nil:
+				return nil, fmt.Errorf("read an address claim of NIC %s: %w", n.Name, err)
+			}
+			if got, err := netclaim.Check(c); err != nil || got != k || c.Spec.Owner.UID == string(vm.UID) {
+				continue
+			}
+			if v.conflicts[n.Name] == nil {
+				v.conflicts[n.Name] = map[netip.Addr]bool{}
+			}
+			v.conflicts[n.Name][a.Addr] = true
+		}
+	}
+	return v, nil
+}
+
+// observedNetworks is prev (status.networks, the NICs as recorded, in spec
+// order) with each NIC's observed fields derived from o. The recorded
+// fields (name, catalogue entry, entry identity) are never changed here.
+func observedNetworks(spec []infravirtrigaudiov1beta1.VMNetworkRef, prev []infravirtrigaudiov1beta1.VMNetworkInterfaceStatus,
+	o nicObservation) []infravirtrigaudiov1beta1.VMNetworkInterfaceStatus {
+	out := make([]infravirtrigaudiov1beta1.VMNetworkInterfaceStatus, len(prev))
+	for i := range prev {
+		n := prev[i].DeepCopy()
+		var res *netcatalog.ResolvedNIC
+		if i < len(o.resolved) && o.resolved[i].Name == n.Name {
+			res = &o.resolved[i]
+		}
+		var ns *providerv1.NICState
+		if o.state != nil {
+			for _, s := range o.state.GetNics() {
+				if s.GetName() == netcatalog.DerivedNICName(i) {
+					ns = s
+				}
+			}
+		}
+		if res != nil && n.MTU == 0 {
+			n.MTU = res.GuestMTU
+		}
+		observeMAC(n, ns, o.claims)
+		observeEnforcement(n, res, ns, o.state != nil)
+		if o.claims != nil {
+			var ref *infravirtrigaudiov1beta1.VMNetworkRef
+			if i < len(spec) && spec[i].Name == n.Name {
+				ref = &spec[i]
+			}
+			n.Addresses = observedAddresses(n.Name, ref, ns, o.claims)
+		} else if o.state == nil {
+			// Nothing fresh shows an address enforced.
+			for j := range n.Addresses {
+				if n.Addresses[j].State == infravirtrigaudiov1beta1.NICAddressAuthorized {
+					n.Addresses[j].State = infravirtrigaudiov1beta1.NICAddressClaimed
+				}
+			}
+		}
+		out[i] = *n
+	}
+	return out
+}
+
+// observeMAC sets n's MAC from its MAC claim, or, without one, from the
+// MAC its host signed (ns); otherwise it is kept.
+func observeMAC(n *infravirtrigaudiov1beta1.VMNetworkInterfaceStatus, ns *providerv1.NICState, claims *nicClaimView) {
+	if claims != nil && claims.macs[n.Name] != "" {
+		n.MAC = claims.macs[n.Name]
+		return
+	}
+	if ns != nil && len(ns.GetMac()) == 6 {
+		n.MAC = net.HardwareAddr(ns.GetMac()).String()
+	}
+}
+
+// observeEnforcement sets n's AntiSpoof and Enforcement from ns, the NIC's
+// state in a fresh verified answer (fresh: an answer was had; ns nil then
+// means the host has no such NIC of the placement). Without a fresh answer
+// a value seen before is Stale, none Unknown.
+func observeEnforcement(n *infravirtrigaudiov1beta1.VMNetworkInterfaceStatus, res *netcatalog.ResolvedNIC,
+	ns *providerv1.NICState, fresh bool) {
+	switch {
+	case !fresh && n.AntiSpoof != "":
+		n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementStale
+	case !fresh:
+		n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementUnknown
+	case ns == nil:
+		n.AntiSpoof, n.Enforcement = "", infravirtrigaudiov1beta1.NICEnforcementInactive
+	default:
+		n.AntiSpoof = enforcedMode(ns.GetEnforced())
+		switch {
+		case n.AntiSpoof == "":
+			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementUnknown
+		case !ns.GetActive():
+			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementInactive
+		case res != nil && antiSpoofRank(n.AntiSpoof) < antiSpoofRank(res.Identity.AntiSpoof):
+			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementDegraded
+		default:
+			n.Enforcement = infravirtrigaudiov1beta1.NICEnforcementCurrent
+		}
+	}
+}
+
+// enforcedMode is the status name of a verified enforcement ("" for any
+// other value; the verifier refuses those).
+func enforcedMode(e providerv1.EnforcedAntiSpoof) string {
+	switch e {
+	case providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_NONE:
+		return infravirtrigaudiov1beta1.NetworkAntiSpoofNone
+	case providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_MAC_ONLY:
+		return infravirtrigaudiov1beta1.NetworkAntiSpoofMACOnly
+	case providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT:
+		return infravirtrigaudiov1beta1.NetworkAntiSpoofStrict
+	}
+	return ""
+}
+
+// antiSpoofRank orders the anti-spoofing modes by strength.
+func antiSpoofRank(mode string) int {
+	switch mode {
+	case infravirtrigaudiov1beta1.NetworkAntiSpoofMACOnly:
+		return 1
+	case infravirtrigaudiov1beta1.NetworkAntiSpoofStrict:
+		return 2
+	}
+	return 0
+}
+
+// observedAddresses are NIC name's addresses: each configured address (ref,
+// canonical; one that does not parse is never claimed and not shown) with
+// its claim's state, and each address the NIC still holds a claim on that is
+// no longer configured (Releasing); sorted by address, at most
+// maxNICStatusAddresses.
+func observedAddresses(name string, ref *infravirtrigaudiov1beta1.VMNetworkRef, ns *providerv1.NICState,
+	claims *nicClaimView) []infravirtrigaudiov1beta1.VMNetworkInterfaceAddress {
+	var out []infravirtrigaudiov1beta1.VMNetworkInterfaceAddress
+	configured := map[netip.Addr]bool{}
+	for _, ca := range specAddresses(ref) {
+		configured[ca.Addr] = true
+		a := infravirtrigaudiov1beta1.VMNetworkInterfaceAddress{Address: ca.Addr.String(), Prefix: ca.Prefix,
+			Source: infravirtrigaudiov1beta1.NICAddressSourceConfigured}
+		phase, held := claims.ips[name][ca.Addr]
+		switch {
+		case held && phase == infravirtrigaudiov1beta1.NetworkClaimPhaseReleasing:
+			a.State = infravirtrigaudiov1beta1.NICAddressReleasing
+		case held && phase == infravirtrigaudiov1beta1.NetworkClaimPhaseInUse && strictAllows(ns, ca.Addr):
+			a.State = infravirtrigaudiov1beta1.NICAddressAuthorized
+		case held && (phase == infravirtrigaudiov1beta1.NetworkClaimPhaseInUse ||
+			phase == infravirtrigaudiov1beta1.NetworkClaimPhaseReserved):
+			a.State = infravirtrigaudiov1beta1.NICAddressClaimed
+		case claims.conflicts[name][ca.Addr]:
+			a.State = infravirtrigaudiov1beta1.NICAddressConflict
+		default:
+			continue
+		}
+		out = append(out, a)
+	}
+	for addr, phase := range claims.ips[name] {
+		if configured[addr] || (phase != infravirtrigaudiov1beta1.NetworkClaimPhaseInUse &&
+			phase != infravirtrigaudiov1beta1.NetworkClaimPhaseReleasing) {
+			continue
+		}
+		out = append(out, infravirtrigaudiov1beta1.VMNetworkInterfaceAddress{Address: addr.String(),
+			Source: infravirtrigaudiov1beta1.NICAddressSourceConfigured, State: infravirtrigaudiov1beta1.NICAddressReleasing})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return netip.MustParseAddr(out[i].Address).Less(netip.MustParseAddr(out[j].Address))
+	})
+	if len(out) > maxNICStatusAddresses {
+		out = out[:maxNICStatusAddresses]
+	}
+	return out
+}
+
+// maxNICStatusAddresses bounds a NIC's status addresses (the CRD's MaxItems).
+const maxNICStatusAddresses = 16
+
+// specAddresses are ref's configured addresses (ipAddress/prefix and
+// addresses[]), canonical; one that does not parse is left out.
+func specAddresses(ref *infravirtrigaudiov1beta1.VMNetworkRef) []netcatalog.Address {
+	if ref == nil {
+		return nil
+	}
+	var out []netcatalog.Address
+	add := func(text string, prefix int32) {
+		if a, err := netclaim.ParseIP(strings.TrimSpace(text)); err == nil {
+			out = append(out, netcatalog.Address{Addr: a, Prefix: prefix})
+		}
+	}
+	if ref.IPAddress != "" {
+		add(ref.IPAddress, ref.Prefix)
+	}
+	for _, a := range ref.Addresses {
+		add(a.Address, a.Prefix)
+	}
+	return out
+}
+
+// strictAllows reports whether ns (a fresh verified NIC state) shows the NIC
+// active, enforcing Strict, with addr in its allow-set.
+func strictAllows(ns *providerv1.NICState, addr netip.Addr) bool {
+	if ns == nil || !ns.GetActive() || ns.GetEnforced() != providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT {
+		return false
+	}
+	for _, raw := range ns.GetAuthorizedIps() {
+		if a, ok := hostidentity.AuthorizedIP(raw); ok && a == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// newlyDegraded names the NICs that are Degraded in next and were not in
+// prev.
+func newlyDegraded(prev, next []infravirtrigaudiov1beta1.VMNetworkInterfaceStatus) []string {
+	was := map[string]bool{}
+	for _, n := range prev {
+		was[n.Name] = n.Enforcement == infravirtrigaudiov1beta1.NICEnforcementDegraded
+	}
+	var out []string
+	for _, n := range next {
+		if n.Enforcement == infravirtrigaudiov1beta1.NICEnforcementDegraded && !was[n.Name] {
+			out = append(out, n.Name)
+		}
+	}
+	return out
+}
