@@ -660,6 +660,21 @@ verify-golangci-lint-version: ## Fail if the CI workflow, helper scripts or .pre
 verify-no-lab-names: ## Fail if a tracked file names an internal lab host or address (fieldTesting/ excluded)
 	@./hack/verify-no-lab-names.sh
 
+# DCO_BASE is the revision the current branch is compared against.
+DCO_BASE ?= origin/main
+
+.PHONY: verify-dco
+verify-dco: ## Check that every commit since DCO_BASE (default origin/main) is signed off by its author
+	@./hack/check-dco.sh $(DCO_BASE) HEAD
+
+.PHONY: verify-licenses
+verify-licenses: ## Fail if a Go dependency of the root, sdk or proto module has a licence that is not allowed (see docs/licensing.md)
+	@./hack/check-licenses.sh check
+
+.PHONY: third-party-licenses
+third-party-licenses: ## Print a CSV of every Go dependency and its licence, for third-party attribution
+	@./hack/check-licenses.sh report
+
 ifndef ignore-not-found
   ignore-not-found = false
 endif
