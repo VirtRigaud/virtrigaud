@@ -5,6 +5,21 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 23:10] - Development-build test timeout raised to 45 minutes per package
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `hack/test-dev.sh`: `go test` in the development build (race detector) runs with `-timeout 45m` per package instead of `30m`. The CI job's own limit (60 minutes) is unchanged.
+
+### Why
+The controller package under the race detector already took about 27 of its 30 minutes on a CI runner, so a change adding envtest specs timed out without any test failing.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 22:00] - Several NICs per Cloud Hypervisor VM, on several physical networks per host (development builds only)
 **Author:** @wrkode (William Rizzo)
 

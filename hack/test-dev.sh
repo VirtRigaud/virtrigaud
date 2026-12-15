@@ -31,5 +31,8 @@ echo "test-dev: go vet (development build)"
 go list -tags "${TAG}" ./... | grep -v '/test/integration' | xargs go vet -tags "${TAG}"
 
 echo "test-dev: go test (development build, race detector)"
+# The per-package timeout must stay below the CI job's 60 minutes. The
+# controller package under the race detector takes about 27 minutes on a CI
+# runner, so 30 minutes left no room for new specs.
 go list -tags "${TAG}" ./... | grep -v '/test/e2e' | grep -v '/test/integration' | \
-  xargs go test -tags "${TAG}" -race -count=1 -timeout 30m
+  xargs go test -tags "${TAG}" -race -count=1 -timeout 45m
