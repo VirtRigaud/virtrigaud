@@ -1991,6 +1991,26 @@ const (
 	CHNetBridgeOncePerPhysnet Name = "ch-net-bridge-once-per-physnet"
 	// CHNetOneGateway: a cloudhypervisor Create whose networks set a gateway on more than one NIC is refused (the guest gets one default route).
 	CHNetOneGateway Name = "ch-net-one-gateway"
+	// NetAccessVLANPermitted: the Linux bridge backend realises an attachment recorded with an access VLAN other than its physical network's own only when that VLAN is one of the physical network's configured further access VLANs.
+	NetAccessVLANPermitted Name = "net-access-vlan-permitted"
+	// CHNetAuthorizedVLANRecorded: an authorised NIC is recorded (and its TAP made) on its authorisation's access VLAN, never the physical network's own.
+	CHNetAuthorizedVLANRecorded Name = "ch-net-authorized-vlan-recorded"
+	// CHNetVLANConfigured: an authorised NIC's access VLAN is realised only when the agent's configuration permits it on the NIC's physical network.
+	CHNetVLANConfigured Name = "ch-net-vlan-configured"
+	// CHNetVLANReported: an authorised NIC's access VLAN is realised only when the physical network's current report lists it (the bridge filters VLANs and the helper allows it).
+	CHNetVLANReported Name = "ch-net-vlan-reported"
+	// CHNetVLANNeverMoved: a power-on or reboot whose authorisation names another access VLAN than the one a NIC was realised with is refused, never re-applied.
+	CHNetVLANNeverMoved Name = "ch-net-vlan-never-moved"
+	// CHNetVLANRecoveryFailClosed: the network reconcile sets an authorised NIC's TAP down, and leaves it out, when its recorded VLAN is not its recorded authorisation's or no longer permitted on its physical network.
+	CHNetVLANRecoveryFailClosed Name = "ch-net-vlan-recovery-fail-closed"
+	// CHNetUnauthorizedNeedsHostVLAN: a NIC without an authorisation is refused on a physical network whose bridge filters VLANs and that has no host access VLAN for it.
+	CHNetUnauthorizedNeedsHostVLAN Name = "ch-net-unauthorized-needs-host-vlan"
+	// CHNetNICStateVLANObserved: the signed NIC state reports the access VLAN read back from the NIC's TAP, never the recorded one.
+	CHNetNICStateVLANObserved Name = "ch-net-nic-state-vlan-observed"
+	// NetReportVLANFiltering: the network report shows a physical network with access VLANs ready only while its bridge filters VLANs with 802.1Q.
+	NetReportVLANFiltering Name = "net-report-vlan-filtering"
+	// NetReportVLANHelperAllowed: the network report lists an access VLAN only when the net helper's configuration allows it on the physical network's bridge.
+	NetReportVLANHelperAllowed Name = "net-report-vlan-helper-allowed"
 )
 
 // All lists every guard, in a fixed order.
@@ -2234,6 +2254,9 @@ func All() []Name {
 		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
 		CHNetFilterAskedNow, CHNetAdmitFreshOnly, CHNetMaxNICs, CHNetUnauthorizedOnePhysnet, CHNetPhysnetPerNIC,
 		CHNetBridgeOncePerPhysnet, CHNetOneGateway,
+		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
+		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
+		NetReportVLANHelperAllowed,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,

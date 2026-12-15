@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -183,6 +185,44 @@ func TestCloudHypervisorNetworksSection(t *testing.T) {
 		"entry unknown":    `{"firmware":"/fw.bin","networks":[{"physnet":"dev","bridge":"br0","trunk":true}]}`,
 		"entry no bridge":  `{"firmware":"/fw.bin","networks":[{"physnet":"dev"}]}`,
 		"entry no physnet": `{"firmware":"/fw.bin","networks":[{"bridge":"br0"}]}`,
+	} {
+		if _, err := config.ParseStorageConfig([]byte(withCH(sec))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A physical network may name the VLANs authorised NICs may be access ports
+// of (accessVLANs): 1 to 4094, each once, at most 256; with accessVLAN they
+// are the VLANs permitted, ascending.
+func TestCloudHypervisorNetworkAccessVLANs(t *testing.T) {
+	sc, err := config.ParseStorageConfig([]byte(withCH(`{"firmware":"/fw.bin","networks":[` +
+		`{"physnet":"dev","bridge":"vrtgbr0"},{"physnet":"lab","bridge":"vrtgbr1","accessVLAN":120,"accessVLANs":[130,121]}]}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sc.CloudHypervisor.PhysicalNetworks()
+	if got[0].FiltersVLANs() || len(got[0].PermittedVLANs()) != 0 {
+		t.Errorf("an untagged physical network permits no VLAN: %+v", got[0])
+	}
+	if !got[1].FiltersVLANs() || !slices.Equal(got[1].PermittedVLANs(), []uint16{120, 121, 130}) {
+		t.Errorf("permitted VLANs: %v", got[1].PermittedVLANs())
+	}
+	only, err := config.ParseStorageConfig([]byte(withCH(`{"firmware":"/fw.bin","network":{"physnet":"lab","bridge":"br0","accessVLANs":[4094,1]}}`)))
+	if err != nil || !only.CloudHypervisor.Network.FiltersVLANs() || !slices.Equal(only.CloudHypervisor.Network.PermittedVLANs(), []uint16{1, 4094}) {
+		t.Fatalf("%+v %v", only, err)
+	}
+	var many []string
+	for i := range config.MaxPhysnetAccessVLANs + 1 {
+		many = append(many, strconv.Itoa(i+1))
+	}
+	for name, sec := range map[string]string{
+		"VLAN 0":    `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","accessVLANs":[0]}}`,
+		"VLAN 4095": `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","accessVLANs":[4095]}}`,
+		"repeated":  `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","accessVLANs":[120,120]}}`,
+		"negative":  `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","accessVLANs":[-1]}}`,
+		"too many":  `{"firmware":"/fw.bin","network":{"physnet":"dev","bridge":"br0","accessVLANs":[` + strings.Join(many, ",") + `]}}`,
+		"entry":     `{"firmware":"/fw.bin","networks":[{"physnet":"dev","bridge":"br0"},{"physnet":"san","bridge":"br1","accessVLANs":[5000]}]}`,
 	} {
 		if _, err := config.ParseStorageConfig([]byte(withCH(sec))); err == nil {
 			t.Errorf("%s: accepted", name)
