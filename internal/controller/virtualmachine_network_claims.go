@@ -539,10 +539,12 @@ func (r *VirtualMachineReconciler) settleClaim(ctx context.Context, c *infravirt
 		if d.Action == netclaim.ActionKeep || d.Action == netclaim.ActionUnreleasedDelete {
 			return nil
 		}
+		before := c.Status.Phase
 		if err := r.NetworkClaims.Apply(ctx, c, d); err != nil {
 			return err
 		}
 		log.FromContext(ctx).Info("Network address claim settled", "claim", c.Name, "action", d.Action.String())
+		noteNetworkClaimOrphaned(ctx, r.Recorder, c, before, d)
 		if d.Action != netclaim.ActionReleasing && d.Action != netclaim.ActionHold {
 			return nil
 		}

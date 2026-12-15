@@ -186,6 +186,7 @@ func (r *NetworkAddressClaimReconciler) Reconcile(ctx context.Context, req ctrl.
 		r.event(c, EventReasonNetworkClaimPolicyUnverified, msgNetworkClaimPolicyUnverified)
 		return ctrl.Result{RequeueAfter: networkClaimPolicyRetryInterval}, nil
 	}
+	before := c.Status.Phase
 	if err := s.Apply(ctx, c, d); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -194,13 +195,33 @@ func (r *NetworkAddressClaimReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 	switch d.Action {
 	case netclaim.ActionOrphan:
-		metrics.RecordNetworkClaimOrphaned()
-		logger.Info("Network address claim orphaned: its owner is gone", "claim", c.Name)
-		r.event(c, EventReasonNetworkClaimOrphaned, msgNetworkClaimOrphaned)
+		noteNetworkClaimOrphaned(ctx, r.Recorder, c, before, d)
 	case netclaim.ActionDelete:
 		logger.Info("Network address claim released", "claim", c.Name)
 	}
 	return ctrl.Result{}, nil
+}
+
+// noteNetworkClaimOrphaned reports, once per claim, that a write the caller
+// just made (netclaim.Store.Apply of d on c, c read in phase before) moved c
+// to Orphaned: the orphaned-claims metric, a log line and a Warning event on
+// the claim. Every path that orphans a claim calls it, so the metric and the
+// event never depend on which controller saw the owner go. It counts only
+// the transition: the write carries the read's resourceVersion, so exactly
+// one writer moves a claim out of its earlier phase into Orphaned, and a
+// claim read already Orphaned (a write that only restores its condition, or
+// none) is not counted again.
+func noteNetworkClaimOrphaned(ctx context.Context, rec record.EventRecorder, c *infravirtrigaudiov1beta1.NetworkAddressClaim,
+	before string, d netclaim.Decision) {
+	if d.Action != netclaim.ActionOrphan || before == infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned ||
+		c.Status.Phase != infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned {
+		return
+	}
+	metrics.RecordNetworkClaimOrphaned()
+	log.FromContext(ctx).Info("Network address claim orphaned: its owner is gone", "claim", c.Name)
+	if rec != nil {
+		rec.Event(c, corev1.EventTypeWarning, EventReasonNetworkClaimOrphaned, msgNetworkClaimOrphaned)
+	}
 }
 
 // ownerPresent reads the claim's owner from the API server: present when an

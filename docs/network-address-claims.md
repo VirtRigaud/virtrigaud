@@ -99,7 +99,7 @@ pass).
 | `InUse` | its VM no longer wants it | `Releasing` |
 | `Releasing` | signed proof from the claim's binding that the VM is deleted on its host, or that no active NIC there carries the address in its enforced allow-set (no attempt in flight, no pending host); or the VM was never placed | released |
 | `Releasing` | no such proof | held (`holdReason`) |
-| `InUse`, `Releasing` | its VM object is gone, or the name now holds another VM | `Orphaned` (`OwnerGone`), Warning event `NetworkClaimOrphaned`, metric `virtrigaud_network_claims_orphaned_total` |
+| `InUse`, `Releasing` | its VM object is gone, or the name now holds another VM | `Orphaned` (`OwnerGone`), Warning event `NetworkClaimOrphaned`, metric `virtrigaud_network_claims_orphaned_total` (once per claim, whichever controller orphans it: the VirtualMachine controller when the VM is deleted without proof, or the claim controller when it finds the owner gone) |
 | `Orphaned` | an approved `claim_release` recovery request whose claims' host signs, fresh, that the VM's placement of the claims' binding is deleted | released |
 | `Orphaned` | anything else | kept: never released, never reused |
 | `Released` | any | deleted and finalized (a release resumed) |
