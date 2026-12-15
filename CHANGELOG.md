@@ -5,6 +5,36 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 02:10] - Anti-spoofing refused before execution when the net helper does not filter now (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/executor/cloudhypervisor/network_auth_linux.go` (`FilterProber`, `checkFilteringNow`, `admitNetwork`): before a NIC with an anti-spoofing mode is realised, the executor asks the net helper, at that moment and with a bounded wait, whether it filters (`TAP_LIST`); no answer, or an answer without a capability the mode needs (`antispoof-mac` for `MACOnly`; all three for `Strict`), is "not enforced".
+- `internal/agent/netlife/netlife.go` (`ErrListOverflow`), `internal/agent/netlife/linuxbridge/linuxbridge_linux.go` (`ProbeFilterCapabilities`): the helper's answer with its cause (does not filter, list failed, list overflowed); each refusal is logged with its cause on its own line.
+- `internal/agent/internal/guard/guard.go`: mutation guards `ch-net-filter-asked-now`, `ch-net-admit-fresh-only` and `ch-stop-no-network-done` (the latter replaces `ch-shutdown-no-network-quiet`).
+- `internal/agent/executor/cloudhypervisor/dirty_create_linux_test.go`: a NIC on a host without a network backend is now refused at the Create's first step, failing clean with nothing left on the host (it failed dirty at the launch before); the test is renamed `TestNoNetworkBackendCreateRefusedCleanBeforePrepare`.
+- `internal/agent/executor/cloudhypervisor/network_admission_linux_test.go`: a Create refused clean before its prepare step leaves nothing on the host (stale and current capabilities), the helper is asked at admission and a later attempt succeeds once it filters, a NIC without a mode asks nothing, a power-on (with and without its request) is refused before anything is spawned, a stop without a network backend completes while the NIC stays recorded and unanswered, a stop step's inspection and kill goal wait for the VM's lock and leave the TAP untouched until they get it, a prepare step run again after an earlier run's claim never fails clean with leftovers, a launch re-check refusal fails dirty with nothing recorded or spawned and a Delete cleans up, and a TAP list overflow is refused.
+
+### Changed
+- `internal/agent/executor/cloudhypervisor/executor_linux.go` (`runPrepare`, `runLaunch`), `network_linux.go` (`nicIntent`), `network_config_linux.go`: a Create's prepare-storage step checks its NICs against the host and asks the net helper before the VM's uid is claimed, on a first run only (no uid claim of the VM on the host); a run that finds an earlier run's claim checks only the request and leaves the host checks to the launch. The launch asks again before it records or spawns anything; its refusal fails the Create `FAILED_DIRTY` `not_performed` (nothing recorded, TAP-less, no VMM; the binding, claim and leaf are cleaned by a plain Delete).
+- `internal/agent/executor/cloudhypervisor/network_auth_linux.go` (`checkPowerAuthorization`, `checkRecordedAuthorization`): a power-on or reboot, also one resumed without its request, asks the net helper before anything is started.
+- `internal/agent/executor/cloudhypervisor/network_linux.go` (`stopForwarding`): a stop whose VM is confirmed stopped is done although the agent has no network backend (a configuration without a `network` section after VMs with NICs were made); the NICs stay recorded, their state unanswered, the forget step keeps refusing to drop them, and the next reconcile with a backend sets them down. Before, the step stayed undecided until an operator resolved it.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go` (`Inspect`, `Goal`): GoDoc states that the stop steps' inspection and the kill's goal check take the VM's lock and may set a stopped VM's NICs down, whoever asks (including an operator's reinspection). `stopForwarding` documents what the backend-less case relies on: the uid claim and record kept, and a TAP whose queue no running guest holds carrying no traffic.
+- `internal/agent/daemon/network_dev.go`: compile-time check that the Linux bridge backend answers the executor's question.
+- `docs/per-host-agent-development.md`, `docs/network-catalogue.md`: when anti-spoofing is refused and with which outcome (clean at the first step, dirty at the launch), what the manager does then, the refusal of a restart of a running filtered VM while the helper does not filter, the TAP list overflow cause; stops without a network backend; the side effect of inspection.
+
+### Security
+- `internal/agent/executor/cloudhypervisor/`: the network report's capabilities (and the manager's labels) can lag the net helper by up to one report period and a heartbeat. A Create placed in that window on a host whose helper had stopped filtering was refused only by the helper's own `TAP_ENSURE` refusal, after its storage was prepared and its VMM spawned: no guest ran and no TAP came up, but the Create ended `FAILED_DIRTY` with its binding, record, VM leaf and runtime directory left for a Delete. It is now refused before any step has an effect: a clean, signed `FAILED_CLEAN` `not_performed`, retried by the manager after its usual backoff; a power-on or reboot fails clean before anything is started (a reboot of a running filtered VM is refused while the helper does not filter). Only a helper that stops filtering after the prepare step, or a prepare step run again after an agent restart, is refused at the launch: `FAILED_DIRTY` `not_performed` before anything is recorded or spawned, never a clean failure that would leave a claim, leaf or binding without a Delete. The helper's refusal stays the last check. A requested mode is never realised weaker.
+
+### Why
+The agent is the final admission authority for network security settings: an operation it cannot realise as authorised must be refused before it runs, not part-way through, and never run with a weaker setting.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 00:05] - A Create that failed dirty on a step not performed is released through its host, not orphaned (development builds only)
 **Author:** @wrkode (William Rizzo)
 

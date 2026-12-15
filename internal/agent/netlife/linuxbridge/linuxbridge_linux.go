@@ -117,6 +117,25 @@ func (b *Backend) FilterCapabilities(ctx context.Context) []string {
 	return append([]string(nil), netfilter.Capabilities...)
 }
 
+// ProbeFilterCapabilities is FilterCapabilities with the reason when there
+// are none: nil error and no capabilities when the helper answered that it
+// does not filter; an error when the list failed (wrapping
+// netlife.ErrListOverflow when the helper has more TAPs than one answer
+// holds, which leaves its filtering unknown).
+func (b *Backend) ProbeFilterCapabilities(ctx context.Context) ([]string, error) {
+	_, filtering, err := b.listTaps(ctx)
+	if errors.Is(err, client.ErrTapListOverflow) {
+		return nil, fmt.Errorf("%w: %w", netlife.ErrListOverflow, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !filtering {
+		return nil, nil
+	}
+	return append([]string(nil), netfilter.Capabilities...), nil
+}
+
 // filterObservation is what the helper's latest TAP_LIST answer said about
 // its filters.
 type filterObservation struct {

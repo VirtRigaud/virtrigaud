@@ -3402,6 +3402,64 @@ releasing in the VM record first and stops, keeping the record and the uid
 claim, while a TAP is not released: a uid is never claimed again while a TAP
 it owns exists.
 
+**Anti-spoofing is refused before anything runs.** A NIC with an
+anti-spoofing mode (`MACOnly`, `Strict`) is realised only while the net
+helper filters TAPs. The agent's admission refuses an authorisation whose
+mode its network report does not show enforced (`GRANT_MISMATCH`, cause
+`network_authorization_not_realisable`), but the report's capabilities are
+those of the helper's latest `TAP_LIST` answer, up to one report period
+(30 seconds) old, and the manager schedules on labels that lag a further
+heartbeat. So the executor checks again, at a Create's prepare-storage step
+before the VM's uid is claimed, and at a power-on's or restart's first step
+before anything is started: the NIC must be realisable from the report as
+the launch will check it, and the net helper is asked, at that moment and
+with a bounded wait, whether it filters (`TAP_LIST`). A helper that does not
+filter, does not answer, or whose answer lacks a capability the mode needs
+(`antispoof-mac` for `MACOnly`; all three for `Strict`, whose filter
+governs both address families whatever addresses the NIC has) refuses the
+operation as not performed. Where that happens decides the outcome:
+
+- At a Create's prepare step, on its first run (no uid claim of the VM on
+  the host), the Create fails clean (`FAILED_CLEAN`, `not_performed`) with no
+  uid claim, VM leaf, binding, record, runtime directory, TAP or VMM left,
+  and the manager sends a new attempt after its backoff (15 seconds,
+  doubling up to 5 minutes).
+- A prepare step run again after an earlier run claimed the uid (the agent
+  stopped before the step was marked done) does not check the host here: a
+  clean failure would leave the claim, leaf and binding behind with no
+  Delete to follow. The launch checks instead.
+- The launch asks again before it records or spawns anything (the prepare
+  step may take long). Its refusal fails the Create dirty (`FAILED_DIRTY`,
+  `not_performed`): no record, TAP or VMM, but the prepared binding, uid
+  claim and leaf are left, the VM is not held, and a plain Delete removes
+  them (see [operation-grants-manager.md](operation-grants-manager.md)).
+- A power-on or restart fails clean before it starts anything. A restart
+  of a running VM with a filtered NIC is therefore refused while the helper
+  does not filter (fail closed: the VM keeps running as it is; its TAP is
+  set down by the helper or the next network reconcile anyway).
+
+The helper's own refusal of a filtered TAP (`UNSUPPORTED_HOST` / `filter`)
+stays the last check. A NIC without a mode asks nothing. Each refusal is
+logged with its cause: `anti-spoofing refused: the net helper does not
+filter now`, `... could not be asked whether it filters` (with the error),
+or `... the net helper's TAP list overflowed`. The last means the host has
+more TAPs with the agent's name shape than one `TAP_LIST` answer holds
+(256): whether the helper filters is then unknown, and every filtered
+Create, power-on and restart is refused until TAPs are removed.
+
+**Stops.** A stop step (stop, shutdown, power-off, kill) sets a stopped VM's
+TAPs down before it counts as done, also when it is resolved by inspection
+or a goal check, which then take the VM's lock (waiting for it within their
+context, and failing when it ends first). Inspection and goal checks of
+these steps are therefore not read-only: an operator's reinspection can set
+a stopped VM's TAPs down too, never up. An agent with no network backend (a
+configuration without a `network` section after VMs with NICs were made)
+cannot set them down: the stop is done all the same once the VM is
+confirmed stopped (no guest sends through its TAPs), the NICs stay in the
+VM record, their state is unanswered rather than reported not active (so no
+address claim is released on it), the Delete's forget step keeps refusing to
+drop them, and the next network reconcile with a backend sets them down.
+
 **Recovery.** At start, after the storage recovery and before the operation
 store's, the agent reconciles the network from its VM records: a recorded
 TAP that exists with its stamp and owner is adopted, has its VLAN and MTU
@@ -3469,7 +3527,9 @@ the stamp alone.
 `net-filter-activated`, `net-filter-drift-reactivates`,
 `net-filter-periodic-reconcile`, `ch-net-antispoof-capability`,
 `ch-net-nic-state-enforced`, `ch-net-nic-active-unless-denied`,
-`ch-net-nic-state-unrecorded` and `ch-net-resumed-power-on-strict`; each makes a test
+`ch-net-nic-state-unrecorded`, `ch-net-resumed-power-on-strict`,
+`ch-net-filter-asked-now`, `ch-net-admit-fresh-only`, `ch-net-stop-on-inspection` and
+`ch-stop-no-network-done`; each makes a test
 fail when it is switched off
 (`hack/agent-mutation.sh`).
 

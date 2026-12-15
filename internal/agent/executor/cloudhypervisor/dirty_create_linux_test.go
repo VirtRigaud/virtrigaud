@@ -109,26 +109,22 @@ func TestDirtyNotPerformedCreateAtNICThenDeleteFreesTheHost(t *testing.T) {
 	require.Equal(t, opstore.StateCompleted, v.State, "back under the cap: reason %s", v.Reason)
 }
 
-// A launch refused before any VMM was spawned (a NIC on a host without a
-// network backend) fails dirty with not_performed too: the leaf, the uid
-// binding and the binding stay, and the VM's Delete removes them and the
-// placement is signed DELETED.
-func TestDirtyNotPerformedCreateBeforeSpawnThenDelete(t *testing.T) {
+// A NIC on a host without a network backend is refused at the Create's
+// first step, before anything is made on the host: the Create fails clean
+// with not_performed and nothing is left (no leaf, uid binding, binding or
+// VMM), so no Delete is needed and a later Create of the VM is admitted.
+func TestNoNetworkBackendCreateRefusedCleanBeforePrepare(t *testing.T) {
 	x := newHx(t)
 	vm, b := "vm-a", rid()
 	v := x.run(vm, b, kCreate, netPayload(t, oneNetwork))
-	require.Equal(t, opstore.StateFailedDirty, v.State)
+	require.Equal(t, opstore.StateFailedClean, v.State)
 	require.Equal(t, opstore.ReasonNotPerformed, v.Reason)
 	_, attempts, _, _ := x.vmm.counts()
 	require.Zero(t, attempts, "no VMM was spawned")
-	assert.True(t, x.vmm.hasLeaf(vm))
-	assert.NotZero(t, x.uidOf(vm))
-	assert.True(t, x.stor.has(vm))
-
-	v = x.run(vm, b, kDelete, nil)
-	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
 	x.nothingLeft(vm)
-	assert.Equal(t, opstore.VMDeletedPresence, x.presence(vm, b))
+
+	v = x.run(vm, rid(), kCreate, payload(t, smallClass))
+	require.Equal(t, opstore.StateCompleted, v.State, "nothing of the refused Create blocks the VM: reason %s", v.Reason)
 }
 
 // A Create whose failure is not a definite not_performed holds the VM:

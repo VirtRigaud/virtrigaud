@@ -43,6 +43,11 @@ type netHelper interface {
 
 var _ netHelper = (*client.Client)(nil)
 
+// The executor asks the Linux bridge backend, at a Create's admission and
+// before a power-on, whether the net helper filters now; a backend it cannot
+// ask is taken for one that does not.
+var _ chexec.FilterProber = (*linuxbridge.Backend)(nil)
+
 // networkExecutor is an executor with VM networking (the cloudhypervisor
 // executor).
 type networkExecutor interface {

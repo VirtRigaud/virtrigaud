@@ -1759,8 +1759,8 @@ const (
 	CHPrepareReleasesOwnClaim Name = "ch-prepare-releases-own-claim"
 	// CHCapacityOnlyOwnClaim: a prepare-storage step refused at the leaf cap reports the capacity reason only when it made (and released) the VM's uid claim itself; with a claim of an earlier run kept on the host it is plain not performed.
 	CHCapacityOnlyOwnClaim Name = "ch-capacity-only-own-claim"
-	// CHShutdownNoNetworkQuiet: the host-shutdown stop, which has no network backend, does not fail a VM it stopped for its NICs' forwarding.
-	CHShutdownNoNetworkQuiet Name = "ch-shutdown-no-network-quiet"
+	// CHStopNoNetworkDone: a stop whose VM is confirmed stopped is done although the executor has no network backend to stop its NICs forwarding (the host-shutdown stop, or an agent configured without a network): no guest sends through them, the record keeps them, and the NIC state stays unanswered.
+	CHStopNoNetworkDone Name = "ch-stop-no-network-done"
 	// CHStopAllShutdownEveryVMM: StopAll asks every VMM still running to exit before it waits for any of them.
 	CHStopAllShutdownEveryVMM Name = "ch-stopall-shutdown-every-vmm"
 	// CapacityReasonCleanOnly: a capacity refusal ends an operation with the retryable capacity reason only while no Once or Irreversible step began (a clean failure); a dirty failure keeps reason not_performed.
@@ -1899,6 +1899,10 @@ const (
 	NetFilterActivated Name = "net-filter-activated"
 	// NetFilterDriftReactivates: a reconcile activates again an Active filtered attachment whose filter read back is not the desired one.
 	NetFilterDriftReactivates Name = "net-filter-drift-reactivates"
+	// CHNetAdmitFreshOnly: a Create's prepare-storage step checks the host's network state (and refuses clean) only on a fresh run, with no uid claim of the VM on the host; a run that finds an earlier run's claim leaves those checks to the launch, whose refusal is dirty, so nothing is left behind a clean failure.
+	CHNetAdmitFreshOnly Name = "ch-net-admit-fresh-only"
+	// CHNetFilterAskedNow: before a Create's prepare and launch, a power-on or a reboot realises an anti-spoofing mode, the executor asks the net helper, at that moment, whether it enforces the mode's capabilities (no answer: not enforced).
+	CHNetFilterAskedNow Name = "ch-net-filter-asked-now"
 	// CHNetAntiSpoofCapability: the executor realises an anti-spoofing mode only on a physical network that reports its capabilities.
 	CHNetAntiSpoofCapability Name = "ch-net-antispoof-capability"
 	// CHNetResumedPowerOnStrict: a power-on resumed without its request never activates a Strict NIC from its recorded addresses.
@@ -2156,7 +2160,7 @@ func All() []Name {
 		VMMVMStartScanOrder, VMMVMScanFreshAfterStart, VMMVMSpawnLockHeld, VMMVMLeafNoSwap, VMMVMLeafCPUMax, ScopeVMsMemoryBudget,
 		VMMScanVMMBudgetApart, VMMVMKVMDevice, VMMVMHostAccounts, ScopeDevicePolicy, VMMSpawnLandlockABI, VMMVMNonblockLast, VMMVMAdoptChecked, CHFindOverflowUnknown, CHFindBoundUID, VMMVMCPUMaxEmptyLeaf, VMMScanPerVM, CHOutputBoundInDrain, CHOutputRateLimited, CHHeldOutputChecked, CHOutputNonblocking, CHDrainEAGAINRetried, VMMProcExitRaceSkipped,
 		DirtyHeldUnlessNotPerformed, BusyReleaseNeedsTombstone, CHPrepareReleasesOwnClaim, CHCapacityOnlyOwnClaim,
-		CHShutdownNoNetworkQuiet, CHStopAllShutdownEveryVMM,
+		CHStopNoNetworkDone, CHStopAllShutdownEveryVMM,
 		CapacityReasonCleanOnly, CHPrepareReservesLeaf, CHPrepareRemovesOwnLeaf, CHSpawnRetryConfirmedEmpty,
 		CHSpawnRetryHelperLost, CHSpawnRetryAwaitsHelper, CHLeafCapIsCapacity, CHSpawnLostClassified,
 		CHBootReadSettles, CHBootUnreadDiscarded, StepErrorBounded, StepErrorRedacted,
@@ -2196,5 +2200,6 @@ func All() []Name {
 		HelperNetFilterMark, HelperNetFilterDownWhenNotReady, HelperNetFilterModeMatch, HelperNetFilterDigest, HelperNetFilterOrphanChain, HelperNetFilterFreshDeny, HelperNetFilterEcho,
 		NetFilterPeriodicReconcile, CHNetReconcileStopsWithVMs, CHNetNICActiveUnlessDenied, CHNetNICStateUnrecorded,
 		HelperNetFilterStartInstall, NetFilterLiveCapabilities, NetFilterLiveOrdered, CHNetStopOnInspection,
+		CHNetFilterAskedNow, CHNetAdmitFreshOnly,
 	}
 }

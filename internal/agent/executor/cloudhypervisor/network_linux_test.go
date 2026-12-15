@@ -72,11 +72,42 @@ type fakeNetwork struct {
 	// attachment recorded with another is refused, as the Linux bridge
 	// backend refuses it.
 	seg *netlife.Segment
+	// notFiltering is a net helper that does not filter now: it answers
+	// ProbeFilterCapabilities with none and refuses a filtered TAP (as the
+	// net helper's TAP_ENSURE refuses it, UNSUPPORTED_HOST filter).
+	notFiltering bool
+	// probeErr, when set, is ProbeFilterCapabilities' error.
+	probeErr error
+	// afterProbe, when set, runs after each ProbeFilterCapabilities answer,
+	// with the number of questions so far (under the lock).
+	afterProbe func(n *fakeNetwork, probes int)
+	// probes counts the ProbeFilterCapabilities questions.
+	probes int
 }
 
 func newFakeNetwork() *fakeNetwork { return &fakeNetwork{taps: map[string]*fakeTap{}} }
 
-var _ ch.Network = (*fakeNetwork)(nil)
+var (
+	_ ch.Network      = (*fakeNetwork)(nil)
+	_ ch.FilterProber = (*fakeNetwork)(nil)
+)
+
+// ProbeFilterCapabilities answers, as the net helper does now, every
+// capability unless it does not filter (or probeErr).
+func (n *fakeNetwork) ProbeFilterCapabilities(context.Context) ([]string, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.probes++
+	var caps []string
+	err := n.probeErr
+	if !n.notFiltering && err == nil {
+		caps = []string{"antispoof-mac", "antispoof-ipv4", "antispoof-ipv6"}
+	}
+	if n.afterProbe != nil {
+		n.afterProbe(n, n.probes)
+	}
+	return caps, err
+}
 
 func (n *fakeNetwork) call(s string) { n.calls = append(n.calls, s) }
 
@@ -111,6 +142,9 @@ func (n *fakeNetwork) ensure(a netlife.Attachment, down bool) (netlife.Endpoint,
 	}
 	if n.seg != nil && a.Segment != *n.seg {
 		return netlife.Endpoint{}, netlife.ErrSegment
+	}
+	if n.notFiltering && a.AntiSpoof != netlife.AntiSpoofNone {
+		return netlife.Endpoint{}, errors.New("fake: UNSUPPORTED_HOST filter: the net helper does not filter")
 	}
 	t, name, err := n.owned(a.ID, a.BindingID)
 	if err != nil {

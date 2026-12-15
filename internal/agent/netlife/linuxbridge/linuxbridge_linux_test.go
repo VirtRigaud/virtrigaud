@@ -434,6 +434,30 @@ func TestAntiSpoof(t *testing.T) {
 	}
 }
 
+// TestProbeFilterCapabilities: the probe says why there are none: no error
+// for a helper that does not filter, the list's error otherwise, marked
+// netlife.ErrListOverflow for an overflowed list.
+func TestProbeFilterCapabilities(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHelper()
+	b := newBackend(t, f)
+	if c, err := b.ProbeFilterCapabilities(ctx); err != nil || len(c) != 0 {
+		t.Errorf("not filtering: %v %v", c, err)
+	}
+	f.filtering = true
+	if c, err := b.ProbeFilterCapabilities(ctx); err != nil || !slices.Equal(c, netfilter.Capabilities) {
+		t.Errorf("filtering: %v %v", c, err)
+	}
+	f.listErr = client.ErrTapListOverflow
+	if c, err := b.ProbeFilterCapabilities(ctx); !errors.Is(err, netlife.ErrListOverflow) || len(c) != 0 {
+		t.Errorf("overflow: %v %v", c, err)
+	}
+	f.listErr = errors.New("gone")
+	if c, err := b.ProbeFilterCapabilities(ctx); err == nil || errors.Is(err, netlife.ErrListOverflow) || len(c) != 0 {
+		t.Errorf("failed list: %v %v", c, err)
+	}
+}
+
 // TestLiveFilterCapabilities: the live capabilities follow the helper's
 // latest TAP_LIST answer, whichever call asked for it (List, as the network
 // reconcile does; CheckReadiness): withdrawn by the first answer that says

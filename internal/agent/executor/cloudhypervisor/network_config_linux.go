@@ -54,8 +54,9 @@ import (
 
 // seedNetworkConfig is the network-config of the Create op carries (nil: the
 // request carries no network authorisation, and the seed has none). The NIC
-// MACs are the ones nicIntent records.
-func (e *Executor) seedNetworkConfig(op executor.Operation) ([]byte, error) {
+// MACs are the ones nicIntent records; host asks nicIntent to check the
+// host's current state too (the rendered bytes never depend on it).
+func (e *Executor) seedNetworkConfig(op executor.Operation, host bool) ([]byte, error) {
 	var req providerv1.CreateRequest
 	if err := proto.Unmarshal(op.Payload, &req); err != nil {
 		return nil, fmt.Errorf("%w: does not decode", errRequest)
@@ -69,7 +70,7 @@ func (e *Executor) seedNetworkConfig(op executor.Operation) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: networks do not decode: %w", errRequest, err)
 	}
-	nics, err := e.nicIntent(op)
+	nics, err := e.nicIntent(op, host)
 	if err != nil {
 		return nil, err
 	}

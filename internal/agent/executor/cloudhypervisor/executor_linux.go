@@ -768,18 +768,38 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		if err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
-		// A Create under a network authorisation configures the guest's NICs
-		// through the seed's network-config; a request it cannot render is
-		// refused before anything is claimed.
-		nc, err := e.seedNetworkConfig(op)
-		if err != nil {
-			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
-		}
-		netConfig = nc
+		// The uid claim is the first thing of a VM this host makes and
+		// the last it removes (the leaf, binding, record, runtime
+		// directory and TAPs come after it and go before it), so a VM
+		// with none has nothing here: a fresh run.
 		_, _, had, err := e.rec.claimOf(op.VMUID)
 		if err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
+		// Only a fresh run checks the host's current state here (the
+		// NICs realisable now, their anti-spoofing enforced): its
+		// refusal is a clean failure with nothing left, never a refusal
+		// at the launch after the VMM was spawned. A run that finds a
+		// claim (an earlier run of this step, perhaps cut short after it
+		// claimed, made the leaf or prepared the binding) must never
+		// report a clean failure, after which the manager sends no
+		// Delete: it leaves the host checks to the launch, whose refusal
+		// is a dirty failure that a Delete cleans up.
+		fresh := !had || guard.Off(guard.CHNetAdmitFreshOnly)
+		if fresh {
+			if err := e.admitNetwork(ctx, op); err != nil {
+				return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+			}
+		}
+		// A Create under a network authorisation configures the guest's NICs
+		// through the seed's network-config; a request it cannot render is
+		// refused before anything is claimed (the request alone decides
+		// that for a run that is not fresh: the same at every run).
+		nc, err := e.seedNetworkConfig(op, fresh)
+		if err != nil {
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+		}
+		netConfig = nc
 		uid, err := e.rec.claim(op.VMUID, b)
 		if err != nil {
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
@@ -909,8 +929,13 @@ func (e *Executor) runLaunch(ctx context.Context, op executor.Operation) error {
 	} else if found && !guard.Off(guard.CHLaunchRefusesLive) {
 		return fmt.Errorf("%w: a VMM of VM %s already runs", executor.ErrNotPerformed, op.VMUID)
 	}
-	nics, err := e.nicIntent(op)
+	nics, err := e.nicIntent(op, true)
 	if err != nil {
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
+	// The net helper may have stopped filtering since the prepare step:
+	// asked again before anything of the launch is recorded or spawned.
+	if err := e.checkFilteringNow(ctx, recordedModes(nics)); err != nil {
 		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 	}
 	// NICs an earlier launch recorded and this one does not ask for are
@@ -1503,6 +1528,14 @@ func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 }
 
 // Inspect implements executor.Executor.
+//
+// It is not read-only for the stop steps (stop, shutdown, power-off): under
+// the VM's lock (waited for within ctx; an error when ctx ends first), a VM
+// found stopped has its NICs set not forwarding before the step counts as
+// done (stopForwarding). That side effect happens whoever inspects: the
+// operation store's resolution of a failed step, recovery after a restart,
+// and an operator's reinspection alike. It only ever stops a stopped VM's
+// NICs; it never starts anything.
 func (e *Executor) Inspect(ctx context.Context, op executor.Operation, step executor.Step) (executor.Evidence, error) {
 	switch step.Name {
 	case StepPrepareStorage:
@@ -1611,6 +1644,13 @@ func goalEvidence(ok bool, err error) (executor.Evidence, error) {
 }
 
 // Goal implements executor.Executor.
+//
+// It is not read-only for the kill step: under the VM's lock (waited for
+// within ctx; an error when ctx ends first), a VMM found gone has its kept
+// boot handle dropped and its NICs set not forwarding (stopForwarding)
+// before the kill counts as reached, whoever checks: the operation store's
+// resolution, recovery, or an operator's reinspection. The prepare-storage
+// step's goal is its inspection.
 func (e *Executor) Goal(ctx context.Context, op executor.Operation, step executor.Step) (bool, error) {
 	switch step.Name {
 	case StepKill:
