@@ -37,6 +37,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/netclaim"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
@@ -824,6 +825,7 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 		}
 		return stepWaiting, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
+	metrics.RecordOperationAttempt(providerLabel(ia.providerCR), string(opReq.Kind))
 	logger.Info("Operation attempt recorded", "kind", opReq.Kind, "attempt", attemptNo, "host", host)
 	// The host's store position the manager holds now is persisted before the
 	// attempt is first sent: every answer about the attempt is checked
@@ -1366,6 +1368,7 @@ func (r *VirtualMachineReconciler) closeAttempt(ctx context.Context, vm *infravi
 			append(r.opLogFields(ia.providerCR, a.OpID), "error", err.Error())...)
 		return stepWaiting, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
+	metrics.RecordOperationOutcome(providerLabel(ia.providerCR), string(a.Kind), string(outcome))
 	logger.Info("Operation attempt is over",
 		append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "outcome", outcome, "reason", done.OutcomeReason)...)
 	if r.operationCrashed(ctx, crashAfterTerminal) {

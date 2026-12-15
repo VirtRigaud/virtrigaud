@@ -17,7 +17,13 @@ limitations under the License.
 package controller
 
 import (
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 )
 
 // Structured log field names that attribute a mutation to its operation and
@@ -51,4 +57,30 @@ func termEpochCounter(h *HostAnswers, provider *infravirtrigaudiov1beta1.Provide
 		return 0
 	}
 	return e.Counter
+}
+
+// providerLabel is the metric label of provider: "namespace/name".
+func providerLabel(provider *infravirtrigaudiov1beta1.Provider) string {
+	if provider == nil {
+		return ""
+	}
+	return provider.Namespace + "/" + provider.Name
+}
+
+// observeOutcomeUnknown records whether vm is held OutcomeUnknown (Ready=False
+// with reason OperationOutcomeUnknown) in virtrigaud_operation_outcome_unknown_vms,
+// and counts the entry into the hold as an OutcomeUnknown outcome of the kind
+// of its attempt in flight.
+func observeOutcomeUnknown(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+	c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady)
+	held := c != nil && c.Status == metav1.ConditionFalse && c.Reason == k8s.ReasonOperationOutcomeUnknown
+	provider := placementProviderKey(vm).String()
+	if !metrics.ObserveOutcomeUnknownHold(client.ObjectKeyFromObject(vm).String(), provider, held) {
+		return
+	}
+	kind := "unknown"
+	if a := inFlightAttempt(vm); a != nil {
+		kind = string(a.Kind)
+	}
+	metrics.RecordOperationOutcome(provider, kind, metrics.OutcomeUnknown)
 }

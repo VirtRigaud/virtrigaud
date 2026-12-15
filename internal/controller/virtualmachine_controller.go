@@ -562,12 +562,15 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		if errors.IsNotFound(err) {
 			logger.Info("VirtualMachine not found, assuming deleted")
 			r.redactions.Delete(req.String())
+			metrics.ForgetOutcomeUnknownHold(req.String())
 			return ctrl.Result{}, nil
 		}
 		logger.Error(err, "Failed to fetch VirtualMachine")
 		metrics.RecordError(errReasonGetVM, metrics.ComponentManager)
 		return ctrl.Result{}, err
 	}
+
+	observeOutcomeUnknown(vm)
 
 	// Handle deletion
 	if k8s.IsBeingDeleted(vm) {

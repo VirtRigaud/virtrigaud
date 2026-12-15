@@ -33,6 +33,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -622,6 +623,7 @@ func (r *VirtualMachineReconciler) supersedeAttempt(ctx context.Context, vm *inf
 		log.FromContext(ctx).Info("The superseded marker was not written; retrying", "error", err.Error())
 		return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
 	}
+	metrics.RecordOperationOutcome(providerLabel(provider), string(a.Kind), string(infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded))
 	log.FromContext(ctx).Info("A held attempt was superseded by "+by,
 		append(r.opLogFields(provider, a.OpID), "kind", a.Kind, "attempt", a.Attempt)...)
 	r.recordEvent(vm, corev1.EventTypeWarning, eventReasonOperationSuperseded, msg)

@@ -37,6 +37,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 )
 
 // This file shortens two operation-identity holds whose cause usually clears
@@ -225,7 +226,9 @@ func epochCommits() predicate.Funcs {
 // vmsHeldOnProvider maps a Provider whose epoch was committed to its VMs held
 // for a host answer.
 func (r *VirtualMachineReconciler) vmsHeldOnProvider(ctx context.Context, obj client.Object) []reconcile.Request {
-	return operationHostHoldsOf(ctx, r.Client, operationHoldProviderPrefix+client.ObjectKeyFromObject(obj).String())
+	reqs := operationHostHoldsOf(ctx, r.Client, operationHoldProviderPrefix+client.ObjectKeyFromObject(obj).String())
+	metrics.RecordVMWake(client.ObjectKeyFromObject(obj).String(), metrics.WakeReasonEpochCommitted, len(reqs))
+	return reqs
 }
 
 // wakeHostHolds enqueues the VMs held for a host answer on hostID of
@@ -237,6 +240,7 @@ func (r *VirtualMachineReconciler) wakeHostHolds(ctx context.Context, provider *
 	}
 	key := types.NamespacedName{Namespace: provider.Namespace, Name: hostID}
 	reqs := operationHostHoldsOf(ctx, r.Client, operationHoldHostPrefix+key.String())
+	metrics.RecordVMWake(client.ObjectKeyFromObject(provider).String(), metrics.WakeReasonHostSendReady, len(reqs))
 	if len(reqs) > 0 {
 		log.FromContext(ctx).V(1).Info("Waking the VMs held until their host could be sent operations", "host", hostID,
 			"count", len(reqs))

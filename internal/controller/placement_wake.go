@@ -41,6 +41,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/scheduler"
 )
 
@@ -289,7 +290,10 @@ func waitersOf(ctx context.Context, reader client.Reader, provider, except types
 // waitersForReleasedVM maps a VM that released capacity to the waiters of its
 // Provider.
 func (r *VirtualMachineReconciler) waitersForReleasedVM(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) []reconcile.Request {
-	return waitersOf(ctx, r.Client, placementProviderKey(vm), client.ObjectKeyFromObject(vm))
+	provider := placementProviderKey(vm)
+	reqs := waitersOf(ctx, r.Client, provider, client.ObjectKeyFromObject(vm))
+	metrics.RecordVMWake(provider.String(), metrics.WakeReasonCapacityReleased, len(reqs))
+	return reqs
 }
 
 // waitersForHost maps a Host whose capacity may have risen to the waiters of
@@ -299,7 +303,10 @@ func (r *VirtualMachineReconciler) waitersForHost(ctx context.Context, obj clien
 	if !ok || h.Spec.ProviderRef.Name == "" {
 		return nil
 	}
-	return waitersOf(ctx, r.Client, types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.ProviderRef.Name}, types.NamespacedName{})
+	provider := types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.ProviderRef.Name}
+	reqs := waitersOf(ctx, r.Client, provider, types.NamespacedName{})
+	metrics.RecordVMWake(provider.String(), metrics.WakeReasonHostCapacity, len(reqs))
+	return reqs
 }
 
 // withCapacityWakeWatches adds to b the watches that wake the VMs waiting for
@@ -357,7 +364,9 @@ func (r *VirtualMachineReconciler) vmsToWakeForHost(ctx context.Context, obj cli
 	if !ok || !hostReadyForPowerOn(h) {
 		return reqs
 	}
-	for _, q := range hostReadyWaitersOf(ctx, r.Client, client.ObjectKeyFromObject(h)) {
+	ready := hostReadyWaitersOf(ctx, r.Client, client.ObjectKeyFromObject(h))
+	metrics.RecordVMWake(hostProviderKey(h).String(), metrics.WakeReasonHostReady, len(ready))
+	for _, q := range ready {
 		if !slices.Contains(reqs, q) {
 			reqs = append(reqs, q)
 		}

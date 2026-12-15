@@ -850,6 +850,7 @@ func (r *HostReconciler) forgetHostInventory(key types.NamespacedName) {
 	metrics.DeleteHostInventoryConditions(key.Namespace, key.Name)
 	if r.HostAnswers != nil {
 		r.HostAnswers.forgetInventoryBackoff(key)
+		r.HostAnswers.forgetFencingEnrolled(key.Namespace, key.Name)
 		r.HostAnswers.pruneFreezeProbes(key, nil)
 	}
 }
