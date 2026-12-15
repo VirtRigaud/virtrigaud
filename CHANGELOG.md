@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 05:15] - Retention and garbage collection of the clustered path, inventoried and documented (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `docs/clustered-agent-provider-development.md` (Retention and garbage collection): every object, status field, file and host resource the clustered path (manager, Provider, per-host agent) creates per operation, VM lifecycle, agent restart, leader change or host power cycle, with its bound, or as a residual with its growth rate when it is safety or audit evidence (orphaned address claims, op_id tombstones, attempt marks, witness files, VM tombstones, archived host ledgers, final recovery requests, authority objects, orphan TAPs); and what a long run of mixed lifecycle loops keeps.
+- `internal/agent/executor/cloudhypervisor/records_linux.go` (`sweepTemps`), `executor_linux.go` (`SweepTemps`), `internal/agent/daemon/storage_dev.go` (`sweepExecutorTemps`): at each start, once the operation store is open (the state directory locked) and before its recovery, the agent removes the temporary files a crash leaves in the Cloud Hypervisor executor's state directory (`vms/<vm>.json.tmp`, `uids/.claim-<vm>`); only regular files of exactly those names with a well-formed VM UID are removed, never a VM record or a uid claim. A failure is logged and does not stop the start.
+- `internal/agent/internal/guard/guard.go`: mutation guard `ch-temp-sweep-only-temps`, with `TestSweepTempsRemovesOnlyTemporaryFiles` and `TestSweepExecutorTemps`.
+
+### Fixed
+- `internal/controller/virtualmachine_power_observed.go` (`unconfirmedPower.forget`), `virtualmachine_controller.go` (`handleDeletion`): a VM deleted while its agent reported its power state Unknown left its grace record in the manager's memory for the rest of the leader's term; it is now dropped with the VM (`TestUnconfirmedPower_ForgottenOnDeletion`).
+
+### Changed
+- `docs/per-host-agent-development.md`: storage compaction does run after each compaction of the operation store (the text said nothing ran it); the executor's temporary files and their sweep; a link to the retention table.
+
+### Why
+Before the long soak, nothing the clustered path creates may grow without bound unless it is evidence that must be kept, and then its growth must be known. Only rules that cannot remove evidence are implemented; the rest is documented as residuals with their growth rates.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 12:00] - Minimal metrics and op_id/epoch log attribution for clustered Providers (development builds only)
 **Author:** @wrkode (William Rizzo)
 

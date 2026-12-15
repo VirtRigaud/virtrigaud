@@ -637,6 +637,79 @@ agent processes with the fake executor
 `chExpectedFailures` and in
 [the suite's README](../test/conformance/README.md#findings-recorded-against-the-clustered-provider-for-per-host-agents).
 
+## Retention and garbage collection
+
+This section lists everything the clustered path (the manager, this
+Provider and the [per-host agent](per-host-agent-development.md)) creates
+per operation, per VM lifecycle, per agent restart, per leader change or per
+host power cycle, and what bounds it. Nothing that is evidence for safety is
+ever collected: an address claim not provably released, a record needed for
+exactly-once execution or fencing (op_id tombstones, attempt marks, witness
+files, VM tombstones, host ledgers, authority log records, retired markers),
+or an audit record that has no durable copy. Such an item is listed as a
+**residual**, with its growth rate.
+
+There are no retention flags or chart values for the clustered path: every
+rule below is either a fixed bound in code or a safety record that is kept.
+The only tunable bounds are on the agent and are described where they are
+defined: the operation store's size threshold and audit window
+([Store size](per-host-agent-development.md#store-size)), the serial output
+bound and the image cache quota.
+
+### Kubernetes objects and status fields
+
+| Item | Grows per | Rule or residual |
+|---|---|---|
+| `NetworkAddressClaim` in phase `Released` | released address | Deleted by the manager in the same pass that records `Released`, then finalized ([Release table](network-address-claims.md#release-table)). A `Released` claim never stays. |
+| `NetworkAddressClaim` in phase `Orphaned` | VM removed with `virtrigaud.io/force-delete` or `virtrigaud.io/orphan-on-delete` after a request carrying its claims was sent | **Residual.** Kept, with its address taken, because the old VM may still run on an unreachable host. Only an approved recovery request may release it, and that action is not implemented yet. One claim per MAC and configured address of each such VM. A long run that uses these annotations on claimed NICs exhausts the addresses it orphans. |
+| `NetworkAddressClaim` deleted without the manager's release mark | delete by anyone but the manager | **Residual.** Kept with its finalizer (Warning event `NetworkClaimUnreleasedDelete`). Never happens through the admission policy. |
+| `VirtualMachine.status.operationAttempts` | operation | Bounded: one entry per operation kind, the latest attempt (`MaxItems` 18). |
+| Other `VirtualMachine` status lists (`networks`, `placement.excludedHosts`, conditions) | VM | Bounded by `MaxItems` (10, 16) or by condition type. |
+| Operation intent Secrets `vrtg-op-<opID>` | operation in flight | Deleted when the attempt is `Terminal`. The sweeper of each clustered Provider's reconcile removes one that no attempt needs any more, 10 minutes after it was written. Owned by the Provider. A Secret that does not authenticate, or whose VM annotations disagree with its VM, is kept as evidence (event `OperationIntentKept`). See [Intent Secrets](operation-grants-manager.md#intent-secrets). |
+| Redacted intents `vrtg-opr-<opID>` | Create its host signed as not performed | Removed by the sweeper once a later Create replaces that attempt or the VM is gone. At most one per VM. |
+| Events | operation, hold, refusal | Bounded by the API server's event TTL (`--event-ttl`, default one hour). Many messages name the operation's op_id, so events of different operations are not aggregated: the count held at any time is about the event rate times the TTL. Events are never the durable record of anything. |
+| `Host.status` (agent, inventory, ledger mirror, store capacity, conditions) | Host | Bounded: every list has `MaxItems`, the ledger mirror is a fixed set of fields, and conditions are keyed by type. Nothing is appended per operation. |
+| Pins Secret (`store.json`) | re-key, store change | Bounded: retired enrolment ids 256, predecessors 8, previous key pins 128, discarded enrolment ids 32, previous stores 8, time proofs 4. |
+| Host ledger Secrets `virtrigaud-ledger-<store id>` | agent store ever seen (a fresh store, a re-key with a new store) | **Residual.** About 1.5 KB each. The ledger itself is capped (16 KiB, 4 pending sessions, 8 sessions of history) and updated in place, at most once per 30 seconds from heartbeats. An archived ledger is kept for good: no tool removes it yet. Nothing grows per operation. |
+| Renewal `CertificateRequest`s | agent certificate renewal | Bounded: the newest 3 per Host are kept, older ones are deleted. |
+| `FencingRecoveryRequest`, `FencingRecoveryApproval` (`v1alpha1`) | recovery an operator files | **Residual.** The manager never deletes them (it has no `delete` verb on them): they are the audit trail of who asked and who approved, and the authority log keeps only the request uid, spec digest and approver identity digests of a consumed one. Non-final requests are capped per namespace (`--dev-fencing-recovery-max-pending-per-namespace`, default 16); final ones (`Completed`, `Rejected`, `Expired`, `Failed`) accumulate, one per recovery. |
+| Authority ConfigMaps (`floor-`, `init-`, `retired-<provider uid>`), the election Lease's `epoch.<provider uid>` annotation | fencing Provider ever created | **Residual.** Kept for good by design, a few hundred bytes per retired Provider ([fencing-authority.md](fencing-authority.md)). One Lease in all; nothing per operation or leader change. |
+| Issuer ConfigMaps `virtrigaud-authority-issuer-g<g>` | authority generation (a restore ceremony) | **Residual.** Kept; generations advance only by an approved ceremony. |
+| Authority log records (external store) | leader term, revocation, ceremony | Bounded by the store's COMPLIANCE retention (`--dev-authority-log-retention`, default two years): records before the newest checkpoint expire. Each checkpoint carries every consumed request uid, revoked enrolment id and finished host action forward for good (bytes per recovery or re-key). See [Writes and retention](fencing-authority-log.md#writes-and-retention). |
+| Manager memory (per-VM and per-host bookkeeping) | VM, host | Dropped when the VM is deleted (create-refusal back-off, capacity waiters, the unconfirmed-power grace record) or when the host's enrolment changes; everything restarts empty at a leader change. |
+
+### On each host (agent state and host resources)
+
+| Item | Grows per | Rule or residual |
+|---|---|---|
+| Operation store: op_id tombstones, attempt marks | operation | **Residual** (exactly-once evidence), kept for the enrolment's life: about 530 B per operation. Fail-closed bound: the store refuses new operations (`STORE_FULL`) above its threshold (256 MiB); a re-key starts a new enrolment and lets the predecessor's go. See [Store size](per-host-agent-development.md#store-size). |
+| Operation store: VM tombstones | deleted VM | **Residual**, kept for the store's life: about 260 B per deleted VM, inside the same threshold. |
+| Operation store: operation records, step journals, storage sub-journals | operation | Compacted hourly (and early near the threshold) once the operation is finished. |
+| Operation store: audit events | operation (about 2 events) | Bounded by the audit window (100,000 events or 32 MiB), trimmed only once emitted to the system journal. |
+| Anchor log | commit | Rotated at 1 MiB. |
+| Witness files `witness/<enrolment>/<op>.<step>` | once-only step of an operation | **Residual** (exactly-once evidence): one empty file (an inode and a directory entry) per once-only step, kept for the enrolment's life, removed with the predecessor's records after a confirmed re-key. They are not counted against the store's threshold. |
+| Executor VM records `vms/<vm>.json`, uid claims `uids/<uid>` | VM on the host | Removed by the VM's Delete (`forget`). A VM whose Delete never ran (an operation with an unknown outcome, a force-deleted VM) keeps them: it may still run. The uid range is the hard cap. |
+| Executor temporary files `vms/<vm>.json.tmp`, `uids/.claim-<vm>` | agent crash during a record or claim write | Removed at the next start, with the state directory locked and before any step runs; nothing ever reads them, and nothing else is removed. |
+| Runtime directory `<runtime dir>/<vm>/` (API socket, serial and VMM logs) | VM on the host | Removed by the VM's Delete; a host reboot clears it (tmpfs). Each log is capped (serial bound, 1 MiB by default). |
+| Storage: bindings, trash, image cache | VM, image | Trash collected hourly; the image cache evicted least recently used first, hourly, above its quota; storage tombstones go once their VM tombstone exists. See [Storage pools](per-host-agent-development.md#storage-pools-development-builds). |
+| TAPs and bridge ports of deleted VMs | VM NIC | Deleted by the VM's Delete. **Residual:** a TAP no VM record names (a force-deleted VM whose Delete never ran) is reported as an orphan and never removed; removal through a fenced operation is not implemented. More than 256 TAPs of the agent's name shape make `TAP_LIST` overflow, after which every filtered Create, power-on and restart is refused. |
+| nftables chains and sets of deleted TAPs | VM NIC | Removed by the TAP's delete; those of TAPs that are gone are removed at the net helper's next `TAP_LIST` (about every 30 seconds). |
+| Scope watcher records | helper start | The newest 8 generations are kept. |
+| System journal | operation (audit lines), VM output is not sent to it | **Residual**: rotation is left to journald. The agent's unit sets `LogRateLimitIntervalSec=0`; no `SystemMaxUse=` is shipped. Size the journal to hold at least the audit window, or forward it ([Store size](per-host-agent-development.md#store-size)). |
+
+### For a long run of mixed lifecycle loops
+
+Within one enrolment, per operation the host keeps about 530 B in the
+operation store and one empty file per once-only step, and per deleted VM
+about 260 B; the Kubernetes side keeps nothing per operation once the
+operation is terminal, except events until their TTL. A run of N operations
+therefore needs about N × 530 B of the store's 256 MiB (roughly 400,000
+operations, or 130,000 create, power and delete lifecycles, before the
+store refuses new operations), and N × (once-only steps) witness inodes on
+the state filesystem. A run that force-deletes VMs, or orphans them on
+delete, leaves their claims `Orphaned`, and their TAPs, uid claims and VM
+records on the host, for good.
+
 ## Limits
 
 - With `--hosts-file`, a removed or revoked host stops being routed when the
