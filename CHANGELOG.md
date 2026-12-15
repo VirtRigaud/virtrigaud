@@ -5,6 +5,35 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 16:00] - Project governance, contributor process, security policy and release integrity
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `GOVERNANCE.md`, `MAINTAINERS.md`, `EMERITUS.md`: roles, decision-making for one or more maintainers, the maintainer lifecycle, succession, release authority and security decisions; the active and emeritus maintainer records.
+- `SECURITY.md`, `docs/security/threat-model.md`: private vulnerability reporting and disclosure; the security architecture, trust boundaries, safeguards and known limitations.
+- `SUPPORT.md`, `RELEASING.md`, `ROADMAP.md`, `docs/architecture.md`, `docs/compatibility.md`, `docs/provider-development.md`, `docs/licensing.md`.
+- `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/CODEOWNERS`.
+- `.github/workflows/dco.yml`, `hack/check-dco.sh` (`make verify-dco`): DCO sign-off check of pull request commits.
+- `hack/check-licenses.sh` (`make verify-licenses`, `make third-party-licenses`) and the *License Check* CI job: Go dependency licence check.
+- `hack/check-doc-links.py`, `hack/check-project-metadata.sh` (`make verify-project`) and the *Project Metadata* CI job.
+- `.github/workflows/scorecard.yml`: OpenSSF Scorecard, results to code scanning only.
+- `.github/dependabot.yml`: weekly updates of the Go modules (root, `sdk`, `proto`).
+
+### Changed
+- `.github/workflows/release.yml`: `checksums.txt` lists the release files by name, as published, so `sha256sum --check --ignore-missing checksums.txt` works on downloaded files; it is signed with keyless cosign and published with `checksums.txt.bundle`.
+- `.github/workflows/ci.yml`: the workflow token is read-only by default; only the jobs that upload SARIF results or push images get write scopes.
+- `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `ADOPTERS.md`, `README.md`, `docs/README.md`: verified commands, the DCO procedure, the full Contributor Covenant 2.1 text, adopter stages, and documentation links moved to `https://virtrigaud.io/docs/`.
+- `providers/catalog.yaml`, `examples/migration/README.md`: documentation links moved to `https://virtrigaud.io/docs/`.
+
+### Why
+Make the project's governance, contribution and security processes explicit and verifiable, and let users verify every release file, not only the images.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 06:15] - Orphaned network address claims released by an approved claim_release recovery request on the host's signed proof (development builds only)
 **Author:** @wrkode (William Rizzo)
 
@@ -51,7 +80,17 @@ A recurring CI flake. The provider code is not racy; the simulator is not safe f
 
 ### Impact
 - [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+
+### Impact
+- [ ] Breaking change
 - [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-15 09:00] - Launch and prepare inspections hold a VM in doubt instead of reporting it done or clean (development builds only)
 **Author:** @wrkode (William Rizzo)
 
