@@ -22,10 +22,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Read-only by default. The jobs that upload scan results or push images
+# request the extra scopes themselves.
 permissions:
   contents: read
-  security-events: write
-  packages: write
 
 jobs:
   test:
@@ -216,6 +216,9 @@ jobs:
     name: Security Scan
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write  # upload the gosec and Trivy SARIF results
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -481,6 +484,9 @@ jobs:
   # exceeded the 30m job timeout and cancelled the whole run (see #165).
   build-images:
     name: Build Container Images
+    permissions:
+      contents: read
+      packages: write  # push images to GHCR
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     needs: [test, lint, security]
@@ -565,6 +571,9 @@ jobs:
   # :latest). Tag scheme is identical to the previous single-job build.
   merge-images:
     name: Merge Container Image Manifests
+    permissions:
+      contents: read
+      packages: write  # push images to GHCR
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     needs: [build-images]
