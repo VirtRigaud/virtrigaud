@@ -107,6 +107,31 @@ spec:
                     - host
                     - id
                     type: object
+                  hostRef:
+                    description: |-
+                      HostRef identifies the binding's Host beyond its name (Host names are
+                      unique only per namespace): the Host's namespace and the uid of the
+                      Provider it belongs to, as the manager resolved them when it created
+                      the claim. Like the rest of the spec it is immutable and written only
+                      by the manager. A claim without it (made by an earlier manager) is
+                      never released by a recovery request.
+                    properties:
+                      namespace:
+                        description: Namespace is the Host's (and its Provider's)
+                          namespace.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      providerUID:
+                        description: ProviderUID is the metadata.uid of the Provider
+                          the Host belongs to.
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                    required:
+                    - namespace
+                    - providerUID
+                    type: object
                   interface:
                     description: |-
                       Interface is the spec.networks[].name of the NIC the address was

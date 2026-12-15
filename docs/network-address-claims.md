@@ -23,7 +23,7 @@ an address is to be authorised on a NIC only while its VM holds its claim.
 | `spec.type` | `IPv4`, `IPv6` or `MAC` |
 | `spec.segment.physicalNetwork`, `spec.segment.vlanID` | The uniqueness domain: an IP address is unique per physical network and access VLAN (absent: untagged), a MAC per physical network (never a `vlanID`). Uniqueness is cluster-wide, across entries and Providers. |
 | `spec.address` | The canonical address: dotted IPv4, RFC 5952 IPv6, or a lower-case colon-separated MAC |
-| `spec.owner` | The holder: the VM's `uid`, `namespace` and `name`, its host `binding` (`host` and the 32-hexadecimal binding `id`), and the NIC (`interface`, a `spec.networks[].name`) |
+| `spec.owner` | The holder: the VM's `uid`, `namespace` and `name`, its host `binding` (`host` and the 32-hexadecimal binding `id`), the NIC (`interface`, a `spec.networks[].name`), and `hostRef`: the binding Host's `namespace` and its Provider's uid (`providerUID`), recorded by the manager when it creates the claim (a Host name is unique only per namespace). Claims made by an earlier manager have no `hostRef` |
 | `status.phase` | `Reserved`, `InUse`, `Releasing`, `Orphaned` or `Released` (empty: `Reserved`) |
 | `status.holdReason` | Why a `Releasing` or `Orphaned` claim is held: `HostUnreachable`, `OperationInDoubt`, `StillAuthorised` or `OwnerGone` |
 
@@ -205,7 +205,9 @@ An `Orphaned` claim carries the condition `RecoveryRequired` (`True`, reason
 `OwnerGone`), whose message names the way out: a `claim_release`
 [fencing recovery request](fencing-recovery-requests.md#orphaned-network-address-claims)
 naming the claims (name and uid), their owner uid, their binding id and, as
-its one host, the binding's host. A requester and a distinct approver file
+its one host, the binding's host, filed in the namespace of the claims'
+`hostRef` against the Provider of its `providerUID` (a claim without
+`hostRef` is never released this way). A requester and a distinct approver file
 and approve it; the manager releases the claims only when the claims' host
 signs, for a request made after the claims were read `Orphaned` and at most 2
 minutes before the release, that the VM's placement of that binding is
@@ -218,8 +220,12 @@ Nothing else releases an orphaned claim: not a host that is unreachable,
 quarantined, revoked or retired (its VMs keep running on the network), not a
 placement the host still signs present (`PRESENT`, `CREATING`,
 `OTHER_BINDING`) or does not know (`NO_RECORD`), and not a NIC on an
-`antiSpoof: None` entry (which enforces nothing). Remove the VM on its host
-first. The request needs a development manager with the fencing authority,
+`antiSpoof: None` entry (which enforces nothing). A `DELETED` answer exists
+only if a Delete of that placement completed on the host; once the VM object
+is gone the manager sends no Delete, so without one the claim stays
+`Orphaned` for good (see
+[fencing-recovery-requests.md](fencing-recovery-requests.md#orphaned-network-address-claims)
+for what to do). The request needs a development manager with the fencing authority,
 an external authority log, per-host agent enrolment and
 `--dev-network-claims`.
 

@@ -1075,9 +1075,27 @@ other evidence is accepted:
 | The host is quarantined, its enrolment revoked or retired, or the Provider fenced | no | nothing in this release proves that a host's running VMs left the network: a quarantined or revoked host keeps running its VMs, so this is never taken as isolation |
 | `antiSpoof: None` on the NIC | no | `None` enforces nothing and is never isolation |
 
-So a claim whose placement still exists on its host stays `Orphaned`: remove the VM on the
-host first (an administrator, on the host), then file the request. A claim whose host's
-tombstone was pruned stays `Orphaned` too (fail closed).
+**When is there a `DELETED` answer?** Only when a Delete of that very placement (VM uid
+and binding) completed on the host: the host writes the tombstone when it completes the
+Delete. That is the case, for example, for a VM force-deleted while its Delete was already
+accepted by the host and completed later, or deleted with `orphan-on-delete` after a Delete
+of it completed. The manager sends a Delete only for a VirtualMachine that exists, so once
+the VM object is gone **nothing in this release can make the host delete that placement**:
+if no Delete of it ever completed on the host, the host answers `PRESENT` (or `NO_RECORD`
+once its records are gone) and the claims stay `Orphaned` for good, their addresses taken.
+That is deliberate (fail closed): the previous VM may still run there. What to do then:
+give the new VM other addresses; keep the old VM's host and its records until it can be
+cleaned up by hand; and prefer a plain delete (which waits for the host) over
+`force-delete` and `orphan-on-delete` whenever the host can be reached. A claim whose host's
+tombstone was pruned stays `Orphaned` too.
+
+**Which Host.** A Host name is unique only per namespace, and a VM may use a Provider of
+another namespace. Every claim therefore records, when the manager creates it, the
+namespace and the Provider uid of its binding's Host (`spec.owner.hostRef`, immutable,
+written only by the manager). A `claim_release` acts only on claims whose `hostRef` is the
+request's namespace and target Provider: a same-named Host of another namespace or
+Provider can never speak for them. A claim made before managers recorded `hostRef` has
+none and is never released by a request (`Rejected`, `ClaimNotReleasable`).
 
 ```yaml
 apiVersion: infra.virtrigaud.io/v1alpha1
@@ -1110,9 +1128,11 @@ It is evaluated and approved like every other request: the requester needs the v
 who is allowed `approve`, under the seal policy and the recovery policy in force. **Before
 anything is consumed** the manager reads every named claim from the API server and checks:
 
-- the request's host is a `Host` of the target Provider (otherwise `Rejected`);
+- the request's host is a `Host` of the target Provider, and that Provider has the
+  request's `providerUID` (otherwise `Rejected`);
 - each claim exists with the named uid, matches its address key, names the request's
-  `ownerUID` and binding (`hosts[0]`, `bindingID`), and is `Orphaned` and not being
+  `ownerUID` and binding (`hosts[0]`, `bindingID`), records the request's namespace and
+  Provider uid as its Host's (`spec.owner.hostRef`), and is `Orphaned` and not being
   deleted (otherwise `Rejected`, reason `ClaimNotReleasable`; a claim still `InUse` or
   `Releasing` of the same owner and binding keeps the request `Approved` and is checked
   again, as its owner may still be going away);
@@ -1133,7 +1153,12 @@ released through the claim lifecycle: `Released` with the resourceVersion it was
 deleted with uid and resourceVersion preconditions, its finalizer removed. The claim's name
 is the lock on the address: until the claim is gone, another VM's claim of the address is
 refused (`AddressInUse`, `MACInUse`); a claim created again under the name afterwards is a
-new owner's and is never touched. The finished record ends the request `Completed`.
+new owner's and is never touched. The finished record ends the request `Completed`; it
+names again the proof the claims were last released on (its answer digest and the
+enrolment that signed it), which differs from the `host_action` record's when the release
+was resumed after a restart on a new proof. If a release is interrupted twice after some
+claims were released, an intermediate pass's proof is named only in the manager log. The
+status message counts the claims released by the request and those already released.
 
 Without a proof after consumption (the host went away meanwhile) the request stays
 `Executing` (`ClaimProofMissing`) and the host is asked again; with no proof by `notAfter`

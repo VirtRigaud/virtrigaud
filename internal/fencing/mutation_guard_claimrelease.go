@@ -21,6 +21,10 @@ const (
 	// guardClaimReleaseHostOfProvider: the request's host is a Host of the
 	// target Provider.
 	guardClaimReleaseHostOfProvider mutationGuard = "fencing-claim-release-host-of-provider"
+	// guardClaimReleaseHostIdentity: every claim records its binding Host's
+	// namespace and Provider uid, and they are the request's (a Host name
+	// is unique only per namespace).
+	guardClaimReleaseHostIdentity mutationGuard = "fencing-claim-release-host-identity"
 	// guardClaimReleaseOrphanedOnly: only an Orphaned claim is released (a
 	// claim in any other phase is refused).
 	guardClaimReleaseOrphanedOnly mutationGuard = "fencing-claim-release-orphaned-only"
@@ -51,7 +55,7 @@ const (
 
 // claimReleaseMutationGuards lists the guards declared in this file.
 func claimReleaseMutationGuards() []mutationGuard {
-	return []mutationGuard{guardClaimReleaseHostOfProvider, guardClaimReleaseOrphanedOnly, guardClaimReleaseOwnerGone,
+	return []mutationGuard{guardClaimReleaseHostOfProvider, guardClaimReleaseHostIdentity, guardClaimReleaseOrphanedOnly, guardClaimReleaseOwnerGone,
 		guardClaimReleasePolicy, guardClaimReleaseProofBeforeConsume, guardClaimReleaseAuditRecord, guardClaimProofHost,
 		guardClaimProofBinding, guardClaimProofDeleted, guardClaimProofAfterRead, guardClaimProofFresh}
 }

@@ -120,8 +120,10 @@ func checkHostAction(rec LogRecord) error {
 		switch {
 		case h.Operation != nil:
 			return fmt.Errorf("%w: a Provider-level host action record names an operation", errRecordInvalid)
-		case h.ClaimRelease != nil:
-			return fmt.Errorf("%w: a Provider-level host action record names a claim release", errRecordInvalid)
+		case h.ClaimRelease != nil && (!h.Finished || !h.Completed || h.Action != HostActionClaimRelease ||
+			len(h.ClaimRelease.EnrolmentID) != recordIDLen || h.ClaimRelease.check() != nil):
+			return fmt.Errorf("%w: a Provider-level host action record names a claim release that is not the proof of a completed "+
+				"claim release's finished record", errRecordInvalid)
 		case h.Finished && (len(store) != 0 || h.TargetCounter != 0 || h.Counter != 0 || h.RekeyRequest != ""):
 			return fmt.Errorf("%w: a finished record names a host action's fields", errRecordInvalid)
 		case !h.Finished && (h.Action != HostActionFence || h.Counter == 0 || len(store) != 0 || h.TargetCounter != 0 ||
@@ -155,6 +157,8 @@ func checkHostAction(rec LogRecord) error {
 	case (h.Action == HostActionClaimRelease) != (h.ClaimRelease != nil):
 		return fmt.Errorf("%w: a claim release in a record that is not a claim release, or a claim release without one",
 			errRecordInvalid)
+	case h.ClaimRelease != nil && len(h.ClaimRelease.EnrolmentID) != 0:
+		return fmt.Errorf("%w: a per-host claim release names its enrolment as the record's own", errRecordInvalid)
 	case h.ClaimRelease != nil && h.ClaimRelease.check() != nil:
 		return fmt.Errorf("%w: a claim release record: %v", errRecordInvalid, h.ClaimRelease.check())
 	case (h.Action == HostActionReenrol) != (h.RekeyRequest != ""):
@@ -186,7 +190,7 @@ func hostActionMessage(h HostActionRecord) (*providerv1.HostAction, error) {
 	}
 	if c := h.ClaimRelease; c != nil {
 		m.ClaimRelease = &providerv1.HostActionClaimRelease{VmUid: c.VMUID, BindingId: bytes.Clone(c.BindingID),
-			Claims: slices.Clone(c.Claims), Proof: c.Proof, AnswerDigest: bytes.Clone(c.AnswerDigest)}
+			Claims: slices.Clone(c.Claims), Proof: c.Proof, AnswerDigest: bytes.Clone(c.AnswerDigest), EnrolmentId: bytes.Clone(c.EnrolmentID)}
 	}
 	return m, nil
 }
@@ -206,7 +210,11 @@ func hostActionRecordOf(p *providerv1.HostAction, requestUID string, specDigest 
 	}
 	if c := p.GetClaimRelease(); c != nil {
 		h.ClaimRelease = &ClaimReleaseRecord{VMUID: c.GetVmUid(), BindingID: bytes.Clone(c.GetBindingId()),
-			Claims: slices.Clone(c.GetClaims()), Proof: c.GetProof(), AnswerDigest: bytes.Clone(c.GetAnswerDigest())}
+			Claims: slices.Clone(c.GetClaims()), Proof: c.GetProof(), AnswerDigest: bytes.Clone(c.GetAnswerDigest()),
+			EnrolmentID: bytes.Clone(c.GetEnrolmentId())}
+		if len(h.ClaimRelease.EnrolmentID) == 0 {
+			h.ClaimRelease.EnrolmentID = nil
+		}
 	}
 	return h
 }

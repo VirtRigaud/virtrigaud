@@ -152,6 +152,30 @@ type NetworkClaimOwner struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	Interface string `json:"interface"`
+
+	// HostRef identifies the binding's Host beyond its name (Host names are
+	// unique only per namespace): the Host's namespace and the uid of the
+	// Provider it belongs to, as the manager resolved them when it created
+	// the claim. Like the rest of the spec it is immutable and written only
+	// by the manager. A claim without it (made by an earlier manager) is
+	// never released by a recovery request.
+	// +optional
+	HostRef *NetworkClaimHostRef `json:"hostRef,omitempty"`
+}
+
+// NetworkClaimHostRef is the identity of a claim binding's Host: its
+// namespace (its Provider's) and its Provider's uid. Together with the
+// binding's host name it names one Host of one Provider.
+type NetworkClaimHostRef struct {
+	// Namespace is the Host's (and its Provider's) namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+
+	// ProviderUID is the metadata.uid of the Provider the Host belongs to.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	ProviderUID string `json:"providerUID"`
 }
 
 // NetworkClaimBinding identifies the host binding of the owner a claim was

@@ -736,8 +736,11 @@ message HostAction {
 // HostActionClaimRelease records one claim release: the Orphaned network
 // address claims of one VM placement (VM uid and binding) on the record's
 // host, and the proof, verified and bound to that placement, that the
-// placement can no longer use their addresses. The record's host_id and
-// enrolment_id are the host and the enrolment that signed the proof.
+// placement can no longer use their addresses. On the per-host record, the
+// record's host_id and enrolment_id are the host and the enrolment that
+// signed the proof the record was written on; the finished record of a
+// completed release carries it again with the proof the claims were last
+// released on (a release resumed after a restart asks for a new proof).
 message HostActionClaimRelease {
   // vm_uid is the claims' owner VirtualMachine's metadata.uid.
   string vm_uid = 1;
@@ -752,6 +755,11 @@ message HostActionClaimRelease {
   // answer_digest is the SHA-256 of the deterministic encoding of the
   // host's SignedBlob the proof is.
   bytes answer_digest = 5;
+  // enrolment_id is, on the finished record of a completed claim release
+  // (a Provider-level record, which names no enrolment of its own), the
+  // 16-byte enrolment that signed the proof the claims were released on;
+  // empty on the per-host record, whose enrolment_id names it.
+  bytes enrolment_id = 6;
 }
 
 // HostActionOperation is the identity of the one VM operation an operation

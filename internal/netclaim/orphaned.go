@@ -44,6 +44,11 @@ type OrphanedRef struct {
 	// OwnerUID and Binding are what the claim's spec.owner must name.
 	OwnerUID string
 	Binding  infrav1beta1.NetworkClaimBinding
+	// HostRef, when set, is what the claim's spec.owner.hostRef must equal:
+	// the binding Host's namespace and Provider uid. A claim without one
+	// (made by an earlier manager) does not match it. A recovery request
+	// always sets it: a Host name alone is unique only per namespace.
+	HostRef *infrav1beta1.NetworkClaimHostRef
 }
 
 // OrphanedState is what an uncached read found under an OrphanedRef.
@@ -96,6 +101,11 @@ func (s *Store) InspectOrphaned(ctx context.Context, ref OrphanedRef) (*infrav1b
 		return c, OrphanedMismatch, fmt.Sprintf("claim %s was made for another VirtualMachine uid", ref.Name), nil
 	case o.Binding != ref.Binding:
 		return c, OrphanedMismatch, fmt.Sprintf("claim %s was made for another host binding", ref.Name), nil
+	case ref.HostRef != nil && o.HostRef == nil:
+		return c, OrphanedMismatch, fmt.Sprintf("claim %s does not record its Host's namespace and Provider (it was made by an "+
+			"earlier manager), so no recovery request can tell its Host from a same-named Host elsewhere; it is not released", ref.Name), nil
+	case ref.HostRef != nil && *o.HostRef != *ref.HostRef:
+		return c, OrphanedMismatch, fmt.Sprintf("claim %s was made for a Host of another namespace or Provider", ref.Name), nil
 	case c.Status.Phase == infrav1beta1.NetworkClaimPhaseReleased:
 		return c, OrphanedReleased, "", nil
 	case !c.DeletionTimestamp.IsZero():

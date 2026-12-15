@@ -143,6 +143,31 @@ func (a *Authority) FinishHostAction(ctx context.Context, providerUID, requestUI
 	})
 }
 
+// FinishClaimRelease appends the finished record of claim_release request
+// requestUID as FinishHostAction does; a completed release's record also
+// carries cr, the proof the claims were last released on (with the
+// enrolment that signed it). A finished record already in the log is
+// returned as it is.
+func (a *Authority) FinishClaimRelease(ctx context.Context, providerUID, requestUID, specDigest string, completed bool,
+	cr *ClaimReleaseRecord) (LogRecord, error) {
+	h := HostActionRecord{Action: HostActionClaimRelease, RequestUID: requestUID, SpecDigest: specDigest, Finished: true,
+		Completed: completed, ClaimRelease: cr.DeepCopy()}
+	if err := checkHostAction(LogRecord{HostAction: &h}); err != nil {
+		return LogRecord{}, fmt.Errorf("finish claim release: %w", err)
+	}
+	return a.appendLogRecord(ctx, providerUID, true, func(v view, hist RecoveryHistory) (*LogRecord, *LogRecord, error) {
+		if !hist.Consumed[requestUID] {
+			return nil, nil, fmt.Errorf("finish claim release for request %s: %w", requestUID, ErrRequestNotConsumed)
+		}
+		if c, done := finishedIn(v.recs, requestUID); done {
+			hh := h
+			hh.Completed, hh.ClaimRelease = c, nil
+			return nil, &LogRecord{Kind: LogRecordHostAction, HostAction: &hh}, nil
+		}
+		return &LogRecord{Kind: LogRecordHostAction, HostAction: &h}, nil, nil
+	})
+}
+
 // HostActionRecords returns the per-host host action records of request
 // requestUID in providerUID's authority log (from the newest checkpoint on),
 // by host: the first one of each host, whether it lies after the newest

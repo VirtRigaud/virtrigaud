@@ -256,9 +256,16 @@ var _ = Describe("Network address claims of a binding the VM left (envtest, deve
 
 	It("releases them when no Create attempt was recorded, and claims the addresses for the new binding", func() {
 		r, vm, g := left(nil)
-		held, refusal := r.acquireNetworkClaims(ctx, vm, g, "host-b", true)
+		held, refusal := r.acquireNetworkClaims(ctx, vm, claimTestProvider(vm), g, "host-b", true)
 		Expect(refusal).To(BeNil())
 		Expect(held.names).To(HaveLen(2))
+		for _, n := range held.names {
+			c, err := r.NetworkClaims.Get(ctx, n)
+			Expect(err).NotTo(HaveOccurred())
+			// The new claims record their Host's namespace and Provider.
+			Expect(c.Spec.Owner.HostRef).To(Equal(&infravirtrigaudiov1beta1.NetworkClaimHostRef{Namespace: vm.Namespace,
+				ProviderUID: string(claimTestProvider(vm).UID)}))
+		}
 		expectClaims(ctx, vm.UID, infravirtrigaudiov1beta1.NetworkClaimPhaseReserved,
 			&infravirtrigaudiov1beta1.NetworkClaimBinding{Host: "host-b", ID: vm.Status.Placement.PendingBindingID},
 			keysOf(vm.UID, 0, "192.0.2.90")...)
@@ -267,7 +274,7 @@ var _ = Describe("Network address claims of a binding the VM left (envtest, deve
 	DescribeTable("keeps them, and holds the VM ClaimHeldByPreviousBinding, when something may run under them",
 		func(edit func(*infravirtrigaudiov1beta1.VirtualMachine)) {
 			r, vm, g := left(edit)
-			_, refusal := r.acquireNetworkClaims(ctx, vm, g, "host-b", true)
+			_, refusal := r.acquireNetworkClaims(ctx, vm, claimTestProvider(vm), g, "host-b", true)
 			Expect(refusal).NotTo(BeNil())
 			Expect(refusal.decision.Reason).To(Equal(k8s.ReasonNetworkClaimPreviousBinding))
 			expectClaims(ctx, vm.UID, infravirtrigaudiov1beta1.NetworkClaimPhaseInUse,
@@ -287,3 +294,10 @@ var _ = Describe("Network address claims of a binding the VM left (envtest, deve
 
 // infrav1PoolNetworkRef shortens the catalogue entry type.
 type infrav1PoolNetworkRef = infravirtrigaudiov1beta1.PoolNetworkRef
+
+// claimTestProvider is a Provider of vm's namespace for the claims' host
+// identity.
+func claimTestProvider(vm *infravirtrigaudiov1beta1.VirtualMachine) *infravirtrigaudiov1beta1.Provider {
+	return &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Namespace: vm.Namespace, Name: "claims-provider",
+		UID: "0f0f0f0f-0000-0000-0000-000000000001"}}
+}

@@ -177,7 +177,7 @@ func nicIndex(d netcatalog.Decision, name string) int {
 // the MAC it was created with), the derivation the VM already holds is
 // used, or the original one.
 func (r *VirtualMachineReconciler) acquireNetworkClaims(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	g networkGate, host string, alternates bool) (heldClaims, *networkGate) {
+	providerCR *infravirtrigaudiov1beta1.Provider, g networkGate, host string, alternates bool) (heldClaims, *networkGate) {
 	if !r.needsClaims(g) {
 		return heldClaims{auth: networkAuthorizationFor(g)}, nil
 	}
@@ -186,6 +186,14 @@ func (r *VirtualMachineReconciler) acquireNetworkClaims(ctx context.Context, vm 
 		return heldClaims{}, &ref
 	}
 	h := claimHolder(vm, host)
+	if providerCR == nil || providerCR.UID == "" || providerCR.Namespace == "" {
+		ref := claimStoreUnavailable(ctx, errors.New("the VM's Provider is not known, so its claims cannot name their Host"))
+		return heldClaims{}, &ref
+	}
+	// The binding's Host is a Host of the VM's Provider, in its namespace:
+	// the claims record both, so that a same-named Host elsewhere can never
+	// speak for them.
+	h.HostRef = &infravirtrigaudiov1beta1.NetworkClaimHostRef{Namespace: providerCR.Namespace, ProviderUID: string(providerCR.UID)}
 	if host == "" || h.Binding.ID == "" {
 		ref := claimStoreUnavailable(ctx, errors.New("the VM has no host binding to claim its addresses for"))
 		return heldClaims{}, &ref
@@ -694,7 +702,7 @@ func (r *VirtualMachineReconciler) claimForSend(ctx context.Context, vm *infravi
 		ref := claimStoreUnavailable(ctx, err)
 		return nil, r.holdNetworkUnauthorized(ctx, vm, ref, powerOn), true, nil
 	}
-	hc, refusal := r.acquireNetworkClaims(ctx, vm, g, host, alternates)
+	hc, refusal := r.acquireNetworkClaims(ctx, vm, providerCR, g, host, alternates)
 	if refusal != nil {
 		return nil, r.holdNetworkUnauthorized(ctx, vm, *refusal, powerOn), true, nil
 	}

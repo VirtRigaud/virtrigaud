@@ -61,7 +61,7 @@ func (r claimProverResolver) GetProvider(context.Context, *infravirtrigaudiov1be
 // signed (DELETED, NO_RECORD) and leaves the decision to the executor. An
 // unsigned read, a Provider of another uid, or an agent that is not READY is
 // no proof.
-func TestClaimPlacementProver(t *testing.T) {
+func TestClaimRelease_PlacementProver(t *testing.T) {
 	ctx := context.Background()
 	prov := withRuntime(clusteredProviderCR("prov-cluster", clusteredNS))
 	prov.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor

@@ -76,6 +76,10 @@ type Holder struct {
 	Name      string
 	// Binding is the owner's host binding.
 	Binding infrav1beta1.NetworkClaimBinding
+	// HostRef is the binding Host's namespace and Provider uid, recorded on
+	// the claims the holder creates (spec.owner.hostRef). It is not part of
+	// whether a claim is held: claims made before it existed have none.
+	HostRef *infrav1beta1.NetworkClaimHostRef
 }
 
 // validate checks h is complete.
@@ -201,6 +205,7 @@ func newClaim(h Holder, w Want, name string) *infrav1beta1.NetworkAddressClaim {
 			Address: w.Key.Address,
 			Owner: infrav1beta1.NetworkClaimOwner{
 				UID: string(h.UID), Namespace: h.Namespace, Name: h.Name, Binding: h.Binding, Interface: w.Interface,
+				HostRef: h.HostRef.DeepCopy(),
 			},
 		},
 	}

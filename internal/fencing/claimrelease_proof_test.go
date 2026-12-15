@@ -120,9 +120,19 @@ func TestClaimReleaseRecordShape(t *testing.T) {
 	assert.ErrorIs(t, checkHostAction(store), errRecordInvalid, "a claim release names no store")
 	provider := claimReleaseLogRecord(validClaimRelease())
 	provider.HostID, provider.EnrolmentID, provider.HostAction.Finished = "", "", true
-	assert.ErrorIs(t, checkHostAction(provider), errRecordInvalid, "a Provider-level record carries no claim release")
+	assert.ErrorIs(t, checkHostAction(provider), errRecordInvalid, "a failed release's finished record carries no claim release")
+	provider.HostAction.Completed = true
+	assert.ErrorIs(t, checkHostAction(provider), errRecordInvalid, "a completed release's finished record names the signing enrolment")
+	provider.HostAction.ClaimRelease.EnrolmentID = bytes.Repeat([]byte{0x03}, 16)
+	require.NoError(t, checkHostAction(provider), "the finished record of a completed release names the proof it used")
+	provider.HostAction.Action = HostActionQuarantine
+	assert.ErrorIs(t, checkHostAction(provider), errRecordInvalid, "only a claim release's finished record")
+	withEnrol := claimReleaseLogRecord(validClaimRelease())
+	withEnrol.HostAction.ClaimRelease.EnrolmentID = bytes.Repeat([]byte{0x03}, 16)
+	assert.ErrorIs(t, checkHostAction(withEnrol), errRecordInvalid, "a per-host record's enrolment is its own")
 
 	rec := claimReleaseLogRecord(validClaimRelease())
+	rec.HostAction.ClaimRelease.EnrolmentID = bytes.Repeat([]byte{0x03}, 16)
 	m, err := hostActionMessage(*rec.HostAction)
 	require.NoError(t, err)
 	b, err := proto.Marshal(m)

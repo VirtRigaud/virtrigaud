@@ -132,6 +132,10 @@ type ClaimReleaseRecord struct {
 	Proof string
 	// AnswerDigest is the SHA-256 (32 bytes) of the signed answer.
 	AnswerDigest []byte
+	// EnrolmentID is, on the finished record of a completed release only,
+	// the 16-byte enrolment that signed the proof (a per-host record names
+	// it as its own enrolment).
+	EnrolmentID []byte
 }
 
 // maxClaimNameLen bounds a claim name in a record (a Kubernetes name).
@@ -150,6 +154,8 @@ func (c *ClaimReleaseRecord) check() error {
 		return fmt.Errorf("the unknown proof %q", c.Proof)
 	case len(c.AnswerDigest) != 32:
 		return errors.New("no 32-byte answer digest")
+	case len(c.EnrolmentID) != 0 && len(c.EnrolmentID) != recordIDLen:
+		return errors.New("an enrolment that is not 16 bytes")
 	}
 	for i, n := range c.Claims {
 		if n == "" || len(n) > maxClaimNameLen || (i > 0 && c.Claims[i-1] >= n) {
@@ -159,10 +165,19 @@ func (c *ClaimReleaseRecord) check() error {
 	return nil
 }
 
+// DeepCopy returns a copy of c (nil for nil).
+func (c *ClaimReleaseRecord) DeepCopy() *ClaimReleaseRecord {
+	if c == nil {
+		return nil
+	}
+	return &ClaimReleaseRecord{VMUID: c.VMUID, BindingID: bytes.Clone(c.BindingID), Claims: slices.Clone(c.Claims), Proof: c.Proof,
+		AnswerDigest: bytes.Clone(c.AnswerDigest), EnrolmentID: bytes.Clone(c.EnrolmentID)}
+}
+
 // Equal reports whether c and o are the same claim release.
 func (c ClaimReleaseRecord) Equal(o ClaimReleaseRecord) bool {
 	return c.VMUID == o.VMUID && bytes.Equal(c.BindingID, o.BindingID) && slices.Equal(c.Claims, o.Claims) && c.Proof == o.Proof &&
-		bytes.Equal(c.AnswerDigest, o.AnswerDigest)
+		bytes.Equal(c.AnswerDigest, o.AnswerDigest) && bytes.Equal(c.EnrolmentID, o.EnrolmentID)
 }
 
 // ClaimPlacementQuery asks a host about one VM placement.
@@ -253,6 +268,9 @@ func (x *ClaimReleaseExecutor) now() time.Time {
 type claimTarget struct {
 	provider ProviderRef
 	host     string
+	// hostRef is the binding Host's identity every claim must record: the
+	// request's namespace and Provider uid.
+	hostRef  *infrav1beta1.NetworkClaimHostRef
 	ownerUID string
 	binding  infrav1beta1.NetworkClaimBinding
 	// bindingID is binding.ID decoded.
@@ -283,8 +301,14 @@ func claimTargetOf(fr *infrav1alpha1.FencingRecoveryRequest) (claimTarget, strin
 	t := claimTarget{provider: ProviderRef{Namespace: fr.Namespace, Name: fr.Spec.ProviderRef.Name, UID: fr.Spec.ProviderUID},
 		host: fr.Spec.Hosts[0], ownerUID: cr.OwnerUID, bindingID: bid,
 		binding: infrav1beta1.NetworkClaimBinding{Host: fr.Spec.Hosts[0], ID: cr.BindingID}}
+	if !mutationOff(guardClaimReleaseHostIdentity) {
+		// A Host name is unique only per namespace: the claims must record
+		// that their Host is this namespace's, of this Provider.
+		t.hostRef = &infrav1beta1.NetworkClaimHostRef{Namespace: fr.Namespace, ProviderUID: fr.Spec.ProviderUID}
+	}
 	for _, c := range cr.Claims {
-		t.refs = append(t.refs, netclaim.OrphanedRef{Name: c.Name, UID: c.UID, OwnerUID: cr.OwnerUID, Binding: t.binding})
+		t.refs = append(t.refs, netclaim.OrphanedRef{Name: c.Name, UID: c.UID, OwnerUID: cr.OwnerUID, Binding: t.binding,
+			HostRef: t.hostRef.DeepCopy()})
 	}
 	slices.SortFunc(t.refs, func(a, b netclaim.OrphanedRef) int { return strings.Compare(a.Name, b.Name) })
 	for i, r := range t.refs {
@@ -345,7 +369,8 @@ func (x *ClaimReleaseExecutor) survey(ctx context.Context, t claimTarget) (claim
 				continue
 			}
 			s.refusal, s.final = why, true
-			if c.DeletionTimestamp.IsZero() && c.Spec.Owner.UID == ref.OwnerUID && c.Spec.Owner.Binding == ref.Binding {
+			if c.DeletionTimestamp.IsZero() && c.Spec.Owner.UID == ref.OwnerUID && c.Spec.Owner.Binding == ref.Binding &&
+				(ref.HostRef == nil || (c.Spec.Owner.HostRef != nil && *c.Spec.Owner.HostRef == *ref.HostRef)) {
 				// Not Orphaned yet (its owner may still be going away).
 				s.final = false
 			}
@@ -386,6 +411,18 @@ func (x *ClaimReleaseExecutor) hostOfProvider(ctx context.Context, fr *infrav1al
 	}
 	if host.Spec.ProviderRef.Name != fr.Spec.ProviderRef.Name && !mutationOff(guardClaimReleaseHostOfProvider) {
 		return fmt.Sprintf("Host %s/%s belongs to another Provider", fr.Namespace, t.host), true, nil
+	}
+	// The Provider of that name must be the request's by uid (a Provider
+	// deleted and re-created under the name is another one).
+	prov := &infrav1beta1.Provider{}
+	if err := x.Reader.Get(ctx, types.NamespacedName{Namespace: fr.Namespace, Name: fr.Spec.ProviderRef.Name}, prov); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("Provider %s/%s does not exist", fr.Namespace, fr.Spec.ProviderRef.Name), true, nil
+		}
+		return "", false, fmt.Errorf("read Provider %s/%s: %w", fr.Namespace, fr.Spec.ProviderRef.Name, err)
+	}
+	if string(prov.UID) != fr.Spec.ProviderUID && !mutationOff(guardClaimReleaseHostOfProvider) {
+		return fmt.Sprintf("Provider %s/%s is not the one the request names (uid)", fr.Namespace, fr.Spec.ProviderRef.Name), true, nil
 	}
 	return "", false, nil
 }
@@ -434,6 +471,9 @@ func (x *ClaimReleaseExecutor) prove(ctx context.Context, t claimTarget, s claim
 type claimReleasePass struct {
 	hostActionPass
 	t claimTarget
+	// used is the proof the claims were last released on (completed
+	// requests only).
+	used *ClaimReleaseRecord
 }
 
 // Run carries the claim_release request fr as far as it can now and returns
@@ -560,6 +600,13 @@ func (x *ClaimReleaseExecutor) execute(ctx context.Context, p *claimReleasePass,
 		return p.transient(infrav1alpha1.PhaseExecuting, err)
 	}
 	rec, recorded := recs[t.host]
+	// used is the proof the claims were last released on, for the finished
+	// record: this pass's, or else the per-host record's.
+	var used *ClaimReleaseRecord
+	if recorded && rec.HostAction.ClaimRelease != nil {
+		used = rec.HostAction.ClaimRelease.DeepCopy()
+		used.EnrolmentID, _ = hex.DecodeString(rec.EnrolmentID)
+	}
 	if recorded && (rec.HostAction.ClaimRelease == nil || rec.HostAction.ClaimRelease.VMUID != t.ownerUID ||
 		!bytes.Equal(rec.HostAction.ClaimRelease.BindingID, t.bindingID) || !slices.Equal(rec.HostAction.ClaimRelease.Claims, t.names)) {
 		return x.finish(ctx, p, digest, false, ReasonExecutionFailed, "the authority log's record of this request names other claims")
@@ -611,12 +658,15 @@ func (x *ClaimReleaseExecutor) execute(ctx context.Context, p *claimReleasePass,
 				return x.releaseError(ctx, p, digest, err)
 			}
 		}
+		used = &ClaimReleaseRecord{VMUID: t.ownerUID, BindingID: bytes.Clone(t.bindingID), Claims: slices.Clone(t.names),
+			Proof: ClaimProofPlacementDeleted, AnswerDigest: bytes.Clone(a.AnswerDigest), EnrolmentID: bytes.Clone(a.EnrolmentID)}
 		log.Info("Network address claims released by an approved recovery request", "request", client.ObjectKeyFromObject(fr),
 			"requestUID", fr.UID, "claims", t.names, "host", t.host, "proof", ClaimProofPlacementDeleted,
 			"answerSHA256", hex.EncodeToString(a.AnswerDigest), "enrolment", hex.EncodeToString(a.EnrolmentID))
 	}
+	p.used = used
 	return x.finish(ctx, p, digest, true, ReasonCompleted, fmt.Sprintf("released %d claims on the host's signed proof that the "+
-		"placement is deleted", len(t.names)))
+		"placement is deleted (%d were already released)", len(s.held)+len(s.released), s.gone))
 }
 
 // releaseError is the evaluation after a claim's release failed: a claim
@@ -638,8 +688,12 @@ func (x *ClaimReleaseExecutor) pending(p *claimReleasePass, reason, msg string) 
 // finish records the request's end in the authority log, then reports it.
 func (x *ClaimReleaseExecutor) finish(ctx context.Context, p *claimReleasePass, digest string, completed bool, reason,
 	msg string) RecoveryEvaluation {
-	if _, err := x.HostActions.Authority.FinishHostAction(ctx, p.fr.Spec.ProviderUID, string(p.fr.UID), digest,
-		HostActionClaimRelease, completed); err != nil {
+	var cr *ClaimReleaseRecord
+	if completed {
+		cr = p.used
+	}
+	if _, err := x.HostActions.Authority.FinishClaimRelease(ctx, p.fr.Spec.ProviderUID, string(p.fr.UID), digest,
+		completed, cr); err != nil {
 		return p.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("record the request's end in the authority log: %w", err))
 	}
 	if completed {

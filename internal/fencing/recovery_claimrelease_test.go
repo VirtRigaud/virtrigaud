@@ -92,6 +92,10 @@ type claimFixture struct {
 	store   *netclaim.Store
 	owner   types.UID
 	binding string
+	// hostRef, when set, is the Host identity the claims record instead of
+	// the fixture's; legacy makes claims that record none.
+	hostRef *infrav1beta1.NetworkClaimHostRef
+	legacy  bool
 }
 
 // newClaimFixture builds the fixture.
@@ -133,10 +137,19 @@ func (f *claimFixture) claimRestart() {
 	f.r.ClaimReleases = f.cx
 }
 
-// holder is the gone VM's claim holder on host.
+// holder is the gone VM's claim holder on host, a Host of the fixture's
+// Provider (hostRef, when set, replaces the Host's recorded identity; nil
+// records it as the fixture's namespace and Provider).
 func (f *claimFixture) holder(host string) netclaim.Holder {
+	ref := f.hostRef
+	if ref == nil {
+		ref = &infrav1beta1.NetworkClaimHostRef{Namespace: f.ns, ProviderUID: string(f.provider.UID)}
+	}
+	if f.legacy {
+		ref = nil
+	}
 	return netclaim.Holder{UID: f.owner, Namespace: f.ns, Name: "gone-vm",
-		Binding: infrav1beta1.NetworkClaimBinding{Host: host, ID: f.binding}}
+		Binding: infrav1beta1.NetworkClaimBinding{Host: host, ID: f.binding}, HostRef: ref}
 }
 
 // claimsOf creates, for the gone VM on host, an IPv4 and a MAC claim on a
@@ -251,6 +264,23 @@ func (f *claimFixture) consumedRecord(req *infrav1alpha1.FencingRecoveryRequest)
 	return nil
 }
 
+// finishedRecord returns req's finished record.
+func (f *claimFixture) finishedRecord(req *infrav1alpha1.FencingRecoveryRequest) LogRecord {
+	f.t.Helper()
+	uid := string(f.provider.UID)
+	mu := f.auth.lockProvider(uid)
+	defer mu.Unlock()
+	v, err := f.auth.readHistory(context.Background(), uid)
+	require.NoError(f.t, err)
+	for _, r := range v.recs {
+		if r.Kind == LogRecordHostAction && r.HostAction != nil && r.HostAction.RequestUID == string(req.UID) && r.HostAction.Finished {
+			return r
+		}
+	}
+	f.t.Fatalf("no finished record of %s", req.Name)
+	return LogRecord{}
+}
+
 // A claim release with a fresh signed DELETED proof: nothing is consumed
 // before the APIService settled; then the request is consumed (the
 // requester's and the approver's identity digests in the authority log),
@@ -310,6 +340,12 @@ func TestClaimRelease_EndToEnd(t *testing.T) {
 	completed, finished, err := f.auth.HostActionFinished(ctx, uid, string(req.UID))
 	require.NoError(t, err)
 	assert.True(t, finished && completed)
+	fin := f.finishedRecord(req)
+	require.NotNil(t, fin.HostAction.ClaimRelease, "the finished record names the proof the claims were released on")
+	assert.Equal(t, haEnrolment, fin.HostAction.ClaimRelease.EnrolmentID)
+	assert.Equal(t, cr.AnswerDigest, fin.HostAction.ClaimRelease.AnswerDigest)
+	assert.Contains(t, execCond(t, req).Message, "released 2 claims")
+	assert.Contains(t, execCond(t, req).Message, "0 were already released")
 	consumed := f.consumedRecord(req)
 	require.NotNil(t, consumed)
 	require.Len(t, consumed.Approvals, 2, "the requester and the approver")
@@ -488,6 +524,30 @@ func TestClaimRelease_RefusedPreconditions(t *testing.T) {
 			}))
 		f.requireRefused(req, claims, infrav1alpha1.PhaseRejected, ReasonClaimNotReleasable, "no longer exists")
 	})
+	t.Run("same-named-host-of-another-namespace", func(t *testing.T) {
+		// The claims were made for Host h1 of another namespace's Provider
+		// (guard fencing-claim-release-host-identity): this namespace's h1,
+		// of this Provider, cannot release them, whatever it signs.
+		f := newClaimFixture(t)
+		f.hostRef = &infrav1beta1.NetworkClaimHostRef{Namespace: "tenant-elsewhere", ProviderUID: newUID()}
+		claims, _ := f.claimsOf("h1", true)
+		req := f.run(f.file("same-name", "h1", claims))
+		f.requireRefused(req, claims, infrav1alpha1.PhaseRejected, ReasonClaimNotReleasable, "another namespace or Provider")
+	})
+	t.Run("same-namespace-other-provider", func(t *testing.T) {
+		f := newClaimFixture(t)
+		f.hostRef = &infrav1beta1.NetworkClaimHostRef{Namespace: f.ns, ProviderUID: newUID()}
+		claims, _ := f.claimsOf("h1", true)
+		req := f.run(f.file("other-provider-uid", "h1", claims))
+		f.requireRefused(req, claims, infrav1alpha1.PhaseRejected, ReasonClaimNotReleasable, "another namespace or Provider")
+	})
+	t.Run("claim-without-host-identity", func(t *testing.T) {
+		f := newClaimFixture(t)
+		f.legacy = true
+		claims, _ := f.claimsOf("h1", true)
+		req := f.run(f.file("legacy", "h1", claims))
+		f.requireRefused(req, claims, infrav1alpha1.PhaseRejected, ReasonClaimNotReleasable, "does not record its Host")
+	})
 	t.Run("policy-unverified", func(t *testing.T) {
 		f := newClaimFixture(t)
 		claims, _ := f.claimsOf("h1", true)
@@ -577,6 +637,9 @@ func TestClaimRelease_ResumesAfterRecord(t *testing.T) {
 	require.NoError(t, f.cl.Status().Update(ctx, c))
 
 	f.claimRestart()
+	f.prover.edit = func(a *ClaimPlacementAnswer) {
+		a.AnswerDigest, a.EnrolmentID = bytes.Repeat([]byte{0x6b}, 32), bytes.Clone(haEnrolment2)
+	}
 	calls := f.prover.calls
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
@@ -588,6 +651,12 @@ func TestClaimRelease_ResumesAfterRecord(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, recs["h1"].HostAction.Equal(*first.HostAction), "the first record stays the record")
 	assert.Equal(t, first.Position, recs["h1"].Position)
+	fin := f.finishedRecord(req)
+	require.NotNil(t, fin.HostAction.ClaimRelease)
+	assert.Equal(t, bytes.Repeat([]byte{0x6b}, 32), fin.HostAction.ClaimRelease.AnswerDigest,
+		"the finished record names the proof the resumed pass released on, not the record's")
+	assert.Equal(t, haEnrolment2, fin.HostAction.ClaimRelease.EnrolmentID)
+	assert.Contains(t, execCond(t, req).Message, "released 2 claims")
 }
 
 // conflictClient fails every status write with a conflict.
