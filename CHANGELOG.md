@@ -5,6 +5,33 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-15 18:00] - Recovery fixes: crash points, orphaned-claim reporting, claim_release text, network refusal wake, OUTCOME_UNKNOWN hold message (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/obs/metrics/clustered_min.go`: wake reason `host_network_report` of `virtrigaud_vm_wake_events_total` and `virtrigaud_vm_wake_vms`, counted when a Host's verified network report changes and re-drives the VMs held `HostCannotEnforce` on it.
+- `internal/controller/dev_crash_points_test.go`: every `operationCrashPoint` constant declared in the package must be a point `--dev-crash-at` accepts (read from the source, so a new point cannot be left out).
+
+### Fixed
+- `internal/controller/dev_crash.go`: `--dev-crash-at` accepts `after-claims-acquired` and `after-claims-in-use`; the manager no longer exits with "unknown crash point" for them.
+- `internal/controller/networkaddressclaim_controller.go`, `internal/controller/virtualmachine_network_claims.go`: a network address claim the VirtualMachine controller orphans (a VM deleted without proof) now records the `NetworkClaimOrphaned` Warning event and increments `virtrigaud_network_claims_orphaned_total`, as one the claim controller orphans does; each claim is counted once, by the write that moves it to `Orphaned`, whichever controller makes it.
+- `internal/fencing/claimrelease_executor.go`: the `claim_release` refusal for a placement the host does not sign `DELETED` no longer tells the operator to "delete it on its host first" (no such step exists); it says the host signs `DELETED` only for a placement it completed a Delete of, and that no operator action removes the placement once the VirtualMachine object is gone.
+- `internal/controller/virtualmachine_network_auth.go`: a network authorisation a host's agent refused is sent to that host again as soon as the host's verified network report changes and covers the VM's entries (including a report that stopped showing an entry and shows it again), instead of only after 10 minutes; never while the report does not show them. The `HostCannotEnforce` message says when it is sent again, with the latest time, and a held Create's `Ready` no longer keeps a stale "attempt N is sent in 30s".
+- `internal/controller/virtualmachine_operation_answers.go`: the hold message of an attempt its host signs `OUTCOME_UNKNOWN` names the `operation_reinspect` and `operation_release` recovery requests first, and `orphan-on-delete` / `force-delete` last, with what they leave behind (an unmanaged VM on its host, `Orphaned` address claims).
+
+### Changed
+- `docs/network-address-claims.md`, `docs/fencing-recovery-requests.md`: when a `DELETED` proof exists (plain delete or force-delete with the host reachable release the claims; `orphan-on-delete` leaves the VM running and signing `PRESENT`; only a Delete the host completed while the manager could not reach it, then a force-delete, can be released by `claim_release`), and the known limitation that nothing removes a placement whose VirtualMachine object is gone.
+- `docs/network-catalogue.md`, `docs/clustered-observability.md`, `docs/operation-grants-manager.md`: the agent refusal hold and its wake, the new wake reason, the two crash points, the orphaned-claim metric semantics and the `OperationOutcomeUnknown` recovery order.
+
+### Why
+Recovery testing showed two crash points that could not be armed, orphaned claims missing from the event and metric the docs promise, a refusal text pointing to a step that does not exist, VMs waiting the full refusal hold after their host could enforce again, and an `OUTCOME_UNKNOWN` message that offered the annotations before the safe recovery path.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 16:00] - Project governance, contributor process, security policy and release integrity
 **Author:** @wrkode (William Rizzo)
 
