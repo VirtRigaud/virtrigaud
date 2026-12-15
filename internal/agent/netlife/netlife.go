@@ -43,10 +43,12 @@ limitations under the License.
 //
 // Segmentation is access-only: an attachment's Segment names the one VLAN
 // its endpoint is an untagged port of (or none) and the physical network's
-// MTU. The administrator sets both per physical network on the host; a
-// backend realises an attachment only on its physical network's configured
-// segment and refuses another (ErrSegment), so a recorded attachment is
-// never silently moved to another VLAN.
+// MTU. The administrator sets the MTU and the VLANs a physical network
+// carries on the host; an attachment is recorded with one of them (the
+// host's own, or the one its signed network authorisation names), and a
+// backend realises it only on a segment its physical network permits and
+// refuses another (ErrSegment), so a recorded attachment is never silently
+// moved to another VLAN.
 //
 // Anti-spoofing: an attachment with a mode (AntiSpoof) has its endpoint
 // filtered deny-all from the moment it exists; Activate makes the filter's

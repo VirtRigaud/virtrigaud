@@ -26,8 +26,11 @@ package cloudhypervisor
 //   - Intent: the launch step records the NIC (its name, its MAC derived
 //     from the VM UID, the physical network with its access VLAN and MTU,
 //     the launch operation) in the VM record before it makes anything.
-//     The VLAN and the MTU are the host's configuration of the physical
-//     network, never a request field.
+//     The MTU is the host's configuration of the physical network; the
+//     VLAN is its configuration's too for a NIC without a network
+//     authorisation, and the signed authorisation's (one the host's
+//     configuration permits and reports) for an authorised NIC; never a
+//     request field.
 //   - Prepare: after vm.create, the NIC's TAP is made (or found) stamped
 //     with the VM, the NIC and the placement, owned by the VM's uid, on the
 //     bridge (an access port of the recorded VLAN, the recorded MTU), down;
@@ -76,8 +79,8 @@ package cloudhypervisor
 // network's name (without an authorisation) is empty or the host's
 // physical network, and a MAC, a bridge, a network name, a VLAN or a NIC
 // model (other than virtio) is refused rather than ignored (no request field
-// selects a bridge or a VLAN: a physical network's VLAN is the host's
-// configuration), and so is a member the manager's NetworkAttachment does
+// selects a bridge or a VLAN: a NIC's VLAN is the host's configuration or
+// its signed network authorisation's), and so is a member the manager's NetworkAttachment does
 // not have, or a member named twice.
 
 import (

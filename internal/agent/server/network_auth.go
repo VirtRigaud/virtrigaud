@@ -39,16 +39,19 @@ import (
 // with a weaker setting, not even when it is resumed without its request
 // bytes after a restart.
 //
-// This agent realises each NIC on the untagged segment of the physical
-// network the NIC's authorisation names (one of the host's; the NICs of one
-// VM may be on different ones), with anti-spoofing mode NONE, or MAC_ONLY or
+// This agent realises each NIC on the physical network the NIC's
+// authorisation names (one of the host's; the NICs of one VM may be on
+// different ones), on its untagged segment or on the access VLAN the
+// authorisation names, with anti-spoofing mode NONE, or MAC_ONLY or
 // STRICT on a physical network whose current network report carries the
 // mode's capabilities (the net helper filters TAPs: antispoof-mac for
 // MAC_ONLY, all three for STRICT).
 // It refuses:
 //   - a version other than 1, more than maxAuthorizedNICs NICs, an unnamed
 //     NIC, a name used twice;
-//   - an access VLAN (VLAN access ports are not realised by this agent);
+//   - an access VLAN that the NIC's physical network does not report now
+//     (ready, filtering VLANs, the VLAN listed: the agent's configuration
+//     permits it and the net helper allows it; the executor checks again);
 //   - an unspecified mode, and MAC_ONLY or STRICT on a physical network
 //     that does not report it enforced now (the executor checks again,
 //     against the then current report, before the NIC forwards);
