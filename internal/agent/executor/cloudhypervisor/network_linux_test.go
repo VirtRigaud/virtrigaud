@@ -520,14 +520,18 @@ func TestNetworkAddNetVerified(t *testing.T) {
 }
 
 // A launch that did not happen and whose TAP cannot be released is in
-// doubt, never "not performed": a TAP of it remains.
+// doubt, never "not performed": a TAP of it remains. It is never counted
+// done either: the Create holds the VM OutcomeUnknown and the VM is never
+// booted without its NIC.
 func TestNetworkLaunchReleaseFailureInDoubt(t *testing.T) {
 	x, n := newNetHx(t)
 	x.vmm.knobs(func(f *fakeVMM) { f.addNetFail = true })
 	n.set(func(n *fakeNetwork) { n.releaseErr = errors.New("helper down") })
 	v := x.run("vm-a", rid(), kCreate, netPayload(t, oneNetwork))
+	assert.Equal(t, opstore.StateOutcomeUnknown, v.State)
 	assert.NotEqual(t, opstore.ReasonNotPerformed, v.Reason)
 	assert.NotNil(t, n.tap("vm-a"))
+	assert.Nil(t, x.vmm.proc("vm-a"), "the VM is not running")
 }
 
 // A Delete whose TAP cannot be released keeps the VM's record and uid
