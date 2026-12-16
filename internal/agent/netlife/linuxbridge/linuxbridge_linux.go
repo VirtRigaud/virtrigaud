@@ -124,13 +124,11 @@ func (b *Backend) FilterCapabilities(ctx context.Context) []string {
 // ProbeFilterCapabilities is FilterCapabilities with the reason when there
 // are none: nil error and no capabilities when the helper answered that it
 // does not filter; an error when the list failed (wrapping
-// netlife.ErrListOverflow when the helper has more TAPs than one answer
-// holds, which leaves its filtering unknown).
+// netlife.ErrListOverflow when the helper has more TAPs than it lists, or
+// netlife.ErrListUnstable when the list never held still: either leaves its
+// filtering unknown).
 func (b *Backend) ProbeFilterCapabilities(ctx context.Context) ([]string, error) {
 	_, filtering, err := b.listTaps(ctx)
-	if errors.Is(err, client.ErrTapListOverflow) {
-		return nil, fmt.Errorf("%w: %w", netlife.ErrListOverflow, err)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +149,9 @@ type filterObservation struct {
 }
 
 // listTaps lists the TAPs and keeps what the answer says about the
-// helper's filters (a list that fails: not filtering), whichever call asked
+// helper's filters (a list that fails: not filtering; one that overflows or
+// never holds still is wrapped as netlife.ErrListOverflow or
+// netlife.ErrListUnstable), whichever call asked
 // (List, the network reconcile, CheckReadiness, FilterCapabilities). Of two
 // calls that overlap, the answer of the one that started later is kept
 // whatever order they end in: an older "filtering" never replaces a newer
@@ -159,6 +159,12 @@ type filterObservation struct {
 func (b *Backend) listTaps(ctx context.Context) ([]client.TapInfo, bool, error) {
 	o := &filterObservation{at: b.now(), seq: b.listSeq.Add(1)}
 	taps, filtering, err := b.h.ListTapsFiltering(ctx)
+	switch {
+	case errors.Is(err, client.ErrTapListOverflow):
+		err = fmt.Errorf("%w: %w", netlife.ErrListOverflow, err)
+	case errors.Is(err, client.ErrTapListUnstable):
+		err = fmt.Errorf("%w: %w", netlife.ErrListUnstable, err)
+	}
 	o.filtering = filtering && err == nil
 	for {
 		held := b.filter.Load()
@@ -298,7 +304,10 @@ func (b *Backend) CheckReadiness(ctx context.Context) []netlife.PhysnetReadiness
 	var out []netlife.PhysnetReadiness
 	for p := range b.physnets {
 		r := netlife.PhysnetReadiness{Physnet: p, Ready: err == nil}
-		if err != nil {
+		switch {
+		case netlife.ListIncomplete(err):
+			r.Reason = "the net host helper's TAP list is incomplete"
+		case err != nil:
 			r.Reason = "the net host helper does not answer"
 		}
 		out = append(out, r)

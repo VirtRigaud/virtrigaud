@@ -418,9 +418,24 @@ func (c *Client) DeleteTap(ctx context.Context, name, stamp string) error {
 	return err
 }
 
-// ErrTapListOverflow is a TAP list larger than an answer holds: a TAP
-// missing from it is unknown, never absent.
-var ErrTapListOverflow = errors.New("host helper net: more TAPs than one answer holds")
+// ErrTapListOverflow is a TAP list larger than the net helper lists: more
+// than role.MaxTapList TAPs of the agent's shape on the host, or, from a
+// helper that does not page, more than one answer holds. A TAP missing from
+// it is unknown, never absent.
+var ErrTapListOverflow = errors.New("host helper net: more TAPs than the helper lists")
+
+// ErrTapListUnstable is a TAP list that changed while it was read, on every
+// one of the client's attempts: no consistent list was obtained, and a TAP
+// missing from the pages read is unknown, never absent.
+var ErrTapListUnstable = errors.New("host helper net: the TAP list kept changing while it was read")
+
+// tapListAttempts is how many times a list that changes while it is read is
+// started again.
+const tapListAttempts = 4
+
+// maxTapListPages bounds the pages of one list: the pages of the host
+// maximum of TAPs, each holding one at least, and the last.
+const maxTapListPages = role.MaxTapList + 1
 
 // ListTaps lists every TAP of the agent's shape.
 func (c *Client) ListTaps(ctx context.Context) ([]TapInfo, error) {
@@ -429,7 +444,12 @@ func (c *Client) ListTaps(ctx context.Context) ([]TapInfo, error) {
 }
 
 // ListTapsFiltering lists every TAP of the agent's shape with its filter,
-// and reports whether the helper enforces TAP filters now.
+// and reports whether the helper enforces TAP filters now; both come from
+// one consistent list. The list is read in pages of a helper that pages (up
+// to role.MaxTapList TAPs); a helper that does not is read as before, one
+// answer, and refuses a list over it with ErrTapListOverflow. A list that
+// changes while it is read is read again, and refused with
+// ErrTapListUnstable when it never holds still.
 func (c *Client) ListTapsFiltering(ctx context.Context) ([]TapInfo, bool, error) {
 	out, err := c.listTaps(ctx)
 	if err != nil {
@@ -444,6 +464,29 @@ type tapList struct {
 }
 
 func (c *Client) listTaps(ctx context.Context) (tapList, error) {
+	if c.tapListUnpaged.Load() {
+		return c.listTapsUnpaged(ctx)
+	}
+	for attempt := 0; attempt < tapListAttempts; attempt++ {
+		out, restart, err := c.listTapsPaged(ctx)
+		switch {
+		case err != nil && attempt == 0 && IsStatus(err, pb.Status_BAD_REQUEST, role.ReasonDecode):
+			// A helper of the first protocol refuses the page fields it
+			// does not know (strict decoding): it lists as before, until
+			// the next Identify.
+			c.tapListUnpaged.Store(true)
+			return c.listTapsUnpaged(ctx)
+		case err != nil:
+			return tapList{}, err
+		case !restart:
+			return out, nil
+		}
+	}
+	return tapList{}, ErrTapListUnstable
+}
+
+// listTapsUnpaged is the first protocol's TAP_LIST: one answer.
+func (c *Client) listTapsUnpaged(ctx context.Context) (tapList, error) {
 	resp, err := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapList{TapList: &pb.TapList{}}})
 	if err != nil {
 		return tapList{}, err
@@ -463,4 +506,82 @@ func (c *Client) listTaps(ctx context.Context) (tapList, error) {
 		out = append(out, tapInfo(ti))
 	}
 	return tapList{taps: out, filtering: res.GetFiltering()}, nil
+}
+
+// listTapsPaged reads the pages of one list. restart is true when the list
+// changed between two of its pages (a page of another epoch, another word on
+// the helper's filtering, or the helper's own "changed"): what was read is
+// dropped, never mixed with the next attempt's.
+func (c *Client) listTapsPaged(ctx context.Context) (out tapList, restart bool, err error) {
+	var (
+		epoch, after string
+		total        uint32
+		firstPage    = true
+	)
+	for pages := 0; ; pages++ {
+		if pages >= maxTapListPages && !guard.Off(guard.ClientTapListPageBound) {
+			return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST has more pages than the host maximum of TAPs: %w", ErrProtocol)
+		}
+		resp, cerr := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapList{TapList: &pb.TapList{
+			PageSize: role.MaxTapPage, After: after, Epoch: []byte(epoch)}}})
+		if cerr != nil {
+			return tapList{}, false, cerr
+		}
+		res := resp.GetTaps()
+		switch {
+		case res == nil:
+			return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST answered no list: %w", ErrProtocol)
+		case res.GetOverflow():
+			return tapList{}, false, ErrTapListOverflow
+		case len(res.GetEpoch()) != role.TapListEpochLen:
+			return tapList{}, false, fmt.Errorf("host helper net: a TAP_LIST page without an epoch: %w", ErrProtocol)
+		case res.GetChanged():
+			if firstPage {
+				return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST says the list changed on its first page: %w", ErrProtocol)
+			}
+			return tapList{}, true, nil
+		}
+		if firstPage {
+			epoch, total, out.filtering = string(res.GetEpoch()), res.GetTotal(), res.GetFiltering()
+			if total > role.MaxTapList && !guard.Off(guard.ClientTapListTotal) {
+				return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST says %d TAPs, over the host maximum: %w", total, ErrProtocol)
+			}
+		} else {
+			if string(res.GetEpoch()) != epoch && !guard.Off(guard.ClientTapListEpoch) {
+				return tapList{}, true, nil
+			}
+			if res.GetFiltering() != out.filtering && !guard.Off(guard.ClientTapListFiltering) {
+				return tapList{}, true, nil
+			}
+		}
+		firstPage = false
+		if len(res.GetTaps()) > role.MaxTapPage {
+			return tapList{}, false, fmt.Errorf("host helper net: a TAP_LIST page over the page bound: %w", ErrProtocol)
+		}
+		last := after
+		for _, ti := range res.GetTaps() {
+			if !netlife.ValidTapName(ti.GetName()) {
+				return tapList{}, false, fmt.Errorf("host helper net: a listed TAP of another shape: %w", ErrProtocol)
+			}
+			if ti.GetName() <= last && !guard.Off(guard.ClientTapListProgress) {
+				return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST page out of order: %w", ErrProtocol)
+			}
+			last = ti.GetName()
+			out.taps = append(out.taps, tapInfo(ti))
+		}
+		if len(out.taps) > role.MaxTapList && !guard.Off(guard.ClientTapListTotal) {
+			return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST holds more TAPs than the host maximum: %w", ErrProtocol)
+		}
+		if res.GetNext() == "" {
+			break
+		}
+		if (len(res.GetTaps()) == 0 || res.GetNext() != last) && !guard.Off(guard.ClientTapListProgress) {
+			return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST continues without progress: %w", ErrProtocol)
+		}
+		after = res.GetNext()
+	}
+	if uint32(len(out.taps)) != total && !guard.Off(guard.ClientTapListTotal) { // #nosec G115 -- at most role.MaxTapList, checked above
+		return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST read %d TAPs of %d: %w", len(out.taps), total, ErrProtocol)
+	}
+	return out, false, nil
 }

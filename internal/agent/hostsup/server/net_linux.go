@@ -43,14 +43,18 @@ package server
 // objects in the one nftables table it owns (netfilter_linux.go).
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"sync"
 
 	"github.com/go-logr/logr"
-
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
@@ -818,13 +822,33 @@ func (b *netBackend) remove(r *pb.TapDelete) netOutcome {
 	return netOK()
 }
 
-// list serves TAP_LIST: every TAP of the agent's shape, with its filter.
+// list serves the unpaged TAP_LIST (an empty request, the first protocol):
+// the TAPs of the agent's shape with their filters, at most maxTapList of
+// them; more are answered as an overflow, with the TAPs held.
 func (b *netBackend) list() netOutcome {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	taps, overflow, filtering, fail := b.snapshot(maxTapList)
+	if fail != nil {
+		return *fail
+	}
+	o := netOK()
+	o.list = &pb.TapListResult{Taps: taps, Overflow: overflow, Filtering: filtering}
+	return o
+}
+
+// snapshot reads the TAPs of the agent's shape and what the helper says
+// about its filters, as one answer, under b.mu: at most limit TAPs (overflow
+// when there are more; limit < 0: all). A snapshot whose VLANs or links
+// cannot be read is a refusal, never an answer without them.
+func (b *netBackend) snapshot(limit int) (taps []*pb.TapInfo, overflow, filtering bool, fail *netOutcome) {
+	refuse := func(err error) *netOutcome {
+		o := netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+		return &o
+	}
 	ls, err := b.ops.links()
 	if err != nil {
-		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+		return nil, false, false, refuse(err)
 	}
 	names := map[int32]string{}
 	byIndex := map[int32]link{}
@@ -836,16 +860,15 @@ func (b *netBackend) list() netOutcome {
 	// fails rather than answer TAPs without them.
 	vlans, err := b.ops.portVLANs()
 	if err != nil {
-		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("read the bridge VLANs: %w", err))
+		return nil, false, false, refuse(fmt.Errorf("read the bridge VLANs: %w", err))
 	}
 	states, filtering, downed := b.listFilters(ls)
-	res := &pb.TapListResult{Filtering: filtering}
 	for _, l := range ls {
 		if !isAgentTap(l) {
 			continue
 		}
-		if len(res.Taps) == maxTapList {
-			res.Overflow = true
+		if limit >= 0 && len(taps) == limit {
+			overflow = true
 			break
 		}
 		stamp, _ := splitAlias(l.Alias)
@@ -863,10 +886,132 @@ func (b *netBackend) list() netOutcome {
 		if downed[l.Name] {
 			ti.Up = false
 		}
-		res.Taps = append(res.Taps, ti)
+		taps = append(taps, ti)
 	}
+	return taps, overflow, filtering, nil
+}
+
+// tapListPageBudget is the most bytes of TAPs one page holds: the response
+// bound less what its other fields, the envelope and the version byte take.
+const tapListPageBudget = wire.MaxResponse - 1024
+
+// checkTapListRequest refuses a TAP_LIST request outside its bounds: the
+// page size within role.MaxTapPage, the cursor a TAP name of the agent's
+// shape, the epoch exactly role.TapListEpochLen bytes and present exactly
+// with a cursor (a continuation always names the list it continues). An
+// unpaged request has none of them.
+func checkTapListRequest(r *pb.TapList) *netOutcome {
+	if guard.Off(guard.HelperNetTapListRequestBounds) {
+		return nil
+	}
+	bad := func(msg string) *netOutcome {
+		o := netRefuse(pb.Status_BAD_REQUEST, role.ReasonInvalid, errors.New(msg))
+		return &o
+	}
+	switch {
+	case r.GetPageSize() == 0 && (r.GetAfter() != "" || len(r.GetEpoch()) != 0):
+		return bad("a cursor or an epoch on an unpaged TAP_LIST")
+	case r.GetPageSize() > role.MaxTapPage:
+		return bad("the TAP_LIST page size is over the page bound")
+	case r.GetAfter() != "" && !netlife.ValidTapName(r.GetAfter()):
+		return bad("the TAP_LIST cursor is not a TAP name")
+	case len(r.GetEpoch()) != 0 && len(r.GetEpoch()) != role.TapListEpochLen:
+		return bad("the TAP_LIST epoch is not a digest")
+	case (r.GetAfter() == "") != (len(r.GetEpoch()) == 0):
+		return bad("a TAP_LIST cursor and its epoch go together")
+	}
+	return nil
+}
+
+// listRequest serves TAP_LIST: the unpaged answer of an empty request, else
+// one page.
+func (b *netBackend) listRequest(r *pb.TapList) netOutcome {
+	if o := checkTapListRequest(r); o != nil {
+		return *o
+	}
+	if r.GetPageSize() == 0 {
+		return b.list()
+	}
+	return b.listPage(r)
+}
+
+// tapListEpoch is the epoch of a list: the SHA-256 of every TAP as listed
+// (in the list's order) and of whether the helper filters. Any change of the
+// list, of a TAP in it or of what the helper says about its filters, changes
+// it.
+func tapListEpoch(taps []*pb.TapInfo, filtering bool) ([]byte, error) {
+	h := sha256.New()
+	var n [8]byte
+	for _, ti := range taps {
+		b, err := proto.MarshalOptions{Deterministic: true}.Marshal(ti)
+		if err != nil {
+			return nil, fmt.Errorf("encode TAP %s: %w", ti.GetName(), err)
+		}
+		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+		_, _ = h.Write(n[:])
+		_, _ = h.Write(b)
+	}
+	if filtering {
+		_, _ = h.Write([]byte{1})
+	} else {
+		_, _ = h.Write([]byte{0})
+	}
+	return h.Sum(nil), nil
+}
+
+// listPage serves one page of a paged TAP_LIST: the list is read as one
+// snapshot, ordered by name, and cut after the request's cursor at the page
+// size or the response size bound. Every page carries the list's epoch; a
+// request that names another epoch (the list changed between its pages) is
+// answered "changed" and no TAP. A host with more TAPs than role.MaxTapList
+// is answered overflow and no TAP.
+func (b *netBackend) listPage(r *pb.TapList) netOutcome {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	limit := role.MaxTapList
+	if guard.Off(guard.HelperNetTapListBound) {
+		limit = -1
+	}
+	taps, overflow, filtering, fail := b.snapshot(limit)
+	if fail != nil {
+		return *fail
+	}
+	res := &pb.TapListResult{Filtering: filtering}
 	o := netOK()
 	o.list = res
+	if overflow {
+		res.Overflow = true
+		return o
+	}
+	if !guard.Off(guard.HelperNetTapListSorted) {
+		sort.Slice(taps, func(i, j int) bool { return taps[i].GetName() < taps[j].GetName() })
+	}
+	epoch, err := tapListEpoch(taps, filtering)
+	if err != nil {
+		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
+	}
+	res.Epoch, res.Total = epoch, uint32(len(taps)) // #nosec G115 -- at most role.MaxTapList
+	if len(r.GetEpoch()) != 0 && !bytes.Equal(r.GetEpoch(), epoch) && !guard.Off(guard.HelperNetTapListEpoch) {
+		res.Changed = true
+		return o
+	}
+	start := 0
+	if after := r.GetAfter(); after != "" {
+		start = sort.Search(len(taps), func(i int) bool { return taps[i].GetName() > after })
+	}
+	size := 0
+	i := start
+	for ; i < len(taps) && i-start < int(r.GetPageSize()); i++ {
+		// Every page holds one TAP at least, so a list is always read.
+		size += proto.Size(taps[i]) + 4
+		if i > start && size > tapListPageBudget && !guard.Off(guard.HelperNetTapListPageBytes) {
+			break
+		}
+		res.Taps = append(res.Taps, taps[i])
+	}
+	if i < len(taps) {
+		res.Next = res.Taps[len(res.Taps)-1].GetName()
+	}
 	return o
 }
 
@@ -916,7 +1061,7 @@ func (s *Server) dispatchNet(x *exchange) (pb.Status, string, *pb.Response) {
 		o = s.net.remove(x.req.GetTapDelete())
 		x.rec.Target = x.req.GetTapDelete().GetName()
 	case role.VerbTapList:
-		o = s.net.list()
+		o = s.net.listRequest(x.req.GetTapList())
 	}
 	// Only a name of the agent's shape is recorded.
 	if !netlife.ValidTapName(x.rec.Target) {

@@ -148,6 +148,10 @@ type Client struct {
 	// tapFilters: the net role identified as one that understands TAP
 	// filters (Identify); no filtered request is sent before.
 	tapFilters atomic.Bool
+	// tapListUnpaged: the net role refused the paged TAP_LIST as a request it
+	// cannot decode (a helper of the first protocol): it is asked the
+	// unpaged one until the next Identify.
+	tapListUnpaged atomic.Bool
 }
 
 // New returns a client.
@@ -193,6 +197,7 @@ func (c *Client) Identify(ctx context.Context, r role.Role) (*Identity, error) {
 	}
 	if r == role.Net {
 		c.tapFilters.Store(out.TapFilters)
+		c.tapListUnpaged.Store(false)
 	}
 	return out, nil
 }

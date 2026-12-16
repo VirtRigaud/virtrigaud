@@ -75,3 +75,17 @@ func init() {
 // MaxTapResponseFDs is the number of descriptors a TAP_OPEN answer carries:
 // one queue (multi-queue TAPs are not made yet).
 const MaxTapResponseFDs = 1
+
+// The bounds of TAP_LIST.
+const (
+	// MaxTapList is the most TAPs of the agent's shape the net role lists
+	// (the host maximum): a host with more is refused with an overflow
+	// answer, never a partial list. It bounds what the helper holds to
+	// answer one page, and the agent's list.
+	MaxTapList = 4096
+	// MaxTapPage is the most TAPs one TAP_LIST page, or the unpaged answer,
+	// holds (the response's list bound, wire.MaxResponseList).
+	MaxTapPage = 256
+	// TapListEpochLen is the length of a TAP_LIST epoch, a SHA-256.
+	TapListEpochLen = 32
+)

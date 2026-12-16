@@ -347,14 +347,21 @@ var StateChangingRate = Rate{PerSec: 50, Burst: 100}
 // creation).
 var EnsureScopeRate = Rate{PerSec: 1, Burst: 5}
 
+// TapListRate is TAP_LIST's rate: a list of the host maximum of TAPs is read
+// in a few dozen pages (a page ends at the response size bound), and a list
+// that changes while it is read starts again, a few times.
+var TapListRate = Rate{PerSec: 50, Burst: 200}
+
 // RateLimit returns the rate limit of v; ok is false for a verb bounded by
 // the connection budget only. Every verb has one: the cheap reads, WAIT,
 // and each state-changing verb (StateChangingRate). A request over its
 // limit changes nothing; it is answered BUSY and counted in the summary.
 func RateLimit(v Verb) (Rate, bool) {
 	switch v {
-	case VerbIdentify, VerbScopeStatus, VerbScanVMM, VerbTapList:
+	case VerbIdentify, VerbScopeStatus, VerbScanVMM:
 		return Rate{PerSec: 10, Burst: 20}, true
+	case VerbTapList:
+		return TapListRate, true
 	case VerbWait:
 		return Rate{PerSec: 20, Burst: 40}, true
 	case VerbEnsureScope:
