@@ -766,8 +766,20 @@ message HostActionPlacementDelete {
   string owner_namespace = 5;
   string owner_name = 6;
   // evidence_digest is the SHA-256 of the host-signed evidence (the VM
-  // answer and the residue report) the manager acted on.
+  // answer and the residue report) the manager acted on: the SHA-256 of the
+  // domain string "virtrigaud placement delete evidence v1" followed by
+  // placement_answer_digest and residue_answer_digest.
   bytes evidence_digest = 7;
+  // placement_answer_digest is the SHA-256 of the signed answer about the
+  // placement (PRESENT or CREATING) the manager acted on, and
+  // placement_enrolment_id the 16-byte enrolment that signed it. Additive.
+  bytes placement_answer_digest = 8;
+  bytes placement_enrolment_id = 9;
+  // residue_answer_digest is the SHA-256 of the signed host answer whose
+  // residue report listed the placement, and residue_enrolment_id the
+  // 16-byte enrolment that signed it. Additive.
+  bytes residue_answer_digest = 10;
+  bytes residue_enrolment_id = 11;
 }
 
 // HostActionClaimRelease records one claim release: the Orphaned network
