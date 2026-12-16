@@ -245,8 +245,9 @@ type residueUnit struct {
 // under it: the snapshot only nominates candidates. It does nothing when
 // the executor collects nothing or the store would not admit operations.
 // Each removal is logged and audited; a removal that failed is left for
-// the next pass. A pass that removed anything takes the snapshot again, so
-// the report counts what is left.
+// the next pass, and so is what a pass that ran past residueTimeout did not
+// reach. A pass that removed anything takes the snapshot again, so the
+// report counts what is left.
 func (c *residueCollector) collectTombstoned(ctx context.Context) {
 	sn := c.snap.Load()
 	if c.collector == nil || sn == nil {
@@ -259,6 +260,10 @@ func (c *residueCollector) collectTombstoned(ctx context.Context) {
 		c.skipped["store_not_ready"]++
 		return
 	}
+	// The pass is bounded in time too: a net or VMM helper that does not
+	// answer ends it, and what is left waits for the next pass.
+	pctx, cancel := context.WithTimeout(ctx, residueTimeout)
+	defer cancel()
 	seen := map[residueUnit]bool{}
 	removed, tried, left := 0, 0, 0
 	for _, it := range sn.s.Items {
@@ -279,13 +284,14 @@ func (c *residueCollector) collectTombstoned(ctx context.Context) {
 			left++
 			continue
 		}
-		if ctx.Err() != nil {
-			return
+		if pctx.Err() != nil {
+			left++
+			continue
 		}
 		tried++
 		item := it.Item
 		item.Kind = kind
-		out, err := c.collector.CollectResidue(ctx, item, c.store.ResidueTombstoned)
+		out, err := c.collector.CollectResidue(pctx, item, c.store.ResidueTombstoned)
 		name := kind.String()
 		switch {
 		case err != nil:
@@ -306,7 +312,7 @@ func (c *residueCollector) collectTombstoned(ctx context.Context) {
 			c.log.Info("the residue removal was not audited in the store", "kind", name, "vm", it.VMUID, "error", aerr.Error())
 		}
 	}
-	if removed == 0 && left == 0 {
+	if (removed == 0 && left == 0) || ctx.Err() != nil {
 		return
 	}
 	c.log.Info("tombstoned residue pass", "removed", removed, "left", left, "collectedTotal", c.collected,
