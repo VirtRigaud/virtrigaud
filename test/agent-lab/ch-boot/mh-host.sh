@@ -203,6 +203,11 @@ boot-units)
   install -d -m 0755 /etc/systemd/system/multi-user.target.d /etc/systemd/system/vrtg-vm-shutdown.service.d \
     /etc/systemd/system/vrtg-agent-boot-start.service.d /etc/systemd/system/vrtg-lab-restore.service.d
   install -m 0644 "$PKG/multi-user.target.d/virtrigaud-agent.conf" /etc/systemd/system/multi-user.target.d/virtrigaud-agent.conf
+  # Reloading systemd while the agent runs, after an alias to its unit is made,
+  # leaves the unit shown inactive with the process still running (a stop then
+  # does nothing and a start fails on the held journal lock). Stop the agent
+  # first, make the alias, reload, and start it again.
+  systemctl stop "vrtg-agent-$H.service"
   ln -sfn "vrtg-agent-$H.service" /etc/systemd/system/vrtg-agent.service
   printf '[Service]\nExecStop=\nExecStop=/usr/lib/virtrigaud/vrtg-agent shutdown-vms %s\nReadWritePaths=\nReadWritePaths=/var/lib/vrtg-agent-%s\n' \
     "$flags" "$H" > /etc/systemd/system/vrtg-vm-shutdown.service.d/lab-instance.conf
@@ -210,6 +215,17 @@ boot-units)
     > /etc/systemd/system/vrtg-agent-boot-start.service.d/lab-restore.conf
   printf '[Service]\nEnvironment=RESTORE_AGENT=no\n' > /etc/systemd/system/vrtg-lab-restore.service.d/lab-boot-start.conf
   systemctl daemon-reload
+  systemctl start "vrtg-agent-$H.service"
+  # The unit must be active with a live main process of the agent, and its
+  # alias must show the same one; anything else is a failure here, not later.
+  state=$(systemctl show -p ActiveState --value "vrtg-agent-$H.service")
+  pid=$(systemctl show -p MainPID --value "vrtg-agent-$H.service")
+  apid=$(systemctl show -p MainPID --value vrtg-agent.service)
+  if [ "$state" != active ] || [ -z "$pid" ] || [ "$pid" = 0 ] || [ "$apid" != "$pid" ] \
+    || ! tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q '/vrtg-agent run '; then
+    echo "vrtg-agent-$H.service is not active with the agent as its main process (state '$state', main pid '$pid', alias main pid '$apid')" >&2
+    exit 1
+  fi
   systemctl start vrtg-vm-shutdown.service vrtg-agent-boot-start.service
   echo "is-enabled vrtg-agent.service: $(systemctl is-enabled vrtg-agent.service 2>&1 || true)"
   systemctl is-active vrtg-vm-shutdown.service vrtg-agent-boot-start.service
