@@ -61,14 +61,15 @@ binding only: never the VirtualMachine's namespace or name) and sets the Host co
 | `True` | `Inconsistent` | An item the store does not explain: an executor record or uid claim without a store record, an item of another placement of a recorded VM, a leaf or runtime directory of a VM with no record, a TAP of the agent's name shape whose stamp does not parse. |
 | `True` | `Unrecorded` | An item of a placement of which the store holds neither a record nor a tombstone (a lost or replaced store). |
 | `True` | `TapListOverflow` | The host has more TAPs than one list answer of its net helper holds, so its TAPs are not counted. |
-| `True` | `Tombstoned` | Only items of placements whose Delete completed on the host (a crash after the Delete's last step). |
+| `True` | `Tombstoned` | Only items of placements whose Delete completed on the host (a crash after the Delete's last step). The agent collects these itself within a few minutes; one that stays was left for a reason (a storage binding, or a condition of the collection rule that does not hold), see [Tombstoned residue collection](per-host-agent-development.md#tombstoned-residue-collection-development-builds). |
 | `Unknown` | `NotMeasured` | The agent has no snapshot yet. |
 | `Unknown` | `NotReported` | The verified answer carries no report although an earlier one did. |
 | `Unknown` | `Stale` | The last heartbeat got no verified answer, or the agent's snapshot is older than three minutes (its collection keeps failing). |
 
 A Warning event `HostResidue` is recorded when the condition becomes `True`, and a
 Normal one when it returns to `False`. The condition is detective only: it never gates
-scheduling, and nothing is removed because of it. An agent that does not report residue
+scheduling, and the manager removes nothing because of it (only the agent collects its
+own tombstoned residue). An agent that does not report residue
 leaves the condition and `agentResidue` absent. `agentResidue` changes only when the
 report's content changes (`observedAt` is when that content was first verified;
 `snapshotAt` is when the agent took the snapshot, rounded down to five minutes). A

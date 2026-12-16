@@ -267,3 +267,39 @@ type ResidueScanner interface {
 	// taken may have seen a VM mid-change, and is taken again.
 	MutationSeq() uint64
 }
+
+// ResidueProof proves, from the operation store, that the placement (vm,
+// binding) was deleted on this host and nothing of it is recorded in the
+// store (binding nil: of the VM, for an item keyed by the VM UID alone), and
+// records the intent to remove the item; any error leaves the residue in
+// place. The agent's is *opstore.Store's ResidueCollectIntent (proof and
+// intent audit record in one transaction).
+type ResidueProof func(ctx context.Context, vm string, binding []byte) error
+
+// ResidueOutcome is what one CollectResidue did.
+type ResidueOutcome struct {
+	// Removed is the number of objects removed (several TAPs of one
+	// placement may be one item); 0 when the item was already gone or left.
+	Removed int
+	// Skipped names why the item was left in place ("" when it was not): a
+	// condition of the collection rule that did not hold, or that could not
+	// be read.
+	Skipped string
+}
+
+// ResidueCollector is implemented by an executor that removes tombstoned
+// residue: an item of a placement whose Delete this host completed. It
+// removes an item only under its VM's lock, taken only when it is free,
+// after it read again, under that lock, every condition of the rule: the
+// executor holds no record or uid claim of the placement, the VM's leaf is
+// absent or empty and no VMM of the VM is found, a TAP's stamp names
+// exactly the placement, and then proof (the store's tombstone, and no
+// live record). An item it cannot prove so is left; a missing item is
+// already collected. Each removal is idempotent and independent of the
+// others.
+type ResidueCollector interface {
+	// CollectResidue collects one item of a residue snapshot classified
+	// TOMBSTONED. An error is a removal that failed after every condition
+	// held: the item stays for the next pass.
+	CollectResidue(ctx context.Context, it residue.Item, proof ResidueProof) (ResidueOutcome, error)
+}

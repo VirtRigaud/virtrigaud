@@ -2074,6 +2074,51 @@ const (
 	// hostidentity.MaxResidueSnapshotAgeSeconds is reported NOT_MEASURED,
 	// never as current.
 	ResidueSnapshotFresh Name = "residue-snapshot-fresh"
+	// ResidueCollectStoreReady: tombstoned residue is collected only from
+	// a store that would admit operations (ready, recovered, not frozen, not
+	// quarantined), checked before and after the proof's read.
+	ResidueCollectStoreReady Name = "residue-collect-store-ready"
+	// ResidueCollectTombstone: tombstoned residue is collected only when the
+	// store holds the VM tombstone of the item's placement (of the VM, for
+	// an item keyed by the VM UID alone), read under the VM's lock.
+	ResidueCollectTombstone Name = "residue-collect-tombstone"
+	// ResidueCollectNoLiveRecord: tombstoned residue is collected only when
+	// the store holds no VM record of the VM at all (even one whose own
+	// placement is tombstoned: fail closed), read under its lock.
+	ResidueCollectNoLiveRecord Name = "residue-collect-no-live-record"
+	// ResidueCollectNoExecutorClaim: tombstoned residue is collected only
+	// when no executor record or uid claim names the item's placement (any
+	// placement of the VM, for an item keyed by the VM UID alone), read
+	// under the VM's lock.
+	ResidueCollectNoExecutorClaim Name = "residue-collect-no-executor-claim"
+	// ResidueCollectNoVMM: tombstoned residue is collected only when the
+	// VM's leaf is absent or empty and no VMM of the VM is found, read under
+	// its lock.
+	ResidueCollectNoVMM Name = "residue-collect-no-vmm"
+	// ResidueStampExact: a TAP is removed as residue of a placement (by the
+	// collection or by the forget step) only when its stamp parses and names
+	// exactly that VM and binding, and its name is the one the stamp's VM
+	// and NIC derive.
+	ResidueStampExact Name = "residue-stamp-exact"
+	// ResidueCollectVMLock: tombstoned residue is collected only under the
+	// VM's lock, taken only when it is free (a step in progress is never
+	// waited for nor raced).
+	ResidueCollectVMLock Name = "residue-collect-vm-lock"
+	// ResidueCollectBounded: one collection pass removes at most
+	// residueCollectPerPass items.
+	ResidueCollectBounded Name = "residue-collect-bounded"
+	// ResidueCollectShape: a runtime directory is collected only when it is
+	// a directory (not a symbolic link), a temporary file only when it is a
+	// regular file.
+	ResidueCollectShape Name = "residue-collect-shape"
+	// ResidueCollectIntent: before an item of tombstoned residue is removed,
+	// the residue proof and the intent audit event (with the VM tombstone's
+	// Delete) are committed in one transaction; no removal without it.
+	ResidueCollectIntent Name = "residue-collect-intent"
+	// CHForgetUnlistedTAPs: the forget step also releases every TAP stamped
+	// for the placement that the VM record does not list, before the uid
+	// claim is released.
+	CHForgetUnlistedTAPs Name = "ch-forget-unlisted-taps"
 )
 
 // All lists every guard, in a fixed order.
@@ -2327,5 +2372,8 @@ func All() []Name {
 		ResidueStampParsed, ResidueTombstoneRequired, ResidueNoLiveRecord, ResidueNoExecutorClaim, ResidueNoPopulatedLeaf,
 		ResidueRecordBindingMatch, ResiduePlacementsBounded, ResidueOwnerShape, ResidueOnlyWhenAsked, ResidueInvalidNotSigned,
 		ResidueStableSnapshot, ResidueMutationCounter, ResidueSnapshotFresh,
+		ResidueCollectStoreReady, ResidueCollectTombstone, ResidueCollectNoLiveRecord, ResidueCollectNoExecutorClaim,
+		ResidueCollectNoVMM, ResidueStampExact, ResidueCollectVMLock, ResidueCollectBounded, ResidueCollectShape,
+		CHForgetUnlistedTAPs, ResidueCollectIntent,
 	}
 }

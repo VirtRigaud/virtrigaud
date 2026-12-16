@@ -1583,10 +1583,11 @@ func (e *Executor) reboot(ctx context.Context, op executor.Operation) error {
 	return c.Reboot(ctx)
 }
 
-// forget removes the runtime directory, the VM leaf, the record and the uid
-// claim of op's VM. It
-// refuses while a VMM of the VM is found, and, removing nothing, when the
-// record or the claim is another placement's.
+// forget removes the TAPs of op's placement (those its record lists, then
+// any other whose stamp names the placement), the runtime directory, the VM
+// leaf, the record and the uid claim of op's VM. It refuses while a VMM of
+// the VM is found, and, removing nothing, when the record or the claim is
+// another placement's.
 func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 	vm, b := op.VMUID, hex.EncodeToString(op.BindingID)
 	v, err := e.vmmOnly()
@@ -1613,6 +1614,16 @@ func (e *Executor) forget(ctx context.Context, op executor.Operation) error {
 		return err
 	} else if ok {
 		if err := e.releaseNICs(ctx, vm, &rec); err != nil && !guard.Off(guard.CHNetReleaseBeforeUID) {
+			return err
+		}
+	}
+	// So does a TAP stamped for the placement that the record does not list
+	// (a crash between the TAP's creation and the record's write): every
+	// TAP whose stamp names exactly the VM and the placement, or, when the
+	// TAPs cannot be listed in one answer, each NIC name of the VM released
+	// for the placement (the net helper refuses a TAP stamped otherwise).
+	if !guard.Off(guard.CHForgetUnlistedTAPs) {
+		if _, _, err := e.releaseStampedTAPs(ctx, vm, op.BindingID, true); err != nil {
 			return err
 		}
 	}
