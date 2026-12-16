@@ -24,7 +24,7 @@ phasing) and the key findings.
 **Hypervisors in scope**: vSphere, Libvirt/KVM, Proxmox VE (all three validated
 end-to-end over S3).
 
-**Tracking**: [#236](https://github.com/projectbeskar/virtrigaud/issues/236).
+**Tracking**: [#236](https://github.com/VirtRigaud/virtrigaud/issues/236).
 
 **Related**:
 - [ADR-0001](./0001-transport-grpc-and-capi-integration.md) — gRPC is the

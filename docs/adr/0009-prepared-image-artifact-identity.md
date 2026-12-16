@@ -7,7 +7,7 @@ and the mock provider, #346; Slice 2: the manager, #347; Slice 3: vSphere, its v
 `DuplicateName` behaviour verified on vCenter 8.0.2 (see D6); Slice 4: libvirt, #349;
 Slice 5: the Proxmox guard, #348, D10); Slice 9 (docs) is pending. **Release blocker** for the release
 that ships cross-namespace `VMImage` sharing
-([#343](https://github.com/projectbeskar/virtrigaud/pull/343),
+([#343](https://github.com/VirtRigaud/virtrigaud/pull/343),
 `spec.consumerNamespaceSelector`). The slices that must land before that release are
 listed under *Implementation slices*.
 
@@ -41,14 +41,14 @@ Accepted via #345.
 
   ADR-0009 also changes **what a provider names, stamps, and accepts as "already
   prepared"**. ADR-0005 carries a pointer to this amendment.
-- [#154](https://github.com/projectbeskar/virtrigaud/issues/154) /
-  [#214](https://github.com/projectbeskar/virtrigaud/issues/214): `ImagePrepare` and
+- [#154](https://github.com/VirtRigaud/virtrigaud/issues/154) /
+  [#214](https://github.com/VirtRigaud/virtrigaud/issues/214): `ImagePrepare` and
   "Create consumes the prepared location".
-- [#343](https://github.com/projectbeskar/virtrigaud/pull/343): cross-namespace
+- [#343](https://github.com/VirtRigaud/virtrigaud/pull/343): cross-namespace
   `Provider`/`VMClass`/`VMImage` references need a grant. Sharing a `VMImage` or a
   `Provider` is now a supported, documented setup, and that makes the defect below
   reachable across tenants by design.
-- [#344](https://github.com/projectbeskar/virtrigaud/pull/344): per-Provider prepare
+- [#344](https://github.com/VirtRigaud/virtrigaud/pull/344): per-Provider prepare
   state, in flight on branch `fix/vmimage-prepare-status-by-provider-identity`. It re-keys
   `VMImage.status.providerStatus` by `<providerNamespace>/<providerName>`, records
   `providerUID` and a per-entry `taskRef`, and prepares only for VMs that have not
@@ -56,14 +56,14 @@ Accepted via #345.
   **hypervisor-side artifact** problem as a known limitation that needs a design
   record. This is that record.
 - Precedents this ADR follows:
-  [#339](https://github.com/projectbeskar/virtrigaud/pull/339) (libvirt domains named
+  [#339](https://github.com/VirtRigaud/virtrigaud/pull/339) (libvirt domains named
   `<namespace>.<name>`, 200-byte bound, `_`+16-hex truncation,
   `internal/providers/libvirt/domain_naming.go`),
-  [#333](https://github.com/projectbeskar/virtrigaud/pull/333) /
-  [#335](https://github.com/projectbeskar/virtrigaud/pull/335) (owner stamps in the
+  [#333](https://github.com/VirtRigaud/virtrigaud/pull/333) /
+  [#335](https://github.com/VirtRigaud/virtrigaud/pull/335) (owner stamps in the
   libvirt domain `<metadata>` and vSphere ExtraConfig `virtrigaud.owner.*`, bind only
   on a matching UID, reserved ExtraConfig keys stripped from OVFs),
-  [#334](https://github.com/projectbeskar/virtrigaud/pull/334) (libvirt image-path
+  [#334](https://github.com/VirtRigaud/virtrigaud/pull/334) (libvirt image-path
   confinement and reserved file names).
 
 No `v1beta1` spec change. There are additive proto fields and additive status fields

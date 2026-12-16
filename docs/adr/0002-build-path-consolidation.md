@@ -10,7 +10,7 @@
 
 **Author**: William Rizzo ([@wrkode](https://github.com/wrkode))
 
-**Related issue**: [#92](https://github.com/projectbeskar/virtrigaud/issues/92)
+**Related issue**: [#92](https://github.com/VirtRigaud/virtrigaud/issues/92)
 
 ## Context
 
@@ -120,11 +120,11 @@ Changes `--metrics-secure` default from `false` to `true`. Breaking: operators w
 
 ## References
 
-- Issue: [#92](https://github.com/projectbeskar/virtrigaud/issues/92) — chore: remove orphan cmd/main.go and root Dockerfile
-- PR [#115](https://github.com/projectbeskar/virtrigaud/pull/115) — PR-1 (cmd/manager parity)
-- PR [#117](https://github.com/projectbeskar/virtrigaud/pull/117) — PR-2 (Dockerfile parametrization)
-- PR [#119](https://github.com/projectbeskar/virtrigaud/pull/119) — PR-3 (Makefile redirect; fixes #113)
-- PR [#121](https://github.com/projectbeskar/virtrigaud/pull/121) — PR-4 (remove orphans)
-- PR [#85](https://github.com/projectbeskar/virtrigaud/pull/85) — `internal/version` populated; prerequisite for `--version` flag port
-- PR [#112](https://github.com/projectbeskar/virtrigaud/pull/112) — G6 per-Provider CircuitBreaker; exposed the dual-path porting tax
+- Issue: [#92](https://github.com/VirtRigaud/virtrigaud/issues/92) — chore: remove orphan cmd/main.go and root Dockerfile
+- PR [#115](https://github.com/VirtRigaud/virtrigaud/pull/115) — PR-1 (cmd/manager parity)
+- PR [#117](https://github.com/VirtRigaud/virtrigaud/pull/117) — PR-2 (Dockerfile parametrization)
+- PR [#119](https://github.com/VirtRigaud/virtrigaud/pull/119) — PR-3 (Makefile redirect; fixes #113)
+- PR [#121](https://github.com/VirtRigaud/virtrigaud/pull/121) — PR-4 (remove orphans)
+- PR [#85](https://github.com/VirtRigaud/virtrigaud/pull/85) — `internal/version` populated; prerequisite for `--version` flag port
+- PR [#112](https://github.com/VirtRigaud/virtrigaud/pull/112) — G6 per-Provider CircuitBreaker; exposed the dual-path porting tax
 - Companion: [ADR-0001](./0001-transport-grpc-and-capi-integration.md) — gRPC transport choice
