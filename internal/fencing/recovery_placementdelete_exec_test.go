@@ -63,9 +63,10 @@ type pdExec struct {
 	mu      sync.Mutex
 	vmm     bool
 	effects map[string]int
-	// failCreate fails a Create's step in doubt (its effect unknown);
-	// probe fails every inspection.
+	// failCreate and failDelete fail a Create's or a Delete's step in doubt
+	// (its effect unknown); probe fails every inspection.
 	failCreate error
+	failDelete error
 	probe      error
 }
 
@@ -78,6 +79,9 @@ func (e *pdExec) Run(_ context.Context, op executor.Operation, _ executor.Step) 
 	defer e.mu.Unlock()
 	if op.Kind == providerv1.OperationKind_OPERATION_KIND_CREATE && e.failCreate != nil {
 		return e.failCreate
+	}
+	if op.Kind == providerv1.OperationKind_OPERATION_KIND_DELETE && e.failDelete != nil {
+		return e.failDelete
 	}
 	e.effects[hex.EncodeToString(op.OpID)]++
 	if op.Kind == providerv1.OperationKind_OPERATION_KIND_DELETE {

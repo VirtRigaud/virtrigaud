@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"testing"
 	"time"
 
@@ -49,12 +50,12 @@ type goneOpFixture struct {
 }
 
 // newGoneOpFixture builds the fixture.
-func newGoneOpFixture(t *testing.T) *goneOpFixture {
+func newGoneOpFixture(t *testing.T, held bool) *goneOpFixture {
 	t.Helper()
 	f := &pdExecFixture{claimFixture: newClaimFixture(t), vmName: "gone-vm"}
 	b, err := hex.DecodeString(f.binding)
 	require.NoError(t, err)
-	f.host = newStoreHostWith(t, string(f.provider.UID), "h1", string(f.owner), f.ns, f.vmName, b, func() time.Time { return f.now }, true)
+	f.host = newStoreHostWith(t, string(f.provider.UID), "h1", string(f.owner), f.ns, f.vmName, b, func() time.Time { return f.now }, held)
 	f.px = &PlacementDeleteEvaluator{Authority: f.auth, Reader: f.cl, Prover: f.host, Now: func() time.Time { return f.now }}
 	f.events = krecord.NewFakeRecorder(100)
 	f.r.Recorder = f.events
@@ -177,7 +178,7 @@ func (g *goneOpFixture) requireRejected(req *infrav1alpha1.FencingRecoveryReques
 // and claim_release releases its Orphaned claims.
 func TestGoneVMOperation_ReleaseThenPlacementDelete(t *testing.T) {
 	ctx := context.Background()
-	g := newGoneOpFixture(t)
+	g := newGoneOpFixture(t, true)
 	claims, _ := g.claimsOf("h1", true)
 	pd := g.run(g.filePD("pd", false))
 	requirePD(t, pd, infrav1alpha1.PhaseApproved, ReasonPlacementBusy)
@@ -247,7 +248,7 @@ func TestGoneVMOperation_ReleaseThenPlacementDelete(t *testing.T) {
 // ends as an operation action on an existing VM does (Failed, the host's
 // reason named); the placement stays busy.
 func TestGoneVMOperation_ReinspectProvesNothing(t *testing.T) {
-	g := newGoneOpFixture(t)
+	g := newGoneOpFixture(t, true)
 	g.host.set(func() { g.host.exec.probe = nil })
 	req := g.run(g.fileOp("reinspect", infrav1alpha1.ActionOperationReinspect, hex.EncodeToString(g.host.createOp), nil))
 	requirePD(t, req, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
@@ -268,7 +269,7 @@ func TestGoneVMOperation_ReinspectProvesNothing(t *testing.T) {
 // then neither fails the host nor names the operation (guard
 // fencing-gone-op-record-from-answers).
 func TestGoneVMOperation_RecordOnlyFromAnswers(t *testing.T) {
-	g := newGoneOpFixture(t)
+	g := newGoneOpFixture(t, true)
 	// The answer asked for the record does not verify (the first two are
 	// the evaluations before the consumption).
 	g.host.set(func() {
@@ -327,7 +328,7 @@ func TestGoneVMOperation_Refusals(t *testing.T) {
 	}
 	for name, tc := range waits {
 		t.Run(name, func(t *testing.T) {
-			g := newGoneOpFixture(t)
+			g := newGoneOpFixture(t, true)
 			g.host.set(func() {
 				if tc.op != nil {
 					g.host.editOp = func(a *PlacementOperationAnswer) { tc.op(g, a) }
@@ -366,7 +367,7 @@ func TestGoneVMOperation_Refusals(t *testing.T) {
 	}
 	for name, tc := range rejects {
 		t.Run(name, func(t *testing.T) {
-			g := newGoneOpFixture(t)
+			g := newGoneOpFixture(t, true)
 			g.host.set(func() {
 				if tc.op != nil {
 					g.host.editOp = func(a *PlacementOperationAnswer) { tc.op(g, a) }
@@ -399,7 +400,7 @@ func TestGoneVMOperation_Refusals(t *testing.T) {
 // reads the host's answers.
 func TestGoneVMOperation_VMPresent(t *testing.T) {
 	ctx := context.Background()
-	g := newGoneOpFixture(t)
+	g := newGoneOpFixture(t, true)
 	vm := &infrav1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: g.ns, Name: "live-vm"},
 		Spec: infrav1beta1.VirtualMachineSpec{ProviderRef: infrav1beta1.ObjectRef{Name: g.provider.Name},
 			ClassRef: infrav1beta1.ObjectRef{Name: "small"}, ImageRef: &infrav1beta1.ObjectRef{Name: "image"}}}
@@ -441,7 +442,7 @@ func TestGoneVMOperation_VMPresent(t *testing.T) {
 // the request waits; the regulated profile counts no approval for an
 // operation_release in the gone-VM form either.
 func TestGoneVMOperation_NoProverAndRegulated(t *testing.T) {
-	g := newGoneOpFixture(t)
+	g := newGoneOpFixture(t, true)
 	g.x.GoneVM = nil
 	req := g.run(g.fileOp("unjudged", infrav1alpha1.ActionOperationRelease, "", nil))
 	g.requireWaiting(req, "cannot name the operation of a gone VirtualMachine")
@@ -452,6 +453,55 @@ func TestGoneVMOperation_NoProverAndRegulated(t *testing.T) {
 	requirePhase(t, reg.Status, infrav1alpha1.PhasePending, ReasonAwaitingApprovals)
 	assert.False(t, g.consumed(reg))
 	assert.False(t, g.x.Pending(string(g.provider.UID), "h1"))
+}
+
+// A placement_delete's own Delete held OUTCOME_UNKNOWN (an admin-origin
+// operation: host-assigned attempt, no request digest) is settled by an
+// operation_release in the gone-VM form naming its op_id; a new
+// placement_delete then deletes the placement.
+func TestGoneVMOperation_PlacementDeleteHeld(t *testing.T) {
+	ctx := context.Background()
+	g := newGoneOpFixture(t, false)
+	g.host.set(func() { g.host.exec.vmm = false })
+	pd := g.run(g.filePD("pd", false))
+	requirePD(t, pd, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	require.Len(t, g.host.admitted, 1)
+	del := g.host.admitted[0]
+	inDoubt := func(on bool) {
+		g.host.exec.mu.Lock()
+		defer g.host.exec.mu.Unlock()
+		g.host.exec.failDelete, g.host.exec.probe = nil, nil
+		if on {
+			g.host.exec.failDelete, g.host.exec.probe = errors.New("connection reset"), errors.New("probe failed")
+		}
+	}
+	inDoubt(true)
+	v, _ := g.host.s.Execute(ctx, opstore.OpRef{EnrolmentID: g.host.enrol, OpID: del}, nil)
+	require.Equal(t, opstore.StateOutcomeUnknown, v.State)
+	pd = g.reconcile(pd)
+	require.Equal(t, infrav1alpha1.PhaseFailed, pd.Status.Phase)
+	assert.Contains(t, execCond(t, pd).Message, hex.EncodeToString(del))
+
+	rel := g.run(g.fileOp("rel", infrav1alpha1.ActionOperationRelease, hex.EncodeToString(del), nil))
+	requirePD(t, rel, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	rec, ok := g.pdRecord(rel)
+	require.True(t, ok)
+	assert.Equal(t, del, rec.HostAction.Operation.OpID)
+	assert.Equal(t, providerv1.OperationKind_OPERATION_KIND_DELETE, rec.HostAction.Operation.Kind)
+	taken, res := g.deliverOp()
+	require.True(t, taken)
+	require.Equal(t, opstore.OperationAdminApplied, res.Outcome, "%s %s", res.State, res.Reason)
+	rel = g.reconcile(rel)
+	requirePD(t, rel, infrav1alpha1.PhaseCompleted, ReasonCompleted)
+
+	inDoubt(false)
+	pd2 := g.run(g.filePD("pd2", false))
+	requirePD(t, pd2, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	require.Len(t, g.host.admitted, 2, "the host admits a new Delete after the release")
+	_, err := g.host.s.Execute(ctx, opstore.OpRef{EnrolmentID: g.host.enrol, OpID: g.host.admitted[1]}, nil)
+	require.NoError(t, err)
+	pd2 = g.reconcile(pd2)
+	requirePD(t, pd2, infrav1alpha1.PhaseCompleted, ReasonPlacementDeleted)
 }
 
 // The CRD: opID is required unless bindingID is set; bindingID is 32

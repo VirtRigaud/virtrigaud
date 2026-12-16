@@ -513,7 +513,8 @@ func (x *PlacementDeleteExecutor) follow(ctx context.Context, p *placementExecPa
 		return x.complete(ctx, p, digest, pd, enrolment)
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN:
 		return x.refused(ctx, p, digest, fmt.Sprintf("the host holds the Delete %s with its outcome unknown (%s); it changes nothing "+
-			"more on its own: settle it with operation_reinspect or operation_release naming that op_id", opHex, oa.OutcomeReason))
+			"more on its own: settle it with operation_reinspect or operation_release naming that op_id and the placement "+
+			"(parameters.operation.opID and bindingID: the VirtualMachine is gone)", opHex, oa.OutcomeReason))
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNKNOWN_TO_AGENT:
 		return x.refused(ctx, p, digest, fmt.Sprintf("the host does not know the enrolment the Delete %s was recorded under (it was "+
 			"enrolled again); file a new request", opHex))

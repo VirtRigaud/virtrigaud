@@ -30,7 +30,7 @@ the attestation of every host at the new generation
 **host action executor**, which carries out approved `quarantine`, `fence`,
 `jump_approval` and `reenrol` requests ([Host actions](#host-actions)) and the
 `operation_reinspect` and `operation_release` requests that settle a VM operation held with
-its outcome unknown
+its outcome unknown, also of a VirtualMachine that is gone
 ([Operations held with their outcome unknown](#operations-held-with-their-outcome-unknown)),
 and the **claim release executor**, which carries out approved `claim_release` requests
 that release `Orphaned` network address claims on their host's signed proof
@@ -1059,6 +1059,62 @@ host's consumed request journal and its audit event naming the request
 (`recovery-request/<uid>`), the agent's log of each step's proof, and the VM's
 `OperationSignedOutcome` event when the attempt closes.
 
+### When the VirtualMachine is gone
+
+A VirtualMachine force-deleted (or deleted with `orphan-on-delete`) while one of its
+operations was held `OutcomeUnknown` leaves no status that names the attempt, but its host
+still holds the operation and keeps the placement busy: a `placement_delete` of it waits
+`PlacementBusy` ([Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)).
+The same two actions settle it in the **gone-VM form**: `parameters.operation.bindingID`
+names the placement (with `vm.uid`), and `opID` is optional.
+
+```yaml
+spec:
+  action: operation_release                # or operation_reinspect
+  hosts: [host-a]                          # exactly the placement's host
+  parameters:
+    operation:
+      vm: {namespace: tenant-a, name: web-1, uid: 7d1e...}   # the gone VM, as its host recorded the placement's owner
+      bindingID: 9a4b...                   # the placement's binding, 32 hex characters
+      # opID: 5c0f...                      # optional: without it, the operation that holds the placement
+```
+
+Without `bindingID` the request is the form above, unchanged: the VirtualMachine must exist.
+With it, the VirtualMachine must be gone, and the manager names the operation **only from
+the host's own signed answers**, never from a status. Before anything is consumed, and
+again when the host's record is written, it checks, in this order, failing closed:
+
+| Check | When it fails |
+|---|---|
+| The VirtualMachine is gone, read uncached: by the request's namespace and name, and in a paged, cluster-wide list by uid (the checks of a `placement_delete`) | an object with the uid: `Rejected` (use the form without `bindingID`); being deleted: waits. One message whether it was found by name or by uid; another namespace's object is never named |
+| The host's residue report, asked for after that reading: verified, from the request's host, at most 2 minutes old, **measured** from a snapshot at most 3 minutes old that lists every placement, and listing the placement | waits |
+| The report records the placement for the request's Provider, and, when it names an owner, for the request's VirtualMachine (namespace and name) | `Rejected`; the recorded owner is never named |
+| An operation holds the placement, and it is the request's `opID` when the request names one | `Rejected` |
+| The host's signed answer about that operation under its **active** enrolment (`TaskStatus`), asked for after the reading too: verified, from the request's host, at most 2 minutes old, signed under the residue report's enrolment and store, about that `op_id` | waits |
+| The host records the operation `OUTCOME_UNKNOWN`, for the request's VM uid and binding, with a kind and an attempt number | `Rejected` |
+
+The identity so read (`op_id`, binding, VM UID, kind, attempt number) goes into the host's
+`host_action` record, under the enrolment and the store that signed it, before anything is
+sent; from then on the request is the same as one on an existing VirtualMachine: the grant
+names the record, the host matches it against its own record (so a wrong identity can only
+make it refuse), the hold is kept when a reinspection proves nothing, and a restart reads
+the record from the log. The requester's verb, the approvals, the regulated profile's count,
+the seal and the recovery policy are those of the form without `bindingID`; no new verb or
+role is involved. A manager without per-host agent enrolment cannot read the host's answers
+and leaves such a request `Approved` until it expires.
+
+This also settles a `placement_delete`'s own Delete held `OUTCOME_UNKNOWN`: name the op_id
+its request's status shows.
+
+After an `operation_release`, the host signs the operation `FAILED_DIRTY` with the reason
+`operation_release` and admits a Delete of the placement and nothing else. A
+`placement_delete` of the placement then no longer waits `PlacementBusy`: the manager asks
+the host about the busy operation and counts the placement settled only on that signed
+answer (fresh, verified, same enrolment and store, the placement's VM uid and binding). A
+placement left `CREATING` by a released launch is deleted like any other. The usual
+sequence for a launch held `OUTCOME_UNKNOWN` whose VirtualMachine was force-deleted is
+therefore `operation_release` (gone-VM form), then `placement_delete`, then `claim_release`.
+
 ## Orphaned network address claims
 
 A `NetworkAddressClaim` is left `Orphaned` (hold reason `OwnerGone`) when its
@@ -1270,7 +1326,7 @@ checks, in this order, failing closed:
 | The host's residue report, in a verified host answer signed under the same enrolment, fresh, **measured**, from a snapshot at most 3 minutes old, and listing the placement | waits (`PlacementResidueUnreported`): a host whose agent sends no measured report is never acted on |
 | The report records the placement for the request's Provider | `Rejected` (`ProviderMismatch`): a record of another Provider, or of none, is never touched through this one |
 | When the report names the placement's owner, it is the request's VirtualMachine (namespace and name) | `Rejected` (`PlacementOwnerMismatch`); the recorded owner is never named |
-| No operation holds the placement: the report names no busy operation, and neither the report nor the answer says `CREATING` | waits (`PlacementBusy`): settle the operation first (`operation_reinspect` or `operation_release`); a busy placement never reads `PlacementDeletePending` |
+| No operation holds the placement: the report names no busy operation, and neither the report nor the answer says `CREATING`, unless the busy operation is one the host signs released (`FAILED_DIRTY`, reason `operation_release`, asked about under its active enrolment, fresh, same enrolment and store) | waits (`PlacementBusy`): settle the operation first (`operation_reinspect` or `operation_release`, in the [gone-VM form](#when-the-virtualmachine-is-gone)); a busy placement never reads `PlacementDeletePending` |
 | The report shows the VMM running only if the request says `whenRunning: Stop` | waits (`PlacementVMRunning`) |
 
 All of them hold: the request is consumed (see below). A refusal never consumes the
@@ -1333,7 +1389,7 @@ before the status says `Failed`, and nothing is sent for the request afterwards:
 | The stored record cannot be read from the authority log | retried until `notAfter`; then `Failed` |
 | The host cannot be asked about the op_id by `notAfter` | `Failed` (`HostActionFailed`); a Delete the host admitted before still completes on its own, and its `DELETED` is then the `claim_release` proof |
 | The host signs the Delete `FAILED_CLEAN` or `FAILED_DIRTY` | `Failed`; a dirty Delete leaves the placement to a new request |
-| The host holds the Delete `OUTCOME_UNKNOWN` | `Failed`, naming the op_id; the host changes nothing more on its own. Settling it needs `operation_reinspect` or `operation_release` naming that op_id, which today require the VirtualMachine object (see [Not implemented yet](#not-implemented-yet)) |
+| The host holds the Delete `OUTCOME_UNKNOWN` | `Failed`, naming the op_id; the host changes nothing more on its own. Settling it needs `operation_reinspect` or `operation_release` naming that op_id in the [gone-VM form](#when-the-virtualmachine-is-gone) |
 | The host signs another identity or intent digest under the op_id, the placement `DELETED` by another op_id, or answers under another enrolment (re-enrolled) | `Failed`, never `Completed` |
 
 **Restarts.** Nothing is trusted from status: a restarted manager reads the consumption,
@@ -1585,10 +1641,23 @@ Against envtest's API server (`internal/fencing`):
   `OP_ID_CONFLICT` with and without the host's operation; final and retried refusals; a
   finished record never acted on again; and the delivery's gates and the signed answers
   (`internal/controller`);
+- operation actions on a gone VirtualMachine: on envtest (`internal/fencing`) with the
+  agent's real operation store in fencing mode holding a launch `OUTCOME_UNKNOWN`: a
+  `placement_delete` waiting `PlacementBusy`, an `operation_release` naming no op_id
+  consumed with the Create's identity from the host's answers in its record (kept across a
+  restart) and applied by the store, the placement still busy without the host's signed
+  release, then the `placement_delete` `Completed` on `DELETED` and a `claim_release` of
+  the VM's claims; a reinspection that proves nothing (`Failed`, the hold kept); no record
+  from an answer the driver hands over; refusals with nothing consumed: the VM present (by
+  name, by uid under another name, being deleted), an unverified, stale, pre-reading,
+  other-host, other-enrolment or other-store answer, an unmeasured report, another
+  Provider or owner (never named), a named op_id that does not hold the placement, an
+  operation not `OUTCOME_UNKNOWN` or of another VM or binding; a manager without the
+  host's answers; the regulated profile; the CRD's rules;
 - mutation guards (`internal/fencing/mutation_guard.go`,
   `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`,
   `internal/fencing/mutation_guard_batch.go`, `internal/fencing/mutation_guard_claimrelease.go`,
-  `internal/fencing/mutation_guard_placementdelete.go`,
+  `internal/fencing/mutation_guard_placementdelete.go`, `internal/fencing/mutation_guard_goneop.go`,
   `internal/controller/mutation_guard.go`,
   `internal/operation/grantverify/mutation_guard.go`,
   `internal/agent/internal/guard/guard.go`, `hack/agent-mutation.sh`): each switched off
@@ -1601,12 +1670,6 @@ Against envtest's API server (`internal/fencing`):
   host's running VMs on the network), so `claim_release` accepts only the host's signed
   `DELETED` placement. A VM still present on an unreachable or lost host keeps its
   addresses taken.
-- Settling an operation of a VirtualMachine that is gone: `operation_reinspect` and
-  `operation_release` read the operation from the VM's attempt marker, so neither settles a
-  held operation once the VM object is gone, including a `placement_delete`'s own Delete
-  held `OUTCOME_UNKNOWN`. Such a placement stays on its host (`PlacementBusy` for a new
-  `placement_delete`).
-
 - Settling an operation held `OutcomeUnknown` by resuming it: a reinspection that proves
   some steps but finds a later one never begun keeps the hold (`step_not_started`); only a
   release and a Delete of the VM move on. Operations of an earlier, frozen enrolment, and

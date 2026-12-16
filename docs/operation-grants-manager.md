@@ -116,6 +116,37 @@ The placement delete executor (`internal/fencing/placementdelete_exec.go`) sends
   immediately before every send. See
   [Placements of a gone VirtualMachine](fencing-recovery-requests.md#placements-of-a-gone-virtualmachine).
 
+### Operation actions on a gone VirtualMachine
+
+An `operation_reinspect` or `operation_release` grant names one operation's identity
+(`op_id`, binding, VM UID, kind, attempt), which the host matches against its own record.
+For a VirtualMachine that exists the manager reads it from the VM's attempt marker. For one
+that is gone (the request's `parameters.operation.bindingID` set) there is no marker, and
+the host action executor (`internal/fencing/hostaction_operation_gone.go`) reads it only
+from the host's signed answers, through `controller.PlacementDeleteHost`:
+
+- the VirtualMachine is read gone first (uncached, by name and in a paged cluster-wide list
+  by uid);
+- then, asked after that reading, the host's verified residue report must list the
+  placement for the request's Provider (and owner, when recorded) held by an operation (the
+  request's `opID`, or the one it reports), and the host's verified signed `TaskStatus`
+  answer about that operation, asked under the host's **active** enrolment
+  (`PlacementDeleteHost.HeldOperationAnswer`) and signed under the same enrolment and
+  store, must record it `OUTCOME_UNKNOWN` for the request's VM UID and binding, with its
+  kind and attempt number. Both answers are at most 2 minutes old;
+- the identity so read is written in the request's `host_action` record under that
+  enrolment and store before any grant; every grant then names the record, never a
+  status, exactly as for an existing VM. The grant's shape, its verification at the host
+  and the agent's admission are unchanged.
+
+A `placement_delete` judges a placement busy unless its busy operation is the request's
+own Delete or one the host signs released: the executor asks the host about the busy
+operation (same `HeldOperationAnswer`) and needs `FAILED_DIRTY` with the reason
+`operation_release`, fresh, under the residue report's enrolment and store, for the
+placement's VM UID and binding. That is what the host's own admission requires (a released
+operation admits a Delete of its VM and nothing else). See
+[When the VirtualMachine is gone](fencing-recovery-requests.md#when-the-virtualmachine-is-gone).
+
 ## Sending: two phases
 
 A client in operation-identity mode (`grpc.NewOperationIdentityClient`, development builds
@@ -866,7 +897,7 @@ attempt:
 | `OperationHostRevoked` | The host of an attempt in flight is revoked (its Host's `spec.revoked` is `true`, or its `AgentEnrolled` condition is `False/Revoked`), so the enrolment the attempt's intent names is retired. Nothing is sent; the intent Secret is kept as evidence. Reported instead of `OperationIntentTampered` for this cause only. The VM's `status.powerState` is the last one known before the revoke (the message says so): a revoked host is never asked again, so nothing confirms it. | Operator: check the VM on the host by hand, then release it as below (or re-enrol the host). |
 | `OperationRequestTooLarge` | The request (with its user data) is over 768 KiB. | Make the user data smaller. |
 | `OperationFailedDirty` | The Provider reported the operation failed after an irreversible step began. | For a power or Reconfigure attempt: check the VM on its host, then acknowledge that exact attempt with `kubectl annotate vm <name> virtrigaud.io/acknowledge-operation=<its opID>` (from `status.operationAttempts`). The manager removes the annotation, records an `OperationAcknowledged` event, and, after the next Describe, a new attempt of that kind may follow. The annotation does nothing for another op_id or for a Create or Delete. For a Create or Delete: operator. A Create on a per-host agent whose failing step the agent recorded definitely not performed (its `not_performed` reason, such as a VMM helper killed during the launch, or a net helper that refused the VM's TAP) does not hold the VM on its host, and the condition message says so: delete the VirtualMachine **without** `orphan-on-delete` or `force-delete`. The signed Delete removes what the Create left (the prepared disks and seed, the VM's uid binding and cgroup leaf, its records and runtime directory), the host signs the placement `DELETED`, and the VM's network address claims are released with that proof. So does a Create its host ended on an approved `operation_release` recovery request (reason `operation_release`). See "A Create that failed dirty on a step not performed" and "A Create released by `operation_release`" below. |
-| `OperationOutcomeUnknown` | The Provider cannot tell what the attempt did (an `Unknown` outcome, or a refusal of a re-delivery that proves nothing about an earlier one). The same attempt is asked about, or re-sent, every 5 minutes. | Resolves itself if the Provider later reports a terminal outcome. Otherwise, on a host in fencing mode, an approved [`operation_reinspect` or `operation_release`](fencing-recovery-requests.md) recovery request settles it on the host's own record (the condition message names these first): `operation_reinspect` records it completed only on the host's proof; `operation_release` lets a Delete of the VM in, after which a plain delete removes the VM from its host. Use `orphan-on-delete` or `force-delete` only when neither is possible, after checking the host by hand: either can remove the VirtualMachine object without its host being cleaned up, so what the attempt made may stay on the host unmanaged, and, unless the host completes a Delete of the VM first, its network address claims are left `Orphaned` (see [network-address-claims.md](network-address-claims.md#known-limitations)). |
+| `OperationOutcomeUnknown` | The Provider cannot tell what the attempt did (an `Unknown` outcome, or a refusal of a re-delivery that proves nothing about an earlier one). The same attempt is asked about, or re-sent, every 5 minutes. | Resolves itself if the Provider later reports a terminal outcome. Otherwise, on a host in fencing mode, an approved [`operation_reinspect` or `operation_release`](fencing-recovery-requests.md) recovery request settles it on the host's own record (the condition message names these first): `operation_reinspect` records it completed only on the host's proof; `operation_release` lets a Delete of the VM in, after which a plain delete removes the VM from its host. Use `orphan-on-delete` or `force-delete` only when neither is possible, after checking the host by hand: either can remove the VirtualMachine object without its host being cleaned up, so what the attempt made may stay on the host unmanaged, and, unless the host completes a Delete of the VM first, its network address claims are left `Orphaned` (see [network-address-claims.md](network-address-claims.md#known-limitations)). A held operation of a VM already removed that way is still settled by the same requests in their [gone-VM form](fencing-recovery-requests.md#when-the-virtualmachine-is-gone), after which a `placement_delete` removes the placement. |
 | `OperationUnknownToAgent` | The host has no record of the attempt's task. | Operator. |
 | `OperationProviderMismatch` | The host refused the operation as coming from another Provider. The same attempt is re-sent every 5 minutes. | Fix the host's enrolment, or operator. |
 | `OperationDeleteUnconfirmed` | The VM is being deleted and its host answers that there is no such VM, or its Provider is gone (see above). The same attempt is re-sent every 5 minutes. | Operator. |

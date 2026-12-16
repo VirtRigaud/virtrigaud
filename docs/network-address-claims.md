@@ -247,10 +247,11 @@ build, for `placement_delete`) and `--dev-network-claims`.
 - An `Orphaned` claim whose host signs the placement `NO_RECORD` (its records
   are gone), whose host's tombstone was pruned, or whose host is quarantined,
   revoked, retired or cannot be reached stays `Orphaned`, its address taken:
-  no `DELETED` answer can be had. A `placement_delete` whose Delete the host
-  holds with its outcome unknown cannot be settled while the VirtualMachine
-  object is gone (see
-  [fencing-recovery-requests.md](fencing-recovery-requests.md#not-implemented-yet)).
+  no `DELETED` answer can be had. An operation the host holds with its
+  outcome unknown (a launch, or a `placement_delete`'s own Delete) keeps the
+  placement until an `operation_reinspect` or `operation_release` settles it,
+  in the gone-VM form once the VirtualMachine object is gone (see
+  [fencing-recovery-requests.md](fencing-recovery-requests.md#when-the-virtualmachine-is-gone)).
   Prefer a plain delete over the two annotations whenever the host can be
   reached.
 

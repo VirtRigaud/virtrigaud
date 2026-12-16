@@ -24,7 +24,10 @@ package fencing
 // and the op_id against its own record under its active enrolment, so a
 // marker edited in the status can only make the host refuse. Before the
 // request is consumed the VM must exist with that uid, use the request's
-// Provider, and hold that attempt in flight on the request's one host.
+// Provider, and hold that attempt in flight on the request's one host. A
+// request that names the placement of a gone VirtualMachine instead
+// (parameters.operation.bindingID) takes the identity from the host's own
+// signed answers (hostaction_operation_gone.go).
 
 import (
 	"context"

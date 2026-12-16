@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 22:00] - operation_reinspect and operation_release settle a held operation of a gone VirtualMachine from the host's signed answers (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/infra.virtrigaud.io_fencingrecoveryrequests.yaml`: `parameters.operation.bindingID` (optional, 32 lower-case hex characters) selects the gone-VM form of `operation_reinspect` and `operation_release`: the request names the placement (`vm.uid` and `bindingID`) and, optionally, `opID` (without it, the operation that holds the placement). `opID` is now optional only in that form (CEL: `has(self.opID) || has(self.bindingID)`). Additive (v1alpha1, development builds only); the spec digest of existing requests is unchanged.
+- `internal/fencing/hostaction_operation_gone.go`, `internal/fencing/hostaction_executor.go`: `GoneVMOperations` (`HostActionExecutor.GoneVM`). In the gone-VM form the VirtualMachine must be gone (read uncached by name and in a paged cluster-wide list by uid, as for `placement_delete`; present: rejected, being deleted: waits); then, asked after that reading, the host's fresh verified residue report must list the placement for the request's Provider and owner, held by the named (or reported) operation, and the host's fresh verified signed `TaskStatus` answer about that operation under its active enrolment, signed under the same enrolment and store, must record it `OUTCOME_UNKNOWN` for the request's VM UID and binding with a kind and attempt. The identity so read is written into the per-host `host_action` record under that enrolment and store at an evaluation, before anything is sent (never from the answer the driver hands over); from then on the request is an ordinary operation action. Approvals, seal, verbs, the regulated profile's count, grant shape and agent admission are unchanged. Messages never name another tenant's object or the recorded owner.
+- `internal/controller/placement_delete_host.go`, `cmd/manager/fencing.go`, `cmd/manager/main.go`: `PlacementDeleteHost.HeldOperationAnswer` (the signed operation answer under the host's active enrolment, Provider checked by uid) and the operation answer's attempt and store; wired with the manager's uncached reader when per-host agent enrolment and the host action executor are configured.
+- `internal/fencing/mutation_guard_goneop.go`, `internal/fencing/mutation_guard.go`, `internal/fencing/lock_test.go`, `hack/agent-mutation.sh`: guards `fencing-gone-op-*` and `fencing-placement-released-proof`, each killed by a test.
+- `internal/fencing/recovery_goneop_test.go`, `internal/fencing/recovery_placementdelete_exec_test.go`, `internal/controller/placement_delete_host_test.go`: envtest against the agent's real operation store in fencing mode: a launch held `OUTCOME_UNKNOWN` of a gone VM, `placement_delete` waiting `PlacementBusy`, `operation_release` naming no op_id (identity from the host's answers, kept across a restart), then `placement_delete` `Completed` on `DELETED` and `claim_release` completing; a `placement_delete`'s own Delete held `OUTCOME_UNKNOWN` released and deleted by a new request; a reinspection that proves nothing; refusals (VM present, being deleted, unverified, stale, pre-reading, other-host, other-enrolment, other-store answers, unmeasured report, another Provider or owner, a named op_id not holding the placement, not `OUTCOME_UNKNOWN`, another VM or binding); no host answers; the regulated profile; the CRD rules.
+
+### Changed
+- `internal/fencing/placementdelete.go`: a placement whose busy operation the host signs released (`FAILED_DIRTY` with the reason `operation_release`, fresh, same enrolment and store, the placement's VM UID and binding) no longer waits `PlacementBusy`, also when it is `CREATING` (a released launch); the VirtualMachine-gone read is shared with the gone-VM form.
+- `internal/fencing/placementdelete_exec.go`: a placement delete's Delete held `OUTCOME_UNKNOWN` names the gone-VM form to settle it.
+- `docs/fencing-recovery-requests.md`, `docs/operation-grants-manager.md`, `docs/network-address-claims.md`, `examples/fencing-recovery-request.yaml`, `internal/fencing/recovery_seal_test.go`: the gone-VM form, its checks and the release-then-`placement_delete` sequence; the "not implemented" entry and the known limitation it closes are removed; an example request (and the stale "only judged" note on the `placement_delete` example corrected).
+
+### Why
+A placement whose operation ended `OUTCOME_UNKNOWN` stays busy on its host; once its VirtualMachine was force-deleted no status named the operation, so it could never be settled and `placement_delete` waited `PlacementBusy` for good. The identity now comes only from the host's own fresh signed answers, and the host still matches it against its own record.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-16 21:00] - placement_delete carried out: one recorded op_id, the host's own Delete, completed only on its signed DELETED (development builds only)
 **Author:** @wrkode (William Rizzo)
 
