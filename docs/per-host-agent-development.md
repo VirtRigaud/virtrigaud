@@ -1953,9 +1953,14 @@ every heartbeat. Nothing is removed: the report is evidence and a discovery tool
   in one read transaction of the operation store, every store VM record (with its
   owner and busy operation), the storage binding records, and the VM tombstones of
   every VM the snapshot names. It takes no VM's lock and changes nothing. A snapshot
-  during which an executor step ended is discarded and taken again (at most three
-  times); a read that fails keeps the previous snapshot. A snapshot is taken at most
-  once a minute, off the request path.
+  during which the executor did something that may change what it lists (a step
+  started or ended, the network reconcile made or released a TAP, every VM was
+  stopped) is discarded and taken again, at most three times; a lock taken only to
+  read (the network reconcile's check of a VM with nothing to do) does not count. A
+  read that fails keeps the previous snapshot, and a snapshot older than five minutes
+  is reported `NOT_MEASURED`, never as current. A snapshot is taken at most once a
+  minute, off the request path. A record or claim name that is not a regular file is
+  counted as `INCONSISTENT` and never opened; a TAP list that overflows counts no TAP.
 - **Classes.** Each item is in exactly one class:
   - `OWNED`: the store records the item's VM, and the item is of that record's
     placement (or is keyed by the VM UID alone: a leaf, a runtime directory, a

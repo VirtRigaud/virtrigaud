@@ -593,7 +593,9 @@ decides nothing from it:
   marks the report, so a request that lost its `residue_version` in transit is not
   detected: the manager then shows the report as not reported.
 - **State.** `MEASURED` or `NOT_MEASURED`; a `NOT_MEASURED` report carries nothing
-  else. A measured report's snapshot is at most one day old (`snapshot_age_seconds`).
+  else. A measured report's snapshot is at most five minutes old
+  (`snapshot_age_seconds`): an agent whose last snapshot is older answers
+  `NOT_MEASURED`.
 - **Counts.** One entry per class (`OWNED`, `TOMBSTONED`, `UNRECORDED`,
   `INCONSISTENT`) and kind (`STORE_RECORD`, `EXECUTOR_RECORD`, `UID_CLAIM`, `VM_LEAF`,
   `RUNTIME_DIR`, `STORAGE_BINDING`, `TAP`, `FILTER_CHAIN`, `TEMP_FILE`) above 0, in

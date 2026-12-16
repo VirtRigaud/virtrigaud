@@ -21,7 +21,7 @@ a uid.
 | `virtrigaud_operation_attempts_total` | counter | `provider`, `kind` | Signed operation attempts the manager recorded (marker `Prepared`). `kind` is `Create`, `Delete`, `PowerOn`, `PowerOff`, `Reboot`, `ShutdownGraceful` or `Reconfigure`. |
 | `virtrigaud_operation_outcomes_total` | counter | `provider`, `kind`, `outcome` | Terminal outcomes of attempts: `Succeeded`, `FailedClean`, `FailedDirty`, `Retired`, `Cancelled`, `Rejected`, `Superseded`; plus `OutcomeUnknown`, counted once each time a VM enters the OutcomeUnknown hold (not at every re-check). |
 | `virtrigaud_operation_outcome_unknown_vms` | gauge | `provider` | VirtualMachines currently held with `Ready=False`, reason `OperationOutcomeUnknown`. Updated when a VM is reconciled or deleted. |
-| `virtrigaud_host_residue_items` | gauge | `provider`, `class` | Items the Provider's hosts hold for VM placements, summed over its hosts, by residue class (`Owned`, `Tombstoned`, `Unrecorded`, `Inconsistent`), from each host's last verified residue report ([Host residue](#host-residue)). A host without a measured report is not counted. |
+| `virtrigaud_host_residue_items` | gauge | `provider`, `class` | Items the Provider's hosts hold for VM placements, summed over its hosts, by residue class (`Owned`, `Tombstoned`, `Unrecorded`, `Inconsistent`), from each host's last verified residue report ([Host residue](#host-residue)). A host without a current measured report (none, not measured, or stale) is not counted. |
 
 Existing related metrics: `virtrigaud_fencing_activation_incomplete_hosts` and
 `virtrigaud_fencing_activation_incomplete_oldest_seconds` count only hosts whose
@@ -64,14 +64,19 @@ binding only: never the VirtualMachine's namespace or name) and sets the Host co
 | `True` | `Tombstoned` | Only items of placements whose Delete completed on the host (a crash after the Delete's last step). |
 | `Unknown` | `NotMeasured` | The agent has no snapshot yet. |
 | `Unknown` | `NotReported` | The verified answer carries no report although an earlier one did. |
+| `Unknown` | `Stale` | The last heartbeat got no verified answer, or the agent's snapshot is older than three minutes (its collection keeps failing). |
 
 A Warning event `HostResidue` is recorded when the condition becomes `True`, and a
 Normal one when it returns to `False`. The condition is detective only: it never gates
 scheduling, and nothing is removed because of it. An agent that does not report residue
 leaves the condition and `agentResidue` absent. `agentResidue` changes only when the
-report's content changes (`observedAt` is when that content was first verified); a
-heartbeat that gets no verified answer leaves both as they are, and both are removed when
-the host is no longer polled for signed answers.
+report's content changes (`observedAt` is when that content was first verified;
+`snapshotAt` is when the agent took the snapshot, rounded down to five minutes). A
+heartbeat that gets no verified answer keeps the mirror and makes the condition
+`Unknown`/`Stale`; so does a verified report whose snapshot is older than three
+minutes. A host whose condition is `Stale` is not counted in
+`virtrigaud_host_residue_items`. Both are removed when the host is no longer polled for
+signed answers.
 
 ```sh
 kubectl -n <provider-namespace> get host <host> -o jsonpath='{.status.agentResidue}'
