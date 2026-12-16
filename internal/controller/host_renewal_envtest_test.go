@@ -107,6 +107,11 @@ func (h *renewingHost) answer(q contracts.HostAnswerQuery, nonce []byte) *contra
 		// Likewise for the network state (no VM networking).
 		ha.Network = &providerv1.HostNetwork{RequestedVersion: q.NetworkVersion, Version: min(q.NetworkVersion, hostidentity.NetworkVersion)}
 	}
+	if q.ResidueVersion > 0 && h.apiVersion >= hostidentity.PlacementDeleteAgentAPIVersion {
+		// Likewise for the residue report (not measured).
+		ha.Residue = &providerv1.ResidueReport{RequestedVersion: q.ResidueVersion, Version: min(q.ResidueVersion, hostidentity.ResidueVersion),
+			State: providerv1.ResidueReportState_RESIDUE_REPORT_STATE_NOT_MEASURED}
+	}
 	if len(h.staged) > 0 {
 		sum := sha256.Sum256(h.staged)
 		ha.StagedCertificateSha256 = sum[:]
