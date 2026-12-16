@@ -1,0 +1,84 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fencing
+
+// The placement delete evaluator's mutation guards.
+const (
+	// guardPlacementDeleteTwoApprovers: the regulated profile needs two
+	// approvers for a placement_delete.
+	guardPlacementDeleteTwoApprovers mutationGuard = "fencing-placement-delete-two-approvers"
+	// guardPlacementDeleteHostOfProvider: the request's host is a Host of
+	// the target Provider, and the Provider is the request's by uid.
+	guardPlacementDeleteHostOfProvider mutationGuard = "fencing-placement-delete-host-of-provider"
+	// guardPlacementDeleteProviderHeld: a Provider its fencing authority
+	// holds is waited for.
+	guardPlacementDeleteProviderHeld mutationGuard = "fencing-placement-delete-provider-held"
+	// guardPlacementDeleteVMGoneByName: the VirtualMachine the request names
+	// (namespace, name) does not exist with the request's uid.
+	guardPlacementDeleteVMGoneByName mutationGuard = "fencing-placement-delete-vm-gone-by-name"
+	// guardPlacementDeleteVMGoneByUID: no VirtualMachine anywhere has the
+	// request's uid.
+	guardPlacementDeleteVMGoneByUID mutationGuard = "fencing-placement-delete-vm-gone-by-uid"
+	// guardPlacementDeleteVMListPaged: the cluster-wide list reads every
+	// page.
+	guardPlacementDeleteVMListPaged mutationGuard = "fencing-placement-delete-vm-list-paged"
+	// guardPlacementEvidenceHost: the host's answers are signed by the
+	// request's host.
+	guardPlacementEvidenceHost mutationGuard = "fencing-placement-evidence-host"
+	// guardPlacementEvidenceBinding: the host's answer is about the
+	// request's VM uid and binding.
+	guardPlacementEvidenceBinding mutationGuard = "fencing-placement-evidence-binding"
+	// guardPlacementEvidenceFresh: the host's answer about the placement
+	// answers a request made after the VM was read gone, and is at most
+	// PlacementEvidenceMaxAge old.
+	guardPlacementEvidenceFresh mutationGuard = "fencing-placement-evidence-fresh"
+	// guardPlacementEvidencePresence: only a placement the host signs
+	// PRESENT or CREATING passes (DELETED, OTHER_BINDING and NO_RECORD
+	// reject the request).
+	guardPlacementEvidencePresence mutationGuard = "fencing-placement-evidence-presence"
+	// guardPlacementResidueRequired: a measured residue report is required.
+	guardPlacementResidueRequired mutationGuard = "fencing-placement-residue-required"
+	// guardPlacementResidueSameEnrolment: the residue report is signed under
+	// the enrolment that signed the answer about the placement.
+	guardPlacementResidueSameEnrolment mutationGuard = "fencing-placement-residue-same-enrolment"
+	// guardPlacementResidueFresh: the residue answer is fresh and its
+	// snapshot at most PlacementResidueSnapshotMaxAge old.
+	guardPlacementResidueFresh mutationGuard = "fencing-placement-residue-fresh"
+	// guardPlacementResidueListed: the residue report lists the placement.
+	guardPlacementResidueListed mutationGuard = "fencing-placement-residue-listed"
+	// guardPlacementResidueProvider: the host records the placement for the
+	// request's Provider.
+	guardPlacementResidueProvider mutationGuard = "fencing-placement-residue-provider"
+	// guardPlacementResidueOwner: a recorded owner is the request's
+	// VirtualMachine.
+	guardPlacementResidueOwner mutationGuard = "fencing-placement-residue-owner"
+	// guardPlacementWhenRunning: a running VMM passes only with
+	// whenRunning: Stop.
+	guardPlacementWhenRunning mutationGuard = "fencing-placement-when-running"
+	// guardPlacementNotBusy: a placement an operation still holds (busy, or
+	// CREATING) waits; it never reaches PlacementDeletePending.
+	guardPlacementNotBusy mutationGuard = "fencing-placement-not-busy"
+)
+
+// placementDeleteMutationGuards lists the guards declared in this file.
+func placementDeleteMutationGuards() []mutationGuard {
+	return []mutationGuard{guardPlacementDeleteTwoApprovers, guardPlacementDeleteHostOfProvider, guardPlacementDeleteProviderHeld,
+		guardPlacementDeleteVMGoneByName, guardPlacementDeleteVMGoneByUID, guardPlacementDeleteVMListPaged, guardPlacementEvidenceHost,
+		guardPlacementEvidenceBinding, guardPlacementEvidenceFresh, guardPlacementEvidencePresence, guardPlacementResidueRequired,
+		guardPlacementResidueSameEnrolment, guardPlacementResidueFresh, guardPlacementResidueListed, guardPlacementResidueProvider,
+		guardPlacementResidueOwner, guardPlacementWhenRunning, guardPlacementNotBusy}
+}

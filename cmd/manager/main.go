@@ -897,8 +897,11 @@ func main() {
 		// claims on their host's signed proof, with the claim store.
 		claimReleases := newClaimReleaseExecutor(hostActions, networkClaimStore, networkClaimPolicy, hostAnswers,
 			mgr.GetAPIReader(), remoteResolver)
+		// Approved placement_delete requests are judged against the VM's
+		// absence and the host's signed evidence (not carried out yet).
+		placementDeletes := newPlacementDeleteEvaluator(authority, hostAnswers, mgr.GetAPIReader(), remoteResolver)
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
-			devRecoveryMaxPending, executor, resetExecutor, hostActions, claimReleases); err != nil {
+			devRecoveryMaxPending, executor, resetExecutor, hostActions, claimReleases, placementDeletes); err != nil {
 			setupLog.Error(err, "unable to set up fencing recovery requests")
 			os.Exit(1)
 		}

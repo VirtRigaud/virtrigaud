@@ -72,6 +72,7 @@ spec:
                 - operation_reinspect
                 - operation_release
                 - claim_release
+                - placement_delete
                 type: string
               additionalProviders:
                 description: |-
@@ -123,7 +124,8 @@ spec:
                 description: |-
                   Hosts scope a host action (fence, quarantine, reenrol; for
                   operation_reinspect and operation_release exactly the held attempt's
-                  host; for claim_release exactly the claims' binding host).
+                  host; for claim_release exactly the claims' binding host; for
+                  placement_delete exactly the placement's host).
                 items:
                   maxLength: 253
                   type: string
@@ -310,6 +312,52 @@ spec:
                     - opID
                     - vm
                     type: object
+                  placementDelete:
+                    description: PlacementDelete parameterises a placement_delete
+                      (required for it).
+                    properties:
+                      bindingID:
+                        description: BindingID is the placement's binding.
+                        pattern: ^[0-9a-f]{32}$
+                        type: string
+                      vm:
+                        description: |-
+                          VM is the gone VirtualMachine as the host recorded its owner: its
+                          namespace, name and uid. No VirtualMachine with this uid may exist.
+                        properties:
+                          name:
+                            description: Name is the VirtualMachine's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: Namespace is the VirtualMachine's namespace.
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          uid:
+                            description: UID must equal the VirtualMachine's metadata.uid.
+                            maxLength: 128
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        - namespace
+                        - uid
+                        type: object
+                      whenRunning:
+                        default: Refuse
+                        description: |-
+                          WhenRunning says what to do when the VM still runs on its host:
+                          Refuse (the default) or Stop.
+                        enum:
+                        - Refuse
+                        - Stop
+                        type: string
+                    required:
+                    - bindingID
+                    - vm
+                    type: object
                   wkeyRotate:
                     description: WKeyRotate parameterises a wkey_rotate.
                     properties:
@@ -437,6 +485,13 @@ spec:
                 (self.action == 'claim_release')
             - message: claim_release names exactly one host, the claims' binding host
               rule: self.action != 'claim_release' || (has(self.hosts) && size(self.hosts)
+                == 1)
+            - message: parameters.placementDelete is required for placement_delete
+                and only for it
+              rule: (has(self.parameters) && has(self.parameters.placementDelete))
+                == (self.action == 'placement_delete')
+            - message: placement_delete names exactly one host, the placement's
+              rule: self.action != 'placement_delete' || (has(self.hosts) && size(self.hosts)
                 == 1)
             - message: additionalProviders is only for actions that advance the authority
                 generation
