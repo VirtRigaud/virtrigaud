@@ -98,6 +98,10 @@ jobs:
         env:
           TAG: ${{ steps.get-tag.outputs.tag }}
         run: |
+          if [ "$GITHUB_REF" != "refs/tags/${TAG}" ]; then
+            echo "::error::this run is for ${GITHUB_REF}, not refs/tags/${TAG}; run the workflow from the tag (Use workflow from: ${TAG})"
+            exit 1
+          fi
           TAG_COMMIT=$(git rev-parse "refs/tags/${TAG}^{commit}")
           RUN_COMMIT=$(git rev-parse -q --verify "${GITHUB_SHA}^{commit}" || true)
           if [ "$TAG_COMMIT" != "$RUN_COMMIT" ]; then
@@ -1107,7 +1111,7 @@ jobs:
         if: steps.download-artifacts.outcome == 'failure'
         run: |
           echo "Initial download failed, attempting selective downloads..."
-          for artifact in helm-chart changelog third-party-notices cli-tools-linux-amd64 cli-tools-linux-arm64 cli-tools-darwin-amd64 cli-tools-darwin-arm64 cli-tools-windows-amd64; do
+          for artifact in helm-chart changelog third-party-notices cli-tools-linux-amd64 cli-tools-linux-arm64 cli-tools-darwin-amd64 cli-tools-darwin-arm64 cli-tools-windows-amd64 sbom-manager sbom-provider-libvirt sbom-provider-vsphere sbom-provider-proxmox sbom-kubectl; do
             echo "Attempting to download $artifact..."
             gh run download "$RUN_ID" --repo "$REPO" --name "$artifact" --dir "artifacts/$artifact" || echo "Failed to download $artifact"
           done
@@ -1128,8 +1132,14 @@ jobs:
               exit 1
             fi
           done
+          for c in manager provider-libvirt provider-vsphere provider-proxmox kubectl; do
+            if [ ! -f "sbom-$c/sbom-$c.spdx.json" ]; then
+              echo "::error::SBOM sbom-$c.spdx.json is missing"
+              exit 1
+            fi
+          done
           cp cli-tools-*/* helm-chart/*.tgz third-party-notices/* ../release-files/
-          find . -name '*.spdx.json' -type f -exec cp {} ../release-files/ \;
+          cp sbom-*/sbom-*.spdx.json ../release-files/
           ls -la ../release-files/
 
       # Checksums are computed over the files exactly as they are published,
