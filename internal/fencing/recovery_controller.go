@@ -167,6 +167,11 @@ type RecoveryReconciler struct {
 	// ClaimReleases, when set, carries out approved claim_release requests
 	// (without it such a request stays Approved until it expires).
 	ClaimReleases *ClaimReleaseExecutor
+	// PlacementDeletes, when set, judges approved placement_delete requests
+	// against the VM's absence and the host's signed evidence (without it
+	// such a request stays Approved until it expires). Neither consumes the
+	// request.
+	PlacementDeletes *PlacementDeleteEvaluator
 
 	impersonation impersonationCache
 }
@@ -231,6 +236,11 @@ func (r *RecoveryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return err
 		}
 	}
+	if r.PlacementDeletes != nil {
+		if err := r.PlacementDeletes.check(); err != nil {
+			return err
+		}
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fencingrecoveryrequest").
 		For(&infrav1alpha1.FencingRecoveryRequest{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -278,6 +288,8 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		ev = r.Reset.Run(ctx, r, fr)
 	case r.ClaimReleases != nil && fr.Spec.Action == infrav1alpha1.ActionClaimRelease:
 		ev = r.ClaimReleases.Run(ctx, r, fr)
+	case r.PlacementDeletes != nil && fr.Spec.Action == infrav1alpha1.ActionPlacementDelete:
+		ev = r.PlacementDeletes.Run(ctx, r, fr)
 	default:
 		ev = r.Evaluate(ctx, fr)
 	}
