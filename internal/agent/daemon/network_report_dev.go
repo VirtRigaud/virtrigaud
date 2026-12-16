@@ -285,6 +285,9 @@ type netReports struct {
 	// repair, when set, reconciles the VM network before each refresh of
 	// run (the network reconcile), once for all physical networks.
 	repair func(context.Context)
+	// prepare, when set, runs before each refresh (it brings the inputs of
+	// the snapshots, such as the helper's VLAN allow-list, up to date).
+	prepare func(context.Context)
 	// every is run's period (netReportEvery; tests set their own).
 	every time.Duration
 }
@@ -330,8 +333,8 @@ func (s *netReports) states() []*providerv1.PhysnetState {
 	return out
 }
 
-// run refreshes the snapshots every s.every until ctx ends, after the
-// network reconcile (repair) when there is one.
+// run refreshes the snapshots every s.every until ctx ends, then reconciles
+// the network (repair) when there is one.
 func (s *netReports) run(ctx context.Context) {
 	t := time.NewTicker(s.every)
 	defer t.Stop()
@@ -340,11 +343,27 @@ func (s *netReports) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if s.repair != nil && !guard.Off(guard.NetFilterPeriodicReconcile) {
-				s.repair(ctx)
-			}
-			s.refresh()
+			s.cycle(ctx)
 		}
+	}
+}
+
+// cycle is one report period: the snapshots are refreshed first, then the
+// network is reconciled from that fresh report (a TAP set down or
+// re-asserted follows the bridge as it is now, not as it was one period
+// ago). A refresh that cannot read the bridge yields a not-ready snapshot,
+// which the reconcile never activates from.
+func (s *netReports) cycle(ctx context.Context) {
+	repair := s.repair != nil && !guard.Off(guard.NetFilterPeriodicReconcile)
+	if repair && guard.Off(guard.NetReportRefreshBeforeRepair) {
+		s.repair(ctx)
+	}
+	if s.prepare != nil {
+		s.prepare(ctx)
+	}
+	s.refresh()
+	if repair && !guard.Off(guard.NetReportRefreshBeforeRepair) {
+		s.repair(ctx)
 	}
 }
 
@@ -410,7 +429,7 @@ func (s *agentStorage) NetworkState(context.Context) []*providerv1.PhysnetState 
 }
 
 // startNetReport starts the network report once the network is attached;
-// it does nothing without one. The goroutine ends with ctx. Before each
+// it does nothing without one. The goroutine ends with ctx. After each
 // refresh it reconciles the VM network (repairNetwork): a running VM's
 // filtered TAP that the net helper set down (its filter was lost, the
 // helper restarted without its table) or whose filter is not its desired
@@ -422,6 +441,8 @@ func (s *agentStorage) startNetReport(ctx context.Context, log logr.Logger) {
 	r := newNetReports(s.physnets(), sysClassNet, time.Now, s.netCaps, s.netLiveCaps)
 	r.setAllows(s.netAllows)
 	r.repair = func(ctx context.Context) { s.repairNetwork(ctx, log) }
+	r.prepare = func(ctx context.Context) { s.refreshNetAllows(ctx, log) }
+	r.prepare(ctx)
 	r.refresh()
 	s.netReport.Store(r)
 	// The executor realises a network authorisation only against the

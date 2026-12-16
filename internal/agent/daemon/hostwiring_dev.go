@@ -73,7 +73,10 @@ type hostHelpers struct {
 	// net is the net role (VM networking), identified only when the
 	// storage configuration asks for a network.
 	net netHelper
-	log logr.Logger
+	// reloadCfg reads the helper configuration file again (nil: never), for
+	// the net role's allow-list when the helper runs a changed one.
+	reloadCfg func() (*hsconfig.Config, error)
+	log       logr.Logger
 	// identified is set once every role answered IDENTIFY; the watcher's
 	// first pass, and every storage request, come after it.
 	identified bool

@@ -19,6 +19,7 @@ limitations under the License.
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -30,7 +31,9 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
+	hsconfig "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife/linuxbridge"
 )
@@ -120,7 +123,7 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 	s.netAttached = true
 	// The network report lists an access VLAN only when the helper's
 	// configuration (the agent's reading of it) allows it on the bridge.
-	s.netAllows = s.helpers.cfg.Network.AllowsVLAN
+	s.adoptNetAllows(s.helpers.cfg)
 	s.netCaps = b.FilterCapabilities
 	s.netLiveCaps = func() []string { return b.LiveFilterCapabilities(netReportMaxAge) }
 	log.Info("VM network attached", "backend", b.String())
@@ -176,4 +179,56 @@ func (s *agentStorage) repairNetwork(ctx context.Context, log logr.Logger) {
 	if err != nil {
 		log.Error(err, "the VM network reconcile did not finish; it runs again at the next network report")
 	}
+}
+
+// adoptNetAllows makes hc the helper configuration the report's VLAN
+// allow-list is read from.
+func (s *agentStorage) adoptNetAllows(hc *hsconfig.Config) {
+	s.netAllowNet.Store(hc.Network)
+	s.netAllowDigest = hc.Digest()
+	if s.netAllows == nil {
+		s.netAllows = func(bridge string, vlan uint16) bool { return s.netAllowNet.Load().AllowsVLAN(bridge, vlan) }
+	}
+}
+
+// netAllowTimeout bounds one IDENTIFY of the net helper for the allow-list.
+const netAllowTimeout = 10 * time.Second
+
+// refreshNetAllows keeps the report's VLAN allow-list that of the net
+// helper's running configuration. The helper's IDENTIFY carries the digest
+// of the configuration it runs: when it is the one the allow-list was read
+// from, nothing changes; when it differs (the helper was restarted with a
+// changed file) the file is read again and adopted only if its digest is
+// the helper's; otherwise no access VLAN is listed until the helper's
+// configuration is one the agent can read, never a stale list. A helper that
+// does not answer lists none either (its network is not ready then anyway).
+// It runs from the network report's goroutine, before each refresh.
+func (s *agentStorage) refreshNetAllows(ctx context.Context, log logr.Logger) {
+	if s.helpers == nil || s.helpers.net == nil || guard.Off(guard.NetReportAllowsFollowHelper) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, netAllowTimeout)
+	defer cancel()
+	// A digest that is not the agent's own reading is an error of IDENTIFY
+	// that still carries the helper's digest.
+	id, err := s.helpers.net.Identify(ctx, role.Net)
+	if id == nil || len(id.ConfigDigest) == 0 {
+		s.netAllowNet.Store(&hsconfig.Network{})
+		s.netAllowDigest = nil
+		log.Info("the net helper did not identify: no access VLAN is reported", "error", fmt.Sprint(err))
+		return
+	}
+	if bytes.Equal(id.ConfigDigest, s.netAllowDigest) {
+		return
+	}
+	if s.helpers.reloadCfg != nil {
+		if hc, lerr := s.helpers.reloadCfg(); lerr == nil && hc != nil && bytes.Equal(hc.Digest(), id.ConfigDigest) {
+			s.adoptNetAllows(hc)
+			log.Info("the net helper runs a changed configuration: its access VLANs are read again")
+			return
+		}
+	}
+	s.netAllowNet.Store(&hsconfig.Network{})
+	s.netAllowDigest = nil
+	log.Info("the net helper's configuration is not one the agent can read: no access VLAN is reported")
 }
