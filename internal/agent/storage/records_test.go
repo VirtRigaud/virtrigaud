@@ -215,6 +215,27 @@ func TestRemoveBinding_NeedsTombstone(t *testing.T) {
 	assert.True(t, f.hasTombstone(vm, b))
 }
 
+// ListBindings names every binding record, in key order.
+func TestListBindings(t *testing.T) {
+	f := newFx(t)
+	var got []storage.BindingRef
+	read := func() {
+		t.Helper()
+		require.NoError(t, f.j.View(context.Background(), func(tx *journal.Tx) error {
+			var err error
+			got, err = storage.ListBindings(tx)
+			return err
+		}))
+	}
+	read()
+	assert.Empty(t, got)
+	b1, b2 := rid(), rid()
+	f.putBinding("vm-b", b2, pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE)
+	f.putBinding("vm-a", b1, pb.StorageBindingState_STORAGE_BINDING_STATE_LIVE)
+	read()
+	assert.Equal(t, []storage.BindingRef{{VMUID: "vm-a", Binding: b1}, {VMUID: "vm-b", Binding: b2}}, got)
+}
+
 func TestPutTombstone_Validation(t *testing.T) {
 	f := newFx(t)
 	_, err := f.j.Update(context.Background(), func(tx *journal.Tx) error {
