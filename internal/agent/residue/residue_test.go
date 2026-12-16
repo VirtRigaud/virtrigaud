@@ -57,7 +57,9 @@ func classOf(t *testing.T, f residue.Facts) providerv1.ResidueClass {
 // TestClassify covers every class, for each kind of item, with the crash
 // leftovers each class is meant for.
 func TestClassify(t *testing.T) {
-	tap := func(vm string, b []byte) residue.Item { return residue.Item{Kind: residue.KindTAP, VMUID: vm, Binding: b} }
+	tap := func(vm string, b []byte) residue.Item {
+		return residue.Item{Kind: residue.KindTAP, VMUID: vm, Binding: b}
+	}
 	leaf := residue.Item{Kind: residue.KindVMLeaf, VMUID: vmA}
 	dir := residue.Item{Kind: residue.KindRuntimeDir, VMUID: vmA}
 	temp := residue.Item{Kind: residue.KindTempFile, VMUID: vmA}
@@ -109,7 +111,7 @@ func TestClassify(t *testing.T) {
 		"unrecorded, other placement tombstoned": {residue.Facts{Tombstones: map[string][][]byte{vmA: {bind2}},
 			Items: []residue.Item{tap(vmA, bind1)}}, residue.ClassUnrecorded},
 		// INCONSISTENT: anything else.
-		"leaf without record":       {residue.Facts{Items: []residue.Item{leaf}}, residue.ClassInconsistent},
+		"leaf without record":        {residue.Facts{Items: []residue.Item{leaf}}, residue.ClassInconsistent},
 		"running VMM without record": {residue.Facts{Items: []residue.Item{leaf}, Populated: map[string]bool{vmA: true}}, residue.ClassInconsistent},
 		"runtime dir without record": {residue.Facts{Items: []residue.Item{dir}}, residue.ClassInconsistent},
 		"temp file of a lost VM":     {residue.Facts{Items: []residue.Item{temp}}, residue.ClassInconsistent},
@@ -139,12 +141,16 @@ func TestClassify_TombstonedNeedsEveryCondition(t *testing.T) {
 		t.Fatalf("base = %s, want TOMBSTONED", got)
 	}
 	for name, change := range map[string]func(*residue.Facts){
-		"1 no tombstone":    func(f *residue.Facts) { f.Tombstones = nil },
-		"2 live record":     func(f *residue.Facts) { f.Records = map[string]residue.StoreVM{vmA: record(bind2)} },
-		"3 executor record": func(f *residue.Facts) { f.Items = append([]residue.Item{{Kind: residue.KindExecutorRecord, VMUID: vmA, Binding: bind1}}, f.Items...) },
-		"3 uid claim":       func(f *residue.Facts) { f.Items = append([]residue.Item{{Kind: residue.KindUIDClaim, VMUID: vmA, Binding: bind1}}, f.Items...) },
-		"4 populated leaf":  func(f *residue.Facts) { f.Populated = map[string]bool{vmA: true} },
-		"5 stamp unparsed":  func(f *residue.Facts) { f.Items[0].Unparsed = true },
+		"1 no tombstone": func(f *residue.Facts) { f.Tombstones = nil },
+		"2 live record":  func(f *residue.Facts) { f.Records = map[string]residue.StoreVM{vmA: record(bind2)} },
+		"3 executor record": func(f *residue.Facts) {
+			f.Items = append([]residue.Item{{Kind: residue.KindExecutorRecord, VMUID: vmA, Binding: bind1}}, f.Items...)
+		},
+		"3 uid claim": func(f *residue.Facts) {
+			f.Items = append([]residue.Item{{Kind: residue.KindUIDClaim, VMUID: vmA, Binding: bind1}}, f.Items...)
+		},
+		"4 populated leaf": func(f *residue.Facts) { f.Populated = map[string]bool{vmA: true} },
+		"5 stamp unparsed": func(f *residue.Facts) { f.Items[0].Unparsed = true },
 	} {
 		f := base()
 		change(&f)
@@ -162,8 +168,10 @@ func TestClassify_TombstonedNeedsEveryCondition(t *testing.T) {
 		t.Fatalf("dir base = %s, want TOMBSTONED", got)
 	}
 	for name, change := range map[string]func(*residue.Facts){
-		"1 no tombstone":                func(f *residue.Facts) { f.Tombstones = nil },
-		"3 claim of another placement":  func(f *residue.Facts) { f.Items = append([]residue.Item{{Kind: residue.KindUIDClaim, VMUID: vmA, Binding: bind2}}, f.Items...) },
+		"1 no tombstone": func(f *residue.Facts) { f.Tombstones = nil },
+		"3 claim of another placement": func(f *residue.Facts) {
+			f.Items = append([]residue.Item{{Kind: residue.KindUIDClaim, VMUID: vmA, Binding: bind2}}, f.Items...)
+		},
 		"4 populated leaf":              func(f *residue.Facts) { f.Populated = map[string]bool{vmA: true} },
 		"2 live record (other binding)": func(f *residue.Facts) { f.Records = map[string]residue.StoreVM{vmB: record(bind2), vmA: record(bind2)} },
 	} {
