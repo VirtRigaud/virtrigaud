@@ -1262,17 +1262,25 @@ checks, in this order, failing closed:
 |---|---|
 | The host is a Host of the target Provider (by name in the request's namespace, and the Provider by uid) | `Rejected` (`PreconditionFailed`) |
 | The Provider is not held by its fencing authority | waits (`PreconditionFailed`) |
-| The VirtualMachine is gone, read uncached: its namespace and name are not found or name another uid, **and** a paged, cluster-wide list of VirtualMachines holds no object with its uid (the uid is the identity: a request that names the wrong namespace does not pass because its read missed) | an object with the uid: `Rejected` (`PlacementOwnerPresent`); being deleted: waits (`PlacementOwnerPresent`). Another namespace's object is never named |
+| The VirtualMachine is gone, read uncached: its namespace and name are not found or name another uid, **and** a paged, cluster-wide list of VirtualMachines holds no object with its uid (the uid is the identity: a request that names the wrong namespace does not pass because its read missed) | an object with the uid: `Rejected` (`PlacementOwnerPresent`); being deleted: waits (`PlacementOwnerPresent`). One message whether the object was found by name or by uid, and another namespace's object is never named |
 | The host's answer about the placement (VM uid and binding), asked for after that reading: verified, from the request's host under its current enrolment, from a `READY` agent, at most 2 minutes old, and `PRESENT` or `CREATING` | `DELETED`: `Rejected` (`PlacementAlreadyDeleted`; use `claim_release`); `NO_RECORD` or `OTHER_BINDING`: `Rejected` (`PlacementNotHeld`); no fresh verified answer: waits (`PlacementEvidenceMissing`) |
 | The host's residue report, in a verified host answer signed under the same enrolment, fresh, **measured**, from a snapshot at most 3 minutes old, and listing the placement | waits (`PlacementResidueUnreported`): a host whose agent sends no measured report is never acted on |
 | The report records the placement for the request's Provider | `Rejected` (`ProviderMismatch`): a record of another Provider, or of none, is never touched through this one |
 | When the report names the placement's owner, it is the request's VirtualMachine (namespace and name) | `Rejected` (`PlacementOwnerMismatch`); the recorded owner is never named |
+| No operation holds the placement: the report names no busy operation, and neither the report nor the answer says `CREATING` | waits (`PlacementBusy`): settle the operation first (`operation_reinspect` or `operation_release`); a busy placement never reads `PlacementDeletePending` |
 | The report shows the VMM running only if the request says `whenRunning: Stop` | waits (`PlacementVMRunning`) |
 
 All of them hold: `Approved`, `PlacementDeletePending`. A refusal never consumes the
 request, and the reason is on the `Execution` condition (and, when final, on the `Approved`
 condition). Without the fencing authority and per-host agent enrolment the manager does
 not judge these requests at all: they stay `Approved` until they expire.
+
+**Accepted residual (owner confirmation).** A VM uid and binding are visible to whoever can
+read a Host's `status.agentResidue` or a claim. A requester who guesses the owner
+namespace and name for such a uid learns from `PlacementOwnerMismatch` (or its absence)
+whether the guess matches the host's record. This is accepted: each guess costs a request
+the requester is authorised to file **and** an approval by someone else, before the host is
+asked anything; the recorded owner itself is never shown.
 
 ## Restore runbook
 
@@ -1324,7 +1332,7 @@ possible; the regulated profile's approver signatures close this.
 | `observedProviderUIDs` | the covered Providers, as verified |
 | `approvals` | each approval: name, approver's user name, decision, whether it counts and why not |
 | `policy` | the recovery policy in force for the target Provider and when it took force |
-| `conditions` | `Approved` (reason: `Approved`, `AwaitingApprovals`, `RecoveryPolicyMissing`, `RecoveryHistoryUnavailable`, `RequesterNotAuthorized`, `TooManyRequests`, `InvalidRequest`, `ProviderMismatch`, `CreatedBeforePolicy`, `RequestConsumed`, `ApprovalRejected`, `Expired`; a rejected `placement_delete` carries its `Execution` reason here too) and `FencingApproverImpersonable`; for a `placement_delete` also `Execution` (reason: `PlacementDeletePending`, `PlacementOwnerPresent`, `PlacementAlreadyDeleted`, `PlacementNotHeld`, `PlacementOwnerMismatch`, `ProviderMismatch`, `PlacementEvidenceMissing`, `PlacementResidueUnreported`, `PlacementVMRunning`, `PreconditionFailed`, `InvalidRequest`; see [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)) |
+| `conditions` | `Approved` (reason: `Approved`, `AwaitingApprovals`, `RecoveryPolicyMissing`, `RecoveryHistoryUnavailable`, `RequesterNotAuthorized`, `TooManyRequests`, `InvalidRequest`, `ProviderMismatch`, `CreatedBeforePolicy`, `RequestConsumed`, `ApprovalRejected`, `Expired`; a rejected `placement_delete` carries its `Execution` reason here too) and `FencingApproverImpersonable`; for a `placement_delete` also `Execution` (reason: `PlacementDeletePending`, `PlacementOwnerPresent`, `PlacementAlreadyDeleted`, `PlacementNotHeld`, `PlacementOwnerMismatch`, `ProviderMismatch`, `PlacementEvidenceMissing`, `PlacementResidueUnreported`, `PlacementBusy`, `PlacementVMRunning`, `PreconditionFailed`, `InvalidRequest`; see [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)) |
 
 Phase changes are also recorded as Events on the request. `RecoveryHistoryUnavailable`
 means a covered Provider's authority log cannot be read or written now (unconfigured,
