@@ -32,6 +32,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	chexec "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
+	hsconfig "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
@@ -171,6 +172,13 @@ type agentStorage struct {
 	// netAllows reports whether the net helper's configuration allows an
 	// access VLAN on a bridge (nil: none).
 	netAllows func(bridge string, vlan uint16) bool
+	// netAllowNet is the network section the allow-list is read from (the
+	// helper configuration the agent adopted: see refreshNetAllows), and
+	// netAllowDigest the digest of that configuration (nil: none is
+	// adopted, no access VLAN is listed). The digest is touched by the
+	// network report's goroutine only (after attach).
+	netAllowNet    atomic.Pointer[hsconfig.Network]
+	netAllowDigest []byte
 	// netLiveCaps reports the anti-spoofing capabilities from the net
 	// helper's latest TAP_LIST answer, without waiting (set with the
 	// network backend).

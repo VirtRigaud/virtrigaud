@@ -2021,6 +2021,10 @@ const (
 	CHNetNICStateVLANReported Name = "ch-net-nic-state-vlan-reported"
 	// NetReportVLANHelperAllowed: the network report lists an access VLAN only when the net helper's configuration allows it on the physical network's bridge.
 	NetReportVLANHelperAllowed Name = "net-report-vlan-helper-allowed"
+	// NetReportAllowsFollowHelper: the network report's VLAN allow-list follows the net helper's running configuration (its IDENTIFY digest) at every report, and lists no access VLAN while that configuration is not one the agent can read.
+	NetReportAllowsFollowHelper Name = "net-report-allows-follow-helper"
+	// NetReportRefreshBeforeRepair: every network report refreshes its snapshots before the network reconcile, so the reconcile works from the freshest report.
+	NetReportRefreshBeforeRepair Name = "net-report-refresh-before-repair"
 )
 
 // All lists every guard, in a fixed order.
@@ -2267,7 +2271,7 @@ func All() []Name {
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
 		NetReportVLANHelperAllowed, AdmitAccessVLANReported, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
-		CHNetVLANFilteringNow, CHNetNICStateVLANReported,
+		CHNetVLANFilteringNow, CHNetNICStateVLANReported, NetReportAllowsFollowHelper, NetReportRefreshBeforeRepair,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,

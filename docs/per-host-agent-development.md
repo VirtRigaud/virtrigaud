@@ -3505,18 +3505,26 @@ failed closed when it cannot stay where it is:
   network report then shows the physical network `NOT_FILTERING`; the next
   reconcile sets every such NIC's TAP down (and the net helper, asked to
   re-assert one, refuses and sets it down itself); the VM's signed NIC state
-  names no VLAN for it from the moment the report shows it, so the manager
-  shows it `Degraded`. Once the bridge filters again, the reconcile
+  names no VLAN for it from the moment the report shows it. The manager
+  shows the NIC `Degraded` while its TAP is still up on a bridge that does
+  not enforce its VLAN, and `Inactive` once the TAP is set down (normally
+  before its next answer from the host); the status can lag the host by up
+  to the manager's refresh interval (2 minutes at most). Once the bridge filters again, the reconcile
   re-asserts each NIC on its recorded VLAN, and a running VM's NIC forwards
   again.
 - A VLAN removed from the helper's `network.accessVLANs` is refused at the
   helper's next re-assertion of the TAP, which sets it down, and at
   `TAP_SET_STATE` up (which re-reads the TAP's VLANs and the bridge's
   filtering, and refuses unless the TAP is exactly an access port of a VLAN
-  still allowed). The agent reads the helper configuration only when it
-  attaches its network: restart the agent after shrinking the allow-list
-  (it then refuses to attach while its own configuration still names the
-  VLAN), or remove the VLAN from the agent's configuration first.
+  still allowed). At every network report the agent asks the net helper
+  which configuration it runs (its `IDENTIFY` digest): when the helper was
+  restarted with a shrunk allow-list the agent reads the file again, and the
+  report stops listing the VLAN within one report period, so no new NIC is
+  placed there. While the helper's configuration is not one the agent can
+  read (the file does not match what the helper runs), or the helper does not
+  answer, the report lists no access VLAN. Restart the agent as well: at its
+  next start it refuses to attach while its own configuration still names the
+  VLAN, so remove the VLAN from the agent's configuration first.
 
 A power-on or reboot whose authorisation names another VLAN than the
 recorded one is not performed either. See

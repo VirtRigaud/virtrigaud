@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 10:00] - Network report follows the net helper's VLAN allow-list and reconciles from a fresh report (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/daemon/network_dev.go`, `internal/agent/daemon/network_report_dev.go`, `internal/agent/daemon/storage_dev.go`, `internal/agent/daemon/hostwiring_dev.go`, `internal/agent/daemon/helper_dev.go`: the network report's VLAN allow-list was read once when the network was attached, so after the net helper was restarted with a shorter `network.accessVLANs` the agent kept listing a VLAN the helper refuses and the manager kept placing NICs there (each Create then failed and needed a manual Delete). At every report the agent now asks the helper which configuration it runs (its `IDENTIFY` digest); when it changed, the file is read again and adopted only if its digest is the helper's. A helper that runs a configuration the agent cannot read, or does not answer, makes the report list no access VLAN. No wire change.
+- `internal/agent/daemon/network_report_dev.go`: a report period now refreshes the physical networks' snapshots first and reconciles the VM network from that fresh report, so TAPs are re-asserted as soon as a bridge filters again (it took up to two periods). The set-down path acts on the freshest report too; a refresh that cannot read the bridge gives a not-ready snapshot, from which the reconcile never activates anything.
+- `internal/agent/internal/guard/guard.go`: mutation guards `net-report-allows-follow-helper` and `net-report-refresh-before-repair`, each killed by a test.
+- `internal/agent/daemon/network_allows_internal_dev_test.go`: the report drops a VLAN within one period of the helper no longer allowing it, lists none for an unreadable configuration or a silent helper, and lists it again when restored (fake helper, no sleeps); the reconcile of a period sees the report as refreshed in that period.
+
+### Changed
+- `docs/network-catalogue.md`, `docs/per-host-agent-development.md`: a NIC is `Degraded` while its TAP is still up on a bridge that does not enforce its VLAN and `Inactive` once the TAP is set down, and the status can lag the host by up to the manager's refresh interval (2 minutes); the helper allow-list is now followed at every report; the VirtualMachine webhook's multiple-gateway check is served only when `webhooks.enabled` is on (off by default) and only for a Provider in the VM's namespace.
+
+### Why
+A lab run showed a shrunk helper allow-list being reported until the agent restarted, a slow re-assertion after a bridge filters again, and documentation that did not match the observed NIC status.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-15 23:30] - Access VLAN catalogue entries realised on the host for Cloud Hypervisor VMs (development builds only)
 **Author:** @wrkode (William Rizzo)
 

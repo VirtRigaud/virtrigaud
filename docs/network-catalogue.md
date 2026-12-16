@@ -530,10 +530,14 @@ host does with each NIC:
 - **Bridge stops filtering.** When the bridge stops filtering VLANs with
   802.1Q at runtime, every port and the uplink become one segment. The
   physical network is then reported `NOT_FILTERING` (its entry labels go),
-  the VM's signed NIC state names no VLAN for its NICs there (the manager
-  shows them `Degraded`, with no address `Authorized`), and the next network
-  reconcile sets their TAPs down; the net helper refuses to re-assert them
-  and sets them down too. Until that reconcile, at most one network report
+  the VM's signed NIC state names no VLAN for its NICs there, and the next
+  network reconcile (which runs right after the report is refreshed) sets
+  their TAPs down; the net helper refuses to re-assert them and sets them
+  down too. The manager shows a NIC `Degraded` (no address `Authorized`)
+  while its TAP is still up on a bridge that does not enforce its VLAN, and
+  `Inactive` once the TAP is set down, which normally happens before the
+  manager's next answer from the host. The status can lag the host by up to
+  the manager's refresh interval (2 minutes at most). Until that reconcile, at most one network report
   period (about 30 seconds), the TAPs keep forwarding across the merged
   segment: this is the fail-closed latency, because the agent does not
   watch the bridge's netlink events. Once the bridge filters again, they are
@@ -596,7 +600,9 @@ The guest's cloud-init network configuration matches each NIC by its MAC.
 The guest gets one default route: at most one NIC may set
 `spec.networks[].gateway`. A VM that sets it on more than one NIC is
 refused before anything is sent, never given only one of them: by the
-VirtualMachine webhook when its Provider is in its own namespace (advisory),
+VirtualMachine webhook when its Provider is in its own namespace (advisory;
+the webhook is served only when the chart's `webhooks.enabled` is on, which
+is off by default),
 by the manager in every case (`MultipleGateways`, in catalogue and legacy
 mode, naming both NICs), and by the host's agent (the Create is not
 performed).

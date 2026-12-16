@@ -57,6 +57,7 @@ func (d *daemon) checkHostHelpers(ctx context.Context) (*hostHelpers, error) {
 		return nil, identifyHelpers(ctx, c, d.log)
 	}
 	h := newHostHelpers(hc, c, d.log)
+	h.reloadCfg = func() (*hsconfig.Config, error) { return loadHelperConfig(d.o.Probe) }
 	if err := h.identify(ctx, c); err != nil {
 		return nil, err
 	}
