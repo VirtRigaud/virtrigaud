@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -515,9 +516,76 @@ func TestProbeFilterCapabilities(t *testing.T) {
 	if c, err := b.ProbeFilterCapabilities(ctx); !errors.Is(err, netlife.ErrListOverflow) || len(c) != 0 {
 		t.Errorf("overflow: %v %v", c, err)
 	}
+	f.listErr = client.ErrTapListUnstable
+	if c, err := b.ProbeFilterCapabilities(ctx); !errors.Is(err, netlife.ErrListUnstable) || errors.Is(err, netlife.ErrListOverflow) || len(c) != 0 {
+		t.Errorf("unstable: %v %v", c, err)
+	}
 	f.listErr = errors.New("gone")
-	if c, err := b.ProbeFilterCapabilities(ctx); err == nil || errors.Is(err, netlife.ErrListOverflow) || len(c) != 0 {
+	if c, err := b.ProbeFilterCapabilities(ctx); err == nil || netlife.ListIncomplete(err) || len(c) != 0 {
 		t.Errorf("failed list: %v %v", c, err)
+	}
+}
+
+// TestManyTapsAreNotAnOverflow: a host with more TAPs than the first
+// protocol's one answer held (257, and a thousand) is listed, filters are
+// probed and readiness is reported; the callers that refused at 257 do not.
+func TestManyTapsAreNotAnOverflow(t *testing.T) {
+	ctx := context.Background()
+	for _, n := range []int{257, 1000} {
+		f := newFakeHelper()
+		f.filtering = true
+		for i := 0; i < n; i++ {
+			name := fmt.Sprintf("vr%013d", i)
+			f.taps[name] = &client.TapInfo{Name: name}
+		}
+		b := newBackend(t, f)
+		if obs, err := b.List(ctx); err != nil || len(obs) != n {
+			t.Fatalf("%d TAPs: List: %d %v", n, len(obs), err)
+		}
+		if c, err := b.ProbeFilterCapabilities(ctx); err != nil || !slices.Equal(c, netfilter.Capabilities) {
+			t.Fatalf("%d TAPs: probe: %v %v", n, c, err)
+		}
+		for _, r := range b.CheckReadiness(ctx) {
+			if !r.Ready {
+				t.Fatalf("%d TAPs: readiness %+v", n, r)
+			}
+		}
+	}
+}
+
+// TestListIncompleteErrors: every way of listing the TAPs that gives no
+// complete, consistent list is marked for every caller (List, the probe, the
+// readiness check), not only for the filter probe; the readiness says why.
+func TestListIncompleteErrors(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		err      error
+		is       error
+		reason   string
+		complete bool
+	}{
+		{client.ErrTapListOverflow, netlife.ErrListOverflow, "the net host helper's TAP list is incomplete", false},
+		{client.ErrTapListUnstable, netlife.ErrListUnstable, "the net host helper's TAP list is incomplete", false},
+		{errors.New("gone"), nil, "the net host helper does not answer", true},
+	} {
+		f := newFakeHelper()
+		f.listErr = tc.err
+		b := newBackend(t, f)
+		obs, err := b.List(ctx)
+		if obs != nil || !errors.Is(err, tc.err) || (tc.is != nil && !errors.Is(err, tc.is)) || netlife.ListIncomplete(err) == tc.complete {
+			t.Errorf("%v: List: %v %v", tc.err, obs, err)
+		}
+		if _, err := b.Reconcile(ctx, nil); err == nil || netlife.ListIncomplete(err) == tc.complete {
+			t.Errorf("%v: Reconcile: %v", tc.err, err)
+		}
+		for _, r := range b.CheckReadiness(ctx) {
+			if r.Ready || r.Reason != tc.reason {
+				t.Errorf("%v: readiness %+v", tc.err, r)
+			}
+		}
+		if got := b.FilterCapabilities(ctx); len(got) != 0 {
+			t.Errorf("%v: capabilities %v", tc.err, got)
+		}
 	}
 }
 

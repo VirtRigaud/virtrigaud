@@ -918,7 +918,9 @@ func (b *netBackend) listFilters(ls []link) (states map[string]*pb.TapFilterStat
 		}
 		if rerr := b.removeFilter(dev); rerr != nil {
 			b.log.Info("cannot delete the filter of a device that is gone", "role", role.Net.String(), "target", dev, "error", rerr.Error())
+			continue
 		}
+		b.log.Info("the filter of a device that is gone was deleted", "role", role.Net.String(), "target", dev)
 	}
 	out, downed := map[string]*pb.TapFilterState{}, map[string]bool{}
 	for dev, i := range in {

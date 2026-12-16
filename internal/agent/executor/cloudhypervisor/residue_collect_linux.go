@@ -311,7 +311,7 @@ func (e *Executor) releaseStampedTAPs(ctx context.Context, vm string, binding []
 	}
 	obs, err := b.List(ctx)
 	switch {
-	case errors.Is(err, netlife.ErrListOverflow) && probe:
+	case netlife.ListIncomplete(err) && probe:
 		for i := 0; i < MaxNICs; i++ {
 			err := b.Release(ctx, netlife.AttachmentID{VMUID: vm, NIC: netlife.NICName(i)}, binding)
 			if err != nil && !errors.Is(err, netlife.ErrConflict) {
@@ -319,7 +319,7 @@ func (e *Executor) releaseStampedTAPs(ctx context.Context, vm string, binding []
 			}
 		}
 		return n, true, nil
-	case errors.Is(err, netlife.ErrListOverflow):
+	case netlife.ListIncomplete(err):
 		return 0, true, nil
 	case err != nil:
 		return 0, false, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err)

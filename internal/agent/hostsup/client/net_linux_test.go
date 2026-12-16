@@ -59,7 +59,7 @@ func TestClientNetVerbs(t *testing.T) {
 		ti := &pb.TapInfo{Name: name, Stamp: st, OwnerUid: netlife.TapOwnerUID, Master: "vrtgbr0", Up: req.GetTapSetState().GetUp()}
 		switch {
 		case req.GetTapList() != nil:
-			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: &pb.TapListResult{Taps: []*pb.TapInfo{ti}}}}
+			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: onePage(req, ti, false)}}
 		case req.GetTapDelete() != nil:
 			return &pb.Response{Status: pb.Status_OK}
 		}
@@ -226,7 +226,7 @@ func TestClientTapFilter(t *testing.T) {
 		switch {
 		case req.GetTapList() != nil:
 			ti.Filter = active
-			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: &pb.TapListResult{Taps: []*pb.TapInfo{ti}, Filtering: true}}}
+			return &pb.Response{Status: pb.Status_OK, Result: &pb.Response_Taps{Taps: onePage(req, ti, true)}}
 		case req.GetTapEnsure() != nil:
 			ti.Filter = &pb.TapFilterState{Mode: pb.FilterMode_FILTER_MODE_STRICT, Intact: true, GuestMac: a.MAC}
 		case req.GetTapSetState().GetUp():
@@ -340,4 +340,13 @@ func TestClientTapFilterOlderHelper(t *testing.T) {
 	if _, err := c.EnsureTap(ctx, name, stamp, a.OwnerUID, "vrtgbr0", a.MAC, TapSegment{Filter: &f}); !errors.Is(err, ErrProtocol) {
 		t.Fatalf("ensure without the filter answered: %v", err)
 	}
+}
+
+// onePage answers a TAP_LIST with the one TAP ti: a paged request gets the
+// one page of a one-TAP list, an unpaged one the first protocol's answer.
+func onePage(req *pb.Request, ti *pb.TapInfo, filtering bool) *pb.TapListResult {
+	if req.GetTapList().GetPageSize() == 0 {
+		return &pb.TapListResult{Taps: []*pb.TapInfo{ti}, Filtering: filtering}
+	}
+	return &pb.TapListResult{Taps: []*pb.TapInfo{ti}, Filtering: filtering, Total: 1, Epoch: bytes.Repeat([]byte{9}, role.TapListEpochLen)}
 }

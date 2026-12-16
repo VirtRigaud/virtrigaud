@@ -50,6 +50,15 @@ const (
 // reach the journal.
 var auditBudget = role.Rate{PerSec: 100, Burst: 200}
 
+// listAuditBudget is a budget of its own for the successful reads of the
+// net role's TAP_LIST: a list is read in many pages, and those reads, which
+// change nothing a request record could show, must never draw on the shared
+// budget, or the records of refusals (of state-changing verbs before their
+// handler included) would be reduced to a count in the summary. Reads
+// beyond it are counted in the summary. Refusals of TAP_LIST, and the
+// repairs it makes (logged one by one by the net role), are not reads.
+var listAuditBudget = role.Rate{PerSec: 2, Burst: 10}
+
 // peerRefusalBudget is a budget of its own for refusals of the peer before
 // its request is decoded (unreadable peer, uid, label): a flood of other
 // requests cannot reduce failed impersonation attempts to a count.
@@ -115,6 +124,7 @@ type Auditor struct {
 	mu          sync.Mutex
 	budget      *bucket
 	peerBudget  *bucket
+	listBudget  *bucket
 	served      map[string]uint64
 	refused     map[string]uint64
 	rateLimited map[string]uint64
@@ -125,7 +135,7 @@ type Auditor struct {
 // NewAuditor returns an auditor for role r.
 func NewAuditor(log logr.Logger, r role.Role, now func() time.Time) *Auditor {
 	t := now()
-	a := &Auditor{log: log, role: r, now: now, budget: newBucket(auditBudget, t), peerBudget: newBucket(peerRefusalBudget, t), since: t}
+	a := &Auditor{log: log, role: r, now: now, budget: newBucket(auditBudget, t), peerBudget: newBucket(peerRefusalBudget, t), listBudget: newBucket(listAuditBudget, t), since: t}
 	a.reset()
 	return a
 }
@@ -150,6 +160,9 @@ func (a *Auditor) Record(r Record) {
 	b := a.budget
 	if r.Verb == role.VerbNone && r.Status == pb.Status_PEER_REFUSED {
 		b = a.peerBudget
+	}
+	if r.Verb == role.VerbTapList && r.Status == pb.Status_OK && !guard.Off(guard.HelperAuditListOwnBudget) {
+		b = a.listBudget
 	}
 	write := always || b.take(a.now())
 	if !write {

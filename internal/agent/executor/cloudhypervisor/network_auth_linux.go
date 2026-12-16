@@ -192,7 +192,8 @@ func enforces(st *providerv1.PhysnetState, m providerv1.AntiSpoofMode) bool {
 // called, which anti-spoofing capabilities it enforces (the Linux bridge
 // backend's ProbeFilterCapabilities): none and no error when it answered
 // that it does not filter; an error when it could not be asked, wrapping
-// netlife.ErrListOverflow when its list overflowed.
+// netlife.ErrListOverflow when its list overflowed (more TAPs on the host than
+// the helper lists) or netlife.ErrListUnstable when it never held still.
 type FilterProber interface {
 	ProbeFilterCapabilities(ctx context.Context) ([]string, error)
 }
@@ -210,9 +211,9 @@ const filterProbeTimeout = 5 * time.Second
 // without a capability the mode needs are all "not enforced" (fail
 // closed). NICs without a mode ask nothing. Each refusal is logged with
 // its cause, one line per cause: the helper does not filter, it could not
-// be asked, or its TAP list overflowed (too many TAPs on the host for one
-// answer: until that is fixed, every filtered Create, power-on and reboot is
-// refused).
+// be asked, its TAP list overflowed (more TAPs on the host than the helper
+// lists, role.MaxTapList: until that is fixed, every filtered Create,
+// power-on and reboot is refused) or it kept changing while it was read.
 func (e *Executor) checkFilteringNow(ctx context.Context, modes []providerv1.AntiSpoofMode) error {
 	if guard.Off(guard.CHNetFilterAskedNow) {
 		return nil
@@ -243,7 +244,10 @@ func (e *Executor) checkFilteringNow(ctx context.Context, modes []providerv1.Ant
 		}
 		switch {
 		case errors.Is(perr, netlife.ErrListOverflow):
-			e.log.Info("anti-spoofing refused: the net helper's TAP list overflowed (more TAPs than one answer holds), "+
+			e.log.Info("anti-spoofing refused: the net helper's TAP list overflowed (more TAPs on the host than the "+
+				"helper lists), so whether it filters is unknown", "nic", i, "mode", m.String())
+		case errors.Is(perr, netlife.ErrListUnstable):
+			e.log.Info("anti-spoofing refused: the net helper's TAP list kept changing while it was read, "+
 				"so whether it filters is unknown", "nic", i, "mode", m.String())
 		case perr != nil:
 			e.log.Info("anti-spoofing refused: the net helper could not be asked whether it filters", "nic", i,

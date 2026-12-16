@@ -476,12 +476,18 @@ func TestCollectResidue_InterruptedAndRetried(t *testing.T) {
 // TestCollectResidue_TapListOverflow: TAPs that cannot be listed in one
 // answer are not collected.
 func TestCollectResidue_TapListOverflow(t *testing.T) {
-	l := newLeftovers(t)
-	l.n.set(func(n *fakeNetwork) { n.listErr = netlife.ErrListOverflow })
-	out, err := l.collect(residue.Item{Kind: residue.KindTAP, VMUID: l.vm, Binding: l.b})
-	require.NoError(t, err)
-	assert.Equal(t, ch.SkipTapList, out.Skipped)
-	assert.True(t, l.hasTAP(tapName(l.vm, "net0")) && l.hasTAP(tapName(l.vm, "net1")))
+	// The TAPs that cannot be listed completely (more than the host
+	// maximum, or a list that never held still) are not collected.
+	for name, listErr := range map[string]error{"overflow": netlife.ErrListOverflow, "unstable": netlife.ErrListUnstable} {
+		t.Run(name, func(t *testing.T) {
+			l := newLeftovers(t)
+			l.n.set(func(n *fakeNetwork) { n.listErr = listErr })
+			out, err := l.collect(residue.Item{Kind: residue.KindTAP, VMUID: l.vm, Binding: l.b})
+			require.NoError(t, err)
+			assert.Equal(t, ch.SkipTapList, out.Skipped)
+			assert.True(t, l.hasTAP(tapName(l.vm, "net0")) && l.hasTAP(tapName(l.vm, "net1")))
+		})
+	}
 }
 
 // TestForget_ReleasesUnlistedStampedTAPs: the Delete's forget step also
@@ -491,8 +497,9 @@ func TestCollectResidue_TapListOverflow(t *testing.T) {
 // unstamped one stay. With the TAPs not listable in one answer, each of the
 // VM's NIC names is released for the placement instead.
 func TestForget_ReleasesUnlistedStampedTAPs(t *testing.T) {
-	for _, overflow := range []bool{false, true} {
-		t.Run(map[bool]string{false: "listed", true: "list overflow"}[overflow], func(t *testing.T) {
+	for _, listErr := range []error{nil, netlife.ErrListOverflow, netlife.ErrListUnstable} {
+		overflow := listErr != nil
+		t.Run(map[error]string{nil: "listed", netlife.ErrListOverflow: "list overflow", netlife.ErrListUnstable: "list unstable"}[listErr], func(t *testing.T) {
 			x, n := newNetHx(t)
 			l := &leftovers{x: x, n: n, vm: "vm-a", b: rid()}
 			require.Equal(t, opstore.StateCompleted, x.run(l.vm, l.b, kCreate, netPayload(t, oneNetwork)).State)
@@ -500,7 +507,7 @@ func TestForget_ReleasesUnlistedStampedTAPs(t *testing.T) {
 			other := l.addTAP(l.vm, "net2", rid())
 			unstamped := l.addTAP(l.vm, "net3", nil)
 			if overflow {
-				n.set(func(n *fakeNetwork) { n.listErr = netlife.ErrListOverflow })
+				n.set(func(n *fakeNetwork) { n.listErr = listErr })
 			}
 			require.Equal(t, opstore.StateCompleted, x.run(l.vm, l.b, kDelete, nil).State)
 			assert.False(t, l.hasTAP(tapName(l.vm, "net0")), "the listed TAP")

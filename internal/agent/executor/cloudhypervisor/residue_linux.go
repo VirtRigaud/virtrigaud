@@ -134,7 +134,7 @@ func (e *Executor) ResidueScan(ctx context.Context) (executor.ResidueScan, error
 	if b := e.network(); b != nil {
 		obs, err := b.List(ctx)
 		switch {
-		case errors.Is(err, netlife.ErrListOverflow):
+		case netlife.ListIncomplete(err):
 			// A truncated list names no TAP: none is counted.
 			out.TapListOverflow, obs = true, nil
 		case err != nil:

@@ -330,8 +330,19 @@ var (
 	// is not its physical network's configured one: its endpoint is never
 	// moved to another VLAN or MTU.
 	ErrSegment = errors.New("netlife: the attachment's VLAN or MTU is not its physical network's")
-	// ErrListOverflow is a list of endpoints larger than the backend's
-	// answer holds: an endpoint missing from it is unknown, and so is
+	// ErrListOverflow is a list of endpoints larger than the backend lists
+	// (the host maximum): an endpoint missing from it is unknown, and so is
 	// whether the host filters.
-	ErrListOverflow = errors.New("netlife: more endpoints than one list answer holds")
+	ErrListOverflow = errors.New("netlife: more endpoints than the backend lists")
+	// ErrListUnstable is a list of endpoints that changed while it was read,
+	// on every attempt: an endpoint missing from it is unknown, and so is
+	// whether the host filters.
+	ErrListUnstable = errors.New("netlife: the endpoint list kept changing while it was read")
 )
+
+// ListIncomplete reports an error of a list of endpoints that gave no
+// complete, consistent list (ErrListOverflow, ErrListUnstable): nothing
+// absent from it may be taken as absent from the host.
+func ListIncomplete(err error) bool {
+	return errors.Is(err, ErrListOverflow) || errors.Is(err, ErrListUnstable)
+}

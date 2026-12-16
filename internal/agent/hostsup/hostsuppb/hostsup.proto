@@ -356,8 +356,25 @@ message TapDelete {
   string stamp = 2;
 }
 
-// TapList lists every TAP with the agent's prefix.
-message TapList {}
+// TapList lists the TAPs with the agent's prefix. An empty TapList is the
+// unpaged request of the first protocol: the helper answers the first
+// bounded page of the list (TapListResult.overflow when there are more),
+// and no field below. A TapList with page_size set asks for one page of a
+// name-ordered list.
+message TapList {
+  // page_size: the most TAPs one page may hold (1 to the helper's page
+  // bound); 0 asks the unpaged answer. A page also ends where the response
+  // size bound is reached, so the answer may hold fewer.
+  uint32 page_size = 1;
+  // after: the cursor, the name of the last TAP of the previous page ("" for
+  // the first page). A TAP name of the agent's shape or empty.
+  string after = 2;
+  // epoch: the epoch of the previous page (empty on the first page, else
+  // exactly the 32 bytes the previous answer carried). The helper answers
+  // "changed" instead of a page when the list is not the one that epoch
+  // named.
+  bytes epoch = 3;
+}
 
 // Status is the closed outcome of a request.
 enum Status {
@@ -549,4 +566,19 @@ message TapListResult {
   // its table was read for this list). False: a TAP filter cannot be
   // installed, and the filter states listed are not to be relied on.
   bool filtering = 3;
+  // The fields below are set only on the answer to a paged request
+  // (TapList.page_size set); the unpaged answer carries none of them.
+  //
+  // next: the cursor of the following page (the name of this page's last
+  // TAP); empty on the last page.
+  string next = 4;
+  // epoch: the SHA-256 of the whole list this page was cut from (every
+  // TAP as listed, and filtering). Every page of one list carries the same
+  // epoch.
+  bytes epoch = 5;
+  // changed: the list is not the one TapList.epoch named. The page is
+  // empty and epoch is the list's current epoch; the caller starts again.
+  bool changed = 6;
+  // total: the number of TAPs of the whole list (not of this page).
+  uint32 total = 7;
 }
