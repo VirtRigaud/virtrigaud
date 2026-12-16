@@ -223,3 +223,56 @@ func TestPlacementDeleteHost_Answers(t *testing.T) {
 	assert.Len(t, res.AnswerDigest, 32)
 	assert.Equal(t, vm.StoreID, res.StoreID)
 }
+
+// The answer about an operation of a gone VM's placement is asked under the
+// host's active enrolment (the one its trust names, never one a caller
+// supplies), verified by the host attestation driver, and reports the
+// recorded attempt and the store; an unsigned read is no answer, and the
+// Provider is checked by uid.
+func TestPlacementDeleteHost_HeldOperationAnswer(t *testing.T) {
+	ctx := context.Background()
+	prov := withRuntime(clusteredProviderCR("prov-cluster", clusteredNS))
+	prov.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor
+	prov.UID = identityProviderUID
+	enrol := bytes.Repeat([]byte{0x45}, 16)
+	h := newTestHost(t, prov, "host-alpha", enrol, operation.Epoch{Counter: 2, Holder: bytes.Repeat([]byte{1}, operation.IDLen)})
+	stub := newSignedHostStub(t, h)
+	c := &claimProverClient{opReader: opReader{stub}}
+	answers := &HostAnswers{Trust: &staticTrust{hosts: map[string]*testHost{"host-alpha": h}}}
+	_, _, verdict, err := answers.RefreshHostAnswer(ctx, prov, c, "host-alpha")
+	require.NoError(t, err)
+	require.Equal(t, answerVerified, verdict)
+	reader := fake.NewClientBuilder().WithScheme(cloudInitScheme(t)).WithObjects(prov.DeepCopy()).Build()
+	p := &PlacementDeleteHost{PlacementDeleteProver{ClaimPlacementProver{Answers: answers, Reader: reader, Providers: claimProverResolver{c: c}}}}
+	ref := fencing.ProviderRef{Namespace: prov.Namespace, Name: prov.Name, UID: string(prov.UID)}
+	op, binding := bytes.Repeat([]byte{0x0d}, 16), bytes.Repeat([]byte{0xce}, 16)
+
+	stub.accept(contracts.PreparedOperation{Kind: contracts.OperationKindCreate, Identity: contracts.OperationAttemptIdentity{OpID: op,
+		EnrolmentID: enrol, VMUID: "vm-2", BindingID: binding, Attempt: 4}, DigestSalt: []byte("salt"), RequestBytes: []byte("req")}, "")
+	a, err := p.HeldOperationAnswer(ctx, fencing.HeldOperationQuery{Provider: ref, HostID: "host-alpha", OpID: op})
+	require.NoError(t, err)
+	assert.True(t, a.Verified)
+	assert.Equal(t, enrol, a.EnrolmentID)
+	assert.Equal(t, enrol, a.OpEnrolmentID, "asked under the host's active enrolment")
+	assert.Equal(t, op, a.OpID)
+	assert.Equal(t, providerv1.OperationKind_OPERATION_KIND_CREATE, a.Kind)
+	assert.Equal(t, uint64(4), a.Attempt)
+	assert.Equal(t, "vm-2", a.VMUID)
+	assert.Equal(t, binding, a.BindingID)
+	assert.Len(t, a.StoreID, 16)
+	assert.Len(t, a.AnswerDigest, 32, "the digest of the verified signed answer")
+	again, err := p.HeldOperationAnswer(ctx, fencing.HeldOperationQuery{Provider: ref, HostID: "host-alpha", OpID: op})
+	require.NoError(t, err)
+	assert.NotEqual(t, a.AnswerDigest, again.AnswerDigest, "each answer (fresh nonce) has its own digest")
+
+	stub.unsigned = true
+	_, err = p.HeldOperationAnswer(ctx, fencing.HeldOperationQuery{Provider: ref, HostID: "host-alpha", OpID: op})
+	require.Error(t, err, "an unsigned read is no answer")
+	stub.unsigned = false
+	_, err = p.HeldOperationAnswer(ctx, fencing.HeldOperationQuery{Provider: ref, HostID: "host-alpha"})
+	require.Error(t, err, "a query without an op_id")
+	other := ref
+	other.UID = "another-uid"
+	_, err = p.HeldOperationAnswer(ctx, fencing.HeldOperationQuery{Provider: other, HostID: "host-alpha", OpID: op})
+	require.Error(t, err, "the Provider is checked by uid")
+}

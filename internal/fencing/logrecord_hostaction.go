@@ -207,8 +207,7 @@ func hostActionMessage(h HostActionRecord) (*providerv1.HostAction, error) {
 	m := &providerv1.HostAction{Action: h.Action, StoreId: store, TargetCounter: h.TargetCounter, Counter: h.Counter,
 		Finished: h.Finished, Completed: h.Completed, RekeyRequest: h.RekeyRequest}
 	if o := h.Operation; o != nil {
-		m.Operation = &providerv1.HostActionOperation{OpId: bytes.Clone(o.OpID), BindingId: bytes.Clone(o.BindingID), VmUid: o.VMUID,
-			Kind: o.Kind, Attempt: o.Attempt}
+		m.Operation = o.message()
 	}
 	if c := h.ClaimRelease; c != nil {
 		m.ClaimRelease = &providerv1.HostActionClaimRelease{VmUid: c.VMUID, BindingId: bytes.Clone(c.BindingID),
@@ -230,8 +229,7 @@ func hostActionRecordOf(p *providerv1.HostAction, requestUID string, specDigest 
 		h.StoreID = hex.EncodeToString(p.GetStoreId())
 	}
 	if o := p.GetOperation(); o != nil {
-		h.Operation = &HostActionOperation{OpID: bytes.Clone(o.GetOpId()), BindingID: bytes.Clone(o.GetBindingId()), VMUID: o.GetVmUid(),
-			Kind: o.GetKind(), Attempt: o.GetAttempt()}
+		h.Operation = hostActionOperationOf(o)
 	}
 	if c := p.GetClaimRelease(); c != nil {
 		h.ClaimRelease = &ClaimReleaseRecord{VMUID: c.GetVmUid(), BindingID: bytes.Clone(c.GetBindingId()),
@@ -297,8 +295,7 @@ func (h HostActionRecord) Equal(o HostActionRecord) bool {
 	if hp != nil && !hp.Equal(*op) {
 		return false
 	}
-	return ho == nil || (bytes.Equal(ho.OpID, oo.OpID) && bytes.Equal(ho.BindingID, oo.BindingID) && ho.VMUID == oo.VMUID &&
-		ho.Kind == oo.Kind && ho.Attempt == oo.Attempt)
+	return ho == nil || ho.Equal(*oo)
 }
 
 // Equal reports whether s and o are the same carried record.

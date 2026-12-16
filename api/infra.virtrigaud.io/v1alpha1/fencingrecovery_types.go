@@ -224,13 +224,37 @@ type RecoveryVMRef struct {
 
 // OperationParameters are the parameters of an operation_reinspect or an
 // operation_release: the one held operation attempt the request acts on.
+//
+// Without bindingID the VirtualMachine must exist: the attempt is read from
+// its status. With bindingID the VirtualMachine must be gone (no object with
+// its uid anywhere): the request names the placement (vm.uid and bindingID)
+// on the request's one host, and the manager names the operation only from
+// that host's fresh signed answers; opID may then be left out to act on the
+// operation that holds the placement.
+// +kubebuilder:validation:XValidation:rule="has(self.opID) || has(self.bindingID)",message="opID is required unless bindingID names the placement of a gone VirtualMachine"
 type OperationParameters struct {
 	// VM is the VirtualMachine whose attempt is held. It must use the
-	// request's target Provider.
+	// request's target Provider. With bindingID it is the gone
+	// VirtualMachine as its host recorded the placement's owner.
 	VM RecoveryVMRef `json:"vm"`
 	// OpID is the held attempt's op_id (status.operationAttempts[].opID).
+	// Required unless bindingID is set; with bindingID and no opID the
+	// request acts on the operation that holds the placement.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
-	OpID string `json:"opID"`
+	// +optional
+	OpID string `json:"opID,omitempty"`
+	// BindingID, when set, names the placement (with vm.uid) of a
+	// VirtualMachine that is gone: the operation's identity is then taken
+	// from the host's fresh signed answers, never from a status.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
+	// +optional
+	BindingID string `json:"bindingID,omitempty"`
+}
+
+// GoneVM reports whether p names the placement of a gone VirtualMachine
+// (bindingID set).
+func (p *OperationParameters) GoneVM() bool {
+	return p != nil && p.BindingID != ""
 }
 
 // RecoveryClaimRef names one NetworkAddressClaim (cluster-scoped) by name

@@ -195,6 +195,15 @@ type PlacementOperationAnswer struct {
 	IntentDigest []byte
 	// OutcomeReason qualifies State.
 	OutcomeReason string
+	// Attempt is the recorded attempt number (0 for NO_RECORD and
+	// UNKNOWN_TO_AGENT).
+	Attempt uint64
+	// StoreID is the 16-byte operation store the answer's chain position
+	// names.
+	StoreID []byte
+	// AnswerDigest is the SHA-256 of the signed answer (the verified
+	// SignedBlob), so a record can name the exact statement it relied on.
+	AnswerDigest []byte
 	// VerifiedAt is the manager's clock when the answer verified.
 	VerifiedAt time.Time
 }
@@ -428,7 +437,8 @@ func (x *PlacementDeleteExecutor) record(ctx context.Context, p *placementExecPa
 	pd := &PlacementDeleteRecord{VMUID: t.vm.UID, BindingID: bytes.Clone(t.bindingID), OpID: op, AllowRunning: t.stop,
 		OwnerNamespace: t.vm.Namespace, OwnerName: t.vm.Name, PlacementAnswerDigest: bytes.Clone(a.AnswerDigest),
 		PlacementEnrolmentID: bytes.Clone(a.EnrolmentID), ResidueAnswerDigest: bytes.Clone(res.AnswerDigest),
-		ResidueEnrolmentID: bytes.Clone(res.EnrolmentID)}
+		ResidueEnrolmentID: bytes.Clone(res.EnrolmentID), ReleasedOpID: nilIfEmpty(e.released),
+		ReleasedAnswerDigest: nilIfEmpty(e.releasedDigest)}
 	pd.EvidenceDigest = PlacementEvidenceDigest(pd.PlacementAnswerDigest, pd.ResidueAnswerDigest)
 	rec, err := x.HostActions.Authority.AppendHostAction(ctx, t.provider.UID, LogRecord{HostID: t.host,
 		EnrolmentID: hex.EncodeToString(a.EnrolmentID), HostAction: &HostActionRecord{Action: HostActionPlacementDelete,
@@ -507,7 +517,8 @@ func (x *PlacementDeleteExecutor) follow(ctx context.Context, p *placementExecPa
 		return x.complete(ctx, p, digest, pd, enrolment)
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN:
 		return x.refused(ctx, p, digest, fmt.Sprintf("the host holds the Delete %s with its outcome unknown (%s); it changes nothing "+
-			"more on its own: settle it with operation_reinspect or operation_release naming that op_id", opHex, oa.OutcomeReason))
+			"more on its own: settle it with operation_reinspect or operation_release naming that op_id and the placement "+
+			"(parameters.operation.opID and bindingID: the VirtualMachine is gone)", opHex, oa.OutcomeReason))
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNKNOWN_TO_AGENT:
 		return x.refused(ctx, p, digest, fmt.Sprintf("the host does not know the enrolment the Delete %s was recorded under (it was "+
 			"enrolled again); file a new request", opHex))

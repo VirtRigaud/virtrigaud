@@ -506,6 +506,25 @@ func newPlacementDeleteExecutor(hostActions *fencing.HostActionExecutor,
 	return &fencing.PlacementDeleteExecutor{HostActions: hostActions, Evaluator: evaluator, Host: host}
 }
 
+// setGoneVMOperations lets the host action executor carry out
+// operation_reinspect and operation_release on a gone VirtualMachine when
+// signed host answers are configured (the placement_delete evaluator's host
+// side): the operation is then named from the host's signed answers, read
+// after the VirtualMachine was read gone uncached through reader. Without
+// them such requests stay Approved until they expire.
+func setGoneVMOperations(hostActions *fencing.HostActionExecutor, evaluator *fencing.PlacementDeleteEvaluator, reader client.Reader) {
+	if hostActions == nil || evaluator == nil {
+		setupLog.Info("Operation actions on a gone VirtualMachine are not carried out: they need the host action executor and " +
+			"per-host agent enrolment")
+		return
+	}
+	host, ok := evaluator.Prover.(*controller.PlacementDeleteHost)
+	if !ok {
+		return
+	}
+	hostActions.GoneVM = &fencing.GoneVMOperations{Reader: reader, Prover: host}
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
 // CRDs are served, with the restore executor when there is one. Without

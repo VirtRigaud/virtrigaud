@@ -1,0 +1,80 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fencing
+
+// The mutation guards of operation actions on a gone VirtualMachine, and of
+// a placement_delete after an operation_release.
+const (
+	// guardGoneOpVMGone: the gone VirtualMachine form is refused while a
+	// VirtualMachine with the request's uid exists.
+	guardGoneOpVMGone mutationGuard = "fencing-gone-op-vm-gone"
+	// guardGoneOpVerified: only verified signed answers name the
+	// operation.
+	guardGoneOpVerified mutationGuard = "fencing-gone-op-verified"
+	// guardGoneOpHost: the answers are signed by the request's host.
+	guardGoneOpHost mutationGuard = "fencing-gone-op-host"
+	// guardGoneOpFresh: the answers answer requests made after the
+	// VirtualMachine was read gone, and are at most PlacementEvidenceMaxAge
+	// old.
+	guardGoneOpFresh mutationGuard = "fencing-gone-op-fresh"
+	// guardGoneOpResidueMeasured: the residue report holds a recent measured
+	// snapshot that lists every placement.
+	guardGoneOpResidueMeasured mutationGuard = "fencing-gone-op-residue-measured"
+	// guardGoneOpProvider: the host records the placement for the request's
+	// Provider.
+	guardGoneOpProvider mutationGuard = "fencing-gone-op-provider"
+	// guardGoneOpOwner: a recorded owner is the request's VirtualMachine.
+	guardGoneOpOwner mutationGuard = "fencing-gone-op-owner"
+	// guardGoneOpBusy: the op_id the request names is the operation that
+	// holds the placement.
+	guardGoneOpBusy mutationGuard = "fencing-gone-op-busy"
+	// guardGoneOpSameEnrolment: the answers are signed under one enrolment,
+	// whose operation the answer names.
+	guardGoneOpSameEnrolment mutationGuard = "fencing-gone-op-same-enrolment"
+	// guardGoneOpSameStore: the answers name one operation store.
+	guardGoneOpSameStore mutationGuard = "fencing-gone-op-same-store"
+	// guardGoneOpIdentity: the answer is about the op_id asked, recorded
+	// for the request's VM uid and binding.
+	guardGoneOpIdentity mutationGuard = "fencing-gone-op-identity"
+	// guardGoneOpOutcomeUnknown: the host records the operation held
+	// OUTCOME_UNKNOWN.
+	guardGoneOpOutcomeUnknown mutationGuard = "fencing-gone-op-outcome-unknown"
+	// guardGoneOpRecordFromAnswers: the record of a gone VirtualMachine's
+	// operation is written only from the host's signed answers, never from
+	// the answer the driver hands over.
+	guardGoneOpRecordFromAnswers mutationGuard = "fencing-gone-op-record-from-answers"
+	// guardPlacementReleasedProof: a placement's busy operation stops
+	// holding it against a placement_delete only on the host's signed
+	// answer that an operation_release ended it.
+	guardPlacementReleasedProof mutationGuard = "fencing-placement-released-proof"
+	// guardGoneOpRecordAnswers: an operation action's record names either
+	// all of the signed answers a gone VirtualMachine's operation was read
+	// from (32-byte digests and their times) or none of them.
+	guardGoneOpRecordAnswers mutationGuard = "fencing-gone-op-record-answers"
+	// guardPlacementRecordReleased: a placement delete record names a
+	// released operation only with its 16-byte op_id and the 32-byte digest
+	// of the host's signed answer that showed it released.
+	guardPlacementRecordReleased mutationGuard = "fencing-placement-record-released"
+)
+
+// goneOpMutationGuards lists the guards declared in this file.
+func goneOpMutationGuards() []mutationGuard {
+	return []mutationGuard{guardGoneOpVMGone, guardGoneOpVerified, guardGoneOpHost, guardGoneOpFresh, guardGoneOpResidueMeasured,
+		guardGoneOpProvider, guardGoneOpOwner, guardGoneOpBusy, guardGoneOpSameEnrolment, guardGoneOpSameStore, guardGoneOpIdentity,
+		guardGoneOpOutcomeUnknown, guardGoneOpRecordFromAnswers, guardPlacementReleasedProof, guardGoneOpRecordAnswers,
+		guardPlacementRecordReleased}
+}

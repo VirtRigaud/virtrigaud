@@ -84,6 +84,12 @@ type PlacementDeleteRecord struct {
 	// it; unset on the per-host record.
 	DeletedAnswerDigest []byte
 	DeletedEnrolmentID  []byte
+	// ReleasedOpID and ReleasedAnswerDigest are, when the manager counted
+	// the placement's busy operation released by an operation_release, that
+	// operation's 16-byte op_id and the SHA-256 of the host's signed answer
+	// that recorded it so; both unset otherwise.
+	ReleasedOpID         []byte
+	ReleasedAnswerDigest []byte
 }
 
 // check refuses a malformed placement delete record.
@@ -99,11 +105,20 @@ func (d *PlacementDeleteRecord) check() error {
 		return errors.New("no 32-byte answer digests")
 	case len(d.PlacementEnrolmentID) != recordIDLen || len(d.ResidueEnrolmentID) != recordIDLen:
 		return errors.New("no 16-byte evidence enrolments")
+	case !d.releasedShape() && !mutationOff(guardPlacementRecordReleased):
+		return errors.New("a released operation without its 16-byte op_id and 32-byte answer digest")
 	case !bytes.Equal(d.EvidenceDigest, PlacementEvidenceDigest(d.PlacementAnswerDigest, d.ResidueAnswerDigest)) &&
 		!mutationOff(guardPlacementRecordEvidenceDigest):
 		return errors.New("an evidence digest that is not the digest of its answers")
 	}
 	return nil
+}
+
+// releasedShape reports whether d names no released operation, or one with
+// its 16-byte op_id and the 32-byte digest of the answer that showed it.
+func (d *PlacementDeleteRecord) releasedShape() bool {
+	none := len(d.ReleasedOpID) == 0 && len(d.ReleasedAnswerDigest) == 0
+	return none || (len(d.ReleasedOpID) == recordIDLen && len(d.ReleasedAnswerDigest) == 32)
 }
 
 // hasProof reports whether d names the host's DELETED answer.
@@ -133,7 +148,8 @@ func (d *PlacementDeleteRecord) DeepCopy() *PlacementDeleteRecord {
 		EvidenceDigest: bytes.Clone(d.EvidenceDigest), PlacementAnswerDigest: bytes.Clone(d.PlacementAnswerDigest),
 		PlacementEnrolmentID: bytes.Clone(d.PlacementEnrolmentID), ResidueAnswerDigest: bytes.Clone(d.ResidueAnswerDigest),
 		ResidueEnrolmentID: bytes.Clone(d.ResidueEnrolmentID), DeletedAnswerDigest: bytes.Clone(d.DeletedAnswerDigest),
-		DeletedEnrolmentID: bytes.Clone(d.DeletedEnrolmentID)}
+		DeletedEnrolmentID: bytes.Clone(d.DeletedEnrolmentID), ReleasedOpID: bytes.Clone(d.ReleasedOpID),
+		ReleasedAnswerDigest: bytes.Clone(d.ReleasedAnswerDigest)}
 }
 
 // Equal reports whether d and o are the same placement delete.
@@ -143,7 +159,8 @@ func (d PlacementDeleteRecord) Equal(o PlacementDeleteRecord) bool {
 		bytes.Equal(d.EvidenceDigest, o.EvidenceDigest) && bytes.Equal(d.PlacementAnswerDigest, o.PlacementAnswerDigest) &&
 		bytes.Equal(d.PlacementEnrolmentID, o.PlacementEnrolmentID) && bytes.Equal(d.ResidueAnswerDigest, o.ResidueAnswerDigest) &&
 		bytes.Equal(d.ResidueEnrolmentID, o.ResidueEnrolmentID) && bytes.Equal(d.DeletedAnswerDigest, o.DeletedAnswerDigest) &&
-		bytes.Equal(d.DeletedEnrolmentID, o.DeletedEnrolmentID)
+		bytes.Equal(d.DeletedEnrolmentID, o.DeletedEnrolmentID) && bytes.Equal(d.ReleasedOpID, o.ReleasedOpID) &&
+		bytes.Equal(d.ReleasedAnswerDigest, o.ReleasedAnswerDigest)
 }
 
 // message is the wire payload of d.
@@ -153,7 +170,8 @@ func (d *PlacementDeleteRecord) message() *providerv1.HostActionPlacementDelete 
 		EvidenceDigest: bytes.Clone(d.EvidenceDigest), PlacementAnswerDigest: bytes.Clone(d.PlacementAnswerDigest),
 		PlacementEnrolmentId: bytes.Clone(d.PlacementEnrolmentID), ResidueAnswerDigest: bytes.Clone(d.ResidueAnswerDigest),
 		ResidueEnrolmentId: bytes.Clone(d.ResidueEnrolmentID), DeletedAnswerDigest: bytes.Clone(d.DeletedAnswerDigest),
-		DeletedEnrolmentId: bytes.Clone(d.DeletedEnrolmentID)}
+		DeletedEnrolmentId: bytes.Clone(d.DeletedEnrolmentID), ReleasedOpId: nilIfEmpty(d.ReleasedOpID),
+		ReleasedAnswerDigest: nilIfEmpty(d.ReleasedAnswerDigest)}
 }
 
 // placementDeleteRecordOf reads the wire payload m.
@@ -163,7 +181,8 @@ func placementDeleteRecordOf(m *providerv1.HostActionPlacementDelete) *Placement
 		EvidenceDigest: bytes.Clone(m.GetEvidenceDigest()), PlacementAnswerDigest: bytes.Clone(m.GetPlacementAnswerDigest()),
 		PlacementEnrolmentID: bytes.Clone(m.GetPlacementEnrolmentId()), ResidueAnswerDigest: bytes.Clone(m.GetResidueAnswerDigest()),
 		ResidueEnrolmentID: bytes.Clone(m.GetResidueEnrolmentId()), DeletedAnswerDigest: nilIfEmpty(m.GetDeletedAnswerDigest()),
-		DeletedEnrolmentID: nilIfEmpty(m.GetDeletedEnrolmentId())}
+		DeletedEnrolmentID: nilIfEmpty(m.GetDeletedEnrolmentId()), ReleasedOpID: nilIfEmpty(m.GetReleasedOpId()),
+		ReleasedAnswerDigest: nilIfEmpty(m.GetReleasedAnswerDigest())}
 }
 
 // nilIfEmpty is b, or nil when it is empty.

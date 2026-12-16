@@ -81,18 +81,45 @@ func (p *PlacementDeleteHost) OperationAnswer(ctx context.Context, q fencing.Pla
 	if q.HostID == "" || len(q.OpID) != grantverify.IDLen || len(q.EnrolmentID) != grantverify.IDLen {
 		return fencing.PlacementOperationAnswer{}, errors.New("the query names no host, op_id or enrolment")
 	}
-	prov, reader, err := p.reach(ctx, q.Provider)
+	return p.operationAnswer(ctx, q.Provider, q.HostID, q.OpID, q.EnrolmentID)
+}
+
+// HeldOperationAnswer implements fencing.HeldOperationProver: the host's
+// signed answer about an operation of its active enrolment (the one the
+// manager holds for it now), verified as every operation answer is.
+func (p *PlacementDeleteHost) HeldOperationAnswer(ctx context.Context, q fencing.HeldOperationQuery) (fencing.PlacementOperationAnswer,
+	error) {
+	if q.HostID == "" || len(q.OpID) != grantverify.IDLen {
+		return fencing.PlacementOperationAnswer{}, errors.New("the query names no host or op_id")
+	}
+	return p.operationAnswer(ctx, q.Provider, q.HostID, q.OpID, nil)
+}
+
+var _ fencing.HeldOperationProver = (*PlacementDeleteHost)(nil)
+
+// operationAnswer asks hostID about the operation opID of enrolment (nil:
+// the host's active enrolment, as its trust names it) and verifies the
+// signed answer.
+func (p *PlacementDeleteHost) operationAnswer(ctx context.Context, ref fencing.ProviderRef, hostID string, opID, enrolment []byte) (
+	fencing.PlacementOperationAnswer, error) {
+	prov, reader, err := p.reach(ctx, ref)
 	if err != nil {
 		return fencing.PlacementOperationAnswer{}, err
 	}
 	h := p.Answers
-	hr, err := h.begin(ctx, prov, q.HostID)
+	hr, err := h.begin(ctx, prov, hostID)
 	if err != nil {
 		return fencing.PlacementOperationAnswer{}, err
 	}
-	hr.ledgerVersion = h.ledgerAsk(prov, q.HostID)
-	_, read, rerr := reader.OperationAnswer(ctx, contracts.OperationAnswerQuery{OpID: bytes.Clone(q.OpID),
-		OpEnrolmentID: bytes.Clone(q.EnrolmentID), HostID: q.HostID, ContinuitySeq: hr.snapshot.ContinuitySeq(),
+	if enrolment == nil {
+		enrolment = hr.trust.Enrolment.EnrolmentID
+	}
+	if len(enrolment) != grantverify.IDLen {
+		return fencing.PlacementOperationAnswer{}, errors.New("the host has no active enrolment")
+	}
+	hr.ledgerVersion = h.ledgerAsk(prov, hostID)
+	_, read, rerr := reader.OperationAnswer(ctx, contracts.OperationAnswerQuery{OpID: bytes.Clone(opID),
+		OpEnrolmentID: bytes.Clone(enrolment), HostID: hostID, ContinuitySeq: hr.snapshot.ContinuitySeq(),
 		LedgerVersion: hr.ledgerVersion})
 	if read.Answer == nil {
 		return fencing.PlacementOperationAnswer{}, fmt.Errorf("no signed answer from the host: %s", errString(rerr))
@@ -100,18 +127,19 @@ func (p *PlacementDeleteHost) OperationAnswer(ctx context.Context, q fencing.Pla
 	definite := func(v hostidentity.VerifiedAnswer) bool {
 		return v.Ready() && v.Operation != nil && definiteOpState(v.Operation.GetState())
 	}
-	v, verdict := h.finish(ctx, prov, q.HostID, hr, hostidentity.BodyTypeOperationAnswer, read, definite)
+	v, verdict := h.finish(ctx, prov, hostID, hr, hostidentity.BodyTypeOperationAnswer, read, definite)
 	if verdict != answerVerified || v.Operation == nil {
 		return fencing.PlacementOperationAnswer{}, errors.New("the host's answer did not verify")
 	}
-	if hr.ledgerVersion != 0 && !h.inLedgerSession(prov, q.HostID, v) {
+	if hr.ledgerVersion != 0 && !h.inLedgerSession(prov, hostID, v) {
 		return fencing.PlacementOperationAnswer{}, errors.New("the host's answer is not from the host ledger's adopted session")
 	}
 	o := v.Operation
-	return fencing.PlacementOperationAnswer{Verified: v.Ready(), HostID: q.HostID, EnrolmentID: bytes.Clone(v.Context.GetEnrolmentId()),
+	return fencing.PlacementOperationAnswer{Verified: v.Ready(), HostID: hostID, EnrolmentID: bytes.Clone(v.Context.GetEnrolmentId()),
 		OpID: bytes.Clone(o.GetOpId()), OpEnrolmentID: bytes.Clone(o.GetOpEnrolmentId()), State: o.GetState(),
 		Kind: providerv1.OperationKind(o.GetKind()), VMUID: o.GetVmUid(), BindingID: bytes.Clone(o.GetBindingId()),
-		IntentDigest: bytes.Clone(o.GetIntentDigest()), OutcomeReason: o.GetOutcomeReason(), VerifiedAt: v.VerifiedAt}, nil
+		IntentDigest: bytes.Clone(o.GetIntentDigest()), OutcomeReason: o.GetOutcomeReason(), Attempt: o.GetAttempt(),
+		StoreID: bytes.Clone(v.Position.StoreID[:]), AnswerDigest: bytes.Clone(v.BlobSHA256[:]), VerifiedAt: v.VerifiedAt}, nil
 }
 
 // placementDeleteReady says why the host cannot be sent the placement delete

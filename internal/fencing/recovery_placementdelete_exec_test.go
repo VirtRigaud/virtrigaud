@@ -44,6 +44,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -62,6 +63,11 @@ type pdExec struct {
 	mu      sync.Mutex
 	vmm     bool
 	effects map[string]int
+	// failCreate and failDelete fail a Create's or a Delete's step in doubt
+	// (its effect unknown); probe fails every inspection.
+	failCreate error
+	failDelete error
+	probe      error
 }
 
 func (e *pdExec) Plan(providerv1.OperationKind) ([]executor.Step, error) {
@@ -71,6 +77,12 @@ func (e *pdExec) Plan(providerv1.OperationKind) ([]executor.Step, error) {
 func (e *pdExec) Run(_ context.Context, op executor.Operation, _ executor.Step) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if op.Kind == providerv1.OperationKind_OPERATION_KIND_CREATE && e.failCreate != nil {
+		return e.failCreate
+	}
+	if op.Kind == providerv1.OperationKind_OPERATION_KIND_DELETE && e.failDelete != nil {
+		return e.failDelete
+	}
 	e.effects[hex.EncodeToString(op.OpID)]++
 	if op.Kind == providerv1.OperationKind_OPERATION_KIND_DELETE {
 		e.vmm = false
@@ -81,6 +93,9 @@ func (e *pdExec) Run(_ context.Context, op executor.Operation, _ executor.Step) 
 func (e *pdExec) Inspect(_ context.Context, op executor.Operation, _ executor.Step) (executor.Evidence, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.probe != nil {
+		return executor.EvidenceUnknown, e.probe
+	}
 	if e.effects[hex.EncodeToString(op.OpID)] > 0 {
 		return executor.EvidencePresent, nil
 	}
@@ -158,12 +173,28 @@ type storeHost struct {
 	admissions []opstore.AdminDeleteResult
 	// admitted are the op_ids the store admitted.
 	admitted [][]byte
+	// createOp is the op_id of the placement's Create; heldAsked counts the
+	// answers about an operation of the active enrolment.
+	createOp  []byte
+	heldAsked int
+	// issued maps every answer digest the host gave (hex) to what it was
+	// about ("vm", "residue", "op").
+	issued map[string]string
 }
 
 // newStoreHost enrols a fencing-mode store for providerUID as host name,
 // attests and activates it, and completes a Create of the placement (vmUID,
 // binding) owned by ownerNS/ownerName.
 func newStoreHost(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName string, binding []byte, now func() time.Time) *storeHost {
+	t.Helper()
+	return newStoreHostWith(t, providerUID, name, vmUID, ownerNS, ownerName, binding, now, false)
+}
+
+// newStoreHostWith is newStoreHost; with held, the Create's step fails in
+// doubt and its inspection fails too, so the store holds the Create
+// OUTCOME_UNKNOWN and the placement CREATING and busy.
+func newStoreHostWith(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName string, binding []byte, now func() time.Time,
+	held bool) *storeHost {
 	t.Helper()
 	ctx := context.Background()
 	h := &storeHost{t: t, name: name, providerUID: providerUID, exec: &pdExec{effects: map[string]int{}}, enrol: rid16(),
@@ -199,7 +230,15 @@ func newStoreHost(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName str
 	d, err := s.Admit(ctx, create)
 	require.NoError(t, err)
 	require.Equal(t, opstore.OutcomeAccepted, d.Outcome, "%v", d.Refusal)
+	h.createOp = bytes.Clone(create.OpID)
+	if held {
+		h.exec.failCreate, h.exec.probe = errors.New("connection reset"), errors.New("probe failed")
+	}
 	v, err := s.Execute(ctx, opstore.OpRef{EnrolmentID: h.enrol, OpID: create.OpID}, []byte("create"))
+	if held {
+		require.Equal(t, opstore.StateOutcomeUnknown, v.State, "%v %s", err, v.Reason)
+		return h
+	}
 	require.NoError(t, err)
 	require.Equal(t, opstore.StateCompleted, v.State)
 	h.exec.vmm = true
@@ -232,6 +271,10 @@ func presenceOf(p opstore.VMPresence) providerv1.VMPresence {
 func (h *storeHost) digestOf(what string) []byte {
 	h.answers++
 	d := sha256.Sum256([]byte(fmt.Sprintf("%s %s %d", h.name, what, h.answers)))
+	if h.issued == nil {
+		h.issued = map[string]string{}
+	}
+	h.issued[hex.EncodeToString(d[:])] = what
 	return d[:]
 }
 
@@ -268,15 +311,24 @@ func (h *storeHost) PlacementAnswer(ctx context.Context, q ClaimPlacementQuery) 
 	return a, nil
 }
 
-// busyOp is the op_id of an admitted Delete still running (nil when none).
-func (h *storeHost) busyOp(ctx context.Context) []byte {
-	for _, op := range h.admitted {
-		v, err := h.s.AnswerOp(ctx, opstore.OpRef{EnrolmentID: h.enrol, OpID: op}, 0)
-		if err == nil && v.Found && (v.Op.State == opstore.StateAccepted || v.Op.State == opstore.StateExecuting) {
-			return bytes.Clone(op)
+// busyOp is the operation that marks the placement's VM record busy, and its
+// state, as the store's residue view reads them (the agent's residue
+// snapshot reports them so): nil when none does, or when its state does not
+// hold the VM.
+func (h *storeHost) busyOp(ctx context.Context) ([]byte, providerv1.OperationRecordState) {
+	v, err := h.s.ResidueView(ctx, []string{h.vmUID}, nil)
+	require.NoError(h.t, err)
+	for _, vm := range v.VMs {
+		if vm.VMUID != h.vmUID || !bytes.Equal(vm.Binding, h.binding) || len(vm.BusyOpID) == 0 {
+			continue
 		}
+		st := answer.OpRecordState(vm.BusyState)
+		if !hostidentity.ResidueBusyState(st) {
+			return nil, providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNSPECIFIED
+		}
+		return bytes.Clone(vm.BusyOpID), st
 	}
-	return nil
+	return nil, providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNSPECIFIED
 }
 
 // ResidueAnswer implements PlacementProver.
@@ -292,8 +344,10 @@ func (h *storeHost) ResidueAnswer(ctx context.Context, _ PlacementResidueQuery) 
 	}
 	r := &providerv1.ResidueReport{State: providerv1.ResidueReportState_RESIDUE_REPORT_STATE_MEASURED, SnapshotAgeSeconds: 5}
 	if p := presenceOf(v.Presence); p == providerv1.VMPresence_VM_PRESENCE_PRESENT || p == providerv1.VMPresence_VM_PRESENCE_CREATING {
+		busy, state := h.busyOp(ctx)
 		r.Placements = []*providerv1.ResiduePlacement{{VmUid: h.vmUID, BindingId: bytes.Clone(h.binding), ProviderUid: h.providerUID,
-			OwnerNamespace: h.ownerNS, OwnerName: h.ownerName, Presence: p, VmmRunning: h.residueRunning, BusyOpId: h.busyOp(ctx)}}
+			OwnerNamespace: h.ownerNS, OwnerName: h.ownerName, Presence: p, VmmRunning: h.residueRunning, BusyOpId: busy,
+			BusyState: state}}
 	}
 	a := PlacementResidueAnswer{Verified: true, HostID: h.name, EnrolmentID: bytes.Clone(h.enrol), Report: r,
 		AnswerDigest: h.digestOf("residue"), StoreID: h.storeID(), VerifiedAt: h.now()}
@@ -307,18 +361,34 @@ func (h *storeHost) ResidueAnswer(ctx context.Context, _ PlacementResidueQuery) 
 func (h *storeHost) OperationAnswer(ctx context.Context, q PlacementOperationQuery) (PlacementOperationAnswer, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.opAnswer(ctx, q.OpID, q.EnrolmentID)
+}
+
+// HeldOperationAnswer implements HeldOperationProver: an operation of the
+// host's active enrolment.
+func (h *storeHost) HeldOperationAnswer(ctx context.Context, q HeldOperationQuery) (PlacementOperationAnswer, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.heldAsked++
+	return h.opAnswer(ctx, q.OpID, h.enrol)
+}
+
+// opAnswer is the host's answer about the operation op of enrolment; the
+// caller holds h.mu.
+func (h *storeHost) opAnswer(ctx context.Context, op, enrolment []byte) (PlacementOperationAnswer, error) {
 	if h.unreachable {
 		return PlacementOperationAnswer{}, errors.New("the host cannot be reached")
 	}
-	v, err := h.s.AnswerOp(ctx, opstore.OpRef{EnrolmentID: q.EnrolmentID, OpID: q.OpID}, 0)
+	v, err := h.s.AnswerOp(ctx, opstore.OpRef{EnrolmentID: enrolment, OpID: op}, 0)
 	if err != nil {
 		return PlacementOperationAnswer{}, err
 	}
-	a := PlacementOperationAnswer{Verified: true, HostID: h.name, EnrolmentID: bytes.Clone(h.enrol), OpID: bytes.Clone(q.OpID),
-		OpEnrolmentID: bytes.Clone(q.EnrolmentID), State: answer.RecordState(v), VerifiedAt: h.now()}
+	a := PlacementOperationAnswer{Verified: true, HostID: h.name, EnrolmentID: bytes.Clone(h.enrol), OpID: bytes.Clone(op),
+		OpEnrolmentID: bytes.Clone(enrolment), State: answer.RecordState(v), StoreID: h.storeID(), AnswerDigest: h.digestOf("op"),
+		VerifiedAt: h.now()}
 	if v.Found {
-		a.Kind, a.VMUID, a.BindingID, a.IntentDigest, a.OutcomeReason = v.Op.Kind, v.Op.VMUID, bytes.Clone(v.Op.BindingID),
-			bytes.Clone(v.Op.IntentDigest), v.Op.Reason
+		a.Kind, a.VMUID, a.BindingID, a.IntentDigest, a.OutcomeReason, a.Attempt = v.Op.Kind, v.Op.VMUID, bytes.Clone(v.Op.BindingID),
+			bytes.Clone(v.Op.IntentDigest), v.Op.Reason, v.Op.Attempt
 	}
 	if h.editOp != nil {
 		h.editOp(&a)
@@ -557,6 +627,8 @@ func TestPlacementDeleteExec_EndToEnd(t *testing.T) {
 	assert.Equal(t, string(f.owner), pd.VMUID)
 	assert.Equal(t, f.binding, hex.EncodeToString(pd.BindingID))
 	assert.False(t, pd.AllowRunning)
+	assert.Empty(t, pd.ReleasedOpID, "no operation held the placement")
+	assert.Empty(t, pd.ReleasedAnswerDigest)
 	assert.Equal(t, f.ns, pd.OwnerNamespace)
 	assert.Equal(t, f.vmName, pd.OwnerName)
 	assert.Equal(t, f.host.enrol, pd.PlacementEnrolmentID)

@@ -902,6 +902,9 @@ func main() {
 		// host's own Delete plan when the host action executor is set.
 		placementDeletes := newPlacementDeleteEvaluator(authority, hostAnswers, mgr.GetAPIReader(), remoteResolver)
 		placementDeleteExec := newPlacementDeleteExecutor(hostActions, placementDeletes)
+		// Operation actions on a gone VirtualMachine name the held
+		// operation from the host's signed answers.
+		setGoneVMOperations(hostActions, placementDeletes, mgr.GetAPIReader())
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
 			devRecoveryMaxPending, executor, resetExecutor, hostActions, claimReleases, placementDeletes,
 			placementDeleteExec); err != nil {
