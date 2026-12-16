@@ -49,7 +49,30 @@ const (
 	// names, held OutcomeUnknown, FAILED_DIRTY{operation_release}; its VM
 	// then admits a Delete and nothing else.
 	AdminActionOperationRelease = "operation_release"
+	// AdminActionPlacementDelete: the host runs its own, unchanged Delete
+	// plan for the one VM placement (vm_uid, binding_id) of a VirtualMachine
+	// that is gone, as the operation op_id names (kind DELETE, attempt 1; the
+	// host assigns the real attempt). The grant names the host's current
+	// attestation session (attestation_id) and the host action record the
+	// request carries, which names the same placement and op_id and whether
+	// a VM found running may be stopped.
+	AdminActionPlacementDelete = "placement_delete"
 )
+
+// AdminNamesOperation reports whether action is an administrative action
+// whose grant names one operation's identity (op_id, vm_uid, binding_id,
+// kind, attempt): an operation action (OperationAdminAction) or a placement
+// delete.
+func AdminNamesOperation(action string) bool {
+	return OperationAdminAction(action) || action == AdminActionPlacementDelete
+}
+
+// adminRecordAction reports whether action is an administrative action
+// whose grant names, and whose request carries, a host action record: a
+// jump approval or a placement delete.
+func adminRecordAction(action string) bool {
+	return action == AdminActionJumpApproval || action == AdminActionPlacementDelete
+}
 
 // OperationAdminAction reports whether action is an administrative action
 // that names one operation (operation_reinspect, operation_release): its
@@ -75,13 +98,15 @@ const (
 const RuleAdminRecord Rule = "admin_record"
 
 // adminActions is the closed set of administrative actions.
-var adminActions = []string{AdminActionQuarantine, AdminActionJumpApproval, AdminActionOperationReinspect, AdminActionOperationRelease}
+var adminActions = []string{AdminActionQuarantine, AdminActionJumpApproval, AdminActionOperationReinspect, AdminActionOperationRelease,
+	AdminActionPlacementDelete}
 
 // AdminGrant is what a verified version 3 administrative grant asks of the
 // host.
 type AdminGrant struct {
 	// Action is AdminActionQuarantine, AdminActionJumpApproval,
-	// AdminActionOperationReinspect or AdminActionOperationRelease.
+	// AdminActionOperationReinspect, AdminActionOperationRelease or
+	// AdminActionPlacementDelete.
 	Action string
 	// RequestUID is the approved request the grant executes.
 	RequestUID string
@@ -94,12 +119,32 @@ type AdminGrant struct {
 	// TargetCounter is, for a jump approval, the epoch counter the host may
 	// activate at (the grant's epoch counter); 0 otherwise.
 	TargetCounter uint64
-	// RecordDigest is, for a jump approval, the SHA-256 digest of the host
-	// action record's body; nil otherwise.
+	// RecordDigest is, for a jump approval or a placement delete, the
+	// SHA-256 digest of the host action record's body; nil otherwise.
 	RecordDigest []byte
-	// Operation is, for an operation action (OperationAdminAction), the
-	// identity of the one operation the grant names; nil otherwise.
+	// Operation is, for an action that names an operation
+	// (AdminNamesOperation), the identity of the one operation the grant
+	// names; nil otherwise.
 	Operation *AdminOperation
+	// Session is, for a placement delete, the 16-byte attestation session
+	// the grant names (the host admits the Delete only in it); nil
+	// otherwise.
+	Session []byte
+	// PlacementDelete is, for a placement delete, what its verified host
+	// action record says beyond the grant; nil otherwise.
+	PlacementDelete *AdminPlacementDelete
+}
+
+// AdminPlacementDelete is what a placement delete's verified host action
+// record says beyond its grant (which names the placement and the op_id,
+// equal to the record's).
+type AdminPlacementDelete struct {
+	// AllowRunning is set when the approved request lets the host stop a
+	// VM it finds running (whenRunning Stop).
+	AllowRunning bool
+	// EvidenceDigest is the SHA-256 of the host-signed evidence the
+	// manager acted on.
+	EvidenceDigest []byte
 }
 
 // AdminOperation is the identity of the operation an operation action's
@@ -123,12 +168,15 @@ type AdminOperation struct {
 // (23) of SpecDigestLen bytes, single_use_nonce (24) of IDLen bytes,
 // precondition (25) naming exactly a 16-byte store_id, eal_seq (26) at least
 // 1; a ceremony_record_digest (29) of CeremonyRecordDigestLen bytes exactly
-// for a jump approval and unset otherwise; for an operation action exactly
-// one operation's op_id, binding_id, vm_uid, kind and attempt
-// (checkAdminOperationFields); and every other field unset: the other
-// operation fields, reset_floor, the ledger fields 32 and 33,
-// attestation_id, issued_floor and ledger_hw_acked. A release build refuses
-// every body (FencingGrantVersion is not implemented there).
+// for a jump approval and a placement delete and unset otherwise; for an
+// action that names an operation exactly one operation's op_id, binding_id,
+// vm_uid, kind and attempt (checkAdminOperationFields; a placement delete:
+// kind DELETE, attempt 1); an attestation_id (19) of AttestationIDLen
+// bytes exactly for a placement delete and unset otherwise
+// (checkAdminSession); and every other field unset: the other operation
+// fields, reset_floor, the ledger fields 32 and 33, issued_floor and
+// ledger_hw_acked. A release build refuses every body (FencingGrantVersion
+// is not implemented there).
 func CheckAdminBody(b *providerv1.GrantBody) *Refusal {
 	if r := walkMessage(b.ProtoReflect(), "GrantBody"); r != nil {
 		return r
@@ -153,10 +201,11 @@ func CheckAdminBody(b *providerv1.GrantBody) *Refusal {
 		return mismatch(RuleFieldNotForKind, "reset_floor (28) is set in an administrative grant")
 	case b.GetLedger() != nil || b.GetLedgerCheckpoint() != nil:
 		return mismatch(RuleFieldNotForKind, "ledger or ledger_checkpoint is set in an administrative grant")
-	case len(b.GetAttestationId()) != 0:
-		return mismatch(RuleFieldNotForKind, "attestation_id is set in an administrative grant")
 	case b.GetIssuedFloor() != 0 || b.GetLedgerHwAcked() != nil:
 		return mismatch(RuleFieldNotForKind, "issued_floor or ledger_hw_acked is set in an administrative grant")
+	}
+	if r := checkAdminSession(b); r != nil {
+		return r
 	}
 	if r := checkAdminFields(b); r != nil {
 		return r
@@ -177,6 +226,12 @@ func CheckAdminBody(b *providerv1.GrantBody) *Refusal {
 			return mismatch(RuleAdminRecord, "a jump approval names no %d-byte host action record digest (it has %d bytes)",
 				CeremonyRecordDigestLen, n)
 		}
+	case AdminActionPlacementDelete:
+		// The host acts on a placement delete only with its audit record.
+		if n != CeremonyRecordDigestLen && !mutationOff(guardAdminPlacementRecordPaired) {
+			return mismatch(RuleAdminRecord, "a placement delete names no %d-byte host action record digest (it has %d bytes)",
+				CeremonyRecordDigestLen, n)
+		}
 	default:
 		if n != 0 {
 			return mismatch(RuleFieldNotForKind, "ceremony_record_digest (29) is set in a %s grant", b.GetAction())
@@ -185,15 +240,39 @@ func CheckAdminBody(b *providerv1.GrantBody) *Refusal {
 	return nil
 }
 
+// checkAdminSession checks attestation_id (19): a placement delete names
+// the host's attestation session it was minted for (AttestationIDLen bytes;
+// the host runs steps for it, so it admits it only in that session, as an
+// operation); every other administrative action names none (a quarantine
+// must reach a host the manager cannot attest).
+func checkAdminSession(b *providerv1.GrantBody) *Refusal {
+	n := len(b.GetAttestationId())
+	if mutationOff(guardAdminPlacementSession) {
+		if n != 0 && n != AttestationIDLen {
+			return mismatch(RuleMalformedField, "attestation_id is %d bytes, not %d", n, AttestationIDLen)
+		}
+		return nil
+	}
+	switch {
+	case b.GetAction() == AdminActionPlacementDelete && n != AttestationIDLen:
+		return mismatch(RuleMalformedField, "a placement delete's attestation_id is %d bytes, not %d", n, AttestationIDLen)
+	case b.GetAction() != AdminActionPlacementDelete && n != 0:
+		return mismatch(RuleFieldNotForKind, "attestation_id is set in a %s grant", b.GetAction())
+	}
+	return nil
+}
+
 // checkAdminOperationFields checks the operation fields (10 to 18) of an
-// administrative grant: an operation action (OperationAdminAction) names
-// exactly one operation's op_id (16 bytes), vm_uid (1 to 128 bytes),
-// binding_id (16 bytes), kind (one the verifier implements) and attempt (at
-// least 1), and nothing else of an operation grant (no intent digest, salt,
-// mint epoch or expect_known: the host matches the identity against its own
-// record); every other administrative action sets none of them.
+// administrative grant: an action that names an operation
+// (AdminNamesOperation) names exactly one operation's op_id (16 bytes),
+// vm_uid (1 to 128 bytes), binding_id (16 bytes), kind (one the verifier
+// implements) and attempt (at least 1), and nothing else of an operation
+// grant (no intent digest, salt, mint epoch or expect_known: the host
+// matches the identity against its own record); a placement delete names
+// kind DELETE and attempt 1 (the host assigns the real attempt); every
+// other administrative action sets none of them.
 func checkAdminOperationFields(b *providerv1.GrantBody) *Refusal {
-	if !OperationAdminAction(b.GetAction()) {
+	if !AdminNamesOperation(b.GetAction()) {
 		return checkNoOperationFields(b, "an administrative grant")
 	}
 	switch {
@@ -210,6 +289,11 @@ func checkAdminOperationFields(b *providerv1.GrantBody) *Refusal {
 	}
 	if _, ok := RowFor(b.GetKind()); !ok {
 		return mismatch(RuleUnknownEnum, "kind %d is not implemented", b.GetKind())
+	}
+	if b.GetAction() == AdminActionPlacementDelete && !mutationOff(guardAdminPlacementShape) &&
+		(b.GetKind() != providerv1.OperationKind_OPERATION_KIND_DELETE || b.GetAttempt() != 1) {
+		return mismatch(RuleFieldNotForKind, "a placement delete names kind %s attempt %d, not a Delete at attempt 1",
+			b.GetKind(), b.GetAttempt())
 	}
 	return nil
 }
@@ -269,16 +353,21 @@ func checkNoOperationFields(b *providerv1.GrantBody, what string) *Refusal {
 // checkAdminRecord pairs the host action record an AdminRequest carries with
 // the record digest its grant b names, verifies the record against issuer
 // and the grant, and returns what the grant asks (the body rules,
-// CheckAdminBody, have passed). A quarantine carries no record; a jump
-// approval carries exactly the record its grant names: a signed
-// EAL_RECORD_KIND_HOST_ACTION record of the grant's installation, Provider,
-// authority generation, host, enrolment, request and spec digest, whose
-// payload names the jump approval, the grant's precondition store and the
-// grant's epoch counter as its target counter.
+// CheckAdminBody, have passed). A quarantine and an operation action carry
+// no record; a jump approval and a placement delete carry exactly the record
+// their grant names: a signed EAL_RECORD_KIND_HOST_ACTION record of the
+// grant's installation, Provider, authority generation, host, enrolment,
+// request and spec digest, whose payload names the grant's action and
+// precondition store and, for a jump approval, the grant's epoch counter as
+// its target counter; for a placement delete, the grant's op_id, VM uid and
+// binding (checkPlacementRecord).
 func checkAdminRecord(req *providerv1.AdminRequest, b *providerv1.GrantBody, issuer *x509.Certificate) (*AdminGrant, *Refusal) {
 	out := &AdminGrant{Action: b.GetAction(), RequestUID: b.GetRequestUid(), SpecDigest: bytes.Clone(b.GetSpecDigest()),
 		StoreID: bytes.Clone(b.GetPrecondition().GetStoreId()), SingleUseNonce: bytes.Clone(b.GetSingleUseNonce())}
-	if OperationAdminAction(b.GetAction()) {
+	if b.GetAction() == AdminActionPlacementDelete {
+		out.Session = bytes.Clone(b.GetAttestationId())
+	}
+	if AdminNamesOperation(b.GetAction()) {
 		out.Operation = &AdminOperation{OpID: bytes.Clone(b.GetOpId()), BindingID: bytes.Clone(b.GetBindingId()), VMUID: b.GetVmUid(),
 			Kind: b.GetKind(), Attempt: b.GetAttempt()}
 	}
@@ -313,6 +402,9 @@ func checkAdminRecord(req *providerv1.AdminRequest, b *providerv1.GrantBody, iss
 		return nil, r
 	}
 	out.TargetCounter, out.RecordDigest = m.GetHostAction().GetTargetCounter(), sum[:]
+	if pd := m.GetHostAction().GetPlacementDelete(); b.GetAction() == AdminActionPlacementDelete && pd != nil {
+		out.PlacementDelete = &AdminPlacementDelete{AllowRunning: pd.GetAllowRunning(), EvidenceDigest: bytes.Clone(pd.GetEvidenceDigest())}
+	}
 	return out, nil
 }
 
@@ -328,9 +420,9 @@ func checkHostActionRecord(m *providerv1.EALRecord, b *providerv1.GrantBody) *Re
 	case m.GetAuthorityGeneration() != b.GetAuthorityGeneration():
 		return mismatch(RuleAdminRecord, "the host action record is signed under generation %d, not the grant's %d",
 			m.GetAuthorityGeneration(), b.GetAuthorityGeneration())
-	case (m.GetKind() != providerv1.EALRecordKind_EAL_RECORD_KIND_HOST_ACTION || p == nil || p.GetAction() != AdminActionJumpApproval) &&
-		!mutationOff(guardAdminRecordKind):
-		return mismatch(RuleAdminRecord, "the record is not a jump approval's host action record")
+	case (m.GetKind() != providerv1.EALRecordKind_EAL_RECORD_KIND_HOST_ACTION || p == nil || p.GetAction() != b.GetAction() ||
+		!adminRecordAction(b.GetAction())) && !mutationOff(guardAdminRecordKind):
+		return mismatch(RuleAdminRecord, "the record is not the host action record of the grant's %s", b.GetAction())
 	}
 	if mutationOff(guardAdminRecordBinding) {
 		return nil
@@ -342,9 +434,51 @@ func checkHostActionRecord(m *providerv1.EALRecord, b *providerv1.GrantBody) *Re
 		return mismatch(RuleAdminRecord, "the host action record executes another request")
 	case !bytes.Equal(p.GetStoreId(), b.GetPrecondition().GetStoreId()):
 		return mismatch(RuleAdminRecord, "the host action record names another operation store")
+	}
+	if b.GetAction() == AdminActionPlacementDelete {
+		return checkPlacementRecord(p, b)
+	}
+	switch {
 	case p.GetTargetCounter() != b.GetEpoch().GetCounter():
 		return mismatch(RuleAdminRecord, "the host action record's target counter %d is not the grant's epoch counter %d",
 			p.GetTargetCounter(), b.GetEpoch().GetCounter())
+	case p.GetPlacementDelete() != nil:
+		return mismatch(RuleAdminRecord, "a jump approval's host action record names a placement delete")
+	}
+	return nil
+}
+
+// Bounds of a placement delete record's owner (informational; Kubernetes
+// namespace and object name lengths).
+const (
+	maxPlacementOwnerNamespace = 63
+	maxPlacementOwnerName      = 253
+)
+
+// checkPlacementRecord checks the payload p of a placement delete's host
+// action record against its grant b: p names the grant's op_id, VM uid and
+// binding, a 32-byte evidence digest and an owner of bounded length, and
+// nothing of another action (no target counter, counter, operation, claim
+// release or re-key request, and it is not a finished record).
+func checkPlacementRecord(p *providerv1.HostAction, b *providerv1.GrantBody) *Refusal {
+	if mutationOff(guardAdminPlacementRecord) {
+		return nil
+	}
+	d := p.GetPlacementDelete()
+	switch {
+	case d == nil:
+		return mismatch(RuleAdminRecord, "a placement delete's host action record names no placement")
+	case !bytes.Equal(d.GetOpId(), b.GetOpId()):
+		return mismatch(RuleAdminRecord, "the host action record names another op_id")
+	case d.GetVmUid() != b.GetVmUid() || !bytes.Equal(d.GetBindingId(), b.GetBindingId()):
+		return mismatch(RuleAdminRecord, "the host action record names another placement")
+	case len(d.GetEvidenceDigest()) != DigestLen:
+		return mismatch(RuleAdminRecord, "the host action record's evidence digest is %d bytes, not %d", len(d.GetEvidenceDigest()), DigestLen)
+	case len(d.GetOwnerNamespace()) > maxPlacementOwnerNamespace || len(d.GetOwnerName()) > maxPlacementOwnerName:
+		return mismatch(RuleAdminRecord, "the host action record's owner is too long")
+	case p.GetTargetCounter() != 0 || p.GetCounter() != 0 || p.GetOperation() != nil || p.GetClaimRelease() != nil ||
+		p.GetRekeyRequest() != "" || p.GetFinished() || p.GetCompleted():
+		return mismatch(RuleAdminRecord, "a placement delete's host action record carries a field of another action")
 	}
 	return nil
 }

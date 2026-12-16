@@ -47,7 +47,7 @@ type AdminMintRequest struct {
 	EALSeq uint64
 	// Action is one of grantverify's administrative actions other than
 	// the clock-floor reset (quarantine, jump_approval,
-	// operation_reinspect, operation_release).
+	// operation_reinspect, operation_release, placement_delete).
 	Action string
 	// RequestUID is the approved request's metadata.uid.
 	RequestUID string
@@ -55,13 +55,18 @@ type AdminMintRequest struct {
 	SpecDigest []byte
 	// StoreID is the 16-byte operation store the action requires.
 	StoreID []byte
-	// RecordDigest is, for a jump approval, the SHA-256 digest of the body
-	// of the host action record the request carries; nil otherwise.
+	// RecordDigest is, for a jump approval or a placement delete, the
+	// SHA-256 digest of the body of the host action record the request
+	// carries; nil otherwise.
 	RecordDigest []byte
-	// Operation is, for an operation action (operation_reinspect,
-	// operation_release), the identity of the one operation the grant
-	// names; nil for every other action.
+	// Operation is, for an action that names an operation
+	// (operation_reinspect, operation_release, placement_delete), the
+	// identity of the one operation the grant names; nil for every other
+	// action.
 	Operation *grantverify.AdminOperation
+	// AttestationID is, for a placement delete, the host's 16-byte current
+	// attestation session; nil for every other action.
+	AttestationID []byte
 	// IssuedAt is the manager's clock at signing.
 	IssuedAt time.Time
 	// Lifetime is the grant's validity from IssuedAt; 0 means
@@ -70,8 +75,9 @@ type AdminMintRequest struct {
 }
 
 // MintAdminGrant builds a GRANT_KIND_ADMIN GrantBody at FencingGrantVersion
-// for r (fields 1-8, 20-26, 30, 31, and 29 for a jump approval; every other
-// field unset) with a fresh random 16-byte single-use nonce, checks it with
+// for r (fields 1-8, 20-26, 30, 31, 29 for a jump approval or a placement
+// delete, 10-14 for an action that names an operation and 19 for a placement
+// delete; every other field unset) with a fresh random 16-byte single-use nonce, checks it with
 // grantverify.CheckAdminBody, serialises it once and has s sign those exact
 // bytes. A release build refuses it (host-scoped fencing is
 // development-only); a nil signer is refused with ErrNoSigner.
@@ -118,6 +124,9 @@ func MintAdminGrant(ctx context.Context, s Signer, r AdminMintRequest) (*provide
 	if o := r.Operation; o != nil {
 		body.OpId, body.BindingId, body.VmUid = append([]byte(nil), o.OpID...), append([]byte(nil), o.BindingID...), o.VMUID
 		body.Kind, body.Attempt = o.Kind, o.Attempt
+	}
+	if len(r.AttestationID) != 0 {
+		body.AttestationId = append([]byte(nil), r.AttestationID...)
 	}
 	if refusal := grantverify.CheckAdminBody(body); refusal != nil {
 		return nil, fmt.Errorf("%s: %w", what, refusal)
