@@ -31,10 +31,10 @@ Release artefacts shipped no third-party licence texts or notices, the published
 
 ### Impact
 - [ ] Breaking change
+- [ ] Requires cluster rollout
 - [ ] Config change only
 - [ ] Documentation only
 
-- [ ] Requires cluster rollout
 ## [2026-12-16 15:00] - Agent admits a placement delete of an approved recovery request: the host's own Delete plan, once, under the VM lock (development builds only)
 **Author:** @wrkode (William Rizzo)
 
