@@ -167,6 +167,32 @@ func TestScopeAbsent(t *testing.T) {
 
 // TestScopeKillAndWait: the helper kills with the verified generation and
 // the agent reads the leaf again itself.
+// TestScopeVMLeaves: the VM leaves of the verified scope, each with whether
+// it is populated; a child that is not a leaf name is not listed; an
+// unverified scope is unknown.
+func TestScopeVMLeaves(t *testing.T) {
+	h := newFence(t)
+	vm2 := filepath.Join(h.scope, layout.VMsDir, "vm-2")
+	if err := os.Mkdir(vm2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setEvents(t, vm2, true)
+	if err := os.Mkdir(filepath.Join(h.scope, layout.VMsDir, "Not_A_Leaf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.f.VMLeaves(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["vm-1"] || !got["vm-2"] {
+		t.Errorf("leaves = %v, want vm-1 empty and vm-2 populated", got)
+	}
+	h.src.ok = false
+	if _, err := h.f.VMLeaves(context.Background()); !errors.Is(err, ErrUnknown) {
+		t.Errorf("an unverified scope: %v, want unknown", err)
+	}
+}
+
 func TestScopeKillAndWait(t *testing.T) {
 	h := newFence(t)
 	ctx := context.Background()

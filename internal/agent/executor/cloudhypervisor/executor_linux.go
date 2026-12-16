@@ -241,6 +241,9 @@ type Executor struct {
 	vmLocks vmLocks
 	// stopping: StopAll began; the network reconcile does nothing more.
 	stopping atomic.Bool
+	// leaves reads the VM scope's leaves for the residue scan (nil: none
+	// attached, so no residue scan; AttachResidueLeaves).
+	leaves LeafLister
 }
 
 // vmLocks are per-VM locks, each dropped once nobody holds or waits for it.

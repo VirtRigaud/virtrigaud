@@ -41,6 +41,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/residue"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -236,4 +237,31 @@ func CheckPlanOrder(steps []Step) error {
 		}
 	}
 	return nil
+}
+
+// ResidueScan is what an executor holds for VM placements on the host, for
+// the agent's read-only residue report (package residue).
+type ResidueScan struct {
+	// Items are the executor's items: its VM records, uid claims, VM
+	// leaves, runtime directories, TAPs and their filter chains, and its
+	// temporary files.
+	Items []residue.Item
+	// Populated are the VM UIDs whose leaf is populated (a VMM runs).
+	Populated map[string]bool
+	// TapListOverflow reports that the TAPs could not be listed in one
+	// answer: Items then holds no TAP and no filter chain.
+	TapListOverflow bool
+}
+
+// ResidueScanner is implemented by an executor that can list what it holds
+// for VM placements. A scan reads only: it never changes an object, and it
+// takes no VM's lock (a step may run during it, which StepSeq shows).
+type ResidueScanner interface {
+	// ResidueScan lists the executor's items. An error means the scan is
+	// incomplete: no snapshot is taken from it.
+	ResidueScan(ctx context.Context) (ResidueScan, error)
+	// StepSeq counts the steps that ended (a VM lock given back): a scan
+	// whose StepSeq changed while it was taken may have seen a VM
+	// mid-change, and is taken again.
+	StepSeq() uint64
 }

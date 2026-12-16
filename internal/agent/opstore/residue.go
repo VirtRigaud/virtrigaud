@@ -20,8 +20,11 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
+	"github.com/projectbeskar/virtrigaud/internal/agent/residue"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // ResidueVM is one VM record of the store, as a residue snapshot reads it.
@@ -139,4 +142,35 @@ func busyState(tx *journal.Tx, vm *pb.VMRecord) (OpState, error) {
 		return 0, err
 	}
 	return t.GetState(), nil
+}
+
+// Facts are the residue facts of the store view v, the executor's scan and
+// the storage layer's items (its binding records): the store's records and
+// tombstones from v, every item of scan and storage. The store's operation
+// states map to the answer states number for number.
+func (v ResidueView) Facts(scan executor.ResidueScan, storage []residue.Item) residue.Facts {
+	f := residue.Facts{Records: make(map[string]residue.StoreVM, len(v.VMs)), Tombstones: v.Tombstones,
+		Populated: scan.Populated, TapListOverflow: scan.TapListOverflow}
+	for _, vm := range v.VMs {
+		f.Records[vm.VMUID] = residue.StoreVM{Binding: vm.Binding, Creating: vm.Creating, ProviderUID: vm.ProviderUID,
+			OwnerNamespace: vm.OwnerNamespace, OwnerName: vm.OwnerName, BusyOpID: vm.BusyOpID,
+			BusyState: providerv1.OperationRecordState(vm.BusyState)}
+	}
+	f.Items = append(append(f.Items, scan.Items...), storage...)
+	return f
+}
+
+// ResidueUIDs are the VM UIDs the items name, each once, for ResidueView.
+func ResidueUIDs(items ...[]residue.Item) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, its := range items {
+		for _, it := range its {
+			if it.VMUID != "" && !seen[it.VMUID] {
+				seen[it.VMUID] = true
+				out = append(out, it.VMUID)
+			}
+		}
+	}
+	return out
 }

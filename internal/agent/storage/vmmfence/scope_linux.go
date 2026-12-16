@@ -230,6 +230,48 @@ func (s *Scope) Absent(ctx context.Context, vmUID string) (bool, error) {
 	return s.leafEmpty(ctx, layout.VMsDir, vmUID)
 }
 
+// MaxVMLeaves bounds the VM leaves one VMLeaves lists.
+const MaxVMLeaves = 4096
+
+// VMLeaves lists the VM leaves of the verified scope by VM UID, each with
+// whether it is populated (a process lives in it). It reads only. A child of
+// vms/ that is not a VM leaf's name is not listed. Any error, an unverified
+// scope or more than MaxVMLeaves children is unknown, never "no leaf".
+func (s *Scope) VMLeaves(ctx context.Context) (map[string]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnknown, err)
+	}
+	sd, _, err := s.scope(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sd.Close() }()
+	p, err := sd.Open(layout.VMsDir)
+	if err != nil {
+		return nil, unknown("open %s: %v", layout.VMsDir, err)
+	}
+	defer func() { _ = p.Close() }()
+	names, err := p.Children()
+	if err != nil {
+		return nil, unknown("list %s: %v", layout.VMsDir, err)
+	}
+	if len(names) > MaxVMLeaves {
+		return nil, unknown("%s has %d children, above %d", layout.VMsDir, len(names), MaxVMLeaves)
+	}
+	out := make(map[string]bool, len(names))
+	for _, name := range names {
+		if _, _, err := layout.LeafPath(layout.KindVM, name); err != nil {
+			continue
+		}
+		empty, err := s.leafEmpty(ctx, layout.VMsDir, name)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = !empty
+	}
+	return out, nil
+}
+
 // KillAndWait implements Fence.
 func (s *Scope) KillAndWait(ctx context.Context, vmUID string) error {
 	if _, _, err := layout.LeafPath(layout.KindVM, vmUID); err != nil {
