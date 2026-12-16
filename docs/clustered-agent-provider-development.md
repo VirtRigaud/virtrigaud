@@ -668,7 +668,7 @@ bound and the image cache quota.
 | Operation intent Secrets `vrtg-op-<opID>` | operation in flight | Deleted when the attempt is `Terminal`. The sweeper of each clustered Provider's reconcile removes one that no attempt needs any more, 10 minutes after it was written. Owned by the Provider. A Secret that does not authenticate, or whose VM annotations disagree with its VM, is kept as evidence (event `OperationIntentKept`). See [Intent Secrets](operation-grants-manager.md#intent-secrets). |
 | Redacted intents `vrtg-opr-<opID>` | Create its host signed as not performed | Removed by the sweeper once a later Create replaces that attempt or the VM is gone. At most one per VM. |
 | Events | operation, hold, refusal | Bounded by the API server's event TTL (`--event-ttl`, default one hour). Many messages name the operation's op_id, so events of different operations are not aggregated: the count held at any time is about the event rate times the TTL. Events are never the durable record of anything. |
-| `Host.status` (agent, inventory, ledger mirror, store capacity, conditions) | Host | Bounded: every list has `MaxItems`, the ledger mirror is a fixed set of fields, and conditions are keyed by type. Nothing is appended per operation. |
+| `Host.status` (agent, inventory, ledger mirror, store capacity, residue, conditions) | Host | Bounded: every list has `MaxItems` (the residue mirror: 36 counts, 16 placements), the ledger mirror is a fixed set of fields, and conditions are keyed by type. Nothing is appended per operation. |
 | Pins Secret (`store.json`) | re-key, store change | Bounded: retired enrolment ids 256, predecessors 8, previous key pins 128, discarded enrolment ids 32, previous stores 8, time proofs 4. |
 | Host ledger Secrets `virtrigaud-ledger-<store id>` | agent store ever seen (a fresh store, a re-key with a new store) | **Residual.** About 1.5 KB each. The ledger itself is capped (16 KiB, 4 pending sessions, 8 sessions of history) and updated in place, at most once per 30 seconds from heartbeats. An archived ledger is kept for good: no tool removes it yet. Nothing grows per operation. |
 | Renewal `CertificateRequest`s | agent certificate renewal | Bounded: the newest 3 per Host are kept, older ones are deleted. |
@@ -696,6 +696,25 @@ bound and the image cache quota.
 | nftables chains and sets of deleted TAPs | VM NIC | Removed by the TAP's delete; those of TAPs that are gone are removed at the net helper's next `TAP_LIST` (about every 30 seconds). |
 | Scope watcher records | helper start | The newest 8 generations are kept. |
 | System journal | operation (audit lines), VM output is not sent to it | **Residual**: rotation is left to journald. The agent's unit sets `LogRateLimitIntervalSec=0`; no `SystemMaxUse=` is shipped. Size the journal to hold at least the audit window, or forward it ([Store size](per-host-agent-development.md#store-size)). |
+
+### Measuring what is left on a host
+
+The residuals above are measured, never collected, by the agent's read-only residue
+report ([Residue report](per-host-agent-development.md#residue-report-development-builds)),
+which the manager mirrors into `Host.status.agentResidue` and the `HostResidue`
+condition ([Host residue](clustered-observability.md#host-residue)). Every executor
+record, uid claim, VM leaf, runtime directory, storage binding, TAP, filter chain and
+executor temporary file is counted in one class:
+
+- `Owned`: its VM's store record is live. A force-deleted or orphaned VM whose Delete
+  never ran is counted here: the host cannot tell that its VirtualMachine is gone.
+- `Tombstoned`: its placement's Delete completed on the host and nothing of the VM is
+  live (a crash after the Delete's last step).
+- `Unrecorded` and `Inconsistent`: items the store cannot explain (a lost or replaced
+  store, an unstamped TAP, a record or claim left without its store record).
+
+Nothing is removed because of the report. The counts of a Provider's hosts are summed
+in `virtrigaud_host_residue_items{provider,class}`.
 
 ### For a long run of mixed lifecycle loops
 

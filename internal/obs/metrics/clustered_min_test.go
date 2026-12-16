@@ -135,3 +135,29 @@ func TestOutcomeUnknownHold(t *testing.T) {
 	ForgetOutcomeUnknownHold("ns/b")
 	assert.Equal(t, 0.0, g("ns/prov"), "forgetting twice changes nothing")
 }
+
+// TestHostResidueItems: the residue gauge sums each provider's hosts by
+// class; a host without a measured report, moved to another provider or
+// forgotten stops counting; labels are the provider and the class only.
+func TestHostResidueItems(t *testing.T) {
+	g := func(p, c string) float64 {
+		return gaugeValue(t, "virtrigaud_host_residue_items", map[string]string{"provider": p, "class": c})
+	}
+	ObserveHostResidue("ns/h1", "ns/res", map[string]int64{"Owned": 3, "Unrecorded": 1})
+	ObserveHostResidue("ns/h2", "ns/res", map[string]int64{"Owned": 2, "Inconsistent": 4})
+	assert.Equal(t, 5.0, g("ns/res", "Owned"))
+	assert.Equal(t, 1.0, g("ns/res", "Unrecorded"))
+	assert.Equal(t, 4.0, g("ns/res", "Inconsistent"))
+	assert.Equal(t, 0.0, g("ns/res", "Tombstoned"))
+
+	ObserveHostResidue("ns/h2", "ns/res", nil)
+	assert.Equal(t, 3.0, g("ns/res", "Owned"))
+	assert.Equal(t, 0.0, g("ns/res", "Inconsistent"))
+
+	ObserveHostResidue("ns/h1", "ns/res2", map[string]int64{"Owned": 1})
+	assert.Equal(t, 1.0, g("ns/res2", "Owned"))
+	assert.Equal(t, 0.0, g("ns/res", "Owned"), "the host moved to another provider")
+	ForgetHostResidue("ns/h1")
+	assert.Equal(t, 0.0, g("ns/res2", "Owned"))
+	ForgetHostResidue("ns/h1")
+}

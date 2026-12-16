@@ -58,11 +58,24 @@ const (
 	// guardVMNetworkVLANRange: a VM network state's NIC access VLAN is at
 	// most 4094.
 	guardVMNetworkVLANRange mutationGuard = "vm-network-vlan-range"
+	// guardAnswerResidueOnlyWhenAsked: a residue report is accepted only in
+	// the answer to a request that asked for one.
+	guardAnswerResidueOnlyWhenAsked mutationGuard = "answer-residue-only-when-asked"
+	// guardAnswerResidueBounded: a residue report lists at most
+	// MaxResiduePlacements placements and is at most MaxResidueBytes.
+	guardAnswerResidueBounded mutationGuard = "answer-residue-bounded"
+	// guardAnswerResidueNotMeasuredEmpty: a residue report that is not
+	// measured holds nothing else (it can never pass for "no residue").
+	guardAnswerResidueNotMeasuredEmpty mutationGuard = "answer-residue-not-measured-empty"
+	// guardAnswerResidueOwnerShape: a residue placement's owner is a
+	// Kubernetes namespace and name, never a free string.
+	guardAnswerResidueOwnerShape mutationGuard = "answer-residue-owner-shape"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
 func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho, guardAnswerFencingReasons,
 		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons, guardAnswerClockAlarms,
-		guardAnswerCeremonyDigest, guardVMNetworkVLANRange}
+		guardAnswerCeremonyDigest, guardVMNetworkVLANRange, guardAnswerResidueOnlyWhenAsked, guardAnswerResidueBounded,
+		guardAnswerResidueNotMeasuredEmpty, guardAnswerResidueOwnerShape}
 }

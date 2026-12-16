@@ -573,6 +573,47 @@ derives a Host's scheduling labels from it (`Host.status.reportedLabels`, see
 - **Signature.** `network` is a field of the `HostAnswer` body, covered by its
   signature like every other field.
 
+### Residue report
+
+A per-host agent (development builds) reports what its host holds for VM placements,
+classified against its operation store, in the signed answer of a `GetHostInfo` that
+asks for it. The manager mirrors it into `Host.status.agentResidue` and the
+`HostResidue` condition ([Host residue](clustered-observability.md#host-residue)); it
+decides nothing from it:
+
+- **Asking.** `GetHostInfoRequest.residue_version` is the highest version of
+  `ResidueReport` the caller implements (1), or 0 for none, set only together with
+  `answer_nonce`; an agent refuses it without one (`InvalidArgument`). The manager sets
+  it on every signed `GetHostInfo`. `HostAnswer.residue` is set only in the answer to
+  such a request; a verifier refuses one the request did not ask for.
+- **Echo, version and presence.** As for the storage state. An agent that implements
+  the report answers one in every answer to a request that asks for it
+  (`NOT_MEASURED` when it has no snapshot); an older agent answers without it, which
+  the manager treats as not reported, never as "no residue". No agent API version
+  marks the report, so a request that lost its `residue_version` in transit is not
+  detected: the manager then shows the report as not reported.
+- **State.** `MEASURED` or `NOT_MEASURED`; a `NOT_MEASURED` report carries nothing
+  else. A measured report's snapshot is at most five minutes old
+  (`snapshot_age_seconds`): an agent whose last snapshot is older answers
+  `NOT_MEASURED`.
+- **Counts.** One entry per class (`OWNED`, `TOMBSTONED`, `UNRECORDED`,
+  `INCONSISTENT`) and kind (`STORE_RECORD`, `EXECUTOR_RECORD`, `UID_CLAIM`, `VM_LEAF`,
+  `RUNTIME_DIR`, `STORAGE_BINDING`, `TAP`, `FILTER_CHAIN`, `TEMP_FILE`) above 0, in
+  ascending order of class then kind. `tap_list_overflow` says the TAPs could not be
+  listed, so none is counted.
+- **Placements.** At most 64, in ascending order of VM UID then binding, none when
+  `over_limit` is set. Each names the VM UID (`^[0-9a-z-]{1,128}$`) and the 16-byte
+  binding (empty for items keyed by the VM UID alone of a VM the store does not
+  record), the recorded Provider UID and owner namespace and name (only for a
+  placement the store records, of the shapes Kubernetes admits), the presence (by the
+  rules of `VMAnswer.presence`), the busy operation and its state (only a state that
+  holds a VM), whether a VMM runs, the kinds of its items (bit n for kind n) and its
+  class. No free string: never a path, a TAP name, an address, a MAC or error text.
+- **Size.** The encoded report is at most 16 KiB.
+- **Signature.** `residue` is a field of the `HostAnswer` body, covered by its
+  signature like every other field: a report changed in transit makes the whole
+  answer unverified.
+
 ### The per-host agent service
 
 [`proto/agent/v1/agent.proto`](../proto/agent/v1/agent.proto) (package `agent.v1`, Go

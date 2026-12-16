@@ -56,6 +56,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/inventory"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/agent/residue"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -383,6 +384,19 @@ type Host struct {
 	// carries its fencing state (View.Fencing) in a host or challenge
 	// answer; a host in identity mode answers as if it were 0.
 	FencingRequested uint32
+	// ResidueRequested is the request's residue_version; 0 when it asked for
+	// none.
+	ResidueRequested uint32
+	// Residue is the host's residue report for the request (ResidueSource);
+	// it is put in the answer only when ResidueRequested is at least 1, and
+	// then always: NOT_MEASURED when it is nil or breaks the contract's
+	// rules (hostResidue).
+	Residue *providerv1.ResidueReport
+	// ResidueCountsOnly makes the residue report keep its counts and list
+	// no placement (over its limit), so that an answer above its size bound
+	// is made smaller before anything else is dropped (the server sets it
+	// on a second try).
+	ResidueCountsOnly bool
 }
 
 // HostAnswer builds the HostAnswer for h. It returns ErrNoAnswer when h has no
@@ -445,7 +459,35 @@ func HostAnswer(h Host) (*providerv1.HostAnswer, error) {
 		return nil, err
 	}
 	a.Network = nw
+	a.Residue = hostResidue(h.ResidueRequested, h.Residue, h.ResidueCountsOnly)
 	return a, nil
+}
+
+// hostResidue is the ResidueReport of an answer to a request that asked for
+// residue version requested: nil when it asked for none (a manager that does
+// not know the field refuses an answer that carries it); otherwise r with
+// the request's echo, checked against the contract's rules
+// (hostidentity.VerifyResidue) before it is signed. A missing report, or one
+// that breaks a rule, is replaced by NOT_MEASURED: the report is detective
+// only, so a fault in it never costs the host its answer, and a broken one
+// is never signed. countsOnly drops a measured report's placements (it is
+// then over its limit), keeping its counts.
+func hostResidue(requested uint32, r *providerv1.ResidueReport, countsOnly bool) *providerv1.ResidueReport {
+	if requested == 0 && !guard.Off(guard.ResidueOnlyWhenAsked) {
+		return nil
+	}
+	if r == nil {
+		return residue.NotMeasured(requested)
+	}
+	out := proto.CloneOf(r)
+	out.RequestedVersion, out.Version = requested, max(min(requested, hostidentity.ResidueVersion), 1)
+	if countsOnly && len(out.GetPlacements()) != 0 {
+		out.Placements, out.OverLimit = nil, true
+	}
+	if err := hostidentity.VerifyResidue(out, requested); err != nil && !guard.Off(guard.ResidueInvalidNotSigned) {
+		return residue.NotMeasured(requested)
+	}
+	return out
 }
 
 // ErrInvalidNetwork is wrapped when a network state breaks a field rule of

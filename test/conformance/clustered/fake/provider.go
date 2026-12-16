@@ -123,6 +123,9 @@ type provider struct {
 	// vmNetwork, when set, makes signed VM answers carry NICs
 	// (WithVMNetwork).
 	vmNetwork VMNetworkFunc
+	// residue, when set, makes signed host answers carry a residue report
+	// when asked (WithHostResidue).
+	residue ResidueFunc
 	// memOps holds the operation records in the provider's memory
 	// (TombstonesInProviderMemory).
 	memOps map[string]map[string]*opRecord

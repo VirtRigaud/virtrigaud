@@ -155,6 +155,7 @@ func fullHostAnswer() *HostAnswer {
 		Fencing:                 fullHostFencingState(), // reserved (round-trip coverage only)
 		Storage:                 fullHostStorage(),
 		Network:                 fullHostNetwork(),
+		Residue:                 fullResidueReport(),
 	}
 }
 
@@ -372,12 +373,14 @@ func TestHostAnswer_FieldNumbersPinned(t *testing.T) {
 		{"fencing", 13, protoreflect.MessageKind, hostFencingStateMessageName, false},
 		{"storage", 14, protoreflect.MessageKind, hostStorageMessageName, false},
 		{"network", 15, protoreflect.MessageKind, hostNetworkMessageName, false},
+		{"residue", 16, protoreflect.MessageKind, residueReportMessageName, false},
 	}, true)
 }
 
-// TestHostAnswer_AdditiveRequestFieldsPinned pins the twenty-two additive
+// TestHostAnswer_AdditiveRequestFieldsPinned pins the twenty-four additive
 // fields on six existing messages (three of them the reserved
-// ledger_version, one the reserved fencing_version, one storage_version, one network_version), the field count of each message (so no other field was
+// ledger_version, one the reserved fencing_version, one storage_version, one
+// network_version, one residue_version), the field count of each message (so no other field was
 // added with them) and that each last added field is the highest number of
 // its message.
 func TestHostAnswer_AdditiveRequestFieldsPinned(t *testing.T) {
@@ -418,7 +421,8 @@ func TestHostAnswer_AdditiveRequestFieldsPinned(t *testing.T) {
 			{"fencing_version", 8, protoreflect.Uint32Kind, "", false},
 			{"storage_version", 9, protoreflect.Uint32Kind, "", false},
 			{"network_version", 10, protoreflect.Uint32Kind, "", false},
-		}, 10, "network_version"},
+			{"residue_version", 11, protoreflect.Uint32Kind, "", false},
+		}, 11, "residue_version"},
 		{&HostInfo{}, []fieldSpec{
 			{"host_answer", 12, protoreflect.MessageKind, signedBlobMessageName, false},
 		}, 12, "host_answer"},
@@ -435,8 +439,8 @@ func TestHostAnswer_AdditiveRequestFieldsPinned(t *testing.T) {
 			t.Errorf("%s: %s is not the highest field number (%d)", md.FullName(), c.highest, highestFieldNumber(md))
 		}
 	}
-	if added != 23 {
-		t.Errorf("pinned %d additive fields, want 23", added)
+	if added != 24 {
+		t.Errorf("pinned %d additive fields, want 24", added)
 	}
 }
 

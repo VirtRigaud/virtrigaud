@@ -75,6 +75,12 @@ type vmmExecutor interface {
 	AttachVMM(v chexec.VMM) error
 }
 
+// residueLeavesExecutor is an executor whose residue scan lists the VM
+// scope's leaves (the cloudhypervisor executor).
+type residueLeavesExecutor interface {
+	AttachResidueLeaves(l chexec.LeafLister)
+}
+
 // maintainer is an executor with a background maintenance loop (the
 // cloudhypervisor executor's serial output trim), run until the storage
 // closes.
@@ -208,6 +214,12 @@ type agentStorage struct {
 	// is attached and cleared when the storage is closed.
 	netReport     atomic.Pointer[netReports]
 	netReportDone chan struct{}
+
+	// residue keeps the residue snapshots of an executor that scans its
+	// residue, set once the storage is started and cleared when it is
+	// closed.
+	residue     atomic.Pointer[residueCollector]
+	residueDone chan struct{}
 }
 
 // newStorage returns the agent's storage when its executor is a storage
@@ -280,6 +292,11 @@ func storageFence(name string, exec storageExecutor, helpers *hostHelpers, sc *c
 	}
 	if err := vx.AttachVMM(v); err != nil {
 		return nil, fmt.Errorf("the %s executor's VMM: %w", name, err)
+	}
+	// The residue scan lists the VM scope's leaves from the same verified
+	// scope the fence reads.
+	if rx, ok := exec.(residueLeavesExecutor); ok {
+		rx.AttachResidueLeaves(f)
 	}
 	return f, nil
 }
@@ -510,6 +527,7 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 		rep.run(sctx)
 	}()
 	s.startNetReport(sctx, log.WithName("network"))
+	s.startResidue(sctx, st, log.WithName("residue"))
 	socket := s.sc.AdminSocket
 	if socket == "" {
 		socket = pool.DefaultAdminSocket
@@ -811,6 +829,7 @@ func (s *agentStorage) close(ctx context.Context) {
 	log := s.d.log.WithName("storage")
 	s.reporter.Store(nil)
 	s.netReport.Store(nil)
+	s.residue.Store(nil)
 	if s.stop != nil {
 		s.stop()
 	}
@@ -818,7 +837,7 @@ func (s *agentStorage) close(ctx context.Context) {
 	if s.admin != nil {
 		_ = s.admin.Close()
 	}
-	for _, ch := range []chan struct{}{s.adminDone, s.maintDone, s.reportDone, s.netReportDone, s.execDone} {
+	for _, ch := range []chan struct{}{s.adminDone, s.maintDone, s.reportDone, s.netReportDone, s.residueDone, s.execDone} {
 		if ch == nil {
 			continue
 		}

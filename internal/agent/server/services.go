@@ -42,7 +42,8 @@ type providerService struct {
 // inventory, when it carries a store_capacity_version of at least 1, how
 // full the store is, and when it carries a storage_version of at least 1, the
 // state of its local storage pools, and when it carries a network_version of
-// at least 1, the state of its physical networks; the other RPCs of the
+// at least 1, the state of its physical networks, and when it carries a
+// residue_version of at least 1, its residue report; the other RPCs of the
 // agent never do. The
 // unsigned allocatable_storage is the free space of the ready pools, each
 // less the space a new disk must leave free (0 without local storage).
@@ -71,6 +72,9 @@ func (p *providerService) GetHostInfo(ctx context.Context, req *providerv1.GetHo
 	if req.GetNetworkVersion() != 0 && len(req.GetAnswerNonce()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "network_version is set without answer_nonce")
 	}
+	if req.GetResidueVersion() != 0 && len(req.GetAnswerNonce()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "residue_version is set without answer_nonce")
+	}
 	if req.GetFencingVersion() != 0 && len(req.GetAnswerNonce()) == 0 && p.s.fencingMode() {
 		return nil, status.Error(codes.InvalidArgument, "fencing_version is set without answer_nonce")
 	}
@@ -84,7 +88,7 @@ func (p *providerService) GetHostInfo(ctx context.Context, req *providerv1.GetHo
 	}
 	asks := hostAnswerAsks{inventory: req.GetInventoryVersion(), renewal: req.GetRenewalVersion(),
 		storeCapacity: req.GetStoreCapacityVersion(), ledger: req.GetLedgerVersion(), fencing: req.GetFencingVersion(),
-		storage: req.GetStorageVersion(), network: req.GetNetworkVersion()}
+		storage: req.GetStorageVersion(), network: req.GetNetworkVersion(), residue: req.GetResidueVersion()}
 	blob := p.s.hostAnswerWithInventory(ctx, req.GetAnswerNonce(), req.GetContinuitySeq(), asks)
 	cpus, memMiB := p.s.opts.Capacity()
 	return &providerv1.HostInfo{

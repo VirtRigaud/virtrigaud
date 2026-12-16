@@ -21,6 +21,7 @@ a uid.
 | `virtrigaud_operation_attempts_total` | counter | `provider`, `kind` | Signed operation attempts the manager recorded (marker `Prepared`). `kind` is `Create`, `Delete`, `PowerOn`, `PowerOff`, `Reboot`, `ShutdownGraceful` or `Reconfigure`. |
 | `virtrigaud_operation_outcomes_total` | counter | `provider`, `kind`, `outcome` | Terminal outcomes of attempts: `Succeeded`, `FailedClean`, `FailedDirty`, `Retired`, `Cancelled`, `Rejected`, `Superseded`; plus `OutcomeUnknown`, counted once each time a VM enters the OutcomeUnknown hold (not at every re-check). |
 | `virtrigaud_operation_outcome_unknown_vms` | gauge | `provider` | VirtualMachines currently held with `Ready=False`, reason `OperationOutcomeUnknown`. Updated when a VM is reconciled or deleted. |
+| `virtrigaud_host_residue_items` | gauge | `provider`, `class` | Items the Provider's hosts hold for VM placements, summed over its hosts, by residue class (`Owned`, `Tombstoned`, `Unrecorded`, `Inconsistent`), from each host's last verified residue report ([Host residue](#host-residue)). A host without a current measured report (none, not measured, or stale) is not counted. |
 
 Existing related metrics: `virtrigaud_fencing_activation_incomplete_hosts` and
 `virtrigaud_fencing_activation_incomplete_oldest_seconds` count only hosts whose
@@ -43,6 +44,47 @@ The `reason` label of the wake metrics names the set of waiters consulted:
 The wake is not rate-bounded. A flapping Host shows as a rate of
 `virtrigaud_vm_wake_events_total` with a large `virtrigaud_vm_wake_vms` sum.
 
+### Host residue
+
+Each heartbeat asks the host's agent for its read-only residue report: what the host
+holds for VM placements (store and executor VM records, uid claims, VM leaves, runtime
+directories, storage bindings, TAPs and their filter chains, executor temporary files),
+each item classified against the host's operation store. Only a report in a verified
+signed answer is used. The manager mirrors it into `Host.status.agentResidue` (counts by
+class and kind, and up to 16 placements that are not `Owned`, named by VM UID and
+binding only: never the VirtualMachine's namespace or name) and sets the Host condition
+`HostResidue`:
+
+| Status | Reason | Meaning |
+|--------|--------|---------|
+| `False` | `None` | Every item belongs to a VM the host's store records. |
+| `True` | `Inconsistent` | An item the store does not explain: an executor record or uid claim without a store record, an item of another placement of a recorded VM, a leaf or runtime directory of a VM with no record, a TAP of the agent's name shape whose stamp does not parse. |
+| `True` | `Unrecorded` | An item of a placement of which the store holds neither a record nor a tombstone (a lost or replaced store). |
+| `True` | `TapListOverflow` | The host has more TAPs than one list answer of its net helper holds, so its TAPs are not counted. |
+| `True` | `Tombstoned` | Only items of placements whose Delete completed on the host (a crash after the Delete's last step). |
+| `Unknown` | `NotMeasured` | The agent has no snapshot yet. |
+| `Unknown` | `NotReported` | The verified answer carries no report although an earlier one did. |
+| `Unknown` | `Stale` | The last heartbeat got no verified answer, or the agent's snapshot is older than three minutes (its collection keeps failing). |
+
+A Warning event `HostResidue` is recorded when the condition becomes `True`, and a
+Normal one when it returns to `False`. The condition is detective only: it never gates
+scheduling, and nothing is removed because of it. An agent that does not report residue
+leaves the condition and `agentResidue` absent. `agentResidue` changes only when the
+report's content changes (`observedAt` is when that content was first verified;
+`snapshotAt` is when the agent took the snapshot, rounded down to five minutes). A
+heartbeat that gets no verified answer (including a host held because its store
+regressed, and one whose enrolment the manager no longer holds) keeps the mirror and
+makes the condition `Unknown`/`Stale`; so does a verified report whose snapshot is older
+than three minutes. A revoked host loses both. A host whose condition is `Stale` is not counted in
+`virtrigaud_host_residue_items`. Both are removed when the host is no longer polled for
+signed answers.
+
+```sh
+kubectl -n <provider-namespace> get host <host> -o jsonpath='{.status.agentResidue}'
+kubectl -n <provider-namespace> get host <host> \
+  -o jsonpath='{.status.conditions[?(@.type=="HostResidue")]}'
+```
+
 ### Limits
 
 - `virtrigaud_fencing_hosts_enrolled` is rebuilt from heartbeats after a manager
@@ -52,7 +94,11 @@ The wake is not rate-bounded. A flapping Host shows as a rate of
   migrations have their own conditions and are not included.
 - The per-host agent has no metrics endpoint (it would be an extra network
   surface on the host), so it exports no counters. Its operation outcomes are in
-  its log (below) and in the signed host answers the manager reads.
+  its log (below) and in the signed host answers the manager reads; its residue
+  counts are in its signed residue report, which
+  `virtrigaud_host_residue_items` sums.
+- `virtrigaud_host_residue_items` is rebuilt from heartbeats after a manager
+  restart; a host is counted from its first verified measured report.
 
 ## Log attribution
 

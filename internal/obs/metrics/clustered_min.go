@@ -145,6 +145,85 @@ func RecordVMWake(provider, reason string, vms int) {
 	vmWakeVMs.WithLabelValues(provider, reason).Observe(float64(vms))
 }
 
+// hostResidueClasses are the class labels of virtrigaud_host_residue_items,
+// a fixed set (the HostResidueClass values).
+var hostResidueClasses = []string{"Owned", "Tombstoned", "Unrecorded", "Inconsistent"}
+
+var hostResidueItems = registerer.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "virtrigaud_host_residue_items",
+		Help: "Items the hosts of a provider (namespace/name) hold for VM placements, by residue class (Owned, Tombstoned, Unrecorded, Inconsistent), from each host's last verified residue report. Hosts without a measured report are not counted.",
+	},
+	[]string{"provider", "class"},
+)
+
+// hostResidue tracks the last measured residue counts of each host: byHost
+// maps a Host key to its Provider and its counts by class.
+var hostResidue = struct {
+	sync.Mutex
+	byHost map[string]hostResidueEntry
+}{byHost: map[string]hostResidueEntry{}}
+
+type hostResidueEntry struct {
+	provider string
+	counts   map[string]int64
+}
+
+// ObserveHostResidue records the residue counts by class of the Host hostKey
+// ("namespace/name") of provider as last verified (nil: no measured report),
+// and updates virtrigaud_host_residue_items for the providers it touches.
+// Only the classes of hostResidueClasses are counted.
+func ObserveHostResidue(hostKey, provider string, counts map[string]int64) {
+	s := &hostResidue
+	s.Lock()
+	defer s.Unlock()
+	prev, had := s.byHost[hostKey]
+	if counts == nil && !had {
+		return
+	}
+	touched := map[string]bool{provider: true}
+	if had {
+		touched[prev.provider] = true
+	}
+	if counts == nil {
+		delete(s.byHost, hostKey)
+	} else {
+		s.byHost[hostKey] = hostResidueEntry{provider: provider, counts: counts}
+	}
+	for p := range touched {
+		sums := map[string]int64{}
+		hosts := 0
+		for _, e := range s.byHost {
+			if e.provider != p {
+				continue
+			}
+			hosts++
+			for c, n := range e.counts {
+				sums[c] += n
+			}
+		}
+		for _, c := range hostResidueClasses {
+			if hosts == 0 {
+				hostResidueItems.DeleteLabelValues(p, c)
+				continue
+			}
+			hostResidueItems.WithLabelValues(p, c).Set(float64(sums[c]))
+		}
+	}
+}
+
+// ForgetHostResidue drops the Host hostKey (it no longer exists, or is no
+// longer polled for signed answers).
+func ForgetHostResidue(hostKey string) {
+	s := &hostResidue
+	s.Lock()
+	prev, ok := s.byHost[hostKey]
+	s.Unlock()
+	if ok {
+		ObserveHostResidue(hostKey, prev.provider, nil)
+	}
+}
+
 // OutcomeUnknown is the outcome label of virtrigaud_operation_outcomes_total
 // for an attempt whose outcome the manager cannot decide: the VM is held
 // (Ready=False, reason OperationOutcomeUnknown). It is counted when a VM

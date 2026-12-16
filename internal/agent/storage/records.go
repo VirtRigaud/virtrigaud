@@ -397,3 +397,30 @@ func HasRecords(tx *journal.Tx) (bool, error) {
 	}
 	return false, nil
 }
+
+// BindingRef names one binding record: its VM UID and binding id.
+type BindingRef struct {
+	// VMUID is the VM the binding belongs to.
+	VMUID string
+	// Binding is the 16-byte binding id.
+	Binding []byte
+}
+
+// ListBindings lists every binding record of the store, in key order (none
+// when the store never had the storage buckets). A key of another layout
+// fails the listing (ErrKey): the store's bindings would not all be named.
+func ListBindings(tx *journal.Tx) ([]BindingRef, error) {
+	var out []BindingRef
+	err := tx.ForEach(BucketBindings, nil, func(k, _ []byte) error {
+		vm, b, err := ParseBindingKey(k)
+		if err != nil {
+			return err
+		}
+		out = append(out, BindingRef{VMUID: vm, Binding: b})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the binding records: %w", err)
+	}
+	return out, nil
+}

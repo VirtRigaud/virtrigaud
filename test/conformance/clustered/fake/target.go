@@ -46,7 +46,21 @@ type Target struct {
 	// version, whose signed VM answers carry the NICs it returns
 	// (WithVMNetwork).
 	vmNetwork VMNetworkFunc
+	// residue, when set, makes the hosts report the residue report it
+	// returns (WithHostResidue).
+	residue ResidueFunc
 }
+
+// ResidueFunc returns the residue report a host puts in a signed answer
+// (nil: none). Its echo and version are set by the fake.
+type ResidueFunc func() *providerv1.ResidueReport
+
+// WithHostResidue makes the fake's hosts (in operation-identity mode) put the
+// residue report f returns in the signed answer of every GetHostInfo that
+// asks for one, as a per-host agent that takes residue snapshots does.
+// Without it they ignore the request's residue version, as an older agent
+// does.
+func WithHostResidue(f ResidueFunc) Option { return func(t *Target) { t.residue = f } }
 
 // VMNetworkFunc returns the NICs a host reports for a present VM placement
 // (uid, running).
@@ -167,7 +181,7 @@ func (t *Target) newProvider() *provider {
 	return &provider{
 		w: t.w, violations: t.violations, async: t.async, notOwned: true,
 		memTasks: map[string]*task{}, ident: t.ident, memOps: map[string]map[string]*opRecord{},
-		placements: t.placements, inventory: t.inventory, physnets: t.physnets, vmNetwork: t.vmNetwork,
+		placements: t.placements, inventory: t.inventory, physnets: t.physnets, vmNetwork: t.vmNetwork, residue: t.residue,
 	}
 }
 
