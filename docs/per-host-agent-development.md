@@ -3739,6 +3739,19 @@ host is not limited by what one response holds:
   `helper-net-tap-list-request-bounds`, `helper-net-tap-list-page-bytes`,
   `helper-net-tap-list-sorted`, `client-tap-list-epoch`, `client-tap-list-filtering`,
   `client-tap-list-progress`, `client-tap-list-total`.
+- **Reads repair, per page.** `TAP_LIST` is not a pure read: each time it reads the filter
+  table it also repairs it, as it always did. A filtered TAP whose filter was changed is
+  installed again (or set down when that fails), a filtered TAP that lost its filter is set
+  down, and the filter of a device that is gone is deleted. Because the helper reads the whole
+  list again for every page, these repairs now run once per page rather than once per list;
+  they are idempotent, and each is logged by the helper on its own line (`a filtered TAP's
+  filter was changed by somebody else: installed again`, `a filtered TAP lost its filter: set
+  down`, `the filter of a device that is gone was deleted`), outside the request audit budget.
+- **Audit.** A successful `TAP_LIST` page is written to the audit under a budget of its own
+  (2 a second, burst 10); reads beyond it are counted in the periodic summary. They never draw
+  on the budget shared by the helper's other requests, so a list read cannot reduce the record
+  of a refusal, including a state-changing verb's refusal before its handler, to a count. A
+  refused `TAP_LIST` is audited like any other refusal. Guard: `helper-audit-list-own-budget`.
 - **Refusals.** A list over the host maximum (`netlife.ErrListOverflow`) or one that never
   held still (`netlife.ErrListUnstable`) leaves a TAP missing from it unknown, never absent, and
   whether the helper filters unknown. Every caller treats both the same, fail closed: a filtered

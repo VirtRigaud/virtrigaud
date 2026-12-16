@@ -2015,6 +2015,8 @@ const (
 	HelperNetSegmentRefusalSetsDown Name = "helper-net-segment-refusal-sets-down"
 	// HelperNetVLANReadbackFiltering: a TAP's bridge VLANs are answered only while its master bridge filters VLANs with 802.1Q.
 	HelperNetVLANReadbackFiltering Name = "helper-net-vlan-readback-filtering"
+	// HelperAuditListOwnBudget: the successful reads of TAP_LIST draw on an audit budget of their own, never on the one shared by the helper's other requests and refusals.
+	HelperAuditListOwnBudget Name = "helper-audit-list-own-budget"
 	// HelperNetTapListBound: a TAP_LIST answer covers at most the host maximum of TAPs; a host with more is answered overflow, never a partial list.
 	HelperNetTapListBound Name = "helper-net-tap-list-bound"
 	// HelperNetTapListEpoch: a TAP_LIST page whose request names an epoch other than the current list's is answered changed, never a page of another list.
@@ -2383,7 +2385,7 @@ func All() []Name {
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
 		NetReportVLANHelperAllowed, AdmitAccessVLANReported, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
-		HelperNetTapListBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal,
+		HelperAuditListOwnBudget, HelperNetTapListBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal,
 		CHNetVLANFilteringNow, CHNetNICStateVLANReported, NetReportAllowsFollowHelper, NetReportRefreshBeforeRepair,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
