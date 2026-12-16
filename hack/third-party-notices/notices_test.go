@@ -423,3 +423,56 @@ func TestSelectComponents(t *testing.T) {
 		t.Error("want an error for an unknown component")
 	}
 }
+
+// TestReleaseComponentsMatchWorkflow keeps releaseComponents in step with
+// the release workflow and the image Dockerfiles: the CLI tools it builds,
+// the images whose contents it verifies, and the component each Dockerfile
+// generates attribution for.
+func TestReleaseComponentsMatchWorkflow(t *testing.T) {
+	wf, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(wf)
+	comps := map[string]Component{}
+	for _, c := range releaseComponents() {
+		comps[c.Name] = c
+	}
+	var cli []string
+	for _, p := range comps["cli"].Packages {
+		cli = append(cli, strings.TrimPrefix(p, "./cmd/"))
+	}
+	if want := "for tool in " + strings.Join(cli, " ") + "; do"; !strings.Contains(text, want) {
+		t.Errorf("release.yml does not build the CLI tools %v (want %q)", cli, want)
+	}
+	var images []string
+	for _, c := range releaseComponents() {
+		if c.Name != "cli" {
+			images = append(images, c.Name)
+		}
+	}
+	if want := "component: [manager, provider-libvirt, provider-vsphere, provider-proxmox]"; !strings.Contains(text, want) {
+		t.Errorf("release.yml verify-images matrix changed; want %q", want)
+	}
+	dockerfiles := map[string]string{
+		"manager":          filepath.Join("..", "..", "build", "Dockerfile.manager"),
+		"provider-libvirt": filepath.Join("..", "..", "cmd", "provider-libvirt", "Dockerfile"),
+		"provider-proxmox": filepath.Join("..", "..", "cmd", "provider-proxmox", "Dockerfile"),
+		"provider-vsphere": filepath.Join("..", "..", "cmd", "provider-vsphere", "Dockerfile"),
+	}
+	for _, name := range images {
+		df, ok := dockerfiles[name]
+		if !ok {
+			t.Errorf("no Dockerfile known for image component %s", name)
+			continue
+		}
+		b, err := os.ReadFile(df)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "-component "+name+" -binary ") ||
+			!strings.Contains(string(b), "/out/licenses/"+name+"/ /usr/share/licenses/virtrigaud/") {
+			t.Errorf("%s does not generate and copy the attribution of %s", df, name)
+		}
+	}
+}

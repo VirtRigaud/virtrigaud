@@ -29,11 +29,10 @@ env:
   # branch. The repository variable HELM_REPO_URL overrides it (custom domain).
   HELM_REPO_URL: ${{ vars.HELM_REPO_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
 
+# Read-only by default. Each job that publishes, signs or uploads states
+# the scopes it needs; nothing else gets a write scope or an OIDC token.
 permissions:
-  contents: write
-  packages: write
-  id-token: write
-  security-events: write
+  contents: read
 
 jobs:
   prepare:
@@ -159,6 +158,10 @@ jobs:
     # arm64 native is ~minutes per PR-A timings. The nested build step keeps
     # its own 20m guard.
     timeout-minutes: 30
+    # Pushes the per-architecture images by digest; signs nothing.
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -282,6 +285,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [prepare, build-and-push]
     timeout-minutes: 20
+    # Pushes the multi-arch index and signs it keyless (OIDC).
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -422,6 +430,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: merge-and-sign
     timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       map: ${{ steps.assemble.outputs.map }}
     steps:
@@ -533,6 +543,11 @@ jobs:
     # digests are merged into the multi-arch manifest. Trivy scans the tag.
     needs: [prepare, merge-and-sign]
     timeout-minutes: 20
+    # Pulls the images and uploads the scan results to code scanning.
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
     strategy:
       matrix:
         component: [manager, provider-libvirt, provider-vsphere, provider-proxmox, kubectl]
@@ -617,10 +632,8 @@ jobs:
     # OIDC token-minting permission that merge-and-sign uses to sign.
     needs: [prepare, merge-and-sign]
     timeout-minutes: 15
-    # The workflow-level `permissions:` block already grants id-token: write,
-    # which generate-sbom inherits. We pin the job-level scope explicitly so
-    # the keyless-cosign requirement is self-documenting and survives any
-    # future tightening of the workflow-level defaults:
+    # The workflow-level default is read-only, so the job states the scopes
+    # it needs for the keyless SBOM attestation:
     #   id-token: write  -> mint the OIDC token cosign attest exchanges with
     #                       Fulcio for a short-lived signing cert (keyless).
     #   packages: write  -> push the attestation to GHCR alongside the image.
@@ -760,6 +773,8 @@ jobs:
     name: Build and Package Helm Chart
     runs-on: ubuntu-latest
     needs: prepare
+    permissions:
+      contents: read
     steps:
       # GHCR names are lowercase; the repository owner may not be. Later
       # steps read the lowercase value through the env context.
@@ -834,6 +849,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: prepare
     timeout-minutes: 15
+    permissions:
+      contents: read
     strategy:
       matrix:
         os: [linux, darwin, windows]
@@ -869,6 +886,15 @@ jobs:
               ./cmd/${tool}
           done
 
+      # Every module compiled into each binary must be attributed in the
+      # release's THIRD_PARTY_NOTICES (the platform is read from the binary).
+      - name: Check third-party attribution of the binaries
+        run: |
+          for bin in dist/*; do
+            go run ./hack/third-party-notices generate -component cli \
+              -binary "$bin" -o "${RUNNER_TEMP}/third-party"
+          done
+
       - name: Upload CLI tools
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -879,6 +905,8 @@ jobs:
     name: Generate Changelog
     runs-on: ubuntu-latest
     needs: prepare
+    permissions:
+      contents: read
     steps:
       # GHCR names are lowercase; the repository owner may not be. Later
       # steps read the lowercase value through the env context.
@@ -949,75 +977,197 @@ jobs:
           name: changelog
           path: CHANGELOG.md
 
-  create-release:
-    name: Create GitHub Release
+  # Third-party attribution of every release artefact: THIRD_PARTY_NOTICES,
+  # third-party-components.json and VirtRigaud's LICENSE, published with
+  # the release files. Each image carries its own copy, generated in its
+  # Dockerfile (docs/licensing.md).
+  third-party-notices:
+    name: Third-Party Notices
+    runs-on: ubuntu-latest
+    needs: prepare
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Generate attribution
+        run: go run ./hack/third-party-notices generate -o third-party -aggregate release
+
+      - name: Upload attribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: third-party-notices
+          path: third-party/release/
+          if-no-files-found: error
+
+  # Each published image (both architectures) must carry its attribution in
+  # /usr/share/licenses/virtrigaud, generated for its own platform. The
+  # containers are created, never started.
+  verify-images:
+    name: Verify Image Contents
+    runs-on: ubuntu-latest
+    needs: [prepare, merge-and-sign]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [manager, provider-libvirt, provider-vsphere, provider-proxmox]
+    steps:
+      - name: Normalise the image namespace
+        run: |
+          PREFIX=$(printf '%s' "$IMAGE_NAME_PREFIX" | tr '[:upper:]' '[:lower:]')
+          case "$PREFIX" in
+            ""|*[!a-z0-9._/-]*)
+              echo "::error::image namespace '${PREFIX}' is not a valid GHCR name; set the repository variable IMAGE_NAME_PREFIX"
+              exit 1
+              ;;
+          esac
+          echo "IMAGE_NAME_PREFIX=${PREFIX}" >> "$GITHUB_ENV"
+
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin
+
+      - name: Check the attribution files in each architecture
+        env:
+          COMPONENT: ${{ matrix.component }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          image="${REGISTRY}/${IMAGE_NAME_PREFIX}/${COMPONENT}:${TAG}"
+          for arch in amd64 arm64; do
+            docker pull --quiet --platform "linux/${arch}" "$image" >/dev/null
+            cid=$(docker create --platform "linux/${arch}" "$image")
+            rm -rf "lic-${arch}"
+            docker cp "${cid}:/usr/share/licenses/virtrigaud" "lic-${arch}"
+            docker rm "$cid" >/dev/null
+            for f in LICENSE THIRD_PARTY_NOTICES third-party-components.json; do
+              if [ ! -s "lic-${arch}/${f}" ]; then
+                echo "::error::${image} (linux/${arch}) has no /usr/share/licenses/virtrigaud/${f}"
+                exit 1
+              fi
+            done
+            got=$(jq -r '[.component, (.platforms|join(","))] | join(" ")' "lic-${arch}/third-party-components.json")
+            if [ "$got" != "${COMPONENT} linux/${arch}" ]; then
+              echo "::error::${image} (linux/${arch}) carries the attribution of '${got}'"
+              exit 1
+            fi
+            echo "ok   ${image} linux/${arch}: $(jq '.modules|length' "lic-${arch}/third-party-components.json") modules attributed"
+          done
+
+  # Collects the release files, adds the attribution, writes checksums.txt
+  # and checks the result. Read-only: nothing is signed or published here.
+  assemble-release:
+    name: Assemble Release Files
     runs-on: ubuntu-latest
     # provenance is a v0.3.7 release-blocker (full attestation parity, #169):
     # gate the GitHub Release on SLSA provenance succeeding for every component,
     # alongside the existing signing (merge-and-sign) and SBOM (generate-sbom).
-    needs: [prepare, merge-and-sign, security-scan, generate-sbom, provenance, build-helm-chart, build-cli-tools, generate-changelog]
+    needs: [prepare, merge-and-sign, security-scan, generate-sbom, provenance, build-helm-chart, build-cli-tools, generate-changelog, third-party-notices, verify-images]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # gh run download (retry of a failed artifact download)
+      actions: read
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: src
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
       - name: Download all artifacts (with retry resilience)
         id: download-artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: artifacts
         continue-on-error: true
 
       - name: Retry failed artifact downloads
         if: steps.download-artifacts.outcome == 'failure'
         run: |
           echo "Initial download failed, attempting selective downloads..."
-
-          # Try downloading critical artifacts individually
-          for artifact in "helm-chart" "changelog" "cli-tools-linux-amd64" "cli-tools-darwin-amd64" "cli-tools-windows-amd64"; do
+          for artifact in helm-chart changelog third-party-notices cli-tools-linux-amd64 cli-tools-linux-arm64 cli-tools-darwin-amd64 cli-tools-darwin-arm64 cli-tools-windows-amd64; do
             echo "Attempting to download $artifact..."
-            gh run download ${{ github.run_id }} --name "$artifact" --dir . || echo "Failed to download $artifact"
+            gh run download "$RUN_ID" --repo "$REPO" --name "$artifact" --dir "artifacts/$artifact" || echo "Failed to download $artifact"
           done
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Debug artifact structure
-        run: |
-          echo "=== Artifact structure ==="
-          find . -type f -name "*.tgz" -o -name "*.spdx.json" -o -name "vrtg-*" -o -name "vcts-*" -o -name "virtrigaud-loadgen-*" | head -20
-          echo "=== Directory structure ==="
-          ls -la
-          echo "=== SBOM directories ==="
-          ls -la sbom-* 2>/dev/null || echo "No sbom-* directories found"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
 
       - name: Prepare release files
         run: |
-          # Create a release directory and copy available files
           mkdir -p release-files
-
-          # Copy helm charts
-          find . -name "*.tgz" -type f -exec cp {} release-files/ \; 2>/dev/null || echo "No helm charts found"
-
-          # Copy SBOM files
-          find . -name "*.spdx.json" -type f -exec cp {} release-files/ \; 2>/dev/null || echo "No SBOM files found"
-
-          # Copy CLI tools
-          find . -name "vrtg-*" -type f -exec cp {} release-files/ \; 2>/dev/null || echo "No vrtg tools found"
-          find . -name "vcts-*" -type f -exec cp {} release-files/ \; 2>/dev/null || echo "No vcts tools found"
-          find . -name "virtrigaud-loadgen-*" -type f -exec cp {} release-files/ \; 2>/dev/null || echo "No loadgen tools found"
-
-          echo "Release files prepared:"
-          ls -la release-files/
+          cd artifacts
+          # Every CLI platform, the chart, the SBOMs and the attribution are
+          # required: a missing artifact fails the release here.
+          for a in cli-tools-linux-amd64 cli-tools-linux-arm64 cli-tools-darwin-amd64 cli-tools-darwin-arm64 cli-tools-windows-amd64 helm-chart third-party-notices; do
+            if [ ! -d "$a" ] || [ -z "$(ls -A "$a")" ]; then
+              echo "::error::artifact $a is missing"
+              exit 1
+            fi
+          done
+          cp cli-tools-*/* helm-chart/*.tgz third-party-notices/* ../release-files/
+          find . -name '*.spdx.json' -type f -exec cp {} ../release-files/ \;
+          ls -la ../release-files/
 
       # Checksums are computed over the files exactly as they are published,
       # by file name, so that `sha256sum --check --ignore-missing
       # checksums.txt` works in a directory of downloaded release files.
       - name: Create checksums
-        working-directory: release-files
-        run: |
-          shopt -s nullglob
-          files=(*)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "::error::no release files to checksum"
-            exit 1
-          fi
-          sha256sum -- "${files[@]}" > checksums.txt
-          echo "Generated checksums for ${#files[@]} files:"
-          cat checksums.txt
+        run: bash src/hack/release-checksums.sh release-files
+
+      - name: Verify release files
+        run: bash src/hack/verify-release-artifacts.sh release-files
+        env:
+          CHECK_BINARIES: '1'
+
+      - name: Upload release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-files
+          path: release-files/
+          if-no-files-found: error
+
+  # Keyless signature of checksums.txt with the release workflow's OIDC
+  # identity, the same identity that signs the images. The bundle holds the
+  # signature, the certificate and the transparency log entry; verifying it
+  # covers every file listed in checksums.txt. The job runs no repository
+  # code and holds only the OIDC scope.
+  sign-checksums:
+    name: Sign Checksums
+    runs-on: ubuntu-latest
+    needs: [prepare, assemble-release]
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Download checksums
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-files
+          path: release-files
 
       - name: Install cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
@@ -1025,13 +1175,68 @@ jobs:
           # Same cosign as the image signing in merge-and-sign (#172).
           cosign-release: 'v2.6.3'
 
-      # Keyless signature of checksums.txt with the release workflow's OIDC
-      # identity, the same identity that signs the images. The bundle holds
-      # the signature, the certificate and the transparency log entry.
-      # Verifying it covers every file listed in checksums.txt.
       - name: Sign checksums
         working-directory: release-files
         run: cosign sign-blob --yes --bundle checksums.txt.bundle checksums.txt
+
+      # The verification users run (RELEASING.md), against this run's
+      # identity: the release workflow at the release tag.
+      - name: Verify the signature
+        working-directory: release-files
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/${{ needs.prepare.outputs.tag }}
+        run: |
+          cosign verify-blob \
+            --bundle checksums.txt.bundle \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            checksums.txt
+
+      - name: Upload signature bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: checksums-bundle
+          path: release-files/checksums.txt.bundle
+          if-no-files-found: error
+
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [prepare, assemble-release, sign-checksums]
+    timeout-minutes: 10
+    # Publishes the GitHub Release; runs no repository code.
+    permissions:
+      contents: write
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-files
+          path: release-files
+
+      - name: Download signature bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: checksums-bundle
+          path: release-files
+
+      - name: Download changelog
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: changelog
+          path: changelog
+
+      # The files must be exactly the ones assemble-release checked, plus
+      # the bundle: the checksums are re-verified before publishing.
+      - name: Check the release files
+        working-directory: release-files
+        run: |
+          sha256sum --check --strict --quiet checksums.txt
+          extra=$(ls -A | grep -v -x -F -e checksums.txt -e checksums.txt.bundle | grep -v -x -F -f <(cut -c67- checksums.txt) || true)
+          if [ -n "$extra" ]; then
+            echo "::error::files without a checksum entry: $extra"
+            exit 1
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
@@ -1041,7 +1246,7 @@ jobs:
           body_path: changelog/CHANGELOG.md
           files: release-files/*
           prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
 
   update-helm-repo:
     name: Update Helm Repository
@@ -1050,6 +1255,9 @@ jobs:
     # Not on forks: only the canonical repository publishes (owner-agnostic,
     # so it keeps working after the repository moves).
     if: ${{ !github.event.repository.fork }}
+    # Pushes the chart index to the gh-pages branch.
+    permissions:
+      contents: write
     steps:
       - name: Checkout gh-pages
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
