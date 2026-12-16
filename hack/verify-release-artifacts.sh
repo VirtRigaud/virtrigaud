@@ -25,6 +25,9 @@
 #     bundle;
 #   - checksums.txt lists every file and nothing else, and every checksum
 #     matches (sha256sum --check --strict, nothing ignored);
+#   - no development-only artefact is present: the static qemu-img and
+#     Cloud Hypervisor builds, the per-host agent and its helpers (see
+#     internal/devgate/launcher_release_test.go for the build-side guard);
 #   - with CHECK_BINARIES=1 (the default when the go command is available),
 #     every Go binary is covered by third-party-components.json
 #     (hack/third-party-notices check-binary).
@@ -60,6 +63,14 @@ for path in "${dir}"/*; do
     fi
 done
 shopt -u dotglob
+
+# Development-only programs; release builds never produce them.
+dev_only_re='^(qemu-img|cloud-hypervisor|vrtg-agent|vrtg-helper|vrtg-launcher|vrtg-authority-signer)([.-]|$)'
+for name in "${names[@]}"; do
+    if [[ "${name}" =~ ${dev_only_re} ]]; then
+        fail "${name} is a development-only artefact and must not be released"
+    fi
+done
 
 for required in THIRD_PARTY_NOTICES third-party-components.json LICENSE checksums.txt; do
     [[ -f "${dir}/${required}" ]] || fail "missing ${required}"

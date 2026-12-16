@@ -103,6 +103,13 @@ rm "${r}/THIRD_PARTY_NOTICES"
 bash "${here}/release-checksums.sh" "${r}" >/dev/null
 check 1 "missing attribution file" verify "${r}"
 
+for dev in qemu-img vrtg-agent-linux-amd64 cloud-hypervisor; do
+    release "${r}"
+    printf 'dev\n' > "${r}/${dev}"
+    bash "${here}/release-checksums.sh" "${r}" >/dev/null
+    check 1 "development-only artefact ${dev}" verify "${r}"
+done
+
 release "${r}"
 mkdir "${r}/nested"
 check 1 "subdirectory in the release" verify "${r}"
