@@ -79,7 +79,9 @@ var _ = Describe("Host residue report over the signed host answer (envtest)", fu
 		e := newIdentityEnv(ctx, fake.WithHostResidue(current))
 		tamper := false
 		var asked []uint32
-		client := tamperingResidueClient{ownerFilterClient: e.client.(ownerFilterClient), mu: &mu, tamper: &tamper, asked: &asked}
+		relay, ok := e.client.(ownerFilterClient)
+		Expect(ok).To(BeTrue())
+		client := tamperingResidueClient{ownerFilterClient: relay, mu: &mu, tamper: &tamper, asked: &asked}
 		now := time.Now()
 		answers := &HostAnswers{Trust: e.trust, Inventory: DefaultHostInventoryPolicy(), Now: func() time.Time { return now }}
 		r := &HostReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), RemoteResolver: &stubResolver{provider: client},
