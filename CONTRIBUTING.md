@@ -330,6 +330,10 @@ tool cannot certify the DCO on your behalf.
 5. Respond to review comments. Push follow-up commits rather than force
    pushing during review, so that reviewers can see what changed.
 
+Two checks decide whether CI passed: **CI Summary**, which passes only when
+every job of the CI workflow succeeded or was skipped by its own condition,
+and **DCO**. The individual jobs show where a failure is.
+
 ### What reviewers look for
 
 - The change does what the pull request says, and no more.

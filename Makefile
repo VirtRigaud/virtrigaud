@@ -689,9 +689,10 @@ verify-workflows: ## Lint the GitHub Actions workflows with actionlint
 	@go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) -shellcheck= -pyflakes=
 
 .PHONY: test-project-scripts
-test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files)
+test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files, CI summary)
 	@./hack/check-dco_test.sh
 	@./hack/verify-release-artifacts_test.sh
+	@./hack/ci-summary_test.sh
 
 .PHONY: verify-project
 verify-project: verify-doc-links verify-project-metadata verify-workflows test-project-scripts ## Run the project documentation, metadata and workflow checks and their tests
