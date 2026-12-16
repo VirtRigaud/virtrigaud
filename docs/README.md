@@ -13,6 +13,7 @@ This directory holds in-tree references that are most useful alongside the sourc
 | [`docs/provider-development.md`](provider-development.md) | In-tree and external providers, how to write a provider, and how a provider becomes part of this repository |
 | [`docs/licensing.md`](licensing.md) | The project licence, the dependency licence check (`make verify-licenses`), container image packages and third-party notices |
 | [`docs/upgrading.md`](upgrading.md) | Upgrade guides from v0.4.1 to v0.4.2, from v0.4.0 to v0.4.1 and from v0.3.11: breaking changes, required upgrade order (CRDs → manager → providers), new required privileges/config, non-breaking-but-visible behavior changes, a post-upgrade verification checklist, and rollback caveats |
+| [`docs/release-notes/v0.4.3.md`](release-notes/v0.4.3.md) | Archived release notes for v0.4.3 (maintenance release): new image and Helm repository locations, security updates, fixes and upgrade pointers |
 | [`docs/release-notes/v0.4.2.md`](release-notes/v0.4.2.md) | Archived release notes for v0.4.2 (cumulative since v0.4.1): highlights, fault isolation, validation, compatibility, known limitations and upgrade pointers |
 | [`docs/release-notes/v0.4.1.md`](release-notes/v0.4.1.md) | Archived release notes for v0.4.1 (cumulative since v0.4.0) |
 | [`docs/release-notes/v0.4.0.md`](release-notes/v0.4.0.md) | Archived release notes for v0.4.0 (the release that followed v0.3.11) |

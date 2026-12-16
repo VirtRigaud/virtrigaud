@@ -2,7 +2,7 @@
 
 A Kubernetes operator for managing virtual machines across multiple hypervisors.
 
-**Version**: v0.4.2 — [CHANGELOG](CHANGELOG.md) | [Documentation](https://virtrigaud.io/docs/)
+**Version**: v0.4.3 — [CHANGELOG](CHANGELOG.md) | [Documentation](https://virtrigaud.io/docs/)
 
 > **Upgrading from v0.3.11?** v0.4.0 carried a number of security fixes
 > since that release, several of which are breaking or change default
@@ -17,6 +17,10 @@ A Kubernetes operator for managing virtual machines across multiple hypervisors.
 > Upgrading from v0.4.1 to v0.4.2 is a patch upgrade with one optional status
 > field and two manager flags added: read
 > **[Upgrading from v0.4.1 to v0.4.2](docs/upgrading.md#upgrading-from-v041-to-v042)**.
+> Upgrading from v0.4.2 to v0.4.3 is a maintenance upgrade (no CRD change)
+> that moves the default images to `ghcr.io/virtrigaud/virtrigaud/` and the Helm
+> repository to `https://virtrigaud.github.io/virtrigaud`: read
+> **[Upgrading from v0.4.2 to v0.4.3](docs/upgrading.md#upgrading-from-v042-to-v043)**.
 
 ## Overview
 
