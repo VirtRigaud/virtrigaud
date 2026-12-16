@@ -270,6 +270,22 @@ message OpRecord {
   // operation with the same identity fields and the host adopted it under
   // its activated epoch; unset until then. It only increases.
   Epoch adopted_epoch = 9;
+  // admin_request_uid is, for a Delete an approved placement delete
+  // admitted (host-scoped fencing, development builds), the uid of the
+  // recovery request it executes; empty for every operation a grant of the
+  // VM controller admitted. Additive: an older reader ignores it and runs
+  // the Delete like any other.
+  string admin_request_uid = 10;
+}
+
+// AdminOp is the value of the request index of one fencing-mode enrolment
+// (keyed by enrolment id and request uid): the one operation an approved
+// placement delete admitted. Each approved request admits at most one
+// operation per enrolment; the entry is kept for the enrolment's life and
+// removed only with the enrolment's other records.
+message AdminOp {
+  // op_id is the operation's 16-byte op_id, minted by the manager.
+  bytes op_id = 1;
 }
 
 // Tombstone is the never-dropped trace of a finished operation, kept for the
