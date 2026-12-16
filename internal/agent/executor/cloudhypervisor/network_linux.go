@@ -1033,6 +1033,10 @@ func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string,
 		rec.NICs = left
 		err = errors.Join(err, e.rec.write(vm, rec))
 	}
+	if len(rep.Recreated) != 0 || len(rep.Released) != 0 {
+		// A TAP made again or released changes what a residue scan lists.
+		e.mutated()
+	}
 	return rep, err
 }
 

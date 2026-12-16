@@ -59,7 +59,7 @@ func (f *fakeResidueScanner) ResidueScan(context.Context) (executor.ResidueScan,
 	return f.scan, f.err
 }
 
-func (f *fakeResidueScanner) StepSeq() uint64 { return f.seq }
+func (f *fakeResidueScanner) MutationSeq() uint64 { return f.seq }
 
 // fakeResidueStore answers a fixed view, after calling also.
 type fakeResidueStore struct {

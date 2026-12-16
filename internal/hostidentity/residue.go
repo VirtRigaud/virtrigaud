@@ -37,9 +37,11 @@ const (
 	// MaxResidueBytes bounds the encoded size of one residue report, so that
 	// it cannot crowd the rest of a host answer out of its size bound.
 	MaxResidueBytes = 16 << 10
-	// MaxResidueSnapshotAgeSeconds bounds a report's snapshot age (one day):
-	// an agent whose snapshot is older reports NOT_MEASURED.
-	MaxResidueSnapshotAgeSeconds = 24 * 60 * 60
+	// MaxResidueSnapshotAgeSeconds bounds a report's snapshot age (five
+	// minutes, five of the agent's snapshot periods): an agent whose last
+	// snapshot is older (its collection keeps failing) reports NOT_MEASURED,
+	// never an old snapshot as current.
+	MaxResidueSnapshotAgeSeconds = 5 * 60
 )
 
 // The closed set of residue classes and kinds a report may carry, in wire

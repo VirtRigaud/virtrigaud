@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
 	"github.com/projectbeskar/virtrigaud/internal/agent/residue"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -57,8 +58,19 @@ func (e *Executor) AttachResidueLeaves(l LeafLister) {
 	e.leaves = l
 }
 
-// StepSeq implements executor.ResidueScanner: the VM locks given back so far.
-func (e *Executor) StepSeq() uint64 { return e.vmLocks.steps.Load() }
+// MutationSeq implements executor.ResidueScanner: the actions so far that
+// may change what a scan lists (mutated). A lock taken only to read (the
+// network reconcile's try-lock of a VM with nothing to do, an inspection)
+// does not count, so a host's periodic reads never starve the snapshot.
+func (e *Executor) MutationSeq() uint64 {
+	if guard.Off(guard.ResidueMutationCounter) {
+		return e.vmLocks.steps.Load()
+	}
+	return e.mutations.Load()
+}
+
+// mutated counts one action that may change what a residue scan lists.
+func (e *Executor) mutated() { e.mutations.Add(1) }
 
 var _ executor.ResidueScanner = (*Executor)(nil)
 
@@ -111,7 +123,8 @@ func (e *Executor) ResidueScan(ctx context.Context) (executor.ResidueScan, error
 		obs, err := b.List(ctx)
 		switch {
 		case errors.Is(err, netlife.ErrListOverflow):
-			out.TapListOverflow = true
+			// A truncated list names no TAP: none is counted.
+			out.TapListOverflow, obs = true, nil
 		case err != nil:
 			return executor.ResidueScan{}, fmt.Errorf("cloudhypervisor: list the TAPs: %w", err)
 		}
@@ -176,6 +189,12 @@ func (r *records) residueItems() ([]residue.Item, error) {
 		if !ok || !vmUIDRE.MatchString(vm) {
 			continue
 		}
+		if !en.Type().IsRegular() {
+			// Not a record the executor wrote (a FIFO would block the
+			// open): listed, never opened.
+			out = append(out, residue.Item{Kind: residue.KindExecutorRecord, Unparsed: true})
+			continue
+		}
 		rec, found, err := r.read(vm)
 		if err != nil {
 			// A record that does not decode names no placement.
@@ -197,6 +216,10 @@ func (r *records) residueItems() ([]residue.Item, error) {
 			continue
 		}
 		if _, err := strconv.ParseUint(name, 10, 32); err != nil {
+			continue
+		}
+		if !en.Type().IsRegular() {
+			out = append(out, residue.Item{Kind: residue.KindUIDClaim, Unparsed: true})
 			continue
 		}
 		c, found, err := readJSON[uidClaim](filepath.Join(r.dir, uidsDir, name))

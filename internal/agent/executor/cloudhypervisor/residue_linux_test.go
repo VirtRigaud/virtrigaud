@@ -22,7 +22,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,6 +47,36 @@ func (l vmmLeaves) VMLeaves(context.Context) (map[string]bool, error) {
 		out[vm] = running
 	}
 	return out, nil
+}
+
+// TestResidueMutationSeq: the counter a snapshot is retaken on moves with
+// a step and with a network reconcile that makes a TAP again, never with a
+// network reconcile that only reads (its try-lock of each VM), so the
+// periodic reconcile cannot starve the snapshot.
+func TestResidueMutationSeq(t *testing.T) {
+	x, n := newNetHx(t)
+	vm, b := "vm-a", rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	seq := x.exec.MutationSeq()
+	for i := 0; i < 3; i++ {
+		_, err := x.exec.ReconcileNetwork(context.Background())
+		require.NoError(t, err)
+	}
+	assert.Equal(t, seq, x.exec.MutationSeq(), "a reconcile with nothing to do is not a mutation")
+
+	// A TAP gone (a host reboot) is made again: a mutation.
+	n.set(func(n *fakeNetwork) {
+		for name := range n.taps {
+			delete(n.taps, name)
+		}
+	})
+	_, err := x.exec.ReconcileNetwork(context.Background())
+	require.NoError(t, err)
+	assert.Greater(t, x.exec.MutationSeq(), seq)
+
+	seq = x.exec.MutationSeq()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	assert.Greater(t, x.exec.MutationSeq(), seq, "a step is a mutation")
 }
 
 // residueSnapshot scans the executor, reads the store and classifies, as the
@@ -121,6 +153,20 @@ func TestResidueScan(t *testing.T) {
 	got = classes(s, vm)
 	assert.Equal(t, residue.ClassTombstoned, got[residue.KindTAP])
 	assert.Equal(t, residue.ClassTombstoned, got[residue.KindRuntimeDir])
+
+	// A FIFO of a record's or claim's name is listed, never opened (an
+	// open would block the collector).
+	require.NoError(t, syscall.Mkfifo(filepath.Join(x.opts.StateDir, "vms", "vm-f.json"), 0o600))
+	require.NoError(t, syscall.Mkfifo(filepath.Join(x.opts.StateDir, "uids", "300099"), 0o600))
+	done := make(chan residue.Snapshot, 1)
+	go func() { done <- x.residueSnapshot() }()
+	select {
+	case s = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scan blocked on a FIFO")
+	}
+	assert.Equal(t, 1, s.Count(residue.ClassInconsistent, residue.KindExecutorRecord))
+	assert.Equal(t, 1, s.Count(residue.ClassInconsistent, residue.KindUIDClaim))
 
 	// Read only: everything is still there.
 	assert.NotNil(t, n.tap(vm))

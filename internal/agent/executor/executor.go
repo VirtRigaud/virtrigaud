@@ -255,13 +255,15 @@ type ResidueScan struct {
 
 // ResidueScanner is implemented by an executor that can list what it holds
 // for VM placements. A scan reads only: it never changes an object, and it
-// takes no VM's lock (a step may run during it, which StepSeq shows).
+// takes no VM's lock (a step may run during it, which MutationSeq shows).
 type ResidueScanner interface {
 	// ResidueScan lists the executor's items. An error means the scan is
 	// incomplete: no snapshot is taken from it.
 	ResidueScan(ctx context.Context) (ResidueScan, error)
-	// StepSeq counts the steps that ended (a VM lock given back): a scan
-	// whose StepSeq changed while it was taken may have seen a VM
-	// mid-change, and is taken again.
-	StepSeq() uint64
+	// MutationSeq counts the executor's actions that may change what a scan
+	// lists (a step that starts or ends, a network reconcile that made or
+	// released a TAP, a stop of every VM), and nothing else (not a lock
+	// taken only to read): a scan whose MutationSeq changed while it was
+	// taken may have seen a VM mid-change, and is taken again.
+	MutationSeq() uint64
 }

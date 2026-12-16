@@ -244,6 +244,9 @@ type Executor struct {
 	// leaves reads the VM scope's leaves for the residue scan (nil: none
 	// attached, so no residue scan; AttachResidueLeaves).
 	leaves LeafLister
+	// mutations counts the actions that may change what a residue scan
+	// lists (MutationSeq).
+	mutations atomic.Uint64
 }
 
 // vmLocks are per-VM locks, each dropped once nobody holds or waits for it.
@@ -710,6 +713,9 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 		return fmt.Errorf("cloudhypervisor: wait for VM %s's lock: %w", op.VMUID, ctx.Err())
 	}
 	defer release()
+	// A step may change what a residue scan lists from its start to its end.
+	e.mutated()
+	defer e.mutated()
 	switch step.Name {
 	case StepPrepareStorage:
 		return e.runPrepare(ctx, op, step)
@@ -1906,6 +1912,9 @@ func (e *Executor) StopAll(ctx context.Context) error {
 	// The network reconcile stops first: it never activates again a TAP
 	// of a VM being stopped.
 	e.stopping.Store(true)
+	// Stopping every VM changes what a residue scan lists.
+	e.mutated()
+	defer e.mutated()
 	v, err := e.vmmOnly()
 	if err != nil {
 		return err

@@ -2066,6 +2066,14 @@ const (
 	// ResidueStableSnapshot: a snapshot during which an executor step ran is
 	// discarded, never published.
 	ResidueStableSnapshot Name = "residue-stable-snapshot"
+	// ResidueMutationCounter: the snapshot is retaken only when an action
+	// that may change what it lists ran during it, not for every VM lock
+	// given back (the network reconcile's try-locks would starve it).
+	ResidueMutationCounter Name = "residue-mutation-counter"
+	// ResidueSnapshotFresh: a snapshot older than
+	// hostidentity.MaxResidueSnapshotAgeSeconds is reported NOT_MEASURED,
+	// never as current.
+	ResidueSnapshotFresh Name = "residue-snapshot-fresh"
 )
 
 // All lists every guard, in a fixed order.
@@ -2318,6 +2326,6 @@ func All() []Name {
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,
 		ResidueStampParsed, ResidueTombstoneRequired, ResidueNoLiveRecord, ResidueNoExecutorClaim, ResidueNoPopulatedLeaf,
 		ResidueRecordBindingMatch, ResiduePlacementsBounded, ResidueOwnerShape, ResidueOnlyWhenAsked, ResidueInvalidNotSigned,
-		ResidueStableSnapshot,
+		ResidueStableSnapshot, ResidueMutationCounter, ResidueSnapshotFresh,
 	}
 }

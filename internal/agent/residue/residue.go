@@ -374,7 +374,7 @@ func (x facts) placement(vm string, binding []byte) *providerv1.ResiduePlacement
 // otherwise no placement, over its limit. A nil s is NOT_MEASURED.
 func Report(s *Snapshot, requested, ageSeconds uint32) *providerv1.ResidueReport {
 	r := &providerv1.ResidueReport{RequestedVersion: requested, Version: max(min(requested, hostidentity.ResidueVersion), 1)}
-	if s == nil || ageSeconds > hostidentity.MaxResidueSnapshotAgeSeconds {
+	if s == nil || (ageSeconds > hostidentity.MaxResidueSnapshotAgeSeconds && !guard.Off(guard.ResidueSnapshotFresh)) {
 		r.State = providerv1.ResidueReportState_RESIDUE_REPORT_STATE_NOT_MEASURED
 		return r
 	}

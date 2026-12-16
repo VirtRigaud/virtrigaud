@@ -90,7 +90,7 @@ func (c *residueCollector) collect(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, residueTimeout)
 	defer cancel()
 	for attempt := 0; attempt < residueAttempts; attempt++ {
-		seq := c.scanner.StepSeq()
+		seq := c.scanner.MutationSeq()
 		scan, err := c.scanner.ResidueScan(ctx)
 		if err != nil {
 			return err
@@ -112,7 +112,7 @@ func (c *residueCollector) collect(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if c.scanner.StepSeq() != seq && !guard.Off(guard.ResidueStableSnapshot) {
+		if c.scanner.MutationSeq() != seq && !guard.Off(guard.ResidueStableSnapshot) {
 			continue
 		}
 		c.snap.Store(&residueSnapshot{at: c.now(), s: residue.Classify(view.Facts(scan, bindings))})
