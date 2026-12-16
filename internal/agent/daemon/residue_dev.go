@@ -50,15 +50,23 @@ const (
 	residueAttempts = 3
 	// residueTimeout bounds one collection.
 	residueTimeout = 30 * time.Second
+	// residueCollectPerPass bounds the items of tombstoned residue one pass
+	// collects (a pass follows each snapshot, so at most once a minute).
+	residueCollectPerPass = 16
 )
 
 // errResidueUnstable is a collection whose every attempt saw an executor
 // step end while it was taken.
 var errResidueUnstable = errors.New("an executor step ended during every residue snapshot attempt")
 
-// residueStore is the operation store's read of a residue snapshot.
+// residueStore is the operation store's read of a residue snapshot, its
+// proof that a placement's residue may be collected, and the collection's
+// audit.
 type residueStore interface {
 	ResidueView(ctx context.Context, uids []string, also func(tx *journal.Tx) ([]string, error)) (opstore.ResidueView, error)
+	ResidueReady() error
+	ResidueTombstoned(ctx context.Context, vm string, binding []byte) error
+	RecordResidueCollected(ctx context.Context, vm string, binding []byte, kind string, n int) error
 }
 
 // residueCollector takes the residue snapshots and serves their report.
@@ -71,6 +79,13 @@ type residueCollector struct {
 	// listBindings reads the storage bindings (storage.ListBindings; tests
 	// set their own).
 	listBindings func(tx *journal.Tx) ([]storage.BindingRef, error)
+	// collector removes tombstoned residue (nil: the executor collects
+	// none, and the snapshot is only reported).
+	collector executor.ResidueCollector
+	// collected counts the objects removed so far, by kind, and skipped the
+	// TOMBSTONED items left in place, by reason; only run's goroutine uses
+	// them, and each pass that did anything logs them.
+	collected, skipped map[string]uint64
 }
 
 // residueSnapshot is one snapshot and when it was taken.
@@ -152,6 +167,7 @@ func (c *residueCollector) run(ctx context.Context) {
 			switch {
 			case err == nil:
 				last, lastErr = c.now(), ""
+				c.collectTombstoned(ctx)
 			case ctx.Err() != nil:
 				return
 			case err.Error() != lastErr:
@@ -203,10 +219,101 @@ func (s *agentStorage) startResidue(ctx context.Context, st *opstore.Store, log 
 		return
 	}
 	c := &residueCollector{scanner: scanner, store: st, now: time.Now, log: log, listBindings: storage.ListBindings}
+	if rc, ok := s.exec.(executor.ResidueCollector); ok {
+		c.collector = rc
+	}
 	s.residue.Store(c)
 	s.residueDone = make(chan struct{})
 	go func() {
 		defer close(s.residueDone)
 		c.run(ctx)
 	}()
+}
+
+// residueUnit is one item of tombstoned residue a pass collects: a TAP and
+// its filter chain are one (the TAP goes, its chain with it), and so are
+// every TAP of one placement (CollectResidue releases all of them).
+type residueUnit struct {
+	kind    providerv1.ResidueKind
+	vm      string
+	binding string
+}
+
+// collectTombstoned collects the tombstoned residue of the latest snapshot,
+// at most residueCollectPerPass items, each through the executor, which
+// takes the item's VM lock and reads every condition of the rule again
+// under it: the snapshot only nominates candidates. It does nothing when
+// the executor collects nothing or the store would not admit operations.
+// Each removal is logged and audited; a removal that failed is left for
+// the next pass. A pass that removed anything takes the snapshot again, so
+// the report counts what is left.
+func (c *residueCollector) collectTombstoned(ctx context.Context) {
+	sn := c.snap.Load()
+	if c.collector == nil || sn == nil {
+		return
+	}
+	if c.collected == nil {
+		c.collected, c.skipped = map[string]uint64{}, map[string]uint64{}
+	}
+	if err := c.store.ResidueReady(); err != nil {
+		c.skipped["store_not_ready"]++
+		return
+	}
+	seen := map[residueUnit]bool{}
+	removed, tried, left := 0, 0, 0
+	for _, it := range sn.s.Items {
+		if it.Class != residue.ClassTombstoned {
+			continue
+		}
+		kind := it.Kind
+		if kind == residue.KindFilterChain {
+			kind = residue.KindTAP
+		}
+		u := residueUnit{kind: kind, vm: it.VMUID, binding: string(it.Binding)}
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		if tried >= residueCollectPerPass && !guard.Off(guard.ResidueCollectBounded) {
+			c.skipped["pass_bound"]++
+			left++
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		tried++
+		item := it.Item
+		item.Kind = kind
+		out, err := c.collector.CollectResidue(ctx, item, c.store.ResidueTombstoned)
+		name := kind.String()
+		switch {
+		case err != nil:
+			left++
+			c.log.Info("tombstoned residue was not removed; it is tried again at the next pass", "kind", name,
+				"vm", it.VMUID, "error", err.Error())
+		case out.Skipped != "":
+			left++
+			c.skipped[out.Skipped]++
+		}
+		if out.Removed == 0 {
+			continue
+		}
+		removed += out.Removed
+		c.collected[name] += uint64(out.Removed) // #nosec G115 -- a count of removed objects
+		c.log.Info("tombstoned residue removed", "kind", name, "vm", it.VMUID, "removed", out.Removed)
+		if aerr := c.store.RecordResidueCollected(ctx, it.VMUID, it.Binding, name, out.Removed); aerr != nil {
+			c.log.Info("the residue removal was not audited in the store", "kind", name, "vm", it.VMUID, "error", aerr.Error())
+		}
+	}
+	if removed == 0 && left == 0 {
+		return
+	}
+	c.log.Info("tombstoned residue pass", "removed", removed, "left", left, "collectedTotal", c.collected,
+		"skippedTotal", c.skipped)
+	if removed > 0 {
+		if err := c.collect(ctx); err != nil {
+			c.log.Info("no residue snapshot was taken after the removals; the last one is kept", "error", err.Error())
+		}
+	}
 }

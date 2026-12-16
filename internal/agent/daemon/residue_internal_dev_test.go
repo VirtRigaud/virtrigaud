@@ -61,10 +61,22 @@ func (f *fakeResidueScanner) ResidueScan(context.Context) (executor.ResidueScan,
 
 func (f *fakeResidueScanner) MutationSeq() uint64 { return f.seq }
 
-// fakeResidueStore answers a fixed view, after calling also.
+// fakeResidueStore answers a fixed view, after calling also; notReady is
+// its readiness, and audited the residue removals it recorded.
 type fakeResidueStore struct {
-	view  opstore.ResidueView
-	asked []string
+	view     opstore.ResidueView
+	asked    []string
+	notReady error
+	audited  []string
+}
+
+func (f *fakeResidueStore) ResidueReady() error { return f.notReady }
+
+func (f *fakeResidueStore) ResidueTombstoned(context.Context, string, []byte) error { return f.notReady }
+
+func (f *fakeResidueStore) RecordResidueCollected(_ context.Context, vm string, _ []byte, kind string, _ int) error {
+	f.audited = append(f.audited, kind+"/"+vm)
+	return nil
 }
 
 func (f *fakeResidueStore) ResidueView(_ context.Context, uids []string, also func(*journal.Tx) ([]string, error)) (opstore.ResidueView, error) {
