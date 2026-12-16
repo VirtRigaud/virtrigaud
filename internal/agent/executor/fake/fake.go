@@ -405,6 +405,26 @@ func (e *Executor) Describe(_ context.Context, vmUID string) (executor.VMState, 
 	return executor.VMState{Exists: true, Running: vm.Power == PowerOn}, nil
 }
 
+var _ executor.VMHolder = (*Executor)(nil)
+
+// HoldVM implements executor.VMHolder: it takes the executor's lock (every
+// effect holds it, so no step of any VM runs until release) and reports a
+// fake VM that is powered on as its VMM.
+func (e *Executor) HoldVM(_ context.Context, vmUID string) (func(), bool, error) {
+	e.mu.Lock()
+	path, err := e.vmPath(vmUID)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, false, err
+	}
+	vm, exists, err := readVM(path)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, false, err
+	}
+	return e.mu.Unlock, exists && vm.Power == PowerOn, nil
+}
+
 // VMs returns the fake VMs by UID.
 func (e *Executor) VMs() (map[string]VM, error) {
 	e.mu.Lock()

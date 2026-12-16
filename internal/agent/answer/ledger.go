@@ -108,10 +108,21 @@ var fencingOutcomeReasons = []string{opstore.ReasonStaleEpoch, opstore.ReasonSta
 	opstore.ReasonClockProbation}
 
 // operationOutcomeReasons are the outcome reasons of an answer to an
-// operation action (an administrative grant naming one operation), signed
-// only by a host in fencing mode.
+// operation action or a placement delete (an administrative grant naming one
+// operation), signed only by a host in fencing mode.
 var operationOutcomeReasons = []string{opstore.ReasonEvidenceAbsent, opstore.ReasonEvidenceUndecided, opstore.ReasonStepNotStarted,
-	opstore.ReasonOpNotFound}
+	opstore.ReasonOpNotFound, opstore.ReasonVMRunning, opstore.ReasonUnattested, opstore.ReasonVMBusy, opstore.ReasonVMBindingStale,
+	opstore.ReasonVMNotOwned, opstore.ReasonProviderMismatch, opstore.ReasonOpIDConflict, ReasonStoreFull, ReasonLedgerBehind}
+
+// The reasons of a placement delete the store refused for its size or its
+// ledger gate (opstore.RefusalStoreFull, opstore.RefusalLedgerBehind).
+const (
+	// ReasonStoreFull: the store is above its size threshold.
+	ReasonStoreFull = "STORE_FULL"
+	// ReasonLedgerBehind: the ledger gate holds back too many accepted
+	// operations.
+	ReasonLedgerBehind = "LEDGER_BEHIND"
+)
 
 // ledgerAware reports whether h answers a request of the host ledger
 // protocol: one that asked for a ledger version, or a host authority

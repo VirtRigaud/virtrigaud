@@ -119,11 +119,47 @@ const (
 	AuthorityReasonOpNotFound = "op_not_found"
 )
 
+// Outcome reasons of an answer to a placement delete (host-scoped fencing,
+// development builds): why the host did not admit the Delete. Nothing
+// changed on the host for any of them.
+const (
+	// AuthorityReasonVMRunning: a VMM of the VM is found, and the request
+	// does not allow a running VM to be stopped (whenRunning Refuse); the
+	// answer is NOT_APPLICABLE and names the op_id with NO_RECORD.
+	AuthorityReasonVMRunning = "vm_running"
+	// AuthorityReasonUnattested: the host is not attested, or cannot admit
+	// operations yet; asking again may pass.
+	AuthorityReasonUnattested = "UNATTESTED"
+	// AuthorityReasonVMBusy: another operation holds the VM; it is settled
+	// first.
+	AuthorityReasonVMBusy = "VM_BUSY"
+	// AuthorityReasonVMBindingStale: the host's VM record names another
+	// binding.
+	AuthorityReasonVMBindingStale = "VM_BINDING_STALE"
+	// AuthorityReasonVMNotOwned: the host holds no VM record of the VM.
+	AuthorityReasonVMNotOwned = "VM_NOT_OWNED"
+	// AuthorityReasonProviderMismatch: the VM record is another Provider's.
+	AuthorityReasonProviderMismatch = "PROVIDER_MISMATCH"
+	// AuthorityReasonOpIDConflict: the op_id is held with other identity
+	// fields.
+	AuthorityReasonOpIDConflict = "OP_ID_CONFLICT"
+	// AuthorityReasonStoreFull: the host's operation store is above its size
+	// threshold.
+	AuthorityReasonStoreFull = "STORE_FULL"
+	// AuthorityReasonLedgerBehind: the host's ledger gate holds back too
+	// many accepted operations; asking again once the ledger mark advanced
+	// may pass.
+	AuthorityReasonLedgerBehind = "LEDGER_BEHIND"
+)
+
 // OperationAuthorityReasons are the outcome reasons of an answer to an
-// operation action, accepted only in an answer of a host in fencing mode;
-// they equal the set such an agent signs.
+// operation action or a placement delete, accepted only in an answer of a
+// host in fencing mode to an administrative grant; they equal the set such
+// an agent signs.
 var OperationAuthorityReasons = []string{AuthorityReasonEvidenceAbsent, AuthorityReasonEvidenceUndecided, AuthorityReasonStepNotStarted,
-	AuthorityReasonOpNotFound}
+	AuthorityReasonOpNotFound, AuthorityReasonVMRunning, AuthorityReasonUnattested, AuthorityReasonVMBusy, AuthorityReasonVMBindingStale,
+	AuthorityReasonVMNotOwned, AuthorityReasonProviderMismatch, AuthorityReasonOpIDConflict, AuthorityReasonStoreFull,
+	AuthorityReasonLedgerBehind}
 
 // AuthorityReasonClockUncorroborated is the fencing reason of an attestation
 // that would leave the host's clock floor uncorroborated, or of a time

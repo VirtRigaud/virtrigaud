@@ -123,6 +123,10 @@ type Options struct {
 	// discard removes. Zero uses DefaultDiscardChunk; tests set a small
 	// value to exercise a discard that takes several transactions.
 	DiscardChunk int
+	// MaxAdminOps bounds the request index of placement deletes: the
+	// entries of one enrolment. Zero uses DefaultMaxAdminOps; tests set a
+	// small value.
+	MaxAdminOps int
 	// LedgerGate gates the first step of every accepted operation on the
 	// ledger mark of the store's attestation session (see ErrAwaitingLedger),
 	// bounds what the gate holds back (MaxPendingReceipts,

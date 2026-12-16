@@ -523,11 +523,20 @@ func discardPrefixes(prev []byte) []struct {
 	bucket string
 	prefix []byte
 } {
-	return []struct {
+	out := []struct {
 		bucket string
 		prefix []byte
 	}{{bucketOps, prev}, {bucketTombstones, prev}, {bucketAttempts, prev},
 		{bucketMeta, append([]byte(panicKeyPrefix), prev...)}}
+	if !guard.Off(guard.AdminOpsDiscarded) {
+		// The request index of placement deletes, kept for the
+		// enrolment's life.
+		out = append(out, struct {
+			bucket string
+			prefix []byte
+		}{bucketAdminOps, prev})
+	}
+	return out
 }
 
 // readDiscard returns the discard-in-progress marker: the retired

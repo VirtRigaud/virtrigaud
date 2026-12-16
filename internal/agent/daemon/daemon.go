@@ -462,6 +462,13 @@ func (a *attestation) OperationAdmin(ctx context.Context, r opstore.OperationAdm
 	return a.st.OperationAdmin(ctx, r)
 }
 
+// AdminDelete implements server.PlacementAdministrator:
+// opstore.Store.AdminDelete (placement_delete). Without it the server
+// refuses every placement delete store_busy.
+func (a *attestation) AdminDelete(ctx context.Context, r opstore.AdminDeleteRequest) (opstore.AdminDeleteResult, error) {
+	return a.st.AdminDelete(ctx, r)
+}
+
 // Inherited implements server.Authority: opstore.Store.Inherited.
 func (a *attestation) Inherited(ctx context.Context, after []byte) ([]opstore.InheritedOp, bool, error) {
 	return a.st.Inherited(ctx, after)
@@ -544,6 +551,8 @@ var _ server.Authority = (*attestation)(nil)
 // attestation must implement every one, or the server silently refuses
 // what it serves.
 var _ server.OperationAdministrator = (*attestation)(nil)
+
+var _ server.PlacementAdministrator = (*attestation)(nil)
 
 var _ server.Agent = (*agentState)(nil)
 

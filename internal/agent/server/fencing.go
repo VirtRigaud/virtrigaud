@@ -19,6 +19,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -272,6 +273,14 @@ type OperationAdministrator interface {
 	OperationAdmin(ctx context.Context, r opstore.OperationAdminRequest) (opstore.OperationAdminResult, error)
 }
 
+// PlacementAdministrator is implemented by an Authority that admits the
+// placement deletes of approved recovery requests
+// (opstore.Store.AdminDelete; host-scoped fencing, development builds).
+type PlacementAdministrator interface {
+	// AdminDelete admits a verified placement delete.
+	AdminDelete(ctx context.Context, r opstore.AdminDeleteRequest) (opstore.AdminDeleteResult, error)
+}
+
 // Admin applies an administrative grant (host-scoped fencing, development
 // builds, a host in fencing mode; Unimplemented otherwise). A RESET grant
 // (action clock_floor_reset) is decided by clockReset; any other, in this
@@ -346,6 +355,9 @@ func (s *Server) admin(ctx context.Context, req *providerv1.AdminRequest) admini
 		return quarantined
 	}
 	b := got.Body
+	if got.Admin.Action == grantverify.AdminActionPlacementDelete {
+		return s.placementDelete(ctx, got.Admin, b)
+	}
 	if got.Admin.Operation != nil {
 		return s.operationAdmin(ctx, got.Admin, b)
 	}
@@ -540,6 +552,100 @@ func (s *Server) operationAdmin(ctx context.Context, g *grantverify.AdminGrant, 
 		out.outcome = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED
 	case opstore.OperationAdminNotApplicable:
 		out.outcome, out.reason = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, res.Reason
+	}
+	return out
+}
+
+// placementDelete admits a verified placement delete of grant body b (Admin
+// step 4 for a placement delete), whose host action record verified with
+// the grant (g.PlacementDelete, g.RecordDigest), and starts the admitted
+// Delete's runner:
+//
+//   - another store PRECONDITION_FAILED, a generation below the minimum
+//     grant_invalid, STALE_EPOCH, EPOCH_NOT_ACTIVATED, JUMP_TOO_LARGE,
+//     CLOCK_PROBATION, REQUEST_CONSUMED or REQUEST_JOURNAL_FULL refused, as
+//     for every administrative grant; another session stale_attestation;
+//   - the store's admission refusals (UNATTESTED, VM_BUSY,
+//     VM_BINDING_STALE, VM_NOT_OWNED, PROVIDER_MISMATCH, OP_ID_CONFLICT,
+//     STORE_FULL, LEDGER_BEHIND) REFUSED with that reason; a store that could
+//     not decide (or hold the VM) REFUSED store_busy;
+//   - a VMM found while the request does not allow a running VM:
+//     NOT_APPLICABLE vm_running, naming the op_id with NO_RECORD;
+//   - admitted: APPLIED with the operation's state (ACCEPTED); a delivery
+//     of the request already admitted: ALREADY_APPLIED with its current
+//     state (its runner restarted while it is runnable).
+func (s *Server) placementDelete(ctx context.Context, g *grantverify.AdminGrant, b *providerv1.GrantBody) administration {
+	refused := func(reason string) administration {
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, reason: reason}
+	}
+	o, pd := g.Operation, g.PlacementDelete
+	if o == nil || pd == nil || len(g.RecordDigest) != grantverify.DigestLen || len(g.Session) != grantverify.AttestationIDLen {
+		// The verifier sets every one of them for a placement delete.
+		return refused(answer.ReasonGrantInvalid)
+	}
+	adm, ok := s.opts.Authority.(PlacementAdministrator)
+	if !ok || s.opts.Operations == nil {
+		s.opts.Log.Info("placement delete refused: this agent's authority does not serve placement deletes",
+			"request", g.RequestUID, "reason", answer.ReasonStoreBusy)
+		return refused(answer.ReasonStoreBusy)
+	}
+	opID := bytes.Clone(o.OpID)
+	res, err := adm.AdminDelete(ctx, opstore.AdminDeleteRequest{Admin: opstore.AdminRequest{EnrolmentID: bytes.Clone(b.GetEnrolmentId()),
+		Epoch: epochOf(b.GetEpoch()), Generation: b.GetAuthorityGeneration(), Action: g.Action, RequestUID: g.RequestUID,
+		StoreID: bytes.Clone(g.StoreID)}, ProviderUID: b.GetProviderUid(), Session: bytes.Clone(g.Session), OpID: opID,
+		VMUID: o.VMUID, BindingID: bytes.Clone(o.BindingID), RecordDigest: bytes.Clone(g.RecordDigest), AllowRunning: pd.AllowRunning})
+	if out, reason, ok := fencingOutcome(err); ok {
+		return administration{outcome: out, reason: reason}
+	}
+	switch {
+	case errors.Is(err, journal.ErrLost):
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED}
+	case errors.Is(err, opstore.ErrEnrolmentNotActive), errors.Is(err, opstore.ErrNotFencing):
+		return refused(answer.ReasonEnrolmentNotActive)
+	case err != nil:
+		s.logNoAnswer(err, "the placement delete could not be decided")
+		return refused(answer.ReasonStoreBusy)
+	}
+	ref := opstore.OpRef{EnrolmentID: bytes.Clone(b.GetEnrolmentId()), OpID: opID}
+	switch res.Outcome {
+	case opstore.AdminDeleteAccepted:
+		s.opts.Log.Info("placement delete admitted", "request", g.RequestUID, "op_id", hex.EncodeToString(opID))
+		s.opts.Operations.Start(ref, nil)
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, opID: opID,
+			opState: answer.OpRecordState(res.Op.State)}
+	case opstore.AdminDeleteKnown:
+		if (res.Op.State == opstore.StateAccepted || res.Op.State == opstore.StateExecuting) && !res.Op.Tombstoned {
+			// A run that ended early is resumed; a live run makes this a
+			// no-op.
+			s.opts.Operations.Start(ref, nil)
+		}
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED, opID: opID,
+			opState: answer.OpRecordState(res.Op.State)}
+	case opstore.AdminDeleteNotApplicable:
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, reason: res.Reason, opID: opID,
+			opState: providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD}
+	}
+	return placementRefusal(res.Refusal)
+}
+
+// placementRefusal is the answer to a placement delete the store refused
+// with r.
+func placementRefusal(r opstore.Refusal) administration {
+	out := administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED}
+	switch r {
+	case opstore.RefusalQuarantined:
+		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED}
+	case opstore.RefusalStaleAttestation:
+		out.reason = answer.ReasonStaleAttestation
+	case opstore.RefusalStoreFull:
+		out.reason = answer.ReasonStoreFull
+	case opstore.RefusalLedgerBehind:
+		out.reason = answer.ReasonLedgerBehind
+	case opstore.RefusalUnattested, opstore.RefusalVMBusy, opstore.RefusalVMBindingStale, opstore.RefusalVMNotOwned,
+		opstore.RefusalProviderMismatch, opstore.RefusalOpIDConflict:
+		out.reason = r.Reason()
+	default:
+		out.reason = answer.ReasonStoreBusy
 	}
 	return out
 }

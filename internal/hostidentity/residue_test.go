@@ -281,3 +281,32 @@ func TestVerifyResidue_OwnerShapes(t *testing.T) {
 		t.Error("a 64-character namespace passed")
 	}
 }
+
+// TestVerifyAnswer_ResidueRequiredFromPlacementDeleteAgents: an agent of
+// PlacementDeleteAgentAPIVersion or later that answers a request that asked
+// for the residue report without one is refused (the request lost its
+// residue_version in transit, or the agent is faulty); an older agent's
+// answer without one stays valid, and no report is needed when none was
+// asked for.
+func TestVerifyAnswer_ResidueRequiredFromPlacementDeleteAgents(t *testing.T) {
+	f := newAnswerFixture(t)
+	ha, exp := f.residueAnswer(nil)
+	ha.AgentApiVersion = hostidentity.PlacementDeleteAgentAPIVersion
+	if _, err := hostidentity.VerifyAnswer(f.sign(t, ha), exp); err == nil {
+		t.Fatal("an agent of the placement delete version answered without the residue report it was asked for")
+	}
+	exp.ResidueVersion = 0
+	if _, err := hostidentity.VerifyAnswer(f.sign(t, ha), exp); err != nil {
+		t.Fatalf("no report asked for: %v", err)
+	}
+	ha, exp = f.residueAnswer(nil)
+	ha.AgentApiVersion = hostidentity.PlacementDeleteAgentAPIVersion - 1
+	if _, err := hostidentity.VerifyAnswer(f.sign(t, ha), exp); err != nil {
+		t.Fatalf("an older agent without the report: %v", err)
+	}
+	ha, exp = f.residueAnswer(residueReport())
+	ha.AgentApiVersion = hostidentity.PlacementDeleteAgentAPIVersion
+	if _, err := hostidentity.VerifyAnswer(f.sign(t, ha), exp); err != nil {
+		t.Fatalf("an agent of the placement delete version with the report: %v", err)
+	}
+}

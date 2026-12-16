@@ -589,8 +589,10 @@ decides nothing from it:
 - **Echo, version and presence.** As for the storage state. An agent that implements
   the report answers one in every answer to a request that asks for it
   (`NOT_MEASURED` when it has no snapshot); an older agent answers without it, which
-  the manager treats as not reported, never as "no residue". No agent API version
-  marks the report, so a request that lost its `residue_version` in transit is not
+  the manager treats as not reported, never as "no residue". Agent API version 11 marks
+  an agent that always answers it when asked: an answer from such an agent to a request
+  that asked for it and that lacks it is refused (the request lost its `residue_version`
+  in transit, or the agent is faulty). From an older agent, a request that lost it is not
   detected: the manager then shows the report as not reported.
 - **State.** `MEASURED` or `NOT_MEASURED`; a `NOT_MEASURED` report carries nothing
   else. A measured report's snapshot is at most five minutes old
@@ -1131,13 +1133,24 @@ present, even empty, wherever it is not implemented.
   `TimeSyncRequest`, as well as an `authority_record` on an `AttestRequest` or
   `ActivateRequest` (judged with the grant), and an `AdminRequest`, and still refuses a
   `RESET` challenge. A version 3 `ADMIN` grant names the action `quarantine`,
-  `jump_approval`, `operation_reinspect` or `operation_release` and a precondition with
-  exactly a 16-byte `store_id`; the two operation actions name one operation's `op_id`,
-  `binding_id`, `vm_uid`, `kind` and `attempt` and no other operation field (see
+  `jump_approval`, `operation_reinspect`, `operation_release` or `placement_delete` and
+  a precondition with exactly a 16-byte `store_id`; the two operation actions name one
+  operation's `op_id`, `binding_id`, `vm_uid`, `kind` and `attempt` and no other
+  operation field (see
   [Operation actions](per-host-agent-development.md#operation-actions)); a jump approval
   names and carries a host action record (`EAL_RECORD_KIND_HOST_ACTION`) bound to the
   grant (rule `admin_record`; see
   [Administrative grants](per-host-agent-development.md#administrative-grants)). A
+  placement delete names one operation the same way, with `kind` `DELETE` and `attempt`
+  1, plus the host's 16-byte `attestation_id` (field 19, which every other
+  administrative action leaves unset), and names and carries a host action record whose
+  `HostAction.placement_delete` (field 10, `HostActionPlacementDelete`) names the
+  grant's `op_id`, `vm_uid` and `binding_id`, a 32-byte `evidence_digest`, the
+  request's `allow_running`, and the informational `owner_namespace` and `owner_name`
+  (at most 63 and 253 bytes); a record that sets a field of another action
+  (`target_counter`, `counter`, `operation`, `claim_release`, `rekey_request`,
+  `finished`, `completed`) is refused (rule `admin_record`; see
+  [Placement deletes](per-host-agent-development.md#placement-deletes)). A
   development build's minter issues version 3 `OPERATION` (with the
   session), `ATTEST` (with the authority half, and the digest of a carried ceremony
   record), `ACTIVATE`, `TIME_SYNC`, `ADMIN`, `LEDGER_MARK` and
@@ -1156,7 +1169,16 @@ present, even empty, wherever it is not implemented.
   answer body types. The closed set of ledger quarantine reasons gains `hw_regressed`
   and `admin_quarantine`, and the fencing outcome reasons gain `PRECONDITION_FAILED`. An
   answer to an `ADMIN` grant is accepted only from a host in fencing mode and carries no
-  activation fields.
+  activation fields. Its outcome reasons also include those of an operation action
+  (`evidence_absent`, `evidence_undecided`, `step_not_started`, `op_not_found`) and of a
+  placement delete: `vm_running` (`NOT_APPLICABLE`, naming the grant's `op_id` with
+  `NO_RECORD`), `UNATTESTED`, `VM_BUSY`, `VM_BINDING_STALE`, `VM_NOT_OWNED`,
+  `PROVIDER_MISMATCH`, `OP_ID_CONFLICT`, `STORE_FULL` and `LEDGER_BEHIND` (`REFUSED`).
+  An applied placement delete is `APPLIED` (or `ALREADY_APPLIED` for a re-delivery) with
+  the `op_id` and the operation's state; the operation's later answers
+  (`OperationAnswer`) carry the host action record's digest as their `intent_digest`, and
+  once it completes the placement's `VMAnswer` is `DELETED` with `delete_op_id` that
+  `op_id`. No answer field is added.
 - **Agent** (development builds): a host whose certificate carries a fencing-mode
   enrolment record (`mode/fencing` and `fencefloor/<n>`, see
   [the enrolment record](host-agent-enrolment.md#host-scoped-fencing-records-development-builds))
@@ -1315,9 +1337,22 @@ without renumbering anything above.
   `HostNetwork`, `PhysnetState`, `VLANRange`) is additive in the same way. Agent API
   version 8 marks an agent that always answers it when asked. Agent API version 10
   marks an agent that realises a VM with more than one NIC (no wire change; the
-  manager places such a VM only on a host of version 10 or later). The Cloud
-  Hypervisor Provider speaks agent API version 10 and routes agents of versions 10
-  and 9; update Providers before agents.
+  manager places such a VM only on a host of version 10 or later). Agent API version 11
+  marks an agent that always answers the residue report when asked and, in a
+  development build on a host in fencing mode, admits placement deletes. A release-build
+  agent reports version 11 too and never admits one: it is never in fencing mode, so it
+  answers `HostAuthority/Admin` `Unimplemented` (and its verifier refuses every version 3
+  grant, `grant_invalid`). A manager must not decide to deliver a placement delete from
+  the version alone: it needs a host it holds in fencing mode (a fencing-mode
+  certificate, `AGENT_MODE_FENCING`) at version 11 or later, and treats `Unimplemented`
+  or `grant_invalid` from a host of version 11 as final, never as a reason to retry. The Cloud Hypervisor Provider speaks agent API version
+  11 and routes agents of versions 11 and 10; update Providers before agents.
+- The placement delete (`HostAction.placement_delete`, `HostActionPlacementDelete`,
+  the `placement_delete` action of a version 3 `ADMIN` grant) is additive in the same
+  way: a new message at a new field number of `HostAction`. A host action record of
+  every other action encodes byte for byte as before, so the digests of records already
+  in an authority log do not change. An agent before version 11 refuses the action
+  (`grant_invalid`).
 - The host ledger reservation is additive in the same way: new messages, enums and a
   new file and service, and fields at unused numbers only. `GrantBody` 19 stays
   unassigned and 27 reserved. Because generated code now knows the reserved fields,

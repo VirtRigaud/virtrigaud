@@ -497,7 +497,7 @@ func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedA
 		if exp.ResidueVersion > ResidueVersion {
 			return VerifiedAnswer{}, refuse("the request asked for residue version %d, above %d", exp.ResidueVersion, ResidueVersion)
 		}
-		if err := VerifyResidue(out.Host.GetResidue(), exp.ResidueVersion); err != nil {
+		if err := VerifyResidueFrom(out.Host.GetResidue(), exp.ResidueVersion, out.Host.GetAgentApiVersion()); err != nil {
 			return VerifiedAnswer{}, err
 		}
 		if pr := out.Host.GetPendingRenewal(); pr != nil {

@@ -149,6 +149,20 @@ type Describer interface {
 	Describe(ctx context.Context, vmUID string) (VMState, error)
 }
 
+// VMHolder is implemented by an executor whose steps each run under a
+// per-VM lock. The operation store admits a placement delete under it
+// (opstore.Store.AdminDelete): while the lock is held no step of the VM
+// runs, so the VMM state read under it stays true until the Delete the
+// store commits under it runs its first step. An executor that does not
+// implement it gives no placement delete: the store refuses it.
+type VMHolder interface {
+	// HoldVM takes vmUID's lock, waiting for it until ctx ends, and reads
+	// under it whether a VMM of the VM is found (running or not). It
+	// returns the lock's release; on an error it holds nothing (a VMM that
+	// cannot be read is never "not found").
+	HoldVM(ctx context.Context, vmUID string) (release func(), vmm bool, err error)
+}
+
 // RequestOptional is implemented by an executor that runs some kinds of
 // operation without their request bytes (Operation.Payload). A store with
 // the ledger gate starts an accepted operation without its request bytes

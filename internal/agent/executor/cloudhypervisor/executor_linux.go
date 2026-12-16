@@ -1895,6 +1895,30 @@ func (e *Executor) Goal(ctx context.Context, op executor.Operation, step executo
 	return false, fmt.Errorf("cloudhypervisor: step %q has no goal check", step.Name)
 }
 
+var _ executor.VMHolder = (*Executor)(nil)
+
+// HoldVM implements executor.VMHolder: it takes vm's lock (every step of vm
+// holds it), waiting for it until ctx ends, and then asks the VMM backend,
+// under it, whether a VMM of vm is found, booted or not. A VMM that cannot
+// be read, or a lock not had before ctx ended, is an error and holds
+// nothing.
+func (e *Executor) HoldVM(ctx context.Context, vm string) (func(), bool, error) {
+	v, err := e.vmmOnly()
+	if err != nil {
+		return nil, false, err
+	}
+	release, ok := e.vmLocks.acquire(ctx, vm, false)
+	if !ok {
+		return nil, false, fmt.Errorf("cloudhypervisor: the VM's lock: %w", context.Cause(ctx))
+	}
+	_, found, err := e.find(ctx, v, vm)
+	if err != nil {
+		release()
+		return nil, false, err
+	}
+	return release, found, nil
+}
+
 // Describe implements executor.Describer: the VM exists while its record or
 // its VMM does, and runs while vm.info reports it booted.
 func (e *Executor) Describe(ctx context.Context, vm string) (executor.VMState, error) {
