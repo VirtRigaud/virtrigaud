@@ -21,6 +21,7 @@ package cloudhypervisor_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -509,4 +510,27 @@ func TestForget_ReleasesUnlistedStampedTAPs(t *testing.T) {
 			assert.Zero(t, x.uidOf(l.vm), "the uid claim is released")
 		})
 	}
+}
+
+// TestCollectResidue_RuntimeDirOneFileSystem: a runtime directory with an
+// entry on another file system (a mount inside it) is left whole; once no
+// entry is, it is removed.
+func TestCollectResidue_RuntimeDirOneFileSystem(t *testing.T) {
+	l := newLeftovers(t)
+	restore := ch.SetFileDeviceForTest(func(fi fs.FileInfo) (uint64, bool) {
+		if fi.Name() == "api" {
+			return 2, true
+		}
+		return 1, true
+	})
+	out, err := l.collect(residue.Item{Kind: residue.KindRuntimeDir, VMUID: l.vm})
+	require.NoError(t, err)
+	assert.Equal(t, ch.SkipShape, out.Skipped)
+	assert.DirExists(t, filepath.Join(l.x.opts.RuntimeDir, l.vm, "api"))
+	assert.FileExists(t, filepath.Join(l.x.opts.RuntimeDir, l.vm, "serial.log"))
+	restore()
+	out, err = l.collect(residue.Item{Kind: residue.KindRuntimeDir, VMUID: l.vm})
+	require.NoError(t, err)
+	assert.Equal(t, 1, out.Removed)
+	assert.NoDirExists(t, filepath.Join(l.x.opts.RuntimeDir, l.vm))
 }

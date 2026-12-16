@@ -18,7 +18,10 @@ limitations under the License.
 
 package cloudhypervisor
 
-import "context"
+import (
+	"context"
+	"io/fs"
+)
 
 // HoldVMForTest takes vm's lock as a running step does; the returned
 // function gives it back.
@@ -29,3 +32,11 @@ func (e *Executor) HoldVMForTest(vm string) func() {
 
 // BeginStopForTest marks StopAll begun, as its first step does.
 func (e *Executor) BeginStopForTest() { e.stopping.Store(true) }
+
+// SetFileDeviceForTest replaces the device read of the runtime directory's
+// one-file-system check; the returned function restores it.
+func SetFileDeviceForTest(f func(fi fs.FileInfo) (uint64, bool)) func() {
+	old := fileDevice
+	fileDevice = f
+	return func() { fileDevice = old }
+}

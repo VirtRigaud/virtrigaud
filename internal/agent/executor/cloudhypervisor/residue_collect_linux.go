@@ -27,6 +27,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
@@ -205,12 +206,67 @@ func (e *Executor) removeRuntimeDir(vm string) (executor.ResidueOutcome, error) 
 	case !fi.IsDir() && !guard.Off(guard.ResidueCollectShape):
 		return executor.ResidueOutcome{Skipped: SkipShape}, nil
 	}
+	// Never across a mount: every entry must be on the directory's own
+	// file system (an entry mounted over is left, and so is the directory).
+	if one, err := oneFileSystem(dir); err != nil {
+		return executor.ResidueOutcome{}, err
+	} else if !one && !guard.Off(guard.ResidueCollectShape) {
+		return executor.ResidueOutcome{Skipped: SkipShape}, nil
+	}
 	// RemoveAll never follows a symbolic link it finds inside.
 	if err := os.RemoveAll(dir); err != nil {
 		return executor.ResidueOutcome{}, fmt.Errorf("cloudhypervisor: remove the runtime directory: %w", err)
 	}
 	e.dropOutputs(vm)
 	return executor.ResidueOutcome{Removed: 1}, nil
+}
+
+// fileDevice is the device of the file system a file is on (tests replace
+// it: a mount cannot be made without privileges).
+var fileDevice = func(fi fs.FileInfo) (uint64, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return st.Dev, true
+}
+
+// oneFileSystem reports whether dir and every entry below it (read without
+// following a symbolic link, at most maxResidueEntries) are on dir's file
+// system; more entries than that are not checked, so they answer false.
+func oneFileSystem(dir string) (bool, error) {
+	dev := fileDevice
+	root, err := os.Lstat(dir)
+	if err != nil {
+		return false, fmt.Errorf("cloudhypervisor: read the runtime directory: %w", err)
+	}
+	want, ok := dev(root)
+	if !ok {
+		return false, nil
+	}
+	one, n := true, 0
+	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if n++; n > maxResidueEntries {
+			one = false
+			return filepath.SkipAll
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if got, ok := dev(fi); !ok || got != want {
+			one = false
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("cloudhypervisor: read the runtime directory: %w", err)
+	}
+	return one, nil
 }
 
 // removeTemps removes vm's temporary files (a VM record's "<vm>.json.tmp",
