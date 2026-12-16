@@ -2033,8 +2033,6 @@ const (
 	ClientTapListProgress Name = "client-tap-list-progress"
 	// ClientTapListTotal: the client accepts a TAP list only when the TAPs it collected are as many as every page said the list holds.
 	ClientTapListTotal Name = "client-tap-list-total"
-	// ClientTapListPageBound: the client reads at most as many pages of a TAP list as the host maximum allows.
-	ClientTapListPageBound Name = "client-tap-list-page-bound"
 	// CHNetVLANFilteringNow: the network reconcile sets a NIC on an access VLAN down, and leaves it out, while its physical network's current report does not show the bridge filtering with that VLAN listed.
 	CHNetVLANFilteringNow Name = "ch-net-vlan-filtering-now"
 	// CHNetNICStateVLANReported: the signed NIC state names a NIC's access VLAN only while its physical network's current report shows the bridge filtering with that VLAN listed.
@@ -2385,7 +2383,7 @@ func All() []Name {
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
 		NetReportVLANHelperAllowed, AdmitAccessVLANReported, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
-		HelperNetTapListBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal, ClientTapListPageBound,
+		HelperNetTapListBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal,
 		CHNetVLANFilteringNow, CHNetNICStateVLANReported, NetReportAllowsFollowHelper, NetReportRefreshBeforeRepair,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,

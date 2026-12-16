@@ -519,7 +519,7 @@ func (c *Client) listTapsPaged(ctx context.Context) (out tapList, restart bool, 
 		firstPage    = true
 	)
 	for pages := 0; ; pages++ {
-		if pages >= maxTapListPages && !guard.Off(guard.ClientTapListPageBound) {
+		if pages >= maxTapListPages {
 			return tapList{}, false, fmt.Errorf("host helper net: TAP_LIST has more pages than the host maximum of TAPs: %w", ErrProtocol)
 		}
 		resp, cerr := c.call(ctx, role.Net, &pb.Request{Verb: &pb.Request_TapList{TapList: &pb.TapList{
