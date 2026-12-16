@@ -30,9 +30,13 @@ package fencing
 // signed answers (hostaction_operation_gone.go).
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -66,16 +70,74 @@ type HostActionOperation struct {
 	// Kind and Attempt are the attempt's kind and number.
 	Kind    providerv1.OperationKind
 	Attempt uint64
+	// ResidueAnswerDigest and OperationAnswerDigest (32 bytes each) are, for
+	// an operation action on a gone VirtualMachine only, the SHA-256 of the
+	// host's signed residue answer and of its signed answer about the
+	// operation that the identity was read from, and ResidueVerifiedAt and
+	// OperationVerifiedAt the manager's clock when each verified; all four
+	// unset otherwise (the identity was read from the VM's attempt marker).
+	ResidueAnswerDigest   []byte
+	ResidueVerifiedAt     time.Time
+	OperationAnswerDigest []byte
+	OperationVerifiedAt   time.Time
 }
 
 // maxOperationVMUID bounds an operation's VM UID (a Kubernetes uid).
 const maxOperationVMUID = 128
 
 // valid reports whether o names an operation completely: 16-byte op_id and
-// binding, a VM UID, a specified kind and an attempt of at least 1.
+// binding, a VM UID, a specified kind and an attempt of at least 1; and
+// either all of the signed answers of a gone VirtualMachine's operation
+// (32-byte digests and their times) or none of them.
 func (o *HostActionOperation) valid() bool {
 	return len(o.OpID) == recordIDLen && len(o.BindingID) == recordIDLen && o.VMUID != "" && len(o.VMUID) <= maxOperationVMUID &&
-		o.Kind != providerv1.OperationKind_OPERATION_KIND_UNSPECIFIED && o.Attempt > 0
+		o.Kind != providerv1.OperationKind_OPERATION_KIND_UNSPECIFIED && o.Attempt > 0 &&
+		(o.answered() || mutationOff(guardGoneOpRecordAnswers) || (len(o.ResidueAnswerDigest) == 0 && o.ResidueVerifiedAt.IsZero() && len(o.OperationAnswerDigest) == 0 &&
+			o.OperationVerifiedAt.IsZero()))
+}
+
+// answered reports whether o names the host's signed answers it was read
+// from (an operation action on a gone VirtualMachine).
+func (o *HostActionOperation) answered() bool {
+	return len(o.ResidueAnswerDigest) == 32 && !o.ResidueVerifiedAt.IsZero() && len(o.OperationAnswerDigest) == 32 &&
+		!o.OperationVerifiedAt.IsZero()
+}
+
+// Equal reports whether o and p name the same operation, from the same
+// signed answers.
+func (o HostActionOperation) Equal(p HostActionOperation) bool {
+	return bytes.Equal(o.OpID, p.OpID) && bytes.Equal(o.BindingID, p.BindingID) && o.VMUID == p.VMUID && o.Kind == p.Kind &&
+		o.Attempt == p.Attempt && bytes.Equal(o.ResidueAnswerDigest, p.ResidueAnswerDigest) &&
+		o.ResidueVerifiedAt.Equal(p.ResidueVerifiedAt) && bytes.Equal(o.OperationAnswerDigest, p.OperationAnswerDigest) &&
+		o.OperationVerifiedAt.Equal(p.OperationVerifiedAt)
+}
+
+// message is the wire payload of o.
+func (o *HostActionOperation) message() *providerv1.HostActionOperation {
+	m := &providerv1.HostActionOperation{OpId: bytes.Clone(o.OpID), BindingId: bytes.Clone(o.BindingID), VmUid: o.VMUID, Kind: o.Kind,
+		Attempt: o.Attempt, ResidueAnswerDigest: nilIfEmpty(o.ResidueAnswerDigest),
+		OperationAnswerDigest: nilIfEmpty(o.OperationAnswerDigest)}
+	if !o.ResidueVerifiedAt.IsZero() {
+		m.ResidueVerifiedAt = timestamppb.New(o.ResidueVerifiedAt)
+	}
+	if !o.OperationVerifiedAt.IsZero() {
+		m.OperationVerifiedAt = timestamppb.New(o.OperationVerifiedAt)
+	}
+	return m
+}
+
+// hostActionOperationOf reads the wire payload m.
+func hostActionOperationOf(m *providerv1.HostActionOperation) *HostActionOperation {
+	o := &HostActionOperation{OpID: bytes.Clone(m.GetOpId()), BindingID: bytes.Clone(m.GetBindingId()), VMUID: m.GetVmUid(),
+		Kind: m.GetKind(), Attempt: m.GetAttempt(), ResidueAnswerDigest: nilIfEmpty(m.GetResidueAnswerDigest()),
+		OperationAnswerDigest: nilIfEmpty(m.GetOperationAnswerDigest())}
+	if t := m.GetResidueVerifiedAt(); t != nil {
+		o.ResidueVerifiedAt = t.AsTime()
+	}
+	if t := m.GetOperationVerifiedAt(); t != nil {
+		o.OperationVerifiedAt = t.AsTime()
+	}
+	return o
 }
 
 // attemptKinds maps an attempt marker's kind to the wire kind.

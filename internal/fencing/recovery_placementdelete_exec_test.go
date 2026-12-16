@@ -177,6 +177,9 @@ type storeHost struct {
 	// answers about an operation of the active enrolment.
 	createOp  []byte
 	heldAsked int
+	// issued maps every answer digest the host gave (hex) to what it was
+	// about ("vm", "residue", "op").
+	issued map[string]string
 }
 
 // newStoreHost enrols a fencing-mode store for providerUID as host name,
@@ -268,6 +271,10 @@ func presenceOf(p opstore.VMPresence) providerv1.VMPresence {
 func (h *storeHost) digestOf(what string) []byte {
 	h.answers++
 	d := sha256.Sum256([]byte(fmt.Sprintf("%s %s %d", h.name, what, h.answers)))
+	if h.issued == nil {
+		h.issued = map[string]string{}
+	}
+	h.issued[hex.EncodeToString(d[:])] = what
 	return d[:]
 }
 
@@ -377,7 +384,8 @@ func (h *storeHost) opAnswer(ctx context.Context, op, enrolment []byte) (Placeme
 		return PlacementOperationAnswer{}, err
 	}
 	a := PlacementOperationAnswer{Verified: true, HostID: h.name, EnrolmentID: bytes.Clone(h.enrol), OpID: bytes.Clone(op),
-		OpEnrolmentID: bytes.Clone(enrolment), State: answer.RecordState(v), StoreID: h.storeID(), VerifiedAt: h.now()}
+		OpEnrolmentID: bytes.Clone(enrolment), State: answer.RecordState(v), StoreID: h.storeID(), AnswerDigest: h.digestOf("op"),
+		VerifiedAt: h.now()}
 	if v.Found {
 		a.Kind, a.VMUID, a.BindingID, a.IntentDigest, a.OutcomeReason, a.Attempt = v.Op.Kind, v.Op.VMUID, bytes.Clone(v.Op.BindingID),
 			bytes.Clone(v.Op.IntentDigest), v.Op.Reason, v.Op.Attempt
@@ -619,6 +627,8 @@ func TestPlacementDeleteExec_EndToEnd(t *testing.T) {
 	assert.Equal(t, string(f.owner), pd.VMUID)
 	assert.Equal(t, f.binding, hex.EncodeToString(pd.BindingID))
 	assert.False(t, pd.AllowRunning)
+	assert.Empty(t, pd.ReleasedOpID, "no operation held the placement")
+	assert.Empty(t, pd.ReleasedAnswerDigest)
 	assert.Equal(t, f.ns, pd.OwnerNamespace)
 	assert.Equal(t, f.vmName, pd.OwnerName)
 	assert.Equal(t, f.host.enrol, pd.PlacementEnrolmentID)

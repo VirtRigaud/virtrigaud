@@ -260,6 +260,10 @@ func TestPlacementDeleteHost_HeldOperationAnswer(t *testing.T) {
 	assert.Equal(t, "vm-2", a.VMUID)
 	assert.Equal(t, binding, a.BindingID)
 	assert.Len(t, a.StoreID, 16)
+	assert.Len(t, a.AnswerDigest, 32, "the digest of the verified signed answer")
+	again, err := p.HeldOperationAnswer(ctx, fencing.HeldOperationQuery{Provider: ref, HostID: "host-alpha", OpID: op})
+	require.NoError(t, err)
+	assert.NotEqual(t, a.AnswerDigest, again.AnswerDigest, "each answer (fresh nonce) has its own digest")
 
 	stub.unsigned = true
 	_, err = p.HeldOperationAnswer(ctx, fencing.HeldOperationQuery{Provider: ref, HostID: "host-alpha", OpID: op})

@@ -61,11 +61,20 @@ const (
 	// holding it against a placement_delete only on the host's signed
 	// answer that an operation_release ended it.
 	guardPlacementReleasedProof mutationGuard = "fencing-placement-released-proof"
+	// guardGoneOpRecordAnswers: an operation action's record names either
+	// all of the signed answers a gone VirtualMachine's operation was read
+	// from (32-byte digests and their times) or none of them.
+	guardGoneOpRecordAnswers mutationGuard = "fencing-gone-op-record-answers"
+	// guardPlacementRecordReleased: a placement delete record names a
+	// released operation only with its 16-byte op_id and the 32-byte digest
+	// of the host's signed answer that showed it released.
+	guardPlacementRecordReleased mutationGuard = "fencing-placement-record-released"
 )
 
 // goneOpMutationGuards lists the guards declared in this file.
 func goneOpMutationGuards() []mutationGuard {
 	return []mutationGuard{guardGoneOpVMGone, guardGoneOpVerified, guardGoneOpHost, guardGoneOpFresh, guardGoneOpResidueMeasured,
 		guardGoneOpProvider, guardGoneOpOwner, guardGoneOpBusy, guardGoneOpSameEnrolment, guardGoneOpSameStore, guardGoneOpIdentity,
-		guardGoneOpOutcomeUnknown, guardGoneOpRecordFromAnswers, guardPlacementReleasedProof}
+		guardGoneOpOutcomeUnknown, guardGoneOpRecordFromAnswers, guardPlacementReleasedProof, guardGoneOpRecordAnswers,
+		guardPlacementRecordReleased}
 }

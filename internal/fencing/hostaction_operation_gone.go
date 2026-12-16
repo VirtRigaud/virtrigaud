@@ -211,6 +211,10 @@ func (g *GoneVMOperations) name(ctx context.Context, t goneOpTarget) (*HostActio
 	if why != "" {
 		return nil, goneOpEvidence{}, why, final
 	}
+	// The record names the exact signed statements the identity was read
+	// from.
+	op.ResidueAnswerDigest, op.ResidueVerifiedAt = bytes.Clone(res.AnswerDigest), res.VerifiedAt
+	op.OperationAnswerDigest, op.OperationVerifiedAt = bytes.Clone(a.AnswerDigest), a.VerifiedAt
 	return op, goneOpEvidence{enrolment: bytes.Clone(res.EnrolmentID), store: bytes.Clone(res.StoreID)}, "", false
 }
 
@@ -235,8 +239,8 @@ func judgeGoneOpResidue(res PlacementResidueAnswer, t goneOpTarget, readAt, now 
 		return nil, "the signed residue report is not from the request's host", false
 	case !fresh(res.VerifiedAt, readAt, now) && !mutationOff(guardGoneOpFresh):
 		return nil, "the signed residue report is not fresh (asked before the VirtualMachine was read gone, or too old)", false
-	case len(res.EnrolmentID) != recordIDLen || len(res.StoreID) != recordIDLen:
-		return nil, "the signed residue answer names no enrolment or store", false
+	case len(res.EnrolmentID) != recordIDLen || len(res.StoreID) != recordIDLen || len(res.AnswerDigest) != 32 || res.VerifiedAt.IsZero():
+		return nil, "the signed residue answer names no enrolment, store or digest", false
 	case (r == nil || r.GetState() != providerv1.ResidueReportState_RESIDUE_REPORT_STATE_MEASURED ||
 		time.Duration(r.GetSnapshotAgeSeconds())*time.Second > PlacementResidueSnapshotMaxAge || r.GetOverLimit()) &&
 		!mutationOff(guardGoneOpResidueMeasured):
@@ -290,6 +294,8 @@ func judgeGoneOpAnswer(a PlacementOperationAnswer, res PlacementResidueAnswer, t
 		return nil, "the host's answers are signed under different enrolments, or the operation is not of its active enrolment", false
 	case !bytes.Equal(a.StoreID, res.StoreID) && !mutationOff(guardGoneOpSameStore):
 		return nil, "the host's answers name different operation stores", false
+	case len(a.AnswerDigest) != 32 || a.VerifiedAt.IsZero():
+		return nil, "the signed answer about the operation names no digest", false
 	case !bytes.Equal(a.OpID, op) && !mutationOff(guardGoneOpIdentity):
 		return nil, "the signed answer is about another operation", false
 	case a.State != providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN && !mutationOff(guardGoneOpOutcomeUnknown):

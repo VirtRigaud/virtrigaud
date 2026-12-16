@@ -135,7 +135,8 @@ from the host's signed answers, through `controller.PlacementDeleteHost`:
   store, must record it `OUTCOME_UNKNOWN` for the request's VM UID and binding, with its
   kind and attempt number. Both answers are at most 2 minutes old;
 - the identity so read is written in the request's `host_action` record under that
-  enrolment and store before any grant; every grant then names the record, never a
+  enrolment and store before any grant, with the SHA-256 of both signed answers and the
+  times they verified (`HostActionOperation` fields 6 to 9, set only on such a record); every grant then names the record, never a
   status, exactly as for an existing VM. The grant's shape, its verification at the host
   and the agent's admission are unchanged.
 
@@ -143,7 +144,9 @@ A `placement_delete` judges a placement busy unless its busy operation is the re
 own Delete or one the host signs released: the executor asks the host about the busy
 operation (same `HeldOperationAnswer`) and needs `FAILED_DIRTY` with the reason
 `operation_release`, fresh, under the residue report's enrolment and store, for the
-placement's VM UID and binding. That is what the host's own admission requires (a released
+placement's VM UID and binding; the `placement_delete` record then names that op_id and the
+answer's digest (`HostActionPlacementDelete.released_op_id`, `released_answer_digest`). That
+is what the host's own admission requires (a released
 operation admits a Delete of its VM and nothing else). See
 [When the VirtualMachine is gone](fencing-recovery-requests.md#when-the-virtualmachine-is-gone).
 

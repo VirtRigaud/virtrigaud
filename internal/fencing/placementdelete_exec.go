@@ -201,6 +201,9 @@ type PlacementOperationAnswer struct {
 	// StoreID is the 16-byte operation store the answer's chain position
 	// names.
 	StoreID []byte
+	// AnswerDigest is the SHA-256 of the signed answer (the verified
+	// SignedBlob), so a record can name the exact statement it relied on.
+	AnswerDigest []byte
 	// VerifiedAt is the manager's clock when the answer verified.
 	VerifiedAt time.Time
 }
@@ -434,7 +437,8 @@ func (x *PlacementDeleteExecutor) record(ctx context.Context, p *placementExecPa
 	pd := &PlacementDeleteRecord{VMUID: t.vm.UID, BindingID: bytes.Clone(t.bindingID), OpID: op, AllowRunning: t.stop,
 		OwnerNamespace: t.vm.Namespace, OwnerName: t.vm.Name, PlacementAnswerDigest: bytes.Clone(a.AnswerDigest),
 		PlacementEnrolmentID: bytes.Clone(a.EnrolmentID), ResidueAnswerDigest: bytes.Clone(res.AnswerDigest),
-		ResidueEnrolmentID: bytes.Clone(res.EnrolmentID)}
+		ResidueEnrolmentID: bytes.Clone(res.EnrolmentID), ReleasedOpID: nilIfEmpty(e.released),
+		ReleasedAnswerDigest: nilIfEmpty(e.releasedDigest)}
 	pd.EvidenceDigest = PlacementEvidenceDigest(pd.PlacementAnswerDigest, pd.ResidueAnswerDigest)
 	rec, err := x.HostActions.Authority.AppendHostAction(ctx, t.provider.UID, LogRecord{HostID: t.host,
 		EnrolmentID: hex.EncodeToString(a.EnrolmentID), HostAction: &HostActionRecord{Action: HostActionPlacementDelete,

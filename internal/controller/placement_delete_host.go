@@ -139,7 +139,7 @@ func (p *PlacementDeleteHost) operationAnswer(ctx context.Context, ref fencing.P
 		OpID: bytes.Clone(o.GetOpId()), OpEnrolmentID: bytes.Clone(o.GetOpEnrolmentId()), State: o.GetState(),
 		Kind: providerv1.OperationKind(o.GetKind()), VMUID: o.GetVmUid(), BindingID: bytes.Clone(o.GetBindingId()),
 		IntentDigest: bytes.Clone(o.GetIntentDigest()), OutcomeReason: o.GetOutcomeReason(), Attempt: o.GetAttempt(),
-		StoreID: bytes.Clone(v.Position.StoreID[:]), VerifiedAt: v.VerifiedAt}, nil
+		StoreID: bytes.Clone(v.Position.StoreID[:]), AnswerDigest: bytes.Clone(v.BlobSHA256[:]), VerifiedAt: v.VerifiedAt}, nil
 }
 
 // placementDeleteReady says why the host cannot be sent the placement delete

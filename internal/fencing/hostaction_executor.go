@@ -75,6 +75,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -719,7 +720,7 @@ func (p *hostActionPass) status(ctx context.Context, run *hostActionRun) Recover
 			pending++
 		}
 		hosts = append(hosts, infrav1alpha1.RecoveryHostStatus{ProviderUID: run.provider.UID, Namespace: run.provider.Namespace,
-			Name: n, Step: h.step, Reason: truncateReason(h.reason)})
+			Name: n, Step: h.step, Reason: truncateReason(hostReason(h))})
 	}
 	x.mu.Unlock()
 	p.st.Hosts = hosts
@@ -744,6 +745,24 @@ func (p *hostActionPass) status(ctx context.Context, run *hostActionRun) Recover
 	}
 	return p.out(infrav1alpha1.PhaseCompleted, metav1.ConditionTrue, ReasonCompleted,
 		fmt.Sprintf("the action took effect on every host (%d)", len(names)), 0)
+}
+
+// hostReason is h's reason as the status shows it: for an operation action
+// whose record is written, it always names the op_id the record pinned (the
+// operation the grant names; for a gone VirtualMachine's request that named
+// no op_id, the one its host reported). The caller holds x.mu.
+func hostReason(h *hostActionHost) string {
+	if h.record == nil || h.record.HostAction == nil || h.record.HostAction.Operation == nil {
+		return h.reason
+	}
+	op := hex.EncodeToString(h.record.HostAction.Operation.OpID)
+	if strings.Contains(h.reason, op) {
+		return h.reason
+	}
+	if h.reason == "" {
+		return "operation " + op
+	}
+	return "operation " + op + ": " + h.reason
 }
 
 // truncateReason bounds a host step's reason to the status field's limit.

@@ -1103,6 +1103,25 @@ the seal and the recovery policy are those of the form without `bindingID`; no n
 role is involved. A manager without per-host agent enrolment cannot read the host's answers
 and leaves such a request `Approved` until it expires.
 
+**Audit.** The record also names the exact signed statements the identity was read from:
+the SHA-256 of the host's signed residue answer and of its signed answer about the operation
+(`residue_answer_digest`, `operation_answer_digest`), each with the manager's time of
+verification (`residue_verified_at`, `operation_verified_at`). They are set only on a
+gone-VM record, all four together.
+
+**Without `opID`, approvers approve "the operation that holds this placement when the action
+runs".** The operation is pinned when the host's record is written (after the request is
+consumed), not when it is approved; from then on the request acts only on that op_id, and
+`status.hosts[].reason` names it. Include `opID` whenever it is known (the residue report,
+the agent's log, or a `placement_delete`'s status naming a held Delete), and always in the
+regulated profile, so that what the approvers sign is the one operation.
+
+**The owner is checked only when the host recorded one.** When the residue report names the
+placement's owner, it must be the request's `vm.namespace` and `vm.name`. A placement
+created by an agent that records no owner lists none: the request's namespace and name are
+then not verified against anything, and are only a label; the placement is identified by
+`vm.uid` and `bindingID` alone. The same holds for a `placement_delete`.
+
 This also settles a `placement_delete`'s own Delete held `OUTCOME_UNKNOWN`: name the op_id
 its request's status shows.
 
@@ -1110,7 +1129,9 @@ After an `operation_release`, the host signs the operation `FAILED_DIRTY` with t
 `operation_release` and admits a Delete of the placement and nothing else. A
 `placement_delete` of the placement then no longer waits `PlacementBusy`: the manager asks
 the host about the busy operation and counts the placement settled only on that signed
-answer (fresh, verified, same enrolment and store, the placement's VM uid and binding). A
+answer (fresh, verified, same enrolment and store, the placement's VM uid and binding). The
+`placement_delete` record then names that operation and the digest of that answer
+(`released_op_id`, `released_answer_digest`), and so does its finished record. A
 placement left `CREATING` by a released launch is deleted like any other. The usual
 sequence for a launch held `OUTCOME_UNKNOWN` whose VirtualMachine was force-deleted is
 therefore `operation_release` (gone-VM form), then `placement_delete`, then `claim_release`.
@@ -1653,7 +1674,9 @@ Against envtest's API server (`internal/fencing`):
   other-host, other-enrolment or other-store answer, an unmeasured report, another
   Provider or owner (never named), a named op_id that does not hold the placement, an
   operation not `OUTCOME_UNKNOWN` or of another VM or binding; a manager without the
-  host's answers; the regulated profile; the CRD's rules;
+  host's answers; the regulated profile; the CRD's rules; the records' audit fields (the
+  answers' digests and times, the released op_id and its answer's digest, all or none) and
+  the pinned op_id in the status;
 - mutation guards (`internal/fencing/mutation_guard.go`,
   `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`,
   `internal/fencing/mutation_guard_batch.go`, `internal/fencing/mutation_guard_claimrelease.go`,

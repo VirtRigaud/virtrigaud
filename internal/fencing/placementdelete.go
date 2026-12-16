@@ -340,6 +340,10 @@ type placementEvidence struct {
 	residue PlacementResidueAnswer
 	// entry is the residue report's entry of the placement.
 	entry *providerv1.ResiduePlacement
+	// released is the busy operation counted released by an
+	// operation_release (nil when none), and releasedDigest the SHA-256 of
+	// the host's signed answer that showed it.
+	released, releasedDigest []byte
 }
 
 // judge runs every check of an approved request in order and returns the
@@ -372,7 +376,7 @@ func (x *PlacementDeleteEvaluator) judge(ctx context.Context, fr *infrav1alpha1.
 	if err != nil {
 		return pdWait(ReasonPlacementResidueUnreported, "no signed residue report of the host: "+err.Error()), placementEvidence{}, nil
 	}
-	released := x.releasedBusy(ctx, t, res, a, readAt, ownOp)
+	released, releasedDigest := x.releasedBusy(ctx, t, res, a, readAt, ownOp)
 	v, entry := judgePlacementResidue(res, a, t, readAt, x.now(), ownOp, released)
 	if v.reason != "" {
 		return v, placementEvidence{}, nil
@@ -381,8 +385,14 @@ func (x *PlacementDeleteEvaluator) judge(ctx context.Context, fr *infrav1alpha1.
 	if entry.GetVmmRunning() {
 		running = "; the host reports its VMM running and the request says whenRunning: Stop"
 	}
+	ev := placementEvidence{answer: a, residue: res, entry: entry}
+	if len(released) > 0 && bytes.Equal(entry.GetBusyOpId(), released) {
+		// The busy operation was counted released: the record names it and
+		// the signed answer that showed it.
+		ev.released, ev.releasedDigest = released, releasedDigest
+	}
 	return pdWait(ReasonPlacementDeletePending, fmt.Sprintf("the evidence holds: the VirtualMachine is gone and the host signs the "+
-		"placement %s%s", presenceName(a.Presence), running)), placementEvidence{answer: a, residue: res, entry: entry}, nil
+		"placement %s%s", presenceName(a.Presence), running)), ev, nil
 }
 
 // hostOfProvider judges step 1: t's host is a Host of the target Provider
@@ -479,7 +489,8 @@ func vmWithUID(ctx context.Context, r client.Reader, page int64, ref infrav1alph
 }
 
 // releasedBusy returns the op_id of the operation that holds t's placement
-// when the host signs that an operation_release ended it (nil otherwise): a
+// when the host signs that an operation_release ended it, with the digest of
+// that signed answer (nil otherwise): a
 // released operation lets a Delete of its VM in, and nothing else, so it
 // does not hold the placement against a placement_delete. The residue
 // report must list the placement busy with an operation other than ownOp
@@ -489,7 +500,7 @@ func vmWithUID(ctx context.Context, r client.Reader, page int64, ref infrav1alph
 // answer about the placement, must record it FAILED_DIRTY with the release's
 // reason for t's VM uid and binding. Anything else keeps the placement busy.
 func (x *PlacementDeleteEvaluator) releasedBusy(ctx context.Context, t placementTarget, res PlacementResidueAnswer,
-	a ClaimPlacementAnswer, readAt time.Time, ownOp []byte) []byte {
+	a ClaimPlacementAnswer, readAt time.Time, ownOp []byte) (op, digest []byte) {
 	var busy []byte
 	for _, e := range res.Report.GetPlacements() {
 		if e.GetVmUid() == t.vm.UID && bytes.Equal(e.GetBindingId(), t.bindingID) &&
@@ -499,16 +510,16 @@ func (x *PlacementDeleteEvaluator) releasedBusy(ctx context.Context, t placement
 		}
 	}
 	if len(busy) != recordIDLen || (len(ownOp) != 0 && bytes.Equal(busy, ownOp)) {
-		return nil
+		return nil, nil
 	}
 	if mutationOff(guardPlacementReleasedProof) {
-		return bytes.Clone(busy)
+		return bytes.Clone(busy), nil
 	}
 	ops, ok := x.Prover.(interface {
 		HeldOperationAnswer(ctx context.Context, q HeldOperationQuery) (PlacementOperationAnswer, error)
 	})
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	o, err := ops.HeldOperationAnswer(ctx, HeldOperationQuery{Provider: t.provider, HostID: t.host, OpID: bytes.Clone(busy)})
 	switch {
@@ -516,10 +527,10 @@ func (x *PlacementDeleteEvaluator) releasedBusy(ctx context.Context, t placement
 		!bytes.Equal(o.EnrolmentID, res.EnrolmentID), !bytes.Equal(o.EnrolmentID, a.EnrolmentID),
 		!bytes.Equal(o.OpEnrolmentID, o.EnrolmentID), !bytes.Equal(o.StoreID, res.StoreID), !bytes.Equal(o.OpID, busy),
 		o.State != providerv1.OperationRecordState_OPERATION_RECORD_STATE_FAILED_DIRTY, o.OutcomeReason != OperationReasonReleased,
-		o.VMUID != t.vm.UID, !bytes.Equal(o.BindingID, t.bindingID):
-		return nil
+		o.VMUID != t.vm.UID, !bytes.Equal(o.BindingID, t.bindingID), len(o.AnswerDigest) != 32:
+		return nil, nil
 	}
-	return bytes.Clone(busy)
+	return bytes.Clone(busy), bytes.Clone(o.AnswerDigest)
 }
 
 // presenceName is a presence without its prefix.

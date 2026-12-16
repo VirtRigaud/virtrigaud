@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	krecord "k8s.io/client-go/tools/record"
@@ -157,6 +158,35 @@ func (g *goneOpFixture) requireWaiting(req *infrav1alpha1.FencingRecoveryRequest
 	assert.False(g.t, recorded)
 }
 
+// requireIssued requires d to be the digest of an answer the host gave
+// about what.
+func (g *goneOpFixture) requireIssued(d []byte, what string) {
+	g.t.Helper()
+	require.Len(g.t, d, 32)
+	g.host.mu.Lock()
+	got := g.host.issued[hex.EncodeToString(d)]
+	g.host.mu.Unlock()
+	assert.Equal(g.t, what, got, "the digest of a signed answer the host gave about %s", what)
+}
+
+// requireReleasedIn requires req's placement_delete record, read from the
+// log, and its finished record to name op as the released busy operation,
+// with the digest of the host's answer that showed it released.
+func (g *goneOpFixture) requireReleasedIn(req *infrav1alpha1.FencingRecoveryRequest, op []byte) {
+	g.t.Helper()
+	rec, ok := g.pdRecord(req)
+	require.True(g.t, ok)
+	pd := rec.HostAction.PlacementDelete
+	require.NotNil(g.t, pd)
+	assert.Equal(g.t, op, pd.ReleasedOpID)
+	g.requireIssued(pd.ReleasedAnswerDigest, "op")
+	fin := g.finishedRecord(req)
+	require.NotNil(g.t, fin)
+	require.NotNil(g.t, fin.PlacementDelete)
+	assert.Equal(g.t, op, fin.PlacementDelete.ReleasedOpID)
+	assert.Equal(g.t, pd.ReleasedAnswerDigest, fin.PlacementDelete.ReleasedAnswerDigest)
+}
+
 // requireRejected requires req Rejected (not consumed) with msg.
 func (g *goneOpFixture) requireRejected(req *infrav1alpha1.FencingRecoveryRequest, msg string) {
 	g.t.Helper()
@@ -198,6 +228,10 @@ func TestGoneVMOperation_ReleaseThenPlacementDelete(t *testing.T) {
 	assert.Equal(t, string(g.owner), op.VMUID)
 	assert.Equal(t, hex.EncodeToString(g.host.enrol), rec.EnrolmentID)
 	assert.Equal(t, hex.EncodeToString(g.host.storeID()), rec.HostAction.StoreID)
+	g.requireIssued(op.ResidueAnswerDigest, "residue")
+	g.requireIssued(op.OperationAnswerDigest, "op")
+	assert.True(t, op.ResidueVerifiedAt.Equal(g.now))
+	assert.True(t, op.OperationVerifiedAt.Equal(g.now))
 
 	// A restart: the record, never a status, names the operation.
 	g.goneRestart()
@@ -208,6 +242,8 @@ func TestGoneVMOperation_ReleaseThenPlacementDelete(t *testing.T) {
 	require.Equal(t, opstore.OperationAdminApplied, res.Outcome, "%s %s", res.State, res.Reason)
 	rel = g.reconcile(rel)
 	requirePD(t, rel, infrav1alpha1.PhaseCompleted, ReasonCompleted)
+	require.Len(t, rel.Status.Hosts, 1)
+	assert.Contains(t, rel.Status.Hosts[0].Reason, hex.EncodeToString(g.host.createOp), "the status names the pinned op_id")
 	st, why := g.opState(g.host.createOp)
 	assert.Equal(t, opstore.StateFailedDirty, st)
 	assert.Equal(t, OperationReasonReleased, why)
@@ -232,6 +268,7 @@ func TestGoneVMOperation_ReleaseThenPlacementDelete(t *testing.T) {
 	g.host.runAll()
 	pd = g.reconcile(pd)
 	requirePD(t, pd, infrav1alpha1.PhaseCompleted, ReasonPlacementDeleted)
+	g.requireReleasedIn(pd, g.host.createOp)
 	v, err := g.host.s.AnswerVM(ctx, string(g.owner), rec.HostAction.Operation.BindingID, 0)
 	require.NoError(t, err)
 	assert.Equal(t, opstore.VMDeletedPresence, v.Presence)
@@ -502,6 +539,69 @@ func TestGoneVMOperation_PlacementDeleteHeld(t *testing.T) {
 	require.NoError(t, err)
 	pd2 = g.reconcile(pd2)
 	requirePD(t, pd2, infrav1alpha1.PhaseCompleted, ReasonPlacementDeleted)
+	g.requireReleasedIn(pd2, del)
+}
+
+// The audit fields: a gone VM's operation record names all four of the
+// signed answers it was read from (32-byte digests and their times) or none
+// (guard fencing-gone-op-record-answers), and they survive the log's
+// encoding; a placement delete record names a released operation only with
+// its 16-byte op_id and the 32-byte digest of the answer that showed it
+// (guard fencing-placement-record-released).
+func TestGoneVMOperation_RecordAuditFields(t *testing.T) {
+	digest := hex.EncodeToString(make([]byte, 32))
+	at := time.Unix(1_800_000_000, 123)
+	op := &HostActionOperation{OpID: haStore, BindingID: haEnrolment, VMUID: "vm-uid", Kind: providerv1.OperationKind_OPERATION_KIND_CREATE,
+		Attempt: 1, ResidueAnswerDigest: bytes.Repeat([]byte{1}, 32), ResidueVerifiedAt: at,
+		OperationAnswerDigest: bytes.Repeat([]byte{2}, 32), OperationVerifiedAt: at.Add(time.Second)}
+	base := func(o *HostActionOperation) LogRecord {
+		return LogRecord{Kind: LogRecordHostAction, InstallID: testInstallHex, ProviderUID: "p-uid", Position: LogPosition{Incarnation: 1,
+			Seq: 5}, Generation: 1, TermNonce: testNonce, HostID: "h1", EnrolmentID: hex.EncodeToString(haEnrolment),
+			HostAction: &HostActionRecord{Action: HostActionOperationRelease, RequestUID: "req-1", SpecDigest: digest,
+				StoreID: hex.EncodeToString(haStore), Operation: o}}
+	}
+	prev := make([]byte, 32)
+	rec := base(op)
+	body, err := encodeRecord(rec, testInstallID, prev, at)
+	require.NoError(t, err)
+	m := &providerv1.EALRecord{}
+	require.NoError(t, proto.Unmarshal(body, m))
+	got, err := logRecordOf(m, testInstallHex)
+	require.NoError(t, err)
+	assert.True(t, got.HostAction.Equal(*rec.HostAction), "the audit fields round-trip")
+	for name, edit := range map[string]func(*HostActionOperation){
+		"no residue digest":   func(o *HostActionOperation) { o.ResidueAnswerDigest = nil },
+		"no residue time":     func(o *HostActionOperation) { o.ResidueVerifiedAt = time.Time{} },
+		"short answer digest": func(o *HostActionOperation) { o.OperationAnswerDigest = o.OperationAnswerDigest[:31] },
+		"no answer time":      func(o *HostActionOperation) { o.OperationVerifiedAt = time.Time{} },
+		"only a residue digest": func(o *HostActionOperation) {
+			o.ResidueVerifiedAt, o.OperationAnswerDigest, o.OperationVerifiedAt = time.Time{}, nil, time.Time{}
+		},
+	} {
+		o := *op
+		edit(&o)
+		assert.Error(t, checkHostAction(base(&o)), name)
+	}
+
+	pa, ra := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	enrol := bytes.Repeat([]byte{3}, 16)
+	pd := func(released, releasedDigest []byte) LogRecord {
+		d := &PlacementDeleteRecord{VMUID: "vm", BindingID: bytes.Repeat([]byte{4}, 16), OpID: bytes.Repeat([]byte{5}, 16),
+			PlacementAnswerDigest: pa, ResidueAnswerDigest: ra, PlacementEnrolmentID: enrol, ResidueEnrolmentID: enrol,
+			EvidenceDigest: PlacementEvidenceDigest(pa, ra), ReleasedOpID: released, ReleasedAnswerDigest: releasedDigest}
+		return LogRecord{HostID: "h1", EnrolmentID: hex.EncodeToString(enrol), HostAction: &HostActionRecord{Action: HostActionPlacementDelete,
+			RequestUID: "req", SpecDigest: digest, StoreID: hex.EncodeToString(bytes.Repeat([]byte{7}, 16)), PlacementDelete: d}}
+	}
+	require.NoError(t, checkHostAction(pd(nil, nil)))
+	full := pd(bytes.Repeat([]byte{8}, 16), bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, checkHostAction(full))
+	pm, err := hostActionMessage(*full.HostAction)
+	require.NoError(t, err)
+	back := hostActionRecordOf(pm, "req", make([]byte, 32))
+	assert.True(t, back.Equal(*full.HostAction), "the released operation round-trips")
+	assert.Error(t, checkHostAction(pd(bytes.Repeat([]byte{8}, 16), nil)), "a released op_id without its answer")
+	assert.Error(t, checkHostAction(pd(nil, bytes.Repeat([]byte{9}, 32))), "an answer without its op_id")
+	assert.Error(t, checkHostAction(pd(bytes.Repeat([]byte{8}, 15), bytes.Repeat([]byte{9}, 32))), "a short op_id")
 }
 
 // The CRD: opID is required unless bindingID is set; bindingID is 32
@@ -535,7 +635,7 @@ func TestGoneVMOperation_AnswerChecks(t *testing.T) {
 	good := func() PlacementOperationAnswer {
 		return PlacementOperationAnswer{Verified: true, HostID: "h1", EnrolmentID: enrol, OpEnrolmentID: enrol, StoreID: store,
 			OpID: op, State: providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN, VMUID: "uid", BindingID: binding,
-			Kind: providerv1.OperationKind_OPERATION_KIND_POWER_ON, Attempt: 3, VerifiedAt: now}
+			Kind: providerv1.OperationKind_OPERATION_KIND_POWER_ON, Attempt: 3, AnswerDigest: bytes.Repeat([]byte{5}, 32), VerifiedAt: now}
 	}
 	got, why, _ := judgeGoneOpAnswer(good(), res, tg, op, now.Add(-time.Second), now)
 	require.Empty(t, why)
