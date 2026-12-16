@@ -158,6 +158,14 @@ func TestPlacementDelete_JudgeResidue(t *testing.T) {
 		{name: "not-measured", edit: func(r *PlacementResidueAnswer) {
 			r.Report = &providerv1.ResidueReport{State: providerv1.ResidueReportState_RESIDUE_REPORT_STATE_NOT_MEASURED}
 		}, reason: ReasonPlacementResidueUnreported},
+		// Not relied on even if a report that is not measured listed the
+		// placement (the answer's verification refuses such a report).
+		{name: "not-measured-listing", edit: func(r *PlacementResidueAnswer) { // guard fencing-placement-residue-required
+			r.Report.State = providerv1.ResidueReportState_RESIDUE_REPORT_STATE_NOT_MEASURED
+		}, reason: ReasonPlacementResidueUnreported},
+		{name: "unspecified-state-listing", edit: func(r *PlacementResidueAnswer) {
+			r.Report.State = providerv1.ResidueReportState_RESIDUE_REPORT_STATE_UNSPECIFIED
+		}, reason: ReasonPlacementResidueUnreported},
 		{name: "over-limit", edit: func(r *PlacementResidueAnswer) { r.Report.OverLimit, r.Report.Placements = true, nil },
 			reason: ReasonPlacementResidueUnreported},
 		{name: "not-listed", edit: func(r *PlacementResidueAnswer) { r.Report.Placements = r.Report.Placements[:1] }, // guard fencing-placement-residue-listed
