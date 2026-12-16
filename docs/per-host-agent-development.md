@@ -1937,6 +1937,61 @@ version 8), and recomputed when the `HostPool` changes. They are never copied fr
 kubectl -n <provider-namespace> get host <host> -o jsonpath='{.status.reportedLabels}'
 ```
 
+### Residue report (development builds)
+
+The agent of the Cloud Hypervisor executor takes a read-only snapshot of what the
+host holds for VM placements, and puts its report in every signed answer to a
+`GetHostInfo` that asks for it (see
+[Residue report](operation-grants-wire-shape.md#residue-report)); the manager asks on
+every heartbeat. Nothing is removed: the report is evidence and a discovery tool.
+
+- **What a snapshot reads.** The executor's VM records (`vms/<vm>.json`), uid claims
+  (`uids/<uid>`) and temporary files (`vms/<vm>.json.tmp`, `uids/.claim-<vm>`), the
+  runtime directories, the VM leaves of the VM scope (from the agent's own read of the
+  scope, with whether each is populated), the TAPs of the agent's name shape with
+  their stamps (and, for a TAP with an anti-spoofing filter, its filter chain), then,
+  in one read transaction of the operation store, every store VM record (with its
+  owner and busy operation), the storage binding records, and the VM tombstones of
+  every VM the snapshot names. It takes no VM's lock and changes nothing. A snapshot
+  during which an executor step ended is discarded and taken again (at most three
+  times); a read that fails keeps the previous snapshot. A snapshot is taken at most
+  once a minute, off the request path.
+- **Classes.** Each item is in exactly one class:
+  - `OWNED`: the store records the item's VM, and the item is of that record's
+    placement (or is keyed by the VM UID alone: a leaf, a runtime directory, a
+    temporary file);
+  - `TOMBSTONED`: all of these hold: the store holds a VM tombstone of the item's
+    placement (any tombstone of the VM, for an item keyed by the VM UID alone); no
+    live store VM record of the VM exists; no executor record or uid claim names
+    the item's placement (any placement of the VM, for an item keyed by the VM UID
+    alone); the VM's leaf is not populated; and the item's stamp parsed. This is
+    what a crash after a Delete's last step can leave;
+  - `UNRECORDED`: the item names a placement (VM UID and binding) of a VM the store
+    holds no record of, and no tombstone of that placement (a lost or replaced
+    store);
+  - `INCONSISTENT`: anything else, for example an executor record or uid claim of
+    a tombstoned placement, an item of another placement of a recorded VM, a leaf
+    or runtime directory of a VM with no record, or a TAP whose stamp does not
+    parse.
+
+  A VM removed with `virtrigaud.io/force-delete` or `virtrigaud.io/orphan-on-delete`
+  before its Delete ran keeps its store record, so its items stay `OWNED`: the agent
+  cannot tell that its VirtualMachine is gone.
+- **What the report names.** Counts by class and kind; at most 64 placements, each
+  by VM UID and binding, with the Provider and owner namespace and name the store
+  recorded (only of the shapes Kubernetes admits), the placement's presence, its busy
+  operation and that operation's state, whether a VMM runs, the kinds of its items
+  and its class. Never a path, a TAP name, an address, a MAC or error text. More
+  placements (or a report above 16 KiB) list none and keep the counts (`over_limit`).
+  A report the contract's rules refuse is replaced by `NOT_MEASURED` before it is
+  signed, so a fault in the report never costs the host its answer.
+- **When there is none.** An agent of another executor, a release build, and an
+  agent before its first snapshot answer `NOT_MEASURED`.
+
+The manager mirrors a verified report into `Host.status.agentResidue` and the
+`HostResidue` condition, without the owner names (see
+[Host residue](clustered-observability.md#host-residue)).
+
 ### Binding codecs (development builds)
 
 Two pure packages hold the formats a pool's per-VM binding directory will be
