@@ -34,9 +34,12 @@ its outcome unknown
 ([Operations held with their outcome unknown](#operations-held-with-their-outcome-unknown)),
 and the **claim release executor**, which carries out approved `claim_release` requests
 that release `Orphaned` network address claims on their host's signed proof
-([Orphaned network address claims](#orphaned-network-address-claims)). Every other
-action stays `Approved` until its `notAfter`, then becomes `Expired`; see
-[Not implemented yet](#not-implemented-yet).
+([Orphaned network address claims](#orphaned-network-address-claims)), and the
+**placement delete evaluator**, which judges approved `placement_delete` requests against
+the VirtualMachine's absence and the host's signed evidence but does not carry them out yet
+([Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)). Every other
+action, and every `placement_delete`, stays `Approved` until its `notAfter`, then becomes
+`Expired`; see [Not implemented yet](#not-implemented-yet).
 
 ## Contents
 
@@ -54,6 +57,7 @@ action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 - [Clock-floor reset batches](#clock-floor-reset-batches)
 - [Operations held with their outcome unknown](#operations-held-with-their-outcome-unknown)
 - [Orphaned network address claims](#orphaned-network-address-claims)
+- [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)
 - [Restore runbook](#restore-runbook)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
@@ -82,8 +86,8 @@ With `experimental.fencing.enabled` the chart renders, besides the
 - the `ValidatingAdmissionPolicy` `virtrigaud-fencing-recovery-seal` and its binding;
 - the manager's grants to evaluate requests;
 - the opt-in ClusterRoles `virtrigaud-fencing-requester`,
-  `virtrigaud-fencing-operation-requester` and `virtrigaud-fencing-approver`, bound to
-  nobody.
+  `virtrigaud-fencing-operation-requester`, `virtrigaud-fencing-placement-requester` and
+  `virtrigaud-fencing-approver`, bound to nobody.
 
 The CRDs carry `helm.sh/resource-policy: keep`: `helm uninstall`, or turning the value
 off, **leaves them, and every request and approval, in place**. They are the audit
@@ -101,7 +105,8 @@ This deletes every request and approval. The authority log keeps the
 
 **One release per cluster.** The admission policy `virtrigaud-fencing-recovery-seal`,
 the opt-in ClusterRoles `virtrigaud-fencing-requester`,
-`virtrigaud-fencing-operation-requester` and `virtrigaud-fencing-approver` and the two CRDs have fixed, cluster-wide names: two
+`virtrigaud-fencing-operation-requester`, `virtrigaud-fencing-placement-requester` and
+`virtrigaud-fencing-approver` and the two CRDs have fixed, cluster-wide names: two
 releases with the development fencing values in one cluster would collide. The
 ClusterRole `virtrigaud-ceremony` (for `vrtg authority certify-issuer`, see
 [fencing-authority-issuer.md](fencing-authority-issuer.md)) is a fixed cluster-wide name
@@ -141,14 +146,14 @@ spec:
 | Field | Rule |
 |---|---|
 | `requester` | `username`, `uid`, `groups`, `extra`: the creating user, field by field (see [The seal policy](#the-seal-policy)). Fill it from `kubectl auth whoami -o yaml` (a `SelfSubjectReview`). |
-| `action` | One of `authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`, `operation_reinspect`, `operation_release`, `claim_release`. The first four advance the installation's authority generation. |
+| `action` | One of `authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`, `operation_reinspect`, `operation_release`, `claim_release`, `placement_delete`. The first four advance the installation's authority generation. |
 | `providerRef`, `providerUID` | The target Provider, in the request's namespace; its uid must match, so a Provider deleted and re-created under the same name is not the target. |
 | `additionalProviders` | `{namespace, name, uid}` of other Providers an installation-wide action covers (generation-advancing actions only, at most 256). |
-| `hosts` | Hosts of a host action (Host names in the request's namespace, of the target Provider); required for `fence`, `quarantine` and `reenrol`; for `jump_approval` empty or exactly `parameters.jumpApproval.host`; for `operation_reinspect` and `operation_release` exactly one host, the held attempt's; for `claim_release` exactly one host, the claims' binding host. |
+| `hosts` | Hosts of a host action (Host names in the request's namespace, of the target Provider); required for `fence`, `quarantine` and `reenrol`; for `jump_approval` empty or exactly `parameters.jumpApproval.host`; for `operation_reinspect` and `operation_release` exactly one host, the held attempt's; for `claim_release` exactly one host, the claims' binding host; for `placement_delete` exactly one host, the placement's. |
 | `excludedHosts` | Hosts an installation-wide action does not wait for (generation-advancing actions only). |
 | `reason`, `ticket` | Free text, at most 1024 and 256 characters. **Never put a secret here.** |
 | `notAfter` | After the creation and at most 24 hours after it (checked on create and again by the manager). |
-| `parameters` | At most one member, the one matching `action`: `authorityRestore` (optional, for `authority_restore` and `site_restore`), `clockFloorReset` (required for it), `wkeyRotate` (optional), `jumpApproval` (required for it), `operation` (required for `operation_reinspect` and `operation_release`), `claimRelease` (required for `claim_release`). |
+| `parameters` | At most one member, the one matching `action`: `authorityRestore` (optional, for `authority_restore` and `site_restore`), `clockFloorReset` (required for it), `wkeyRotate` (optional), `jumpApproval` (required for it), `operation` (required for `operation_reinspect` and `operation_release`), `claimRelease` (required for `claim_release`), `placementDelete` (required for `placement_delete`). |
 
 ```yaml
 apiVersion: infra.virtrigaud.io/v1alpha1
@@ -219,6 +224,7 @@ Provider namespace, to named people or groups.
 |---|---|
 | `virtrigaud-fencing-requester` | `create`, `get`, `list`, `watch` on requests; read approvals; the action verbs (`authority_restore`, `clock_floor_reset`, `wkey_rotate`, `site_restore`, `fence`, `quarantine`, `reenrol`, `jump_approval`) on `providers/fencing` |
 | `virtrigaud-fencing-operation-requester` | the same on requests and approvals, and only the VM verbs `operation_reinspect`, `operation_release` and `claim_release` on `providers/fencing` (a separate role, so that binding the requester role grants none of them) |
+| `virtrigaud-fencing-placement-requester` | the same on requests and approvals, and only `placement_delete` on `providers/fencing`. Removing a gone VM's placement and its disks from a host, and possibly stopping the VM, is a stronger power than settling an operation, so neither other requester role grants it |
 | `virtrigaud-fencing-approver` | `create`, `get`, `list`, `watch` on approvals; read requests; `approve` on `providers/fencing` |
 
 Neither grants `update` or `delete`, or any write of a request's status. **Whoever can
@@ -283,8 +289,9 @@ request's status. In order, failing closed:
 
 **Approval count:** one approver besides the requester in the standard profile (the
 only one a manager runs today). The regulated profile needs two for an action that
-advances the authority generation and for `operation_release` (an administrative decision
-about a VM operation whose outcome nobody established), and a verified approver signature
+advances the authority generation, for `operation_release` (an administrative decision
+about a VM operation whose outcome nobody established) and for `placement_delete` (it
+removes a VM's disks and may stop the VM), and a verified approver signature
 on each, which is not implemented: in that profile no approval counts yet.
 `operation_reinspect` needs one in both profiles: it records only an effect the host
 itself proved, as its own restart recovery would; so does `claim_release`, which releases
@@ -1090,7 +1097,9 @@ manager could not reach it, followed by a force-delete of the VirtualMachine.
 
 **Known limitation.** Once the VirtualMachine object is gone, the manager sends no
 Delete, and **no operator action in this release removes the placement from its host**:
-no recovery action, annotation or manager command deletes a VM whose object is gone.
+no recovery action, annotation or manager command deletes a VM whose object is gone
+(`placement_delete` is filed, authorised and judged, but not carried out yet: see
+[Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)).
 If no Delete of the placement ever completed on the host, the host answers `PRESENT` (or
 `NO_RECORD` once its records are gone) and the claims stay `Orphaned` for good, their
 addresses taken. That is deliberate (fail closed): the previous VM may still run there.
@@ -1190,6 +1199,81 @@ authority log, and the manager's log lines `Signed decision` (the verified answe
 and `Network address claims released by an approved recovery request` (request uid,
 claims, proof kind, answer digest, enrolment).
 
+## Placements of a gone VirtualMachine
+
+When a VirtualMachine leaves the API with no Delete completed on its host
+(`virtrigaud.io/orphan-on-delete`, `virtrigaud.io/force-delete` while the host could not
+be reached, or a force-delete after an operation was held with its outcome unknown), its
+**placement** (the VM uid and its binding) stays on the host: the operation store's record,
+the executor's records, the VM leaf, the runtime directory, the storage binding and the
+TAPs. The host keeps signing the placement `PRESENT`, so its network address claims stay
+`Orphaned` and `claim_release` is refused, and the VM leaf stays taken.
+
+`placement_delete` is the recovery action that will remove such a placement through the
+host's own, unchanged Delete of it. **In this release it is filed, authorised and judged,
+but never carried out**: nothing is consumed, nothing is sent to the host, and a request
+whose evidence holds stays `Approved` (`PlacementDeletePending`) until its `notAfter`, then
+becomes `Expired`.
+
+```yaml
+apiVersion: infra.virtrigaud.io/v1alpha1
+kind: FencingRecoveryRequest
+metadata:
+  name: delete-web-1-placement
+  namespace: tenant-a                  # the Provider's namespace
+spec:
+  requester: {...}                     # kubectl auth whoami -o yaml
+  action: placement_delete
+  providerRef: {name: ch}
+  providerUID: 3f0c6c0e-...
+  hosts: [host-a]                      # exactly one: the placement's host
+  parameters:
+    placementDelete:
+      vm: {namespace: tenant-a, name: web-1, uid: 7d1e...}  # the gone VM, as the host recorded it
+      bindingID: 9a4b...               # 32 lower-case hex characters
+      whenRunning: Refuse              # Refuse (the default) or Stop
+  reason: orphan-on-delete in CHG-1234; workload retired
+  ticket: CHG-1234
+  notAfter: "2026-12-10T18:00:00Z"
+```
+
+The CRD requires `parameters.placementDelete` for `placement_delete` and only for it, and
+exactly one host. Take the VM uid and the binding from the VM's `Orphaned` claims
+(`spec.owner.uid` and `spec.owner.binding.id`), or from the VM's last known
+`status.placement.bindingID`.
+
+**`whenRunning`.** `Refuse` (the default): while the host reports the VM's VMM running,
+the request is not acted on (`PlacementVMRunning`). `Stop`: the host's Delete stops and
+kills the VM before it removes anything. That an orphaned VM, possibly still serving, is
+stopped is a decision the approvers make: `whenRunning` is part of the spec digest they
+approve, so an approval of a `Refuse` request never approves a `Stop`.
+
+**Who.** The requester needs the verb `placement_delete` on `providers/fencing` of the
+Provider, which only `virtrigaud-fencing-placement-requester` grants (binding
+`virtrigaud-fencing-operation-requester` does not); the approver needs `approve` and is
+someone else. The standard profile needs one approver; the regulated profile needs two,
+as `operation_release` does (in that profile no approval counts yet).
+
+**What the manager checks.** After the standard evaluation (seal, recovery policy,
+authorisation, consumption, approvals) makes the request `Approved`, every evaluation
+checks, in this order, failing closed:
+
+| Check | When it fails |
+|---|---|
+| The host is a Host of the target Provider (by name in the request's namespace, and the Provider by uid) | `Rejected` (`PreconditionFailed`) |
+| The Provider is not held by its fencing authority | waits (`PreconditionFailed`) |
+| The VirtualMachine is gone, read uncached: its namespace and name are not found or name another uid, **and** a paged, cluster-wide list of VirtualMachines holds no object with its uid (the uid is the identity: a request that names the wrong namespace does not pass because its read missed) | an object with the uid: `Rejected` (`PlacementOwnerPresent`); being deleted: waits (`PlacementOwnerPresent`). Another namespace's object is never named |
+| The host's answer about the placement (VM uid and binding), asked for after that reading: verified, from the request's host under its current enrolment, from a `READY` agent, at most 2 minutes old, and `PRESENT` or `CREATING` | `DELETED`: `Rejected` (`PlacementAlreadyDeleted`; use `claim_release`); `NO_RECORD` or `OTHER_BINDING`: `Rejected` (`PlacementNotHeld`); no fresh verified answer: waits (`PlacementEvidenceMissing`) |
+| The host's residue report, in a verified host answer signed under the same enrolment, fresh, **measured**, from a snapshot at most 3 minutes old, and listing the placement | waits (`PlacementResidueUnreported`): a host whose agent sends no measured report is never acted on |
+| The report records the placement for the request's Provider | `Rejected` (`ProviderMismatch`): a record of another Provider, or of none, is never touched through this one |
+| When the report names the placement's owner, it is the request's VirtualMachine (namespace and name) | `Rejected` (`PlacementOwnerMismatch`); the recorded owner is never named |
+| The report shows the VMM running only if the request says `whenRunning: Stop` | waits (`PlacementVMRunning`) |
+
+All of them hold: `Approved`, `PlacementDeletePending`. A refusal never consumes the
+request, and the reason is on the `Execution` condition (and, when final, on the `Approved`
+condition). Without the fencing authority and per-host agent enrolment the manager does
+not judge these requests at all: they stay `Approved` until they expire.
+
 ## Restore runbook
 
 1. Restore etcd with a revision bump: `etcdutl snapshot restore --bump-revision
@@ -1240,7 +1324,7 @@ possible; the regulated profile's approver signatures close this.
 | `observedProviderUIDs` | the covered Providers, as verified |
 | `approvals` | each approval: name, approver's user name, decision, whether it counts and why not |
 | `policy` | the recovery policy in force for the target Provider and when it took force |
-| `conditions` | `Approved` (reason: `Approved`, `AwaitingApprovals`, `RecoveryPolicyMissing`, `RecoveryHistoryUnavailable`, `RequesterNotAuthorized`, `TooManyRequests`, `InvalidRequest`, `ProviderMismatch`, `CreatedBeforePolicy`, `RequestConsumed`, `ApprovalRejected`, `Expired`) and `FencingApproverImpersonable` |
+| `conditions` | `Approved` (reason: `Approved`, `AwaitingApprovals`, `RecoveryPolicyMissing`, `RecoveryHistoryUnavailable`, `RequesterNotAuthorized`, `TooManyRequests`, `InvalidRequest`, `ProviderMismatch`, `CreatedBeforePolicy`, `RequestConsumed`, `ApprovalRejected`, `Expired`; a rejected `placement_delete` carries its `Execution` reason here too) and `FencingApproverImpersonable`; for a `placement_delete` also `Execution` (reason: `PlacementDeletePending`, `PlacementOwnerPresent`, `PlacementAlreadyDeleted`, `PlacementNotHeld`, `PlacementOwnerMismatch`, `ProviderMismatch`, `PlacementEvidenceMissing`, `PlacementResidueUnreported`, `PlacementVMRunning`, `PreconditionFailed`, `InvalidRequest`; see [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)) |
 
 Phase changes are also recorded as Events on the request. `RecoveryHistoryUnavailable`
 means a covered Provider's authority log cannot be read or written now (unconfigured,
@@ -1391,9 +1475,22 @@ Against envtest's API server (`internal/fencing`):
   its record; the judgement of a proof and the record's shape (unit tests); the host
   side's verification of the signed answer (`internal/controller`) and the claim
   lifecycle's release of an `Orphaned` claim (`internal/netclaim`);
+- placement deletes: on envtest (`internal/fencing`), an approved request with fresh
+  evidence staying `Approved` (`PlacementDeletePending`) with nothing consumed or sent, also
+  after a restart; refusals, with nothing consumed: the VM found by namespace and name, by
+  uid in another namespace and on a later page of the list (never naming that object), a VM
+  being deleted (waited for), a Host of another Provider or none, a held Provider, the host
+  signing `DELETED`, `NO_RECORD` or `OTHER_BINDING`, an unverified or stale answer, no
+  residue report, a record of another owner or Provider, and a running VMM with
+  `whenRunning: Refuse` (passing with `Stop`); the operation requester's verbs refused and
+  the placement requester's verb alone accepted, a self-approval, the regulated profile's two
+  approvers; the CRD's rules and default; the judgement of each answer and report field, the
+  target's shape and the spec digest over every parameter (unit tests); the chart's
+  placement requester role as the only one granting the verb;
 - mutation guards (`internal/fencing/mutation_guard.go`,
   `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`,
   `internal/fencing/mutation_guard_batch.go`, `internal/fencing/mutation_guard_claimrelease.go`,
+  `internal/fencing/mutation_guard_placementdelete.go`,
   `internal/controller/mutation_guard.go`,
   `internal/operation/grantverify/mutation_guard.go`,
   `internal/agent/internal/guard/guard.go`, `hack/agent-mutation.sh`): each switched off
@@ -1406,12 +1503,12 @@ Against envtest's API server (`internal/fencing`):
   host's running VMs on the network), so `claim_release` accepts only the host's signed
   `DELETED` placement. A VM still present on an unreachable or lost host keeps its
   addresses taken.
-- Removing a placement from its host once its VirtualMachine object is gone: no
-  recovery action, annotation or manager command deletes such a VM on its host, so an
-  `Orphaned` claim whose host still signs the placement `PRESENT` (after
-  `orphan-on-delete`, or a force-delete of a VM whose Delete the host never completed)
-  can never be released by `claim_release` (see
-  [Orphaned network address claims](#orphaned-network-address-claims)).
+- Removing a placement from its host once its VirtualMachine object is gone:
+  `placement_delete` is filed, authorised and judged, but nothing carries it out yet (no
+  grant is sent and the host admits no such Delete), so an `Orphaned` claim whose host still
+  signs the placement `PRESENT` (after `orphan-on-delete`, or a force-delete of a VM whose
+  Delete the host never completed) can still never be released by `claim_release` (see
+  [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)).
 
 - Settling an operation held `OutcomeUnknown` by resuming it: a reinspection that proves
   some steps but finds a later one never begun keeps the hold (`step_not_started`); only a

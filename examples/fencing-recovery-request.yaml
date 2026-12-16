@@ -129,3 +129,44 @@ spec:
   reason: web-1 was force-deleted while host-a was unreachable; host-a has deleted it since
   ticket: INC-5679
   notAfter: "2030-01-01T00:00:00Z"
+---
+# A placement_delete of one gone VirtualMachine's placement (VM uid and
+# binding) on its host: deleted with orphan-on-delete, or force-deleted while
+# its host could not be reached, so the host still signs the placement
+# PRESENT. hosts names the placement's host; parameters.placementDelete names
+# the VM as the host recorded it (namespace, name, uid) and the binding id.
+# whenRunning: Refuse (the default) leaves a VM whose VMM still runs alone;
+# Stop lets the host's Delete stop it first, and is part of what the
+# approvers approve. Only the opt-in virtrigaud-fencing-placement-requester
+# role grants the verb; the regulated profile needs two approvers. In this
+# release the manager only judges the request (the VM gone, the host's fresh
+# signed evidence and residue report): it stays Approved until notAfter and
+# nothing is done on the host.
+apiVersion: infra.virtrigaud.io/v1alpha1
+kind: FencingRecoveryRequest
+metadata:
+  name: delete-web-1-placement
+  namespace: tenant-a
+spec:
+  requester:
+    username: alice@example.com
+    groups:
+      - system:authenticated
+      - sre
+  action: placement_delete
+  providerRef:
+    name: ch
+  providerUID: 00000000-0000-0000-0000-000000000000
+  hosts:
+    - host-a
+  parameters:
+    placementDelete:
+      vm:
+        namespace: tenant-a
+        name: web-1
+        uid: 00000000-0000-0000-0000-000000000002
+      bindingID: 0123456789abcdef0123456789abcdef
+      whenRunning: Refuse
+  reason: web-1 was deleted with orphan-on-delete; the workload is retired
+  ticket: CHG-1235
+  notAfter: "2030-01-01T00:00:00Z"
