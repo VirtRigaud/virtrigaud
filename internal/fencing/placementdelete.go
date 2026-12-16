@@ -372,7 +372,8 @@ func (x *PlacementDeleteEvaluator) judge(ctx context.Context, fr *infrav1alpha1.
 	if err != nil {
 		return pdWait(ReasonPlacementResidueUnreported, "no signed residue report of the host: "+err.Error()), placementEvidence{}, nil
 	}
-	v, entry := judgePlacementResidue(res, a, t, readAt, x.now(), ownOp)
+	released := x.releasedBusy(ctx, t, res, a, readAt, ownOp)
+	v, entry := judgePlacementResidue(res, a, t, readAt, x.now(), ownOp, released)
 	if v.reason != "" {
 		return v, placementEvidence{}, nil
 	}
@@ -426,19 +427,32 @@ func (x *PlacementDeleteEvaluator) vmGone(ctx context.Context, t placementTarget
 		return pdReject(ReasonPlacementOwnerPresent, "a VirtualMachine with the placement's uid exists; a live VirtualMachine's "+
 			"placement is removed by deleting the VirtualMachine")
 	}
+	vm, err := vmWithUID(ctx, x.Reader, x.ListPageSize, t.vm)
+	if err != nil || vm == nil {
+		return placementVerdict{}, err
+	}
+	return present(vm), nil
+}
+
+// vmWithUID returns the VirtualMachine with ref's uid, read uncached through
+// r: by ref's namespace and name, then in a paged cluster-wide list (page
+// objects per page, placementVMListPage when not positive), so a ref that
+// names the wrong namespace is not taken for a gone VirtualMachine. nil when
+// no object has the uid. The caller never names where an object found by
+// uid lives (it may be another tenant's).
+func vmWithUID(ctx context.Context, r client.Reader, page int64, ref infrav1alpha1.RecoveryVMRef) (*infrav1beta1.VirtualMachine, error) {
 	vm := &infrav1beta1.VirtualMachine{}
-	err := x.Reader.Get(ctx, types.NamespacedName{Namespace: t.vm.Namespace, Name: t.vm.Name}, vm)
+	err := r.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, vm)
 	switch {
 	case apierrors.IsNotFound(err):
 	case err != nil:
-		return placementVerdict{}, fmt.Errorf("read the request's VirtualMachine: %w", err)
-	case string(vm.UID) == t.vm.UID && !mutationOff(guardPlacementDeleteVMGoneByName):
-		return present(vm), nil
+		return nil, fmt.Errorf("read the request's VirtualMachine: %w", err)
+	case string(vm.UID) == ref.UID && !mutationOff(guardPlacementDeleteVMGoneByName):
+		return vm, nil
 	}
 	if mutationOff(guardPlacementDeleteVMGoneByUID) {
-		return placementVerdict{}, nil
+		return nil, nil
 	}
-	page := x.ListPageSize
 	if page <= 0 {
 		page = placementVMListPage
 	}
@@ -449,20 +463,63 @@ func (x *PlacementDeleteEvaluator) vmGone(ctx context.Context, t placementTarget
 		if cont != "" {
 			opts = append(opts, client.Continue(cont))
 		}
-		if err := x.Reader.List(ctx, list, opts...); err != nil {
-			return placementVerdict{}, fmt.Errorf("list VirtualMachines: %w", err)
+		if err := r.List(ctx, list, opts...); err != nil {
+			return nil, fmt.Errorf("list VirtualMachines: %w", err)
 		}
 		for i := range list.Items {
-			if string(list.Items[i].UID) == t.vm.UID {
-				// Another namespace's object is never named.
-				return present(&list.Items[i]), nil
+			if string(list.Items[i].UID) == ref.UID {
+				return &list.Items[i], nil
 			}
 		}
 		cont = list.Continue
 		if cont == "" || mutationOff(guardPlacementDeleteVMListPaged) {
-			return placementVerdict{}, nil
+			return nil, nil
 		}
 	}
+}
+
+// releasedBusy returns the op_id of the operation that holds t's placement
+// when the host signs that an operation_release ended it (nil otherwise): a
+// released operation lets a Delete of its VM in, and nothing else, so it
+// does not hold the placement against a placement_delete. The residue
+// report must list the placement busy with an operation other than ownOp
+// in state FAILED_DIRTY, and the host's fresh, verified answer about that
+// operation under its active enrolment (asked only when the prover can ask
+// it), signed under the enrolment and store of the residue answer and the
+// answer about the placement, must record it FAILED_DIRTY with the release's
+// reason for t's VM uid and binding. Anything else keeps the placement busy.
+func (x *PlacementDeleteEvaluator) releasedBusy(ctx context.Context, t placementTarget, res PlacementResidueAnswer,
+	a ClaimPlacementAnswer, readAt time.Time, ownOp []byte) []byte {
+	var busy []byte
+	for _, e := range res.Report.GetPlacements() {
+		if e.GetVmUid() == t.vm.UID && bytes.Equal(e.GetBindingId(), t.bindingID) &&
+			e.GetBusyState() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_FAILED_DIRTY {
+			busy = e.GetBusyOpId()
+			break
+		}
+	}
+	if len(busy) != recordIDLen || (len(ownOp) != 0 && bytes.Equal(busy, ownOp)) {
+		return nil
+	}
+	if mutationOff(guardPlacementReleasedProof) {
+		return bytes.Clone(busy)
+	}
+	ops, ok := x.Prover.(interface {
+		HeldOperationAnswer(ctx context.Context, q HeldOperationQuery) (PlacementOperationAnswer, error)
+	})
+	if !ok {
+		return nil
+	}
+	o, err := ops.HeldOperationAnswer(ctx, HeldOperationQuery{Provider: t.provider, HostID: t.host, OpID: bytes.Clone(busy)})
+	switch {
+	case err != nil, !o.Verified, o.HostID != t.host, !fresh(o.VerifiedAt, readAt, x.now()),
+		!bytes.Equal(o.EnrolmentID, res.EnrolmentID), !bytes.Equal(o.EnrolmentID, a.EnrolmentID),
+		!bytes.Equal(o.OpEnrolmentID, o.EnrolmentID), !bytes.Equal(o.StoreID, res.StoreID), !bytes.Equal(o.OpID, busy),
+		o.State != providerv1.OperationRecordState_OPERATION_RECORD_STATE_FAILED_DIRTY, o.OutcomeReason != OperationReasonReleased,
+		o.VMUID != t.vm.UID, !bytes.Equal(o.BindingID, t.bindingID):
+		return nil
+	}
+	return bytes.Clone(busy)
 }
 
 // presenceName is a presence without its prefix.
@@ -513,9 +570,12 @@ func judgePlacementAnswer(a ClaimPlacementAnswer, t placementTarget, readAt, now
 // runs only when the request says whenRunning: Stop; the residue answer
 // names its digest and the store the answer about the placement names. A
 // busy mark of ownOp (the request's own recorded Delete) does not hold the
-// placement. It returns the placement's entry when the verdict is ok.
+// placement, nor does one the host signs released for a Delete (released,
+// from releasedBusy): a placement left CREATING by a released Create is
+// deleted like any other. It returns the placement's entry when the verdict
+// is ok.
 func judgePlacementResidue(res PlacementResidueAnswer, a ClaimPlacementAnswer, t placementTarget, readAt,
-	now time.Time, ownOp []byte) (placementVerdict, *providerv1.ResiduePlacement) {
+	now time.Time, ownOp, released []byte) (placementVerdict, *providerv1.ResiduePlacement) {
 	r := res.Report
 	switch {
 	case !res.Verified:
@@ -555,6 +615,11 @@ func judgePlacementResidue(res PlacementResidueAnswer, a ClaimPlacementAnswer, t
 		}
 		entry = &providerv1.ResiduePlacement{VmUid: t.vm.UID, BindingId: bytes.Clone(t.bindingID), ProviderUid: t.provider.UID}
 	}
+	busy := entry.GetBusyOpId()
+	// The busy operation is the request's own recorded Delete, or one the
+	// host signs released for a Delete: it does not hold the placement.
+	settled := len(busy) > 0 && ((len(ownOp) > 0 && bytes.Equal(busy, ownOp)) || (len(released) > 0 && bytes.Equal(busy, released)))
+	creating := entry.GetPresence() == providerv1.VMPresence_VM_PRESENCE_CREATING || a.Presence == providerv1.VMPresence_VM_PRESENCE_CREATING
 	switch {
 	case entry.GetProviderUid() != t.provider.UID && !mutationOff(guardPlacementResidueProvider):
 		return pdReject(ReasonProviderMismatch, "the host records the placement for another Provider than the request's, or for "+
@@ -564,9 +629,7 @@ func judgePlacementResidue(res PlacementResidueAnswer, a ClaimPlacementAnswer, t
 		// The recorded owner is never named: it may be another tenant's.
 		return pdReject(ReasonPlacementOwnerMismatch, "the host recorded the placement for another VirtualMachine than the "+
 			"request names"), nil
-	case ((len(entry.GetBusyOpId()) > 0 && (len(ownOp) == 0 || !bytes.Equal(entry.GetBusyOpId(), ownOp))) ||
-		entry.GetPresence() == providerv1.VMPresence_VM_PRESENCE_CREATING ||
-		a.Presence == providerv1.VMPresence_VM_PRESENCE_CREATING) && !mutationOff(guardPlacementNotBusy):
+	case ((len(busy) > 0 && !settled) || (creating && !settled)) && !mutationOff(guardPlacementNotBusy):
 		return pdWait(ReasonPlacementBusy, "an operation still holds the placement (the host reports it busy or CREATING); "+
 			"settle it first (operation_reinspect or operation_release), then the request is judged again"), nil
 	case entry.GetVmmRunning() && !t.stop && !mutationOff(guardPlacementWhenRunning):

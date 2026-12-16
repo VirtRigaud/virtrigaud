@@ -200,7 +200,7 @@ func TestPlacementDelete_JudgeResidue(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&res)
 			}
-			v, entry := judgePlacementResidue(res, a, tg, readAt, now, nil)
+			v, entry := judgePlacementResidue(res, a, tg, readAt, now, nil, nil)
 			assert.Equal(t, tc.reason, v.reason, v.msg)
 			assert.Equal(t, tc.final, v.final, v.msg)
 			assert.NotContains(t, v.msg, pdOtherTenant, "another tenant's VirtualMachine is never named")
@@ -221,7 +221,7 @@ func TestPlacementDelete_JudgeCreatingAnswerBusy(t *testing.T) {
 	a := pdAnswer(tg, now)
 	a.Presence = providerv1.VMPresence_VM_PRESENCE_CREATING
 	require.Empty(t, judgePlacementAnswer(a, tg, now.Add(-time.Second), now).reason, "CREATING is a placement the host holds")
-	v, _ := judgePlacementResidue(pdResidue(tg, now), a, tg, now.Add(-time.Second), now, nil)
+	v, _ := judgePlacementResidue(pdResidue(tg, now), a, tg, now.Add(-time.Second), now, nil, nil)
 	assert.Equal(t, ReasonPlacementBusy, v.reason, v.msg)
 	assert.False(t, v.final)
 	assert.Contains(t, v.msg, "operation_release")

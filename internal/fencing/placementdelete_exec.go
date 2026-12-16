@@ -195,6 +195,12 @@ type PlacementOperationAnswer struct {
 	IntentDigest []byte
 	// OutcomeReason qualifies State.
 	OutcomeReason string
+	// Attempt is the recorded attempt number (0 for NO_RECORD and
+	// UNKNOWN_TO_AGENT).
+	Attempt uint64
+	// StoreID is the 16-byte operation store the answer's chain position
+	// names.
+	StoreID []byte
 	// VerifiedAt is the manager's clock when the answer verified.
 	VerifiedAt time.Time
 }

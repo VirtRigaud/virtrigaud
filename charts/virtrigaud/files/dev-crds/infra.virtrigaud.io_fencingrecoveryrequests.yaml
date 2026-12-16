@@ -279,14 +279,25 @@ spec:
                       Operation parameterises an operation_reinspect or an
                       operation_release (required for them).
                     properties:
+                      bindingID:
+                        description: |-
+                          BindingID, when set, names the placement (with vm.uid) of a
+                          VirtualMachine that is gone: the operation's identity is then taken
+                          from the host's fresh signed answers, never from a status.
+                        pattern: ^[0-9a-f]{32}$
+                        type: string
                       opID:
-                        description: OpID is the held attempt's op_id (status.operationAttempts[].opID).
+                        description: |-
+                          OpID is the held attempt's op_id (status.operationAttempts[].opID).
+                          Required unless bindingID is set; with bindingID and no opID the
+                          request acts on the operation that holds the placement.
                         pattern: ^[0-9a-f]{32}$
                         type: string
                       vm:
                         description: |-
                           VM is the VirtualMachine whose attempt is held. It must use the
-                          request's target Provider.
+                          request's target Provider. With bindingID it is the gone
+                          VirtualMachine as its host recorded the placement's owner.
                         properties:
                           name:
                             description: Name is the VirtualMachine's name.
@@ -309,9 +320,12 @@ spec:
                         - uid
                         type: object
                     required:
-                    - opID
                     - vm
                     type: object
+                    x-kubernetes-validations:
+                    - message: opID is required unless bindingID names the placement
+                        of a gone VirtualMachine
+                      rule: has(self.opID) || has(self.bindingID)
                   placementDelete:
                     description: PlacementDelete parameterises a placement_delete
                       (required for it).

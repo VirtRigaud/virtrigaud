@@ -464,5 +464,5 @@ func mutationGuards() []mutationGuard {
 		guardRecoverySAREvaluationErrorTransient, guardLogRecordTrustDomain, guardRecordIssuerDigestIsSigner,
 		guardIssuerCertExtensions, guardAdvanceIssuerCertified, guardRestoreIssuerCertified, guardRestoreRequestConsumed,
 		guardRestoreOldHeadIsPrevious, guardLogOldIncarnationTail, guardOpenIncarnationRecheck, guardIssuerConfigMapBinding}, append(append(append(restoreMutationGuards(), hostActionMutationGuards()...), batchMutationGuards()...),
-		append(claimReleaseMutationGuards(), placementDeleteMutationGuards()...)...)...)
+		append(append(claimReleaseMutationGuards(), placementDeleteMutationGuards()...), goneOpMutationGuards()...)...)...)
 }

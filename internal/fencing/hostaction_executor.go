@@ -179,6 +179,11 @@ type HostActionExecutor struct {
 	// namespace/name took the exact re-key request value (its open window's
 	// value, or the last value it used or refused).
 	RekeyTaken func(ctx context.Context, namespace, name, value string) (bool, error)
+	// GoneVM, when set, names the operation an operation action on a gone
+	// VirtualMachine acts on from the host's signed answers
+	// (hostaction_operation_gone.go); without it such a request is never
+	// consumed.
+	GoneVM *GoneVMOperations
 	// SettleInterval replaces APIServiceSettleInterval when not 0 (tests).
 	SettleInterval time.Duration
 	// Now is the wall clock (default time.Now); Monotonic the clock of the
@@ -210,6 +215,10 @@ type hostActionRun struct {
 	op *HostActionOperation
 	// opWhy is why op is nil.
 	opWhy string
+	// gone is, for an operation action on a gone VirtualMachine whose host
+	// has no record yet, what the request names: the record is written from
+	// the host's signed answers at an evaluation (recordGoneOperation).
+	gone *goneOpTarget
 }
 
 // hostActionHost is one host's progress.
@@ -400,6 +409,18 @@ func (x *HostActionExecutor) preconditions(ctx context.Context, fr *infrav1alpha
 	}
 	switch fr.Spec.Action {
 	case infrav1alpha1.ActionOperationReinspect, infrav1alpha1.ActionOperationRelease:
+		if goneVMForm(fr) {
+			// The VirtualMachine is gone: the operation is named from the
+			// host's signed answers, asked after it was read gone.
+			t, invalid := goneOpTargetOf(fr, hosts[0])
+			if invalid != "" {
+				return invalid, true
+			}
+			if _, _, why, final := x.GoneVM.name(ctx, t); why != "" {
+				return why, final
+			}
+			return "", false
+		}
 		if _, why, final := operationTarget(ctx, x.Client, fr, hosts[0], true); why != "" {
 			return why, final
 		}
@@ -518,6 +539,11 @@ func (p *hostActionPass) execute(ctx context.Context, digest string) RecoveryEva
 	if run.action == HostActionReenrol {
 		x.openWindows(ctx, run)
 	}
+	if run.gone != nil && x.clock().Before(run.notAfter) {
+		for name := range run.hosts {
+			x.recordGoneOperation(ctx, run, name)
+		}
+	}
 	return p.status(ctx, run)
 }
 
@@ -547,7 +573,16 @@ func (x *HostActionExecutor) runOf(ctx context.Context, fr *infrav1alpha1.Fencin
 	if fr.Spec.Action == infrav1alpha1.ActionJumpApproval {
 		run.target = uint64(fr.Spec.Parameters.JumpApproval.TargetCounter) // #nosec G115 -- checked positive by hostsOf
 	}
-	if _, recorded := recs[hosts[0]]; fr.Spec.Action.OperationAction() && !recorded {
+	if _, recorded := recs[hosts[0]]; goneVMForm(fr) && !recorded {
+		// The VirtualMachine is gone: no status names the operation, the
+		// host's signed answers do, at an evaluation.
+		t, invalid := goneOpTargetOf(fr, hosts[0])
+		if invalid != "" {
+			run.opWhy = invalid
+		} else {
+			run.gone = &t
+		}
+	} else if fr.Spec.Action.OperationAction() && !recorded {
 		// Before the host's record is written the attempt is read from the
 		// VM once per run (it need not be in flight any more, but it must
 		// still be the one the request names). Once the record is written
@@ -767,7 +802,9 @@ func (x *HostActionExecutor) Observe(ctx context.Context, providerUID, host stri
 	}
 	defer x.release(h)
 	if err := x.ensureRecord(ctx, run, host, h, v); err != nil {
-		x.fail(h, err.Error(), isFinalHostError(err))
+		if !errors.Is(err, errGoneRecordPending) {
+			x.fail(h, err.Error(), isFinalHostError(err))
+		}
 		return
 	}
 	x.mu.Lock()
@@ -829,6 +866,9 @@ func (x *HostActionExecutor) ensureRecord(ctx context.Context, run *hostActionRu
 		ha.RekeyRequest = x.clock().UTC().Truncate(time.Second).Format(time.RFC3339)
 	}
 	if operationHostAction(run.action) {
+		if run.gone != nil && !mutationOff(guardGoneOpRecordFromAnswers) {
+			return errGoneRecordPending
+		}
 		if run.op == nil {
 			return finalHostError{fmt.Errorf("the held attempt cannot be named: %s", run.opWhy)}
 		}
@@ -885,7 +925,9 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 		}
 	}()
 	if err := x.ensureRecord(ctx, run, host, h, v); err != nil {
-		x.fail(h, err.Error(), isFinalHostError(err))
+		if !errors.Is(err, errGoneRecordPending) {
+			x.fail(h, err.Error(), isFinalHostError(err))
+		}
 		return HostActionAttempt{}, false
 	}
 	x.mu.Lock()

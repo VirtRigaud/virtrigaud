@@ -387,16 +387,16 @@ func TestPlacementDelete_EvidenceStoreAndOwnOp(t *testing.T) {
 	a := pdAnswer(tg, now)
 	res := pdResidue(tg, now)
 	res.StoreID = bytes.Repeat([]byte{0xee}, 16)
-	v, _ := judgePlacementResidue(res, a, tg, now.Add(-time.Second), now, nil)
+	v, _ := judgePlacementResidue(res, a, tg, now.Add(-time.Second), now, nil, nil)
 	assert.Equal(t, ReasonPlacementResidueUnreported, v.reason)
 
 	own := bytes.Repeat([]byte{0x0c}, 16)
 	res = pdResidue(tg, now)
 	pdEntry(&res).BusyOpId = own
-	v, _ = judgePlacementResidue(res, a, tg, now.Add(-time.Second), now, nil)
+	v, _ = judgePlacementResidue(res, a, tg, now.Add(-time.Second), now, nil, nil)
 	assert.Equal(t, ReasonPlacementBusy, v.reason, "busy before the request's Delete is recorded")
-	v, _ = judgePlacementResidue(res, a, tg, now.Add(-time.Second), now, own)
+	v, _ = judgePlacementResidue(res, a, tg, now.Add(-time.Second), now, own, nil)
 	assert.Empty(t, v.reason, "the request's own Delete")
-	v, _ = judgePlacementResidue(res, a, tg, now.Add(-time.Second), now, bytes.Repeat([]byte{0x0d}, 16))
+	v, _ = judgePlacementResidue(res, a, tg, now.Add(-time.Second), now, bytes.Repeat([]byte{0x0d}, 16), nil)
 	assert.Equal(t, ReasonPlacementBusy, v.reason, "another operation")
 }
