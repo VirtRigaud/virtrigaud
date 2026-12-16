@@ -2019,21 +2019,23 @@ store, an unstamped TAP, an executor record without its store record) stay repor
      VM at all, for an item keyed by the VM UID alone);
   2. the VM's leaf is absent or empty, and no VMM of the VM is found (a process in the
      leaf is unknown, never "not found");
-  3. in one read transaction of the operation store, which must admit operations (not
-     quarantined, recovered, continuity established, no re-enrolment freeze; checked
-     before and after the read): the store holds the VM tombstone of the item's
-     placement (any of the VM's, for an item keyed by the VM UID alone), and no live
-     store VM record of the VM (none, or one whose own placement is tombstoned).
+  3. in one write transaction of the operation store, which must admit operations
+     (not quarantined, recovered, continuity established, no re-enrolment freeze;
+     checked before the transaction and after its commit): the store holds the VM
+     tombstone of the item's placement (any of the VM's, for an item keyed by the VM
+     UID alone) and no VM record of the VM at all, and that transaction commits the
+     intent audit record (below). Nothing is removed unless it committed.
 
-  A Create of a new placement of the same VM admitted after that read cannot touch the
+  A Create of a new placement of the same VM admitted after that transaction cannot touch the
   host before the removal ends: its steps wait for the VM's lock, and from then on its
   store record leaves every item of the old placement in place.
 - **What is removed.** A TAP: every TAP whose stamp parses and names exactly the VM
   and the placement's binding, under the name the stamp's VM and NIC derive (the net
   helper checks the stamp again at `TAP_DELETE`); its filter chain goes with it. A VM
   leaf (the VMM helper refuses a leaf a process lives in). A runtime directory, only
-  when it is a directory (a symbolic link of its name is left, and nothing inside is
-  followed). A temporary file (`vms/<vm>.json.tmp`, `uids/.claim-<vm>`), only when it
+  when it is a directory and nothing below it is on another file system (a symbolic
+  link of its name, or a mount inside it, leaves it whole; nothing inside is followed).
+  A temporary file (`vms/<vm>.json.tmp`, `uids/.claim-<vm>`), only when it
   is a regular file. Never an executor record, a uid claim, a storage binding (storage
   tombstones keep their own retention, see
   [Storage pools](#storage-pools-development-builds)) or a store record. TAPs are not
@@ -2043,16 +2045,20 @@ store, an unstamped TAP, an executor record without its store record) stay repor
   and idempotently: a missing item is already collected, a removal that fails stays
   for the next pass, and an agent that stops mid-pass leaves only items that still
   satisfy the rule or are gone.
-- **Audit.** Each removal is logged and written to the store's audit as
-  `residue_collected`, actor `agent/residue`, with the kind, the VM UID, the binding
-  and how many objects went (never a path, a TAP name or an address); the audit
-  reaches the system journal like every audit event. A pass that removed anything
+- **Audit.** Before each removal, `residue_collect_intent` (actor `agent/residue`)
+  records the kind, the VM UID, the binding and the proof: the VM tombstone's Delete
+  (its op_id and enrolment as the event's operation, and its terminal position); if it
+  cannot be written, nothing is removed. After the removal, `residue_collected` records
+  the kind, the VM UID, the binding and how many objects went. Neither names a path, a
+  TAP name or an address; the audit reaches the system journal like every audit
+  event. An intent without its `residue_collected` is a removal that failed, was
+  already done, or was cut short by a stop. A pass that removed anything
   takes the snapshot again, so the report's counts show what is left.
 
 Guards: `residue-collect-store-ready`, `residue-collect-tombstone`,
 `residue-collect-no-live-record`, `residue-collect-no-executor-claim`,
 `residue-collect-no-vmm`, `residue-stamp-exact`, `residue-collect-vm-lock`,
-`residue-collect-bounded`, `residue-collect-shape`.
+`residue-collect-bounded`, `residue-collect-shape`, `residue-collect-intent`.
 
 ### Binding codecs (development builds)
 

@@ -691,7 +691,7 @@ bound and the image cache quota.
 | Executor VM records `vms/<vm>.json`, uid claims `uids/<uid>` | VM on the host | Removed by the VM's Delete (`forget`). A VM whose Delete never ran (an operation with an unknown outcome, a force-deleted VM) keeps them: it may still run. The uid range is the hard cap. |
 | Executor temporary files `vms/<vm>.json.tmp`, `uids/.claim-<vm>` | agent crash during a record or claim write | Removed at the next start, with the state directory locked and before any step runs; nothing ever reads them, and nothing else is removed. Those of a tombstoned placement are also collected while the agent runs ([Tombstoned residue collection](per-host-agent-development.md#tombstoned-residue-collection-development-builds)). |
 | Runtime directory `<runtime dir>/<vm>/` (API socket, serial and VMM logs) | VM on the host | Removed by the VM's Delete; a host reboot clears it (tmpfs); one a crash left after a completed Delete (tombstoned) is collected by the agent. Each log is capped (serial bound, 1 MiB by default). |
-| VM leaf of a deleted VM | crash after a completed Delete | Tombstoned: collected by the agent, re-checked under the VM's lock (leaf empty, no VMM, the store's tombstone, no live record). |
+| VM leaf of a deleted VM | crash after a completed Delete | Tombstoned: collected by the agent, re-checked under the VM's lock (leaf empty, no VMM, the store's tombstone, no store record of the VM). |
 | Storage: bindings, trash, image cache | VM, image | Trash collected hourly; the image cache evicted least recently used first, hourly, above its quota; storage tombstones go once their VM tombstone exists. See [Storage pools](per-host-agent-development.md#storage-pools-development-builds). |
 | TAPs and bridge ports of deleted VMs | VM NIC | Deleted by the VM's Delete, including a TAP stamped for the placement that its VM record does not list (a crash between the TAP's creation and the record's write). A TAP of a placement whose Delete completed (tombstoned) is collected by the agent. **Residual:** a TAP no VM record or tombstone explains (a force-deleted VM whose Delete never ran, a lost store, an unstamped TAP) is reported and never removed; removal through a fenced operation is not implemented. More than 256 TAPs of the agent's name shape make `TAP_LIST` overflow, after which every filtered Create, power-on and restart is refused and no TAP is collected. |
 | nftables chains and sets of deleted TAPs | VM NIC | Removed by the TAP's delete; those of TAPs that are gone are removed at the net helper's next `TAP_LIST` (about every 30 seconds). |
@@ -712,7 +712,7 @@ executor temporary file is counted in one class:
 - `Tombstoned`: its placement's Delete completed on the host and nothing of the VM is
   live (a crash after the Delete's last step). The agent collects these itself (TAPs,
   VM leaves, runtime directories, executor temporary files), each re-checked under the
-  VM's lock, at most 16 a minute, and audits each removal
+  VM's lock, at most 16 a minute, and audits the intent (with the tombstone's Delete) before each removal and the removal after it
   ([Tombstoned residue collection](per-host-agent-development.md#tombstoned-residue-collection-development-builds)).
   A storage binding stays with the storage layer's own retention.
 - `Unrecorded` and `Inconsistent`: items the store cannot explain (a lost or replaced
