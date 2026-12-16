@@ -83,7 +83,9 @@ func newPlacementEnv(t *testing.T) *authEnv {
 	}
 	e := newAuthEnvPKI(t, p, func(o *opstore.Options) {
 		o.Fencing = true
-		o.Executor = placementExec{o.Executor.(*testExec)}
+		x, ok := o.Executor.(*testExec)
+		require.True(t, ok, "the environment's executor")
+		o.Executor = placementExec{x}
 	}, withFloor)
 	e.floor, e.wallOff = floor, off
 	return e
