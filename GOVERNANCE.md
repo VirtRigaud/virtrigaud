@@ -74,7 +74,7 @@ responsible for:
 - releases, as described in [RELEASING.md](RELEASING.md);
 - handling security reports, as described in [SECURITY.md](SECURITY.md);
 - enforcing the Code of Conduct;
-- administering the project's repositories, registries and other accounts.
+- deciding who holds the administrative roles described below.
 
 ### Emeritus maintainers
 
@@ -82,6 +82,28 @@ A maintainer who steps down, or who is moved to emeritus status for
 inactivity, is listed in [EMERITUS.md](EMERITUS.md). Emeritus maintainers
 have no maintainer responsibilities or permissions. Their earlier work stays
 attributed to them in the Git history, the changelog and the ADRs.
+
+### Administrative roles
+
+Technical maintainership and administrative access are separate. The project
+has the following administrative roles:
+
+| Role | What it covers |
+|------|----------------|
+| Organisation owner | Owner role in the VirtRigaud GitHub organisation: membership, organisation settings, repository creation and transfer |
+| Repository administrator | Admin permission on a repository: settings, rulesets, secrets, integrations |
+| Release authority | Pushing release tags, which starts the release workflow, as described in [RELEASING.md](RELEASING.md) |
+| Domain administration | The `virtrigaud.io` domain registration and DNS |
+| Security advisory access | Access to private vulnerability reports and draft advisories, as described in [SECURITY.md](SECURITY.md) |
+
+Holding an administrative role does not make a person a maintainer and gives
+no vote in the decisions described in this document. Administrative roles
+are held by maintainers wherever possible. When the project needs a
+non-maintainer to hold one, for example to keep a second organisation owner
+for account recovery, the maintainers decide by majority, record the
+decision in a public pull request or issue without listing credentials, and
+the person acts on the maintainers' instructions except as described under
+[Succession](#succession).
 
 ## Decision-making
 
@@ -202,8 +224,9 @@ When a maintainer leaves active status, the remaining maintainers:
 
 ## Succession
 
-VirtRigaud currently depends on a single maintainer. To keep the project able
-to continue if that maintainer becomes unavailable:
+VirtRigaud currently depends on a single maintainer, who also holds the
+administrative roles. To keep the project able to continue if that maintainer
+becomes unavailable:
 
 - the release, security and contribution procedures are documented in this
   repository rather than held by one person;
@@ -215,7 +238,17 @@ to continue if that maintainer becomes unavailable:
 
 If no active maintainer is able to act, the owners of the VirtRigaud GitHub
 organisation may appoint maintainers using the criteria and the public
-nomination process above.
+nomination process above. Organisation
+ownership does not by itself make a person a maintainer, and an owner who is
+not a maintainer does not take technical decisions for the project.
+
+Independently of any maintainer decision, a person who holds an
+administrative role may act at once to protect the project's accounts and
+users: for example to revoke a compromised credential, to remove access from
+an account that is no longer controlled by its holder, or to restore access
+to the project's own accounts. They record what they did and why in a public
+issue once that is safe, without credentials. Such actions do not appoint or
+remove maintainers.
 
 ## Release authority
 
