@@ -397,3 +397,46 @@ func TestHostResidue_UnverifiedIgnored(t *testing.T) {
 	h = f.reconcile(t)
 	assert.Equal(t, want, h.Status.AgentResidue)
 }
+
+// TestResidueConditionMessage: the HostResidue message says what happens to
+// the items by reason: tombstoned items are collected by the agent once
+// proven unowned; unrecorded, inconsistent and overflowed ones are reported
+// only, never removed automatically, and a VM that is gone is the operator's
+// placement_delete. A tombstoned item beside a more serious reason is named
+// as collected too.
+func TestResidueConditionMessage(t *testing.T) {
+	count := func(c infravirtrigaudiov1beta1.HostResidueClass) infravirtrigaudiov1beta1.HostAgentResidueCount {
+		return infravirtrigaudiov1beta1.HostAgentResidueCount{Class: c, Count: 1}
+	}
+	tests := []struct {
+		name         string
+		counts       []infravirtrigaudiov1beta1.HostAgentResidueCount
+		overflow     bool
+		reason       string
+		wantReported bool
+		wantCollects bool
+	}{
+		{"tombstoned", []infravirtrigaudiov1beta1.HostAgentResidueCount{count(infravirtrigaudiov1beta1.HostResidueTombstoned)},
+			false, infravirtrigaudiov1beta1.HostReasonResidueTombstoned, false, true},
+		{"unrecorded", []infravirtrigaudiov1beta1.HostAgentResidueCount{count(infravirtrigaudiov1beta1.HostResidueUnrecorded)},
+			false, infravirtrigaudiov1beta1.HostReasonResidueUnrecorded, true, false},
+		{"inconsistent", []infravirtrigaudiov1beta1.HostAgentResidueCount{count(infravirtrigaudiov1beta1.HostResidueInconsistent)},
+			false, infravirtrigaudiov1beta1.HostReasonResidueInconsistent, true, false},
+		{"overflow", nil, true, infravirtrigaudiov1beta1.HostReasonResidueTapListOverflow, true, false},
+		{"unrecorded beside tombstoned", []infravirtrigaudiov1beta1.HostAgentResidueCount{
+			count(infravirtrigaudiov1beta1.HostResidueUnrecorded), count(infravirtrigaudiov1beta1.HostResidueTombstoned)},
+			false, infravirtrigaudiov1beta1.HostReasonResidueUnrecorded, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, reason, msg := residueCondition(&infravirtrigaudiov1beta1.HostAgentResidueStatus{
+				Measured: true, Counts: tt.counts, TapListOverflow: tt.overflow})
+			assert.Equal(t, metav1.ConditionTrue, status)
+			assert.Equal(t, tt.reason, reason)
+			assert.Equal(t, tt.wantReported, strings.Contains(msg, "reported only"), msg)
+			assert.Equal(t, tt.wantReported, strings.Contains(msg, "placement_delete"), msg)
+			assert.Equal(t, tt.wantCollects, strings.Contains(msg, "collect"), msg)
+			assert.NotContains(t, msg, "nothing is removed")
+		})
+	}
+}
