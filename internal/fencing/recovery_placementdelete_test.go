@@ -257,6 +257,11 @@ func TestPlacementDelete_ApprovedWithEvidence(t *testing.T) {
 	assert.False(t, f.consumed(plain))
 }
 
+// vmPresentMessage is the one message of a VirtualMachine found with the
+// placement's uid, by name or by uid alike (no existence oracle).
+const vmPresentMessage = "a VirtualMachine with the placement's uid exists; a live VirtualMachine's placement is removed by " +
+	"deleting the VirtualMachine"
+
 // The VirtualMachine must be gone. Its object found by namespace and name
 // (even when a list misses it), or found anywhere by its uid (the request
 // naming another namespace; on any page of the list), rejects the request
@@ -270,7 +275,8 @@ func TestPlacementDelete_VMMustBeGone(t *testing.T) {
 		f.vmName, f.vmUID = vm.Name, string(vm.UID)
 		f.px.Reader = hideFromList{Reader: f.cl, uid: vm.UID}
 		req := f.run(f.file("pd", "h1", nil))
-		f.requireOutcome(req, infrav1alpha1.PhaseRejected, ReasonPlacementOwnerPresent)
+		c := f.requireOutcome(req, infrav1alpha1.PhaseRejected, ReasonPlacementOwnerPresent)
+		assert.Equal(t, vmPresentMessage, c.Message, "found by name: the same message as found by uid")
 		assert.Zero(t, f.prover.vmCalls, "the host is not asked")
 	})
 	t.Run("by-uid-elsewhere", func(t *testing.T) { // guard fencing-placement-delete-vm-gone-by-uid
@@ -280,6 +286,7 @@ func TestPlacementDelete_VMMustBeGone(t *testing.T) {
 		f.vmUID = string(vm.UID)
 		req := f.run(f.file("pd", "h1", nil))
 		c := f.requireOutcome(req, infrav1alpha1.PhaseRejected, ReasonPlacementOwnerPresent)
+		assert.Equal(t, vmPresentMessage, c.Message, "found by uid: the same message as found by name")
 		assert.NotContains(t, c.Message, other, "another namespace's object is never named")
 		assert.NotContains(t, c.Message, "live-vm")
 		assert.Zero(t, f.prover.vmCalls)
@@ -357,7 +364,9 @@ func TestPlacementDelete_HostEvidence(t *testing.T) {
 		{name: "other-binding", vm: func(a *ClaimPlacementAnswer) { a.Presence = providerv1.VMPresence_VM_PRESENCE_OTHER_BINDING },
 			phase: infrav1alpha1.PhaseRejected, reason: ReasonPlacementNotHeld},
 		{name: "creating", vm: func(a *ClaimPlacementAnswer) { a.Presence = providerv1.VMPresence_VM_PRESENCE_CREATING },
-			phase: infrav1alpha1.PhaseApproved, reason: ReasonPlacementDeletePending},
+			phase: infrav1alpha1.PhaseApproved, reason: ReasonPlacementBusy},
+		{name: "busy", stop: true, res: func(r *PlacementResidueAnswer) { r.Report.Placements[0].BusyOpId = bytes.Repeat([]byte{9}, 16) },
+			phase: infrav1alpha1.PhaseApproved, reason: ReasonPlacementBusy},
 		{name: "unverified", vm: func(a *ClaimPlacementAnswer) { a.Verified = false },
 			phase: infrav1alpha1.PhaseApproved, reason: ReasonPlacementEvidenceMissing},
 		{name: "stale", vm: func(a *ClaimPlacementAnswer) { a.VerifiedAt = a.VerifiedAt.Add(-PlacementEvidenceMaxAge - time.Second) },

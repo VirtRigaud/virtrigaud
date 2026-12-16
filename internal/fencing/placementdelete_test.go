@@ -184,6 +184,13 @@ func TestPlacementDelete_JudgeResidue(t *testing.T) {
 		{name: "running-refuse", edit: func(r *PlacementResidueAnswer) { pdEntry(r).VmmRunning = true }, // guard fencing-placement-when-running
 			reason: ReasonPlacementVMRunning},
 		{name: "running-stop", stop: true, edit: func(r *PlacementResidueAnswer) { pdEntry(r).VmmRunning = true }},
+		{name: "busy", edit: func(r *PlacementResidueAnswer) { pdEntry(r).BusyOpId = bytes.Repeat([]byte{9}, 16) }, // guard fencing-placement-not-busy
+			reason: ReasonPlacementBusy},
+		{name: "busy-with-stop", stop: true, edit: func(r *PlacementResidueAnswer) { pdEntry(r).BusyOpId = bytes.Repeat([]byte{9}, 16) },
+			reason: ReasonPlacementBusy},
+		{name: "creating-in-report", edit: func(r *PlacementResidueAnswer) {
+			pdEntry(r).Presence = providerv1.VMPresence_VM_PRESENCE_CREATING
+		}, reason: ReasonPlacementBusy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tg := pdTarget(tc.stop)
@@ -203,6 +210,20 @@ func TestPlacementDelete_JudgeResidue(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A placement the host's answer signs CREATING is held by its Create: it
+// waits (PlacementBusy), never PlacementDeletePending, even with Stop.
+func TestPlacementDelete_JudgeCreatingAnswerBusy(t *testing.T) {
+	now := time.Now()
+	tg := pdTarget(true)
+	a := pdAnswer(tg, now)
+	a.Presence = providerv1.VMPresence_VM_PRESENCE_CREATING
+	require.Empty(t, judgePlacementAnswer(a, tg, now.Add(-time.Second), now).reason, "CREATING is a placement the host holds")
+	v, _ := judgePlacementResidue(pdResidue(tg, now), a, tg, now.Add(-time.Second), now)
+	assert.Equal(t, ReasonPlacementBusy, v.reason, v.msg)
+	assert.False(t, v.final)
+	assert.Contains(t, v.msg, "operation_release")
 }
 
 // A placement_delete names one host, a 32-hex-character binding, the VM's
