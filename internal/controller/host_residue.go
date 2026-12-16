@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -31,6 +32,16 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
+
+// residueStaleAfter is the snapshot age above which a verified residue
+// report is not current (three of the agent's snapshot periods; the agent
+// itself reports NOT_MEASURED above hostidentity.MaxResidueSnapshotAgeSeconds).
+const residueStaleAfter = 3 * time.Minute
+
+// residueSnapshotGrain is what Host.status.agentResidue.snapshotAt is
+// rounded down to, so that a new snapshot of the same content does not
+// rewrite it at every heartbeat.
+const residueSnapshotGrain = 5 * time.Minute
 
 // maxResidueStatusPlacements bounds the placements Host.status.agentResidue
 // names (the API's MaxItems).
@@ -75,13 +86,15 @@ var residuePresences = map[providerv1.VMPresence]string{
 // the host recorded stay in the signed answer, never in the Host's status
 // (whose readers need not be entitled to the names of other namespaces'
 // VMs).
-func residueMirror(r *providerv1.ResidueReport) *infravirtrigaudiov1beta1.HostAgentResidueStatus {
+func residueMirror(r *providerv1.ResidueReport, snapshotAt time.Time) *infravirtrigaudiov1beta1.HostAgentResidueStatus {
 	m := &infravirtrigaudiov1beta1.HostAgentResidueStatus{
 		Measured: r.GetState() == providerv1.ResidueReportState_RESIDUE_REPORT_STATE_MEASURED,
 	}
 	if !m.Measured {
 		return m
 	}
+	at := metav1.NewTime(snapshotAt.Truncate(residueSnapshotGrain))
+	m.SnapshotAt = &at
 	m.TapListOverflow, m.OverLimit = r.GetTapListOverflow(), r.GetOverLimit()
 	for _, c := range r.GetCounts() {
 		m.Counts = append(m.Counts, infravirtrigaudiov1beta1.HostAgentResidueCount{
@@ -185,7 +198,9 @@ func (r *HostReconciler) applyResidue(host *infravirtrigaudiov1beta1.Host, provi
 			"the host's verified answer carries no residue report although an earlier one did (an older agent, or a request altered in transit)")
 		return
 	}
-	next := residueMirror(rep)
+	now := r.inventoryNow()
+	age := time.Duration(rep.GetSnapshotAgeSeconds()) * time.Second
+	next := residueMirror(rep, now.Add(-age))
 	if prev := host.Status.AgentResidue; prev != nil && !mutationOff(guardResidueUnchangedKeepsMirror) {
 		was := prev.DeepCopy()
 		was.ObservedAt = nil
@@ -194,9 +209,18 @@ func (r *HostReconciler) applyResidue(host *infravirtrigaudiov1beta1.Host, provi
 		}
 	}
 	if next != host.Status.AgentResidue {
-		now := metav1.NewTime(r.inventoryNow())
-		next.ObservedAt = &now
+		at := metav1.NewTime(now)
+		next.ObservedAt = &at
 		host.Status.AgentResidue = next
+	}
+	if next.Measured && age > residueStaleAfter && !mutationOff(guardResidueSnapshotStale) {
+		// The agent's collection keeps failing: its last snapshot is not
+		// presented as current.
+		metrics.ObserveHostResidue(hostKey, providerKey, nil)
+		setHostCondition(host, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionUnknown,
+			infravirtrigaudiov1beta1.HostReasonResidueStale,
+			fmt.Sprintf("the host's last residue snapshot is %d seconds old, so it is not current", rep.GetSnapshotAgeSeconds()))
+		return
 	}
 	if next.Measured {
 		counts := map[string]int64{}
@@ -222,6 +246,25 @@ func (r *HostReconciler) applyResidue(host *infravirtrigaudiov1beta1.Host, provi
 	case prevStatus == metav1.ConditionTrue:
 		r.Recorder.Event(host, corev1.EventTypeNormal, eventReasonHostResidue, msg)
 	}
+}
+
+// markResidueStale is a heartbeat that got no verified answer from a host it
+// still polls: a HostResidue that is not already Unknown becomes
+// Unknown/Stale (no event), so neither "no residue" nor an old finding is
+// presented as current, and the host leaves the residue metric. The mirror
+// is kept: its observedAt and snapshotAt say how old it is.
+func markResidueStale(host *infravirtrigaudiov1beta1.Host) {
+	if mutationOff(guardResidueStaleUnknown) {
+		return
+	}
+	metrics.ForgetHostResidue(host.Namespace + "/" + host.Name)
+	c := meta.FindStatusCondition(host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue)
+	if c == nil || c.Status == metav1.ConditionUnknown {
+		return
+	}
+	setHostCondition(host, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionUnknown,
+		infravirtrigaudiov1beta1.HostReasonResidueStale,
+		"the last heartbeat got no verified answer from the host, so its last residue report is not current")
 }
 
 // eventReasonHostResidue is the reason of the events of a HostResidue

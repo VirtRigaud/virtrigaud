@@ -179,7 +179,9 @@ const (
 // store records; True when the host holds anything else, with the reason of
 // the most serious class (Inconsistent, then Unrecorded, then
 // TapListOverflow, then Tombstoned); Unknown when the agent has no snapshot
-// (NotMeasured) or stopped reporting (NotReported). Detective only: it
+// (NotMeasured), stopped reporting (NotReported), or the report is not
+// current (Stale: the last heartbeat got no verified answer, or the agent's
+// snapshot is older than three minutes). Detective only: it
 // never gates scheduling and nothing is removed because of it. An agent
 // that does not report residue leaves the condition absent. Used only by
 // development builds.
@@ -214,6 +216,10 @@ const (
 	// residue report although an earlier one did (an agent downgrade, or a
 	// request that lost its residue version in transit) (Unknown).
 	HostReasonResidueNotReported = "NotReported"
+	// HostReasonResidueStale: the report is not current: the last heartbeat
+	// got no verified answer, or the agent's snapshot is older than three
+	// minutes (its collection keeps failing) (Unknown).
+	HostReasonResidueStale = "Stale"
 )
 
 // Reasons of the ComponentsReady Host condition, in the order the manager
@@ -945,6 +951,14 @@ type HostAgentResidueStatus struct {
 	// Measured reports whether the agent had a residue snapshot. False: it
 	// had none yet, and nothing else is set.
 	Measured bool `json:"measured"`
+
+	// SnapshotAt is when the agent took the snapshot, rounded down to five
+	// minutes (so a new snapshot of the same content rewrites it at most
+	// every five minutes); unset when not measured. The HostResidue
+	// condition is Unknown (Stale) while the snapshot is older than three
+	// minutes.
+	// +optional
+	SnapshotAt *metav1.Time `json:"snapshotAt,omitempty"`
 
 	// TapListOverflow reports that the host has more TAPs than one list
 	// answer of its network helper holds: its TAPs and filter chains are

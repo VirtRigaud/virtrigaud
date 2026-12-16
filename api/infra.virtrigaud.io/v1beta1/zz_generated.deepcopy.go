@@ -1253,6 +1253,10 @@ func (in *HostAgentResidueStatus) DeepCopyInto(out *HostAgentResidueStatus) {
 		in, out := &in.ObservedAt, &out.ObservedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.SnapshotAt != nil {
+		in, out := &in.SnapshotAt, &out.SnapshotAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Counts != nil {
 		in, out := &in.Counts, &out.Counts
 		*out = make([]HostAgentResidueCount, len(*in))

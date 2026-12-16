@@ -71,10 +71,26 @@ var _ = Describe("Host residue report over the signed host answer (envtest)", fu
 	It("mirrors a verified report, writes nothing of it when unchanged, and ignores an unverified one", func() {
 		var mu sync.Mutex
 		report := residueTestReport(residueTAP(1, providerv1.ResidueClass_RESIDUE_CLASS_UNRECORDED))
+		// The manager's clock, and when the host's agent took its snapshot:
+		// the report's age follows them, as a real agent's does.
+		now := time.Now()
+		taken := now
+		clock := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+		advance := func(d time.Duration) {
+			mu.Lock()
+			defer mu.Unlock()
+			now = now.Add(d)
+		}
 		current := func() *providerv1.ResidueReport {
 			mu.Lock()
 			defer mu.Unlock()
-			return proto.CloneOf(report)
+			r := proto.CloneOf(report)
+			r.SnapshotAgeSeconds = uint32(now.Sub(taken) / time.Second)
+			return r
 		}
 		e := newIdentityEnv(ctx, fake.WithHostResidue(current))
 		tamper := false
@@ -82,8 +98,7 @@ var _ = Describe("Host residue report over the signed host answer (envtest)", fu
 		relay, ok := e.client.(ownerFilterClient)
 		Expect(ok).To(BeTrue())
 		client := tamperingResidueClient{ownerFilterClient: relay, mu: &mu, tamper: &tamper, asked: &asked}
-		now := time.Now()
-		answers := &HostAnswers{Trust: e.trust, Inventory: DefaultHostInventoryPolicy(), Now: func() time.Time { return now }}
+		answers := &HostAnswers{Trust: e.trust, Inventory: DefaultHostInventoryPolicy(), Now: clock}
 		r := &HostReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), RemoteResolver: &stubResolver{provider: client},
 			HostAnswers: answers}
 		key := types.NamespacedName{Namespace: e.ns, Name: "host-a"}
@@ -116,28 +131,30 @@ var _ = Describe("Host residue report over the signed host answer (envtest)", fu
 		first := h.Status.AgentResidue.DeepCopy()
 
 		// The same report a minute later: agentResidue is not rewritten.
-		now = now.Add(time.Minute)
+		advance(time.Minute)
 		h = heartbeat()
 		Expect(h.Status.AgentResidue).To(Equal(first))
 		Expect(residueCond(h).LastTransitionTime).To(Equal(c.LastTransitionTime))
 
-		// A report altered in transit: the answer is not verified, and the
-		// Host's residue status stays as the last verified answer left it.
+		// A report altered in transit: the answer is not verified; the
+		// Host's mirror stays as the last verified answer left it, and its
+		// verdict is no longer presented as current (Unknown/Stale).
 		mu.Lock()
 		report = residueTestReport(residueTAP(1, providerv1.ResidueClass_RESIDUE_CLASS_INCONSISTENT))
-		tamper = true
+		taken, tamper = now, true
 		mu.Unlock()
-		now = now.Add(time.Minute)
+		advance(time.Minute)
 		h = heartbeat()
 		Expect(meta.IsStatusConditionTrue(h.Status.Conditions, HostConditionAgentAnswer)).To(BeFalse())
 		Expect(h.Status.AgentResidue).To(Equal(first))
-		Expect(residueCond(h).Reason).To(Equal(infravirtrigaudiov1beta1.HostReasonResidueUnrecorded))
+		Expect(residueCond(h).Status).To(Equal(metav1.ConditionUnknown))
+		Expect(residueCond(h).Reason).To(Equal(infravirtrigaudiov1beta1.HostReasonResidueStale))
 
 		// The same change, verified: a new observation.
 		mu.Lock()
 		tamper = false
 		mu.Unlock()
-		now = now.Add(time.Minute)
+		advance(time.Minute)
 		h = heartbeat()
 		Expect(residueCond(h).Reason).To(Equal(infravirtrigaudiov1beta1.HostReasonResidueInconsistent))
 		Expect(h.Status.AgentResidue.ObservedAt).NotTo(Equal(first.ObservedAt))

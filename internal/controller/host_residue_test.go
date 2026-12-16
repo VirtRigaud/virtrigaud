@@ -29,6 +29,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
@@ -89,7 +90,12 @@ func tamperedResidueAnswer(t require.TestingT, a *contracts.SignedAnswer) *contr
 	return &out
 }
 
-// newResidueFixture is a host whose agent reports report().
+// residueSnapshotAt is when the fixture host's agent took its residue
+// snapshot: the report's age follows the fixture clock from it.
+var residueSnapshotAt = map[*invFixture]time.Time{}
+
+// newResidueFixture is a host whose agent reports report(), its snapshot
+// taken when the fixture starts (retakeResidue takes a new one).
 func newResidueFixture(t *testing.T, report *func() *providerv1.ResidueReport) *invFixture {
 	f := newInvFixture(t, testPolicy(t))
 	f.signed.apiVersion = hostidentity.NetworkAgentAPIVersion
@@ -100,10 +106,19 @@ func newResidueFixture(t *testing.T, report *func() *providerv1.ResidueReport) *
 		if *report == nil {
 			return nil
 		}
-		return proto.CloneOf((*report)())
+		r := proto.CloneOf((*report)())
+		if r.GetState() == providerv1.ResidueReportState_RESIDUE_REPORT_STATE_MEASURED {
+			r.SnapshotAgeSeconds = uint32(f.clock.Now().Sub(residueSnapshotAt[f]) / time.Second)
+		}
+		return r
 	}
+	residueSnapshotAt[f] = f.clock.Now()
+	t.Cleanup(func() { delete(residueSnapshotAt, f) })
 	return f
 }
+
+// retakeResidue makes the fixture host's agent take a new snapshot now.
+func retakeResidue(f *invFixture) { residueSnapshotAt[f] = f.clock.Now() }
 
 // TestHostResidue: the heartbeat asks for the residue report; a verified
 // report sets agentResidue (counts and up to 16 placements that are not
@@ -194,6 +209,56 @@ func TestHostResidue(t *testing.T) {
 	assert.Nil(t, h.Status.AgentResidue)
 }
 
+// residueGauge is virtrigaud_host_residue_items of the fixture's Provider
+// and class.
+func residueGauge(t *testing.T, class string) float64 {
+	t.Helper()
+	families, err := ctrlmetrics.Registry.Gather()
+	require.NoError(t, err)
+	for _, fam := range families {
+		if fam.GetName() != "virtrigaud_host_residue_items" {
+			continue
+		}
+		for _, m := range fam.GetMetric() {
+			labels := map[string]string{}
+			for _, lp := range m.GetLabel() {
+				labels[lp.GetName()] = lp.GetValue()
+			}
+			if labels["provider"] == clusteredNS+"/prov-cluster" && labels["class"] == class {
+				return m.GetGauge().GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+// TestHostResidue_StaleSnapshot: a verified report whose snapshot is older
+// than three minutes (the agent's collection keeps failing) is Unknown/Stale
+// and leaves the residue metric; a new snapshot restores the verdict.
+// snapshotAt moves only in steps of five minutes.
+func TestHostResidue_StaleSnapshot(t *testing.T) {
+	report := func() *providerv1.ResidueReport {
+		return residueTestReport(residueTAP(1, providerv1.ResidueClass_RESIDUE_CLASS_UNRECORDED))
+	}
+	f := newResidueFixture(t, &report)
+	h := f.reconcile(t)
+	requireCond(t, h, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionTrue, infravirtrigaudiov1beta1.HostReasonResidueUnrecorded)
+	require.NotNil(t, h.Status.AgentResidue.SnapshotAt)
+	assert.Equal(t, f.clock.Now().Truncate(residueSnapshotGrain).Unix(), h.Status.AgentResidue.SnapshotAt.Unix())
+	assert.Equal(t, 1.0, residueGauge(t, "Unrecorded"))
+
+	f.clock.advance(residueStaleAfter + time.Second)
+	h = f.reconcile(t)
+	requireCond(t, h, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionUnknown, infravirtrigaudiov1beta1.HostReasonResidueStale)
+	assert.Equal(t, 0.0, residueGauge(t, "Unrecorded"))
+
+	retakeResidue(f)
+	f.clock.advance(time.Second)
+	h = f.reconcile(t)
+	requireCond(t, h, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionTrue, infravirtrigaudiov1beta1.HostReasonResidueUnrecorded)
+	assert.Equal(t, 1.0, residueGauge(t, "Unrecorded"))
+}
+
 // residueEvents drains the recorded events and counts the HostResidue ones
 // of type typ.
 func residueEvents(f *invFixture, typ string) int {
@@ -250,7 +315,16 @@ func TestHostResidue_UnverifiedIgnored(t *testing.T) {
 	h = f.reconcile(t)
 	requireCond(t, h, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing)
 	assert.Equal(t, want, h.Status.AgentResidue, "an unverified report changed agentResidue")
-	assert.Equal(t, wantCond, meta.FindStatusCondition(h.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue))
+	// The last verdict is not presented as current (Unknown/Stale), and the
+	// host leaves the residue metric.
+	requireCond(t, h, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionUnknown, infravirtrigaudiov1beta1.HostReasonResidueStale)
+	assert.Equal(t, 0.0, residueGauge(t, "Inconsistent"))
+	f.signed.tamperResidue = false
+	f.clock.advance(time.Second)
+	h = f.reconcile(t)
+	assert.Equal(t, wantCond.Reason, cond(t, h, infravirtrigaudiov1beta1.HostConditionResidue).Reason, "a verified answer restores it")
+	assert.Equal(t, 1.0, residueGauge(t, "Inconsistent"))
+	f.signed.tamperResidue = true
 
 	// An unsigned answer likewise.
 	f.signed.tamperResidue, f.signed.unsigned = false, true

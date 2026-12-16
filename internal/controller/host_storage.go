@@ -181,8 +181,10 @@ func clearAgentAnswerStatus(host *infravirtrigaudiov1beta1.Host) {
 }
 
 // markAgentAnswerStale is a heartbeat that got no verified answer from a
-// host it still polls (markStorePressureStale, markStorageStale).
+// host it still polls (markStorePressureStale, markStorageStale,
+// markResidueStale).
 func markAgentAnswerStale(host *infravirtrigaudiov1beta1.Host) {
 	markStorePressureStale(host)
 	markStorageStale(host)
+	markResidueStale(host)
 }

@@ -796,6 +796,15 @@ spec:
                     maxItems: 16
                     type: array
                     x-kubernetes-list-type: atomic
+                  snapshotAt:
+                    description: |-
+                      SnapshotAt is when the agent took the snapshot, rounded down to five
+                      minutes (so a new snapshot of the same content rewrites it at most
+                      every five minutes); unset when not measured. The HostResidue
+                      condition is Unknown (Stale) while the snapshot is older than three
+                      minutes.
+                    format: date-time
+                    type: string
                   tapListOverflow:
                     description: |-
                       TapListOverflow reports that the host has more TAPs than one list
