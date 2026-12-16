@@ -65,7 +65,7 @@ var errResidueUnstable = errors.New("an executor step ended during every residue
 type residueStore interface {
 	ResidueView(ctx context.Context, uids []string, also func(tx *journal.Tx) ([]string, error)) (opstore.ResidueView, error)
 	ResidueReady() error
-	ResidueTombstoned(ctx context.Context, vm string, binding []byte) error
+	ResidueCollectIntent(ctx context.Context, vm string, binding []byte, kind string) error
 	RecordResidueCollected(ctx context.Context, vm string, binding []byte, kind string, n int) error
 }
 
@@ -242,7 +242,9 @@ type residueUnit struct {
 // collectTombstoned collects the tombstoned residue of the latest snapshot,
 // at most residueCollectPerPass items, each through the executor, which
 // takes the item's VM lock and reads every condition of the rule again
-// under it: the snapshot only nominates candidates. It does nothing when
+// under it, the last of them the store's proof, committed with an intent
+// audit record before anything is removed: the snapshot only nominates
+// candidates. It does nothing when
 // the executor collects nothing or the store would not admit operations.
 // Each removal is logged and audited; a removal that failed is left for
 // the next pass, and so is what a pass that ran past residueTimeout did not
@@ -291,8 +293,12 @@ func (c *residueCollector) collectTombstoned(ctx context.Context) {
 		tried++
 		item := it.Item
 		item.Kind = kind
-		out, err := c.collector.CollectResidue(pctx, item, c.store.ResidueTombstoned)
 		name := kind.String()
+		// The proof, and the intent record before any removal.
+		intent := func(ctx context.Context, vm string, binding []byte) error {
+			return c.store.ResidueCollectIntent(ctx, vm, binding, name)
+		}
+		out, err := c.collector.CollectResidue(pctx, item, intent)
 		switch {
 		case err != nil:
 			left++

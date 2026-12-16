@@ -269,9 +269,11 @@ type ResidueScanner interface {
 }
 
 // ResidueProof proves, from the operation store, that the placement (vm,
-// binding) was deleted on this host and nothing of it is live in the store
-// (binding nil: of the VM, for an item keyed by the VM UID alone); any error
-// leaves the residue in place. *opstore.Store's ResidueTombstoned is one.
+// binding) was deleted on this host and nothing of it is recorded in the
+// store (binding nil: of the VM, for an item keyed by the VM UID alone), and
+// records the intent to remove the item; any error leaves the residue in
+// place. The agent's is *opstore.Store's ResidueCollectIntent (proof and
+// intent audit record in one transaction).
 type ResidueProof func(ctx context.Context, vm string, binding []byte) error
 
 // ResidueOutcome is what one CollectResidue did.

@@ -76,8 +76,9 @@ var _ executor.ResidueCollector = (*Executor)(nil)
 //  1. the executor holds no record and no uid claim of the item's placement
 //     (of the VM at all, for an item keyed by the VM UID alone);
 //  2. the VM's leaf is absent or empty, and no VMM of the VM is found;
-//  3. proof: the store's VM tombstone of the placement, and no live store
-//     record of the VM.
+//  3. proof: the store's VM tombstone of the placement, and no store record
+//     of the VM, committed with the intent audit record (no removal when
+//     either fails).
 //
 // Then it removes the item: every TAP whose stamp parses and names exactly
 // the VM and the item's binding, under the name the stamp's VM and NIC

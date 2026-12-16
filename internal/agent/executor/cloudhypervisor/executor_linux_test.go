@@ -146,6 +146,9 @@ type hx struct {
 	// onNewExec, when set, configures each new executor before the store
 	// recovers on it (as the agent attaches its network at start).
 	onNewExec func(e *ch.Executor)
+	// auditMu guards audit, the audit events the store emitted.
+	auditMu sync.Mutex
+	audit   []opstore.AuditEvent
 }
 
 func testOptions(t *testing.T) ch.Options {
@@ -185,7 +188,11 @@ func (x *hx) boot(fresh bool) {
 	ctx := context.Background()
 	x.newExec()
 	o := opstore.Options{Journal: storage.JournalOptions(journal.Options{Dir: x.dir, FS: x.mem, OpenTimeout: 200 * time.Millisecond}),
-		Executor: x.wrap}
+		Executor: x.wrap, Audit: func(ev opstore.AuditEvent) {
+			x.auditMu.Lock()
+			defer x.auditMu.Unlock()
+			x.audit = append(x.audit, ev)
+		}}
 	s, err := opstore.Open(ctx, o)
 	require.NoError(t, err)
 	x.s = s

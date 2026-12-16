@@ -2083,7 +2083,8 @@ const (
 	// an item keyed by the VM UID alone), read under the VM's lock.
 	ResidueCollectTombstone Name = "residue-collect-tombstone"
 	// ResidueCollectNoLiveRecord: tombstoned residue is collected only when
-	// the store holds no live VM record of the VM, read under its lock.
+	// the store holds no VM record of the VM at all (even one whose own
+	// placement is tombstoned: fail closed), read under its lock.
 	ResidueCollectNoLiveRecord Name = "residue-collect-no-live-record"
 	// ResidueCollectNoExecutorClaim: tombstoned residue is collected only
 	// when no executor record or uid claim names the item's placement (any
@@ -2110,6 +2111,10 @@ const (
 	// a directory (not a symbolic link), a temporary file only when it is a
 	// regular file.
 	ResidueCollectShape Name = "residue-collect-shape"
+	// ResidueCollectIntent: before an item of tombstoned residue is removed,
+	// the residue proof and the intent audit event (with the VM tombstone's
+	// Delete) are committed in one transaction; no removal without it.
+	ResidueCollectIntent Name = "residue-collect-intent"
 	// CHForgetUnlistedTAPs: the forget step also releases every TAP stamped
 	// for the placement that the VM record does not list, before the uid
 	// claim is released.
@@ -2369,6 +2374,6 @@ func All() []Name {
 		ResidueStableSnapshot, ResidueMutationCounter, ResidueSnapshotFresh,
 		ResidueCollectStoreReady, ResidueCollectTombstone, ResidueCollectNoLiveRecord, ResidueCollectNoExecutorClaim,
 		ResidueCollectNoVMM, ResidueStampExact, ResidueCollectVMLock, ResidueCollectBounded, ResidueCollectShape,
-		CHForgetUnlistedTAPs,
+		CHForgetUnlistedTAPs, ResidueCollectIntent,
 	}
 }

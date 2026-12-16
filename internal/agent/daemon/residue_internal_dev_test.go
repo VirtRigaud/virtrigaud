@@ -70,13 +70,18 @@ type fakeResidueStore struct {
 	view     opstore.ResidueView
 	asked    []string
 	notReady error
+	intents  []string
 	audited  []string
 }
 
 func (f *fakeResidueStore) ResidueReady() error { return f.notReady }
 
-func (f *fakeResidueStore) ResidueTombstoned(context.Context, string, []byte) error {
-	return f.notReady
+func (f *fakeResidueStore) ResidueCollectIntent(_ context.Context, vm string, _ []byte, kind string) error {
+	if f.notReady != nil {
+		return f.notReady
+	}
+	f.intents = append(f.intents, kind+"/"+vm)
+	return nil
 }
 
 func (f *fakeResidueStore) RecordResidueCollected(_ context.Context, vm string, _ []byte, kind string, _ int) error {
@@ -233,6 +238,7 @@ func TestCollectTombstoned(t *testing.T) {
 		assert.NotEqual(t, residue.KindFilterChain, it.Kind)
 	}
 	assert.Len(t, st.audited, 4)
+	assert.Equal(t, st.audited, st.intents, "an intent before each removal")
 	assert.Equal(t, uint64(2), c.collected[residue.KindTAP.String()])
 	assert.Equal(t, scans+1, sc.scans, "the snapshot is taken again after the removals")
 }

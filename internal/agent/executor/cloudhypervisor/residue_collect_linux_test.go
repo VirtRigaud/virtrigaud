@@ -112,9 +112,64 @@ func (l *leftovers) items() []residue.Item {
 	}
 }
 
-// collect collects it with the store's proof.
+// collect collects it with the store's proof and intent record, as the
+// agent does.
 func (l *leftovers) collect(it residue.Item) (executor.ResidueOutcome, error) {
-	return l.x.exec.CollectResidue(context.Background(), it, l.x.s.ResidueTombstoned)
+	return l.collectCtx(context.Background(), it)
+}
+
+func (l *leftovers) collectCtx(ctx context.Context, it residue.Item) (executor.ResidueOutcome, error) {
+	return l.x.exec.CollectResidue(ctx, it, func(ctx context.Context, vm string, b []byte) error {
+		return l.x.s.ResidueCollectIntent(ctx, vm, b, it.Kind.String())
+	})
+}
+
+// intents are the residue collection intents the store committed.
+func (x *hx) intents() []opstore.AuditEvent {
+	x.auditMu.Lock()
+	defer x.auditMu.Unlock()
+	var out []opstore.AuditEvent
+	for _, ev := range x.audit {
+		if ev.Event == opstore.EventResidueCollectIntent {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// TestCollectResidue_IntentBeforeRemoval: the intent record is committed
+// before the item is removed (the item is still there when it is
+// written), one per collected item; an intent that cannot be written
+// (its context ended) removes nothing.
+func TestCollectResidue_IntentBeforeRemoval(t *testing.T) {
+	l := newLeftovers(t)
+	// The write fails: nothing removed, nothing recorded.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, it := range l.items() {
+		out, err := l.collectCtx(ctx, it)
+		require.NoError(t, err)
+		assert.Equal(t, ch.SkipStore, out.Skipped, "kind %s", it.Kind)
+	}
+	l.requireAllPresent("an intent that was not written")
+	require.Empty(t, l.x.intents())
+
+	for i, it := range l.items() {
+		out, err := l.x.exec.CollectResidue(context.Background(), it, func(ctx context.Context, vm string, b []byte) error {
+			before := l.present()
+			err := l.x.s.ResidueCollectIntent(ctx, vm, b, it.Kind.String())
+			assert.Equal(t, before, l.present(), "nothing is removed before the intent")
+			assert.Len(t, l.x.intents(), i+1, "the intent is committed before the removal")
+			return err
+		})
+		require.NoError(t, err)
+		assert.Positive(t, out.Removed, "kind %s", it.Kind)
+	}
+	evs := l.x.intents()
+	require.Len(t, evs, len(l.items()))
+	assert.Contains(t, evs[0].Reason, "RESIDUE_KIND_TAP binding="+hexs(l.b))
+	assert.Equal(t, opstore.ResidueActor, evs[0].Actor)
+	assert.NotEmpty(t, evs[0].Ref.OpID, "the tombstone's Delete")
 }
 
 // present lists which of the placement's leftovers are still on the host.
@@ -351,7 +406,7 @@ func TestCollectResidue_NewPlacementDuringCollection(t *testing.T) {
 	done := make(chan opstore.OpView, 1)
 	raced := false
 	racing := func(ctx context.Context, vm string, binding []byte) error {
-		err := x.s.ResidueTombstoned(ctx, vm, binding)
+		err := x.s.ResidueCollectIntent(ctx, vm, binding, residue.KindTAP.String())
 		if !raced {
 			raced = true
 			ref := x.admit(l.vm, b2, kCreate, pl)

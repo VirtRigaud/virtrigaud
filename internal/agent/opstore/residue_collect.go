@@ -30,6 +30,11 @@ import (
 
 // The residue collection's audit.
 const (
+	// EventResidueCollectIntent is the audit event the agent writes before
+	// it removes one item of tombstoned residue, with the proof (the VM
+	// tombstone's Delete and its terminal position); nothing is removed
+	// unless it was committed.
+	EventResidueCollectIntent = "residue_collect_intent"
 	// EventResidueCollected is the audit event of one item of tombstoned
 	// residue the agent removed.
 	EventResidueCollected = "residue_collected"
@@ -37,77 +42,127 @@ const (
 	ResidueActor = "agent/residue"
 )
 
-// Errors of ResidueTombstoned: the placement is not proven deleted, and its
+// Errors of the residue proof: the placement is not proven deleted, and its
 // residue is left in place.
 var (
 	// ErrResidueNotTombstoned: the store holds no VM tombstone of the
 	// placement (of the VM, for an item keyed by the VM UID alone).
 	ErrResidueNotTombstoned = errors.New("the store holds no VM tombstone of the placement")
-	// ErrResidueLiveRecord: the store holds a VM record of the VM whose own
-	// placement is not tombstoned.
-	ErrResidueLiveRecord = errors.New("the store holds a live VM record of the VM")
+	// ErrResidueLiveRecord: the store holds a VM record of the VM.
+	ErrResidueLiveRecord = errors.New("the store holds a VM record of the VM")
 )
 
-// ResidueTombstoned proves, from the store alone, that the residue of the
-// placement (vm, binding) is the store's to collect: in one read
-// transaction, the store holds the placement's VM tombstone (with binding
-// nil, for an item keyed by the VM UID alone: a VM tombstone of vm of any
-// binding), and no live VM record of vm (none, or one whose own placement
-// is tombstoned). Only a completed Delete writes a VM tombstone, and no
-// rollback writes the record again. It answers only from a store that
-// would admit operations (ErrStoreQuarantined, ErrNotReady otherwise),
-// before and after the read, so a quarantine or a re-enrolment freeze that
-// lands while it reads voids the proof. Any error leaves the residue.
-//
-// The executor calls it under the VM's lock, immediately before it removes
-// an item: a step of a new placement of vm (a Create admitted after this
-// read) waits for that lock.
+// residueTomb is the VM tombstone a residue proof rests on.
+type residueTomb struct {
+	binding []byte
+	t       *pb.VMTombstone
+}
+
+// residueProof is the residue proof of the placement (vm, binding) in tx:
+// the store holds the placement's VM tombstone (binding nil: any VM
+// tombstone of vm, the latest Delete's is returned), and no VM record of vm
+// at all. A record whose own placement is tombstoned is not a state the
+// store writes, so it is refused like any other: fail closed.
+func residueProof(tx *journal.Tx, vm string, binding []byte) (residueTomb, error) {
+	if vm == "" || len(vm) > 1024 || (binding != nil && len(binding) != idLen) {
+		return residueTomb{}, fmt.Errorf("%w: a malformed placement", ErrResidueNotTombstoned)
+	}
+	prefix := lp(vm)
+	var best residueTomb
+	found := false
+	if err := tx.ForEach(bucketVMTombstones, prefix, func(k, raw []byte) error {
+		b := k[len(prefix):]
+		if len(b) != idLen || (binding != nil && !bytes.Equal(b, binding)) {
+			return nil
+		}
+		t := &pb.VMTombstone{}
+		if err := unmarshalRecord(raw, t); err != nil {
+			return err
+		}
+		if !found || t.GetTerminalSeq() > best.t.GetTerminalSeq() {
+			best, found = residueTomb{binding: append([]byte(nil), b...), t: t}, true
+		}
+		return nil
+	}); err != nil {
+		return residueTomb{}, err
+	}
+	if !found && !guard.Off(guard.ResidueCollectTombstone) {
+		return residueTomb{}, ErrResidueNotTombstoned
+	}
+	if !found {
+		best = residueTomb{binding: binding, t: &pb.VMTombstone{}}
+	}
+	ok, err := has(tx, bucketVMs, []byte(vm))
+	if err != nil {
+		return residueTomb{}, err
+	}
+	if ok && !guard.Off(guard.ResidueCollectNoLiveRecord) {
+		return residueTomb{}, ErrResidueLiveRecord
+	}
+	return best, nil
+}
+
+// ResidueTombstoned proves, from the store alone and reading only, that the
+// residue of the placement (vm, binding) is the store's to collect: in one
+// read transaction, the store holds the placement's VM tombstone (with
+// binding nil, for an item keyed by the VM UID alone: a VM tombstone of vm
+// of any binding), and no VM record of vm. Only a completed Delete writes a
+// VM tombstone, and no rollback writes the record again. It answers only
+// from a store that would admit operations (ErrStoreQuarantined,
+// ErrNotReady otherwise), before and after the read, so a quarantine or a
+// re-enrolment freeze that lands while it reads voids the proof. Any error
+// leaves the residue. ResidueCollectIntent is the same proof, recorded.
 func (s *Store) ResidueTombstoned(ctx context.Context, vm string, binding []byte) error {
 	if err := s.ResidueReady(); err != nil && !guard.Off(guard.ResidueCollectStoreReady) {
 		return err
 	}
-	if vm == "" || len(vm) > 1024 || (binding != nil && len(binding) != idLen) {
-		return fmt.Errorf("residue proof: %w: a malformed placement", ErrResidueNotTombstoned)
-	}
 	err := s.j.View(ctx, func(tx *journal.Tx) error {
-		prefix := lp(vm)
-		var tombs [][]byte
-		if err := tx.ForEach(bucketVMTombstones, prefix, func(k, _ []byte) error {
-			if b := k[len(prefix):]; len(b) == idLen {
-				tombs = append(tombs, append([]byte(nil), b...))
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		has := func(b []byte) bool {
-			for _, t := range tombs {
-				if bytes.Equal(t, b) {
-					return true
-				}
-			}
-			return false
-		}
-		if !guard.Off(guard.ResidueCollectTombstone) {
-			if binding == nil && len(tombs) == 0 {
-				return ErrResidueNotTombstoned
-			}
-			if binding != nil && !has(binding) {
-				return ErrResidueNotTombstoned
-			}
-		}
-		rec := &pb.VMRecord{}
-		ok, err := get(tx, bucketVMs, []byte(vm), rec)
-		if err != nil {
-			return err
-		}
-		if ok && !has(rec.GetBindingId()) && !guard.Off(guard.ResidueCollectNoLiveRecord) {
-			return ErrResidueLiveRecord
-		}
-		return nil
+		_, err := residueProof(tx, vm, binding)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("residue proof: %w", err)
+	}
+	if err := s.ResidueReady(); err != nil && !guard.Off(guard.ResidueCollectStoreReady) {
+		return err
+	}
+	return nil
+}
+
+// ResidueCollectIntent is the residue proof of ResidueTombstoned and its
+// record, in one write transaction: when the proof holds, it commits the
+// audit event EventResidueCollectIntent (kind, VM UID, binding, and the
+// proof: the VM tombstone's Delete op_id, enrolment and terminal position)
+// before anything is removed. Any error (the proof, the write, a store that
+// does not admit operations before the transaction or after its commit)
+// means the item must not be removed.
+//
+// The executor calls it under the VM's lock, immediately before it removes
+// an item: a step of a new placement of vm (a Create admitted after this
+// transaction) waits for that lock.
+func (s *Store) ResidueCollectIntent(ctx context.Context, vm string, binding []byte, kind string) error {
+	if err := s.ResidueReady(); err != nil && !guard.Off(guard.ResidueCollectStoreReady) {
+		return err
+	}
+	buf := s.newAuditBuf()
+	s.mu.Lock()
+	_, err := s.j.Update(ctx, func(tx *journal.Tx) error {
+		tomb, err := residueProof(tx, vm, binding)
+		if err != nil {
+			return err
+		}
+		if guard.Off(guard.ResidueCollectIntent) {
+			return nil
+		}
+		reason := fmt.Sprintf("%s binding=%s delete_op=%s terminal_seq=%d", kind, hex.EncodeToString(tomb.binding),
+			hex.EncodeToString(tomb.t.GetDeleteOpId()), tomb.t.GetTerminalSeq())
+		return buf.write(tx, AuditEvent{Event: EventResidueCollectIntent, VMUID: vm, Actor: ResidueActor, Reason: reason,
+			Ref: OpRef{EnrolmentID: tomb.t.GetEnrolmentId(), OpID: tomb.t.GetDeleteOpId()}})
+	})
+	s.mu.Unlock()
+	s.settle(buf, err)
+	if err != nil {
+		return fmt.Errorf("residue collection intent: %w", err)
 	}
 	if err := s.ResidueReady(); err != nil && !guard.Off(guard.ResidueCollectStoreReady) {
 		return err
