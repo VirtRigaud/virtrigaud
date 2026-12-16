@@ -176,9 +176,9 @@ func TestCollectResidue_TombstonedLeftovers(t *testing.T) {
 // is removed.
 func TestCollectResidue_EachConditionBlocks(t *testing.T) {
 	cases := []struct {
-		name  string
-		break_ func(l *leftovers) (undo func())
-		why   string
+		name    string
+		breakIt func(l *leftovers) (undo func())
+		why     string
 	}{
 		{"an executor record of the placement", func(l *leftovers) func() {
 			p := filepath.Join(l.x.opts.StateDir, "vms", l.vm+".json")
@@ -235,7 +235,7 @@ func TestCollectResidue_EachConditionBlocks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLeftovers(t)
-			undo := tc.break_(l)
+			undo := tc.breakIt(l)
 			for _, it := range l.items() {
 				it.VMUID = l.vm
 				out, err := l.collect(it)
