@@ -948,13 +948,15 @@ func (s *Server) signAnswerUnder(ctx context.Context, lim *sourceLimiter, nonce 
 	return s.signWith(c, h, build)
 }
 
-// signWith builds the answer for h with build and signs it. An inventory that
-// cannot be signed is replaced, never signed as it is: by an OVER_LIMIT
-// inventory that lists nothing when the size is the problem, by an
-// UNREADABLE (probe_failed) one when it breaks a field rule, and by none when
-// that replacement fails too, so the rest of the answer is still delivered.
+// signWith builds the answer for h with build and signs it. An answer above
+// its size bound first loses its residue report's placements (the report
+// keeps its counts, over its limit). An inventory that cannot be signed is
+// replaced, never signed as it is: by an OVER_LIMIT inventory that lists
+// nothing when the size is the problem, by an UNREADABLE (probe_failed) one
+// when it breaks a field rule, and by none when that replacement fails too,
+// so the rest of the answer is still delivered.
 func (s *Server) signWith(c *Credentials, h answer.Host, build func(answer.Host) (proto.Message, error)) *providerv1.SignedBlob {
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 4; attempt++ {
 		body, err := build(h)
 		if err == nil {
 			var blob *providerv1.SignedBlob
@@ -966,10 +968,13 @@ func (s *Server) signWith(c *Credentials, h answer.Host, build func(answer.Host)
 		case errors.Is(err, answer.ErrNoAnswer):
 			s.opts.Log.V(1).Info("no signed answer", "why", err.Error())
 			return nil
+		case errors.Is(err, inventory.ErrTooLarge) && !h.ResidueCountsOnly:
+			// The residue report is detective only: it gives way first.
+			h.ResidueCountsOnly = true
 		case h.Inventory != nil && (errors.Is(err, answer.ErrInvalidInventory) || errors.Is(err, inventory.ErrTooLarge)):
 			s.logNoAnswer(err, "the host inventory cannot be signed; replacing it")
 			switch {
-			case attempt >= 1:
+			case attempt >= 2:
 				h.Inventory = nil
 			case errors.Is(err, inventory.ErrTooLarge):
 				h.Inventory = inventory.OverLimit(h.InventoryRequested, inventory.ReasonInventoryTooLarge)

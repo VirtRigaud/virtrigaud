@@ -86,4 +86,15 @@ func TestHostAnswerResidue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, providerv1.ResidueReportState_RESIDUE_REPORT_STATE_NOT_MEASURED, a.GetResidue().GetState())
 	assert.Empty(t, a.GetResidue().GetPlacements())
+
+	// Counts only (an answer above its size bound): the placements go, the
+	// counts stay, and the report says it is over its limit.
+	h.Residue, h.ResidueCountsOnly = measuredResidue(1), true
+	a, err = answer.HostAnswer(h)
+	require.NoError(t, err)
+	r := a.GetResidue()
+	require.NoError(t, hostidentity.VerifyResidue(r, 1))
+	assert.True(t, r.GetOverLimit())
+	assert.Empty(t, r.GetPlacements())
+	assert.Equal(t, measuredResidue(1).GetCounts()[0].GetCount(), r.GetCounts()[0].GetCount())
 }

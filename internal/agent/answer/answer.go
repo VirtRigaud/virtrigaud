@@ -392,6 +392,11 @@ type Host struct {
 	// then always: NOT_MEASURED when it is nil or breaks the contract's
 	// rules (hostResidue).
 	Residue *providerv1.ResidueReport
+	// ResidueCountsOnly makes the residue report keep its counts and list
+	// no placement (over its limit), so that an answer above its size bound
+	// is made smaller before anything else is dropped (the server sets it
+	// on a second try).
+	ResidueCountsOnly bool
 }
 
 // HostAnswer builds the HostAnswer for h. It returns ErrNoAnswer when h has no
@@ -454,7 +459,7 @@ func HostAnswer(h Host) (*providerv1.HostAnswer, error) {
 		return nil, err
 	}
 	a.Network = nw
-	a.Residue = hostResidue(h.ResidueRequested, h.Residue)
+	a.Residue = hostResidue(h.ResidueRequested, h.Residue, h.ResidueCountsOnly)
 	return a, nil
 }
 
@@ -465,8 +470,9 @@ func HostAnswer(h Host) (*providerv1.HostAnswer, error) {
 // (hostidentity.VerifyResidue) before it is signed. A missing report, or one
 // that breaks a rule, is replaced by NOT_MEASURED: the report is detective
 // only, so a fault in it never costs the host its answer, and a broken one
-// is never signed.
-func hostResidue(requested uint32, r *providerv1.ResidueReport) *providerv1.ResidueReport {
+// is never signed. countsOnly drops a measured report's placements (it is
+// then over its limit), keeping its counts.
+func hostResidue(requested uint32, r *providerv1.ResidueReport, countsOnly bool) *providerv1.ResidueReport {
 	if requested == 0 && !guard.Off(guard.ResidueOnlyWhenAsked) {
 		return nil
 	}
@@ -475,6 +481,9 @@ func hostResidue(requested uint32, r *providerv1.ResidueReport) *providerv1.Resi
 	}
 	out := proto.CloneOf(r)
 	out.RequestedVersion, out.Version = requested, max(min(requested, hostidentity.ResidueVersion), 1)
+	if countsOnly && len(out.GetPlacements()) != 0 {
+		out.Placements, out.OverLimit = nil, true
+	}
 	if err := hostidentity.VerifyResidue(out, requested); err != nil && !guard.Off(guard.ResidueInvalidNotSigned) {
 		return residue.NotMeasured(requested)
 	}
