@@ -66,6 +66,12 @@ const (
 	// and claim_release, and nothing else; it is separate so that a requester of the other
 	// actions does not gain them (the chart binds it to nobody).
 	RecoveryOperationRequesterRole = "virtrigaud-fencing-operation-requester"
+	// RecoveryPlacementRequesterRole names the opt-in ClusterRole that may
+	// file placement_delete, and nothing else: removing a VM's placement and
+	// its disks from a host is a stronger power than settling an operation,
+	// so neither other requester role grants it (the chart binds it to
+	// nobody).
+	RecoveryPlacementRequesterRole = "virtrigaud-fencing-placement-requester"
 	// RecoveryApproverRole names the opt-in ClusterRole that may approve
 	// recovery requests (the chart binds it to nobody).
 	RecoveryApproverRole = "virtrigaud-fencing-approver"
