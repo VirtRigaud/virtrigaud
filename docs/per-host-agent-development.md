@@ -1943,7 +1943,9 @@ The agent of the Cloud Hypervisor executor takes a read-only snapshot of what th
 host holds for VM placements, and puts its report in every signed answer to a
 `GetHostInfo` that asks for it (see
 [Residue report](operation-grants-wire-shape.md#residue-report)); the manager asks on
-every heartbeat. Nothing is removed: the report is evidence and a discovery tool.
+every heartbeat. The report itself removes nothing: it is evidence and a discovery
+tool. Only tombstoned residue is collected, by the agent, re-checked item by item
+([Tombstoned residue collection](#tombstoned-residue-collection-development-builds)).
 
 - **What a snapshot reads.** The executor's VM records (`vms/<vm>.json`), uid claims
   (`uids/<uid>`) and temporary files (`vms/<vm>.json.tmp`, `uids/.claim-<vm>`), the
@@ -1998,6 +2000,59 @@ every heartbeat. Nothing is removed: the report is evidence and a discovery tool
 The manager mirrors a verified report into `Host.status.agentResidue` and the
 `HostResidue` condition, without the owner names (see
 [Host residue](clustered-observability.md#host-residue)).
+
+### Tombstoned residue collection (development builds)
+
+After each snapshot (so at most once a minute), the agent of the Cloud Hypervisor
+executor removes the items the snapshot classified `TOMBSTONED`: what a crash or a
+partial failure after a Delete's `forget` step left of a placement whose Delete the
+host itself completed. The snapshot only nominates candidates; it is never acted on.
+Nothing of another class is ever removed: `OWNED`, `UNRECORDED` and `INCONSISTENT`
+items (a force-deleted or orphaned VM whose Delete never ran, a lost or replaced
+store, an unstamped TAP, an executor record without its store record) stay reported.
+
+- **The rule.** An item is removed only when it is provably unowned. Under the VM's
+  lock, taken only when it is free (a VM whose step or network reconcile is running is
+  left for the next pass), the agent reads again, in this order, and leaves the item at
+  the first condition that does not hold or cannot be read:
+  1. the executor holds no VM record and no uid claim of the item's placement (of the
+     VM at all, for an item keyed by the VM UID alone);
+  2. the VM's leaf is absent or empty, and no VMM of the VM is found (a process in the
+     leaf is unknown, never "not found");
+  3. in one read transaction of the operation store, which must admit operations (not
+     quarantined, recovered, continuity established, no re-enrolment freeze; checked
+     before and after the read): the store holds the VM tombstone of the item's
+     placement (any of the VM's, for an item keyed by the VM UID alone), and no live
+     store VM record of the VM (none, or one whose own placement is tombstoned).
+
+  A Create of a new placement of the same VM admitted after that read cannot touch the
+  host before the removal ends: its steps wait for the VM's lock, and from then on its
+  store record leaves every item of the old placement in place.
+- **What is removed.** A TAP: every TAP whose stamp parses and names exactly the VM
+  and the placement's binding, under the name the stamp's VM and NIC derive (the net
+  helper checks the stamp again at `TAP_DELETE`); its filter chain goes with it. A VM
+  leaf (the VMM helper refuses a leaf a process lives in). A runtime directory, only
+  when it is a directory (a symbolic link of its name is left, and nothing inside is
+  followed). A temporary file (`vms/<vm>.json.tmp`, `uids/.claim-<vm>`), only when it
+  is a regular file. Never an executor record, a uid claim, a storage binding (storage
+  tombstones keep their own retention, see
+  [Storage pools](#storage-pools-development-builds)) or a store record. TAPs are not
+  collected while the TAP list overflows one answer.
+- **Bounds and failures.** At most 16 items a pass, none while the store does not
+  admit operations or the agent is stopping its VMs. Each item is removed on its own
+  and idempotently: a missing item is already collected, a removal that fails stays
+  for the next pass, and an agent that stops mid-pass leaves only items that still
+  satisfy the rule or are gone.
+- **Audit.** Each removal is logged and written to the store's audit as
+  `residue_collected`, actor `agent/residue`, with the kind, the VM UID, the binding
+  and how many objects went (never a path, a TAP name or an address); the audit
+  reaches the system journal like every audit event. A pass that removed anything
+  takes the snapshot again, so the report's counts show what is left.
+
+Guards: `residue-collect-store-ready`, `residue-collect-tombstone`,
+`residue-collect-no-live-record`, `residue-collect-no-executor-claim`,
+`residue-collect-no-vmm`, `residue-stamp-exact`, `residue-collect-vm-lock`,
+`residue-collect-bounded`, `residue-collect-shape`.
 
 ### Binding codecs (development builds)
 
@@ -3091,10 +3146,12 @@ above 256 KiB.
 - `power-off` sends `vmm.shutdown`, waits up to 10 s, then kills the leaf.
 - `kill` kills the leaf and checks it is empty; its goal is the leaf's
   absence.
-- `forget` removes the runtime directory, the VM leaf (which releases the
-  helper's uid binding), the VM record and the uid claim, in that order, and
-  refuses while a VMM is found. A leaf that cannot be removed keeps the
-  record and the claim.
+- `forget` releases the VM's TAPs (those its record lists, then every other
+  TAP whose stamp names exactly the VM and the placement: a crash between a
+  TAP's creation and the record's write), then removes the runtime directory,
+  the VM leaf (which releases the helper's uid binding), the VM record and the
+  uid claim, in that order, and refuses while a VMM is found. A leaf that
+  cannot be removed keeps the record and the claim.
 
 Reconfigure is not supported yet. A Create needs its request bytes; every
 other kind runs from the VM record.
@@ -3637,7 +3694,12 @@ released is never counted done, and no boot starts a VM without a NIC it
 asks for (see the `launch` and `boot` steps above). The forget step marks the NIC
 releasing in the VM record first and stops, keeping the record and the uid
 claim, while a TAP is not released: a uid is never claimed again while a TAP
-it owns exists.
+it owns exists. It then also releases every TAP whose stamp names exactly the VM
+and the placement that the record does not list (a TAP made before a crash
+stopped the record's write); a TAP of the VM stamped for another binding, or
+unstamped, is left. When the TAPs cannot be listed in one answer, it releases each
+of the VM's NIC names for the placement instead, which the helper refuses for a TAP
+stamped otherwise. Guard: `ch-forget-unlisted-taps`.
 
 **Anti-spoofing is refused before anything runs.** A NIC with an
 anti-spoofing mode (`MACOnly`, `Strict`) is realised only while the net

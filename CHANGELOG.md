@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 14:00] - Agent collects tombstoned host residue, and forget releases TAPs stamped for the placement its record does not list (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/opstore/residue_collect.go`: `ResidueTombstoned`, the store's proof that a placement's residue is collectable, in one read transaction of a store that admits operations (checked before and after the read): the placement's VM tombstone (any of the VM's, for an item keyed by the VM UID alone) and no live VM record of the VM. `ResidueReady`, and `RecordResidueCollected`, the stored audit event `residue_collected` (actor `agent/residue`, kind, VM UID, binding, count; never a path, a TAP name or an address).
+- `internal/agent/executor/executor.go`, `internal/agent/executor/cloudhypervisor/residue_collect_linux.go`: `ResidueCollector`. The Cloud Hypervisor executor removes one `TOMBSTONED` item only under its VM's lock, taken only when free, after reading again there: no executor record or uid claim of the placement (of the VM, for an item keyed by its UID), the leaf absent or empty and no VMM found, then the store's proof. It removes TAPs whose stamp parses and names exactly the VM and binding under their derived name (the net helper checks the stamp again), the VM leaf, the runtime directory only when it is a directory (never followed), and the executor's temporary files only when they are regular files; never an executor record, a uid claim, a storage binding or a store record; no TAP while the TAP list overflows. A missing item is success; each removal is independent.
+- `internal/agent/daemon/residue_dev.go`: after each snapshot (at most once a minute), a pass hands the snapshot's `TOMBSTONED` items to the executor as candidates only, at most 16, none while the store does not admit operations; each removal is logged and audited, a failed one waits for the next pass, and a pass that removed anything takes the snapshot again so the report's counts show what is left.
+- `internal/agent/internal/guard/guard.go`: mutation guards `residue-collect-store-ready`, `residue-collect-tombstone`, `residue-collect-no-live-record`, `residue-collect-no-executor-claim`, `residue-collect-no-vmm`, `residue-stamp-exact`, `residue-collect-vm-lock`, `residue-collect-bounded`, `residue-collect-shape` and `ch-forget-unlisted-taps`, each killed by a test.
+- `internal/agent/opstore/residue_collect_test.go`, `internal/agent/executor/cloudhypervisor/residue_collect_linux_test.go`, `internal/agent/executor/cloudhypervisor/network_linux_test.go`, `internal/agent/daemon/residue_internal_dev_test.go`: tombstoned leftovers of each kind collected and a second pass finding nothing; each condition broken on its own leaving everything (executor record, uid claim, populated leaf, unknown VMM, no tombstone, a live record of a new placement, a quarantined store, the VM's lock held, the agent stopping); exact stamps only (another binding, unstamped, `UNRECORDED`, unparsed items and uncollected kinds left); symbolic links and non-regular temporary files left; a Create of a new placement of the same VM uid admitted mid-collection waits for the lock and is never touched; a failed removal and a lost executor mid-pass resumed; a pass bounded, nothing while the store is not ready; forget with an unlisted stamped TAP, listed and with an overflowed TAP list.
+
+### Changed
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: the Delete's `forget` step also releases, before the uid claim, every TAP stamped for the placement that the VM record does not list (a crash between a TAP's creation and the record's write); a TAP of the VM stamped for another binding, or unstamped, is left. When the TAPs cannot be listed in one answer it releases each of the VM's NIC names for the placement, which the net helper refuses for a TAP stamped otherwise.
+- `docs/per-host-agent-development.md`, `docs/clustered-agent-provider-development.md`, `docs/clustered-observability.md`: tombstoned residue collection (the rule, what is removed, bounds, audit), the forget step's unlisted TAPs, and the retention table: tombstoned TAPs, leaves, runtime directories and temporary files are now collected; everything else stays reported.
+
+### Why
+What a crash after a completed Delete leaves (a TAP, a leaf, a runtime directory) kept a VM leaf and a TAP name taken for good, although the host's own tombstone proves the placement deleted. Collecting only that class, re-checked under the VM's lock, removes it with no operator and touches nothing whose owner the host cannot prove gone.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-16 12:00] - Signed host residue report, Host.status.agentResidue and the HostResidue condition (development builds only)
 **Author:** @wrkode (William Rizzo)
 
