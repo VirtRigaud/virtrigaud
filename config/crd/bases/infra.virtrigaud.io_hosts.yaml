@@ -649,6 +649,162 @@ spec:
                     format: date-time
                     type: string
                 type: object
+              agentResidue:
+                description: |-
+                  AgentResidue is the read-only residue report of the host's agent the
+                  manager last verified in a signed answer, for operators: counts of
+                  what the host holds for VM placements by class and kind, and a few
+                  placements that are not owned, by opaque identifiers only. The
+                  HostResidue condition is computed from the verified answer. Set only
+                  for hosts whose agent reports residue. Used only by development
+                  builds.
+                properties:
+                  counts:
+                    description: |-
+                      Counts are the number of items of each class and kind above 0, by
+                      class then kind.
+                    items:
+                      description: |-
+                        HostAgentResidueCount is the number of items of one class and kind a
+                        host's agent reported.
+                      properties:
+                        class:
+                          description: Class is the items' class.
+                          enum:
+                          - Owned
+                          - Tombstoned
+                          - Unrecorded
+                          - Inconsistent
+                          type: string
+                        count:
+                          description: Count is the number of items, at least 1.
+                          format: int64
+                          maximum: 4294967295
+                          minimum: 1
+                          type: integer
+                        kind:
+                          description: Kind is the items' kind.
+                          enum:
+                          - StoreRecord
+                          - ExecutorRecord
+                          - UIDClaim
+                          - VMLeaf
+                          - RuntimeDir
+                          - StorageBinding
+                          - TAP
+                          - FilterChain
+                          - TempFile
+                          type: string
+                      required:
+                      - class
+                      - count
+                      - kind
+                      type: object
+                    maxItems: 36
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  measured:
+                    description: |-
+                      Measured reports whether the agent had a residue snapshot. False: it
+                      had none yet, and nothing else is set.
+                    type: boolean
+                  observedAt:
+                    description: |-
+                      ObservedAt is when the manager verified the report whose content this
+                      shows (it does not move while the content stays the same).
+                    format: date-time
+                    type: string
+                  overLimit:
+                    description: |-
+                      OverLimit reports that the agent's report listed no placement (it
+                      found more than one report lists): Placements is then empty.
+                    type: boolean
+                  placements:
+                    description: |-
+                      Placements are up to 16 placements that are not owned, the most
+                      serious class first, then by VM UID and binding.
+                    items:
+                      description: |-
+                        HostAgentResiduePlacement names one placement (VM UID and binding) whose
+                        items are not all owned, as a hint for operators. It carries opaque
+                        identifiers only: never a VirtualMachine name or namespace, a path, a TAP
+                        name or an address.
+                      properties:
+                        bindingID:
+                          description: |-
+                            BindingID is the placement's binding identifier (32 lower-case
+                            hexadecimal characters); empty for items keyed by the VM UID alone of
+                            a VM the store holds no record of.
+                          maxLength: 32
+                          pattern: ^([0-9a-f]{32})?$
+                          type: string
+                        class:
+                          description: 'Class is the placement''s class: the most
+                            serious class of its items.'
+                          enum:
+                          - Owned
+                          - Tombstoned
+                          - Unrecorded
+                          - Inconsistent
+                          type: string
+                        kinds:
+                          description: Kinds are the kinds of the placement's items,
+                            in a fixed order.
+                          items:
+                            description: |-
+                              HostResidueKind is the kind of an item a host's agent holds for a VM
+                              placement.
+                            enum:
+                            - StoreRecord
+                            - ExecutorRecord
+                            - UIDClaim
+                            - VMLeaf
+                            - RuntimeDir
+                            - StorageBinding
+                            - TAP
+                            - FilterChain
+                            - TempFile
+                            type: string
+                          maxItems: 9
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        presence:
+                          description: Presence is what the host's store records of
+                            the placement.
+                          enum:
+                          - Creating
+                          - Present
+                          - Deleted
+                          - OtherBinding
+                          - NoRecord
+                          type: string
+                        vmUID:
+                          description: VMUID is the VirtualMachine metadata.uid the
+                            items are keyed by.
+                          maxLength: 128
+                          pattern: ^[0-9a-z-]{1,128}$
+                          type: string
+                        vmmRunning:
+                          description: VMMRunning reports that a VMM process of the
+                            VM runs on the host.
+                          type: boolean
+                      required:
+                      - class
+                      - presence
+                      - vmUID
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  tapListOverflow:
+                    description: |-
+                      TapListOverflow reports that the host has more TAPs than one list
+                      answer of its network helper holds: its TAPs and filter chains are
+                      not counted.
+                    type: boolean
+                required:
+                - measured
+                type: object
               agentStorage:
                 description: |-
                   AgentStorage is the state of the host's local storage pools the

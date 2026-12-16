@@ -170,6 +170,52 @@ const (
 	HostReasonStorageStale = "StorageStateStale"
 )
 
+// HostConditionResidue is the Host condition type the Host controller sets
+// from the read-only residue report of the host's per-host agent, in a
+// verified signed answer: what the host holds for VM placements (records,
+// uid claims, VM leaves, runtime directories, storage bindings, TAPs and
+// their filter chains, temporary files), each item classified against the
+// host's operation store. False (None) when every item belongs to a VM the
+// store records; True when the host holds anything else, with the reason of
+// the most serious class (Inconsistent, then Unrecorded, then
+// TapListOverflow, then Tombstoned); Unknown when the agent has no snapshot
+// (NotMeasured) or stopped reporting (NotReported). Detective only: it
+// never gates scheduling and nothing is removed because of it. An agent
+// that does not report residue leaves the condition absent. Used only by
+// development builds.
+const HostConditionResidue = "HostResidue"
+
+// Reasons of the HostResidue Host condition. Used only by development
+// builds.
+const (
+	// HostReasonResidueNone: every item the host holds belongs to a VM its
+	// store records (False).
+	HostReasonResidueNone = "None"
+	// HostReasonResidueInconsistent: the host holds an item its store does
+	// not explain (an executor record or uid claim without a store record,
+	// an item of another placement of a recorded VM, a leaf or runtime
+	// directory of a VM with no record, a TAP of the agent's shape whose
+	// stamp does not parse) (True).
+	HostReasonResidueInconsistent = "Inconsistent"
+	// HostReasonResidueUnrecorded: the host holds an item of a placement
+	// its store holds neither a record nor a tombstone of (True).
+	HostReasonResidueUnrecorded = "Unrecorded"
+	// HostReasonResidueTapListOverflow: the host has more TAPs than one
+	// list answer of its network helper holds, so its TAPs are not counted
+	// (True).
+	HostReasonResidueTapListOverflow = "TapListOverflow"
+	// HostReasonResidueTombstoned: the host holds items only of placements
+	// whose Delete completed on it (True).
+	HostReasonResidueTombstoned = "Tombstoned"
+	// HostReasonResidueNotMeasured: the agent has no residue snapshot yet
+	// (Unknown).
+	HostReasonResidueNotMeasured = "NotMeasured"
+	// HostReasonResidueNotReported: the host's verified answer carries no
+	// residue report although an earlier one did (an agent downgrade, or a
+	// request that lost its residue version in transit) (Unknown).
+	HostReasonResidueNotReported = "NotReported"
+)
+
 // Reasons of the ComponentsReady Host condition, in the order the manager
 // checks them (the first that applies is reported). Used only by development
 // builds.
@@ -784,6 +830,148 @@ type HostAgentStorageStatus struct {
 	Pools []HostAgentStoragePool `json:"pools,omitempty"`
 }
 
+// HostResidueClass is the class of an item a host's agent holds for a VM
+// placement, against its operation store.
+// +kubebuilder:validation:Enum=Owned;Tombstoned;Unrecorded;Inconsistent
+type HostResidueClass string
+
+// The residue classes.
+const (
+	// HostResidueOwned: the store records the item's VM, and the item is of
+	// that record's placement.
+	HostResidueOwned HostResidueClass = "Owned"
+	// HostResidueTombstoned: a Delete of the item's placement completed on
+	// the host, and nothing of the VM is live there.
+	HostResidueTombstoned HostResidueClass = "Tombstoned"
+	// HostResidueUnrecorded: the store holds neither a record nor a
+	// tombstone of the item's placement.
+	HostResidueUnrecorded HostResidueClass = "Unrecorded"
+	// HostResidueInconsistent: anything else.
+	HostResidueInconsistent HostResidueClass = "Inconsistent"
+)
+
+// HostResidueKind is the kind of an item a host's agent holds for a VM
+// placement.
+// +kubebuilder:validation:Enum=StoreRecord;ExecutorRecord;UIDClaim;VMLeaf;RuntimeDir;StorageBinding;TAP;FilterChain;TempFile
+type HostResidueKind string
+
+// The residue kinds.
+const (
+	// HostResidueStoreRecord: the operation store's VM record.
+	HostResidueStoreRecord HostResidueKind = "StoreRecord"
+	// HostResidueExecutorRecord: the executor's VM record.
+	HostResidueExecutorRecord HostResidueKind = "ExecutorRecord"
+	// HostResidueUIDClaim: the executor's claim of a VM unix uid.
+	HostResidueUIDClaim HostResidueKind = "UIDClaim"
+	// HostResidueVMLeaf: the VM's leaf of the host's VM scope.
+	HostResidueVMLeaf HostResidueKind = "VMLeaf"
+	// HostResidueRuntimeDir: the VM's runtime directory.
+	HostResidueRuntimeDir HostResidueKind = "RuntimeDir"
+	// HostResidueStorageBinding: the VM's storage binding record.
+	HostResidueStorageBinding HostResidueKind = "StorageBinding"
+	// HostResidueTAP: a TAP of the agent's shape.
+	HostResidueTAP HostResidueKind = "TAP"
+	// HostResidueFilterChain: a TAP's anti-spoofing filter chain.
+	HostResidueFilterChain HostResidueKind = "FilterChain"
+	// HostResidueTempFile: an executor temporary file.
+	HostResidueTempFile HostResidueKind = "TempFile"
+)
+
+// HostAgentResidueCount is the number of items of one class and kind a
+// host's agent reported.
+type HostAgentResidueCount struct {
+	// Class is the items' class.
+	Class HostResidueClass `json:"class"`
+
+	// Kind is the items' kind.
+	Kind HostResidueKind `json:"kind"`
+
+	// Count is the number of items, at least 1.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
+	Count int64 `json:"count"`
+}
+
+// HostAgentResiduePlacement names one placement (VM UID and binding) whose
+// items are not all owned, as a hint for operators. It carries opaque
+// identifiers only: never a VirtualMachine name or namespace, a path, a TAP
+// name or an address.
+type HostAgentResiduePlacement struct {
+	// VMUID is the VirtualMachine metadata.uid the items are keyed by.
+	// +kubebuilder:validation:Pattern=`^[0-9a-z-]{1,128}$`
+	// +kubebuilder:validation:MaxLength=128
+	VMUID string `json:"vmUID"`
+
+	// BindingID is the placement's binding identifier (32 lower-case
+	// hexadecimal characters); empty for items keyed by the VM UID alone of
+	// a VM the store holds no record of.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([0-9a-f]{32})?$`
+	// +kubebuilder:validation:MaxLength=32
+	BindingID string `json:"bindingID,omitempty"`
+
+	// Class is the placement's class: the most serious class of its items.
+	Class HostResidueClass `json:"class"`
+
+	// Presence is what the host's store records of the placement.
+	// +kubebuilder:validation:Enum=Creating;Present;Deleted;OtherBinding;NoRecord
+	Presence string `json:"presence"`
+
+	// Kinds are the kinds of the placement's items, in a fixed order.
+	// +optional
+	// +kubebuilder:validation:MaxItems=9
+	// +listType=atomic
+	Kinds []HostResidueKind `json:"kinds,omitempty"`
+
+	// VMMRunning reports that a VMM process of the VM runs on the host.
+	// +optional
+	VMMRunning bool `json:"vmmRunning,omitempty"`
+}
+
+// HostAgentResidueStatus is the read-only residue report of a host's
+// per-host agent that the manager last verified in a signed answer: counts
+// of what the host holds for VM placements, by class and kind, and a few
+// placements that are not owned. It is a statement by the host's agent,
+// signed so the Provider cannot alter it, not a proof; nothing is removed
+// or decided because of it. It changes only when the report's content
+// changes, and is removed when the host is no longer polled for signed
+// answers. Used only by development builds.
+type HostAgentResidueStatus struct {
+	// ObservedAt is when the manager verified the report whose content this
+	// shows (it does not move while the content stays the same).
+	// +optional
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
+
+	// Measured reports whether the agent had a residue snapshot. False: it
+	// had none yet, and nothing else is set.
+	Measured bool `json:"measured"`
+
+	// TapListOverflow reports that the host has more TAPs than one list
+	// answer of its network helper holds: its TAPs and filter chains are
+	// not counted.
+	// +optional
+	TapListOverflow bool `json:"tapListOverflow,omitempty"`
+
+	// OverLimit reports that the agent's report listed no placement (it
+	// found more than one report lists): Placements is then empty.
+	// +optional
+	OverLimit bool `json:"overLimit,omitempty"`
+
+	// Counts are the number of items of each class and kind above 0, by
+	// class then kind.
+	// +optional
+	// +kubebuilder:validation:MaxItems=36
+	// +listType=atomic
+	Counts []HostAgentResidueCount `json:"counts,omitempty"`
+
+	// Placements are up to 16 placements that are not owned, the most
+	// serious class first, then by VM UID and binding.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	Placements []HostAgentResiduePlacement `json:"placements,omitempty"`
+}
+
 // HostAgentLedgerAttestationState is whether the manager adopted the current
 // attestation session of a host's agent.
 // +kubebuilder:validation:Enum=Pending;Attested
@@ -946,6 +1134,16 @@ type HostStatus struct {
 	// whose agent reports its storage. Used only by development builds.
 	// +optional
 	AgentStorage *HostAgentStorageStatus `json:"agentStorage,omitempty"`
+
+	// AgentResidue is the read-only residue report of the host's agent the
+	// manager last verified in a signed answer, for operators: counts of
+	// what the host holds for VM placements by class and kind, and a few
+	// placements that are not owned, by opaque identifiers only. The
+	// HostResidue condition is computed from the verified answer. Set only
+	// for hosts whose agent reports residue. Used only by development
+	// builds.
+	// +optional
+	AgentResidue *HostAgentResidueStatus `json:"agentResidue,omitempty"`
 
 	// ReportedLabels are scheduling labels derived only from the network
 	// state the host's agent reported in a signed answer the manager
