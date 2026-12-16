@@ -50,6 +50,18 @@ RUN CGO_ENABLED=${CGO_ENABLED} GOOS=${GOOS} GOARCH=${GOARCH} go build \
     -ldflags="-X 'github.com/projectbeskar/virtrigaud/internal/version.Version=${VERSION}' -X 'github.com/projectbeskar/virtrigaud/internal/version.GitSHA=${GIT_SHA}'" \
     -a -o provider-proxmox cmd/provider-proxmox/main.go
 
+# Third-party attribution for this image: the licence, NOTICE and patent
+# files of every Go module compiled into the binary, the Go standard
+# library's licence and VirtRigaud's own licence (docs/licensing.md). The
+# platform is read from the binary, and the binary is checked against the
+# result, so the build fails if a compiled-in module is not attributed. The
+# go command's own GOOS/GOARCH/CGO_ENABLED are unset so that the generator
+# runs on the build host.
+COPY LICENSE LICENSE
+COPY hack/third-party-notices/ hack/third-party-notices/
+RUN env -u GOOS -u GOARCH -u CGO_ENABLED go run ./hack/third-party-notices generate \
+      -component provider-proxmox -binary provider-proxmox -o /out/licenses
+
 # Runtime image: needs an ssh client + sshpass for the SSH disk data plane.
 FROM ${BASE_IMAGE}
 RUN apt-get update && apt-get install -y \
@@ -75,6 +87,7 @@ RUN mkdir -p /etc/virtrigaud/tls /etc/virtrigaud/credentials && \
 
 WORKDIR /
 COPY --from=builder /workspace/provider-proxmox /usr/local/bin/provider-proxmox
+COPY --from=builder /out/licenses/provider-proxmox/ /usr/share/licenses/virtrigaud/
 USER app
 
 EXPOSE 9443 8080
