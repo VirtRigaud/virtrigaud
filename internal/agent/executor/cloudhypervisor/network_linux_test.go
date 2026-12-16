@@ -105,6 +105,9 @@ type fakeNetwork struct {
 	// refuseFilter, when set, refuses a filtered TAP of the named NIC (the
 	// net helper's UNSUPPORTED_HOST filter answer for that one TAP).
 	refuseFilter map[string]bool
+	// listErr, when set, is every List's error (netlife.ErrListOverflow: a
+	// host with more TAPs than one answer holds).
+	listErr error
 }
 
 func newFakeNetwork() *fakeNetwork { return &fakeNetwork{taps: map[string]*fakeTap{}} }
@@ -299,6 +302,9 @@ func (n *fakeNetwork) Release(_ context.Context, id netlife.AttachmentID, bindin
 func (n *fakeNetwork) List(context.Context) ([]netlife.Observed, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.listErr != nil {
+		return nil, n.listErr
+	}
 	var out []netlife.Observed
 	for name, t := range n.taps {
 		o := netlife.Observed{TapName: name, Stamp: t.stamp.String(), OwnerUID: t.owner, Up: t.up, AccessVLAN: t.seg.AccessVLAN,
