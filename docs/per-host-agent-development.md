@@ -2038,7 +2038,7 @@ store, an unstamped TAP, an executor record without its store record) stay repor
   tombstones keep their own retention, see
   [Storage pools](#storage-pools-development-builds)) or a store record. TAPs are not
   collected while the TAP list overflows one answer.
-- **Bounds and failures.** At most 16 items a pass, none while the store does not
+- **Bounds and failures.** At most 16 items and 30 seconds a pass, none while the store does not
   admit operations or the agent is stopping its VMs. Each item is removed on its own
   and idempotently: a missing item is already collected, a removal that fails stays
   for the next pass, and an agent that stops mid-pass leaves only items that still
