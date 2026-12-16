@@ -458,6 +458,168 @@ message HostAnswer {
   // the answer's signature. It is a statement by the host, not a proof.
   // Additive.
   HostNetwork network = 15;
+
+  // residue is the host's read-only report of what it holds for VM
+  // placements, each item classified against its operation store: set only
+  // in the answer to a GetHostInfoRequest whose residue_version is at least
+  // 1, never in another answer. An agent that implements it sets it in
+  // every answer to such a request (NOT_MEASURED when it has no snapshot);
+  // an older agent ignores the request field and answers without it, so an
+  // answer without a report is "not reported", never "no residue". Like the
+  // rest of the answer it is covered by the answer's signature. It is a
+  // statement by the host, not a proof, and nothing is decided from it.
+  // Additive.
+  ResidueReport residue = 16;
+}
+
+// ResidueReport is a host's read-only report of what it holds for VM
+// placements (store records, executor records, uid claims, VM leaves,
+// runtime directories, storage bindings, TAPs and their filter chains,
+// executor temporary files), each item classified into exactly one
+// ResidueClass. It names placements by VM UID and binding, and owners by
+// the namespace and name the host recorded; it never carries a path, a TAP
+// or interface name, an address, a MAC or error text.
+message ResidueReport {
+  // requested_version is the request's residue_version, echoed. A verifier
+  // refuses a report whose echo is not the version it sent.
+  uint32 requested_version = 1;
+  // version is the version of this message's content the agent used: the
+  // lower of requested_version and the highest version the agent implements,
+  // at least 1. A verifier refuses a version above requested_version or above
+  // the highest version it implements.
+  uint32 version = 2;
+  // state says whether the report holds a snapshot.
+  ResidueReportState state = 3;
+  // snapshot_age_seconds is the age of the snapshot when the answer was
+  // made; 0 when state is NOT_MEASURED.
+  uint32 snapshot_age_seconds = 4;
+  // tap_list_overflow reports that the host has more TAPs than one list
+  // answer of its network helper holds: the snapshot then counts no TAP and
+  // no filter chain, which are unknown. False when state is NOT_MEASURED.
+  bool tap_list_overflow = 5;
+  // counts are the number of items of each class and kind, only those
+  // above 0, each (class, kind) at most once, in ascending order of class
+  // then kind. Empty when state is NOT_MEASURED.
+  repeated ResidueCount counts = 6;
+  // over_limit reports that the snapshot holds more placements than one
+  // report lists (64, or the report's encoded size bound): placements is
+  // then empty and counts are kept. False when state is NOT_MEASURED.
+  bool over_limit = 7;
+  // placements are the placements the snapshot found, at most 64, each
+  // (vm_uid, binding_id) at most once, in ascending order of vm_uid then
+  // binding_id. Empty when over_limit is set or state is NOT_MEASURED.
+  repeated ResiduePlacement placements = 8;
+}
+
+// ResidueReportState says whether a residue report holds a snapshot.
+enum ResidueReportState {
+  // RESIDUE_REPORT_STATE_UNSPECIFIED is never valid in an answer.
+  RESIDUE_REPORT_STATE_UNSPECIFIED = 0;
+  // RESIDUE_REPORT_STATE_MEASURED: the report holds a snapshot.
+  RESIDUE_REPORT_STATE_MEASURED = 1;
+  // RESIDUE_REPORT_STATE_NOT_MEASURED: the host has no snapshot (none taken
+  // yet, or none can be taken by this agent); the report holds nothing
+  // else. It never means "no residue".
+  RESIDUE_REPORT_STATE_NOT_MEASURED = 2;
+}
+
+// ResidueClass is how a host classifies one item it holds for a VM
+// placement against its operation store.
+enum ResidueClass {
+  // RESIDUE_CLASS_UNSPECIFIED is never valid in an answer.
+  RESIDUE_CLASS_UNSPECIFIED = 0;
+  // RESIDUE_CLASS_OWNED: the store holds a VM record of the item's
+  // placement.
+  RESIDUE_CLASS_OWNED = 1;
+  // RESIDUE_CLASS_TOMBSTONED: the store holds a VM tombstone of the item's
+  // placement (a Delete of it completed on this host), no store VM record
+  // of the VM is live, no executor record or uid claim of the VM names that
+  // placement, and the VM has no populated leaf.
+  RESIDUE_CLASS_TOMBSTONED = 2;
+  // RESIDUE_CLASS_UNRECORDED: the item names a placement of which the store
+  // holds neither a VM record of the VM nor a tombstone.
+  RESIDUE_CLASS_UNRECORDED = 3;
+  // RESIDUE_CLASS_INCONSISTENT: anything else (an executor record or uid
+  // claim the store does not explain, an item of another placement of a
+  // recorded VM, a leaf or runtime directory of a VM with no record, a TAP
+  // of the agent's shape whose stamp does not parse).
+  RESIDUE_CLASS_INCONSISTENT = 4;
+}
+
+// ResidueKind is the kind of one item a host holds for a VM placement.
+enum ResidueKind {
+  // RESIDUE_KIND_UNSPECIFIED is never valid in an answer.
+  RESIDUE_KIND_UNSPECIFIED = 0;
+  // RESIDUE_KIND_STORE_RECORD: the operation store's VM record.
+  RESIDUE_KIND_STORE_RECORD = 1;
+  // RESIDUE_KIND_EXECUTOR_RECORD: the executor's VM record.
+  RESIDUE_KIND_EXECUTOR_RECORD = 2;
+  // RESIDUE_KIND_UID_CLAIM: the executor's claim of a VM unix uid.
+  RESIDUE_KIND_UID_CLAIM = 3;
+  // RESIDUE_KIND_VM_LEAF: the VM's leaf of the host's VM scope.
+  RESIDUE_KIND_VM_LEAF = 4;
+  // RESIDUE_KIND_RUNTIME_DIR: the VM's runtime directory.
+  RESIDUE_KIND_RUNTIME_DIR = 5;
+  // RESIDUE_KIND_STORAGE_BINDING: the VM's storage binding record (its disk
+  // placement on a pool).
+  RESIDUE_KIND_STORAGE_BINDING = 6;
+  // RESIDUE_KIND_TAP: a TAP of the agent's shape.
+  RESIDUE_KIND_TAP = 7;
+  // RESIDUE_KIND_FILTER_CHAIN: a TAP's anti-spoofing filter chain.
+  RESIDUE_KIND_FILTER_CHAIN = 8;
+  // RESIDUE_KIND_TEMP_FILE: an executor temporary file (a record or uid
+  // claim being written, or left by a crash).
+  RESIDUE_KIND_TEMP_FILE = 9;
+}
+
+// ResidueCount is the number of items of one class and kind.
+message ResidueCount {
+  // class is the items' class; never UNSPECIFIED.
+  ResidueClass class = 1;
+  // kind is the items' kind; never UNSPECIFIED.
+  ResidueKind kind = 2;
+  // count is the number of items, at least 1.
+  uint32 count = 3;
+}
+
+// ResiduePlacement is one placement (VM UID and binding) a residue snapshot
+// found, with what the host's store records about it.
+message ResiduePlacement {
+  // vm_uid is the VirtualMachine metadata.uid the items are keyed by.
+  string vm_uid = 1;
+  // binding_id is the placement's 16-byte binding identifier; empty for
+  // items keyed by the VM UID alone (a leaf, a runtime directory, a
+  // temporary file) of a VM the store holds no record of.
+  bytes binding_id = 2;
+  // provider_uid is the Provider the store's VM record of the placement
+  // names; empty when the store holds no record of it or the record names
+  // none.
+  string provider_uid = 3;
+  // owner_namespace and owner_name are the VirtualMachine the store's VM
+  // record of the placement was created for; both empty when the store
+  // holds no record of it or the record names none.
+  string owner_namespace = 4;
+  string owner_name = 5;
+  // presence is what the store records about the placement, by the rules of
+  // VMAnswer.presence. A placement without binding_id is NO_RECORD, or
+  // DELETED when the store holds a tombstone of another placement of the
+  // VM.
+  VMPresence presence = 6;
+  // busy_op_id is the placement's operation that holds the VM, from the
+  // store's VM record; empty when none does.
+  bytes busy_op_id = 7;
+  // busy_state is that operation's state; UNSPECIFIED exactly when
+  // busy_op_id is empty.
+  OperationRecordState busy_state = 8;
+  // vmm_running reports that the VM's leaf was populated (a VMM process of
+  // the VM runs).
+  bool vmm_running = 9;
+  // item_kinds is the set of kinds of the placement's items: bit n is set
+  // for ResidueKind n. Bit 0 is never set.
+  uint32 item_kinds = 10;
+  // class is the placement's class: the highest class of its items
+  // (INCONSISTENT above UNRECORDED above TOMBSTONED above OWNED).
+  ResidueClass class = 11;
 }
 
 // HostNetwork is a host's statement of the physical networks its VM NICs can

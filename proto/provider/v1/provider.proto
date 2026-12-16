@@ -1185,6 +1185,12 @@ message GetHostInfoRequest {
   // implements (1), or 0 for none. Set only together with answer_nonce. No
   // built-in provider reads it. Additive and backward-compatible.
   uint32 network_version = 10;
+  // residue_version asks the host's per-host agent to put its read-only
+  // residue report in the signed answer (HostAnswer.residue): the highest
+  // version of ResidueReport the caller implements (1), or 0 for none. Set
+  // only together with answer_nonce. No built-in provider reads it.
+  // Additive and backward-compatible.
+  uint32 residue_version = 11;
 }
 
 // Capability check - what features does this provider support
