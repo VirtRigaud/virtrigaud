@@ -86,7 +86,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return errors.New("generate: -o is required")
 		}
 		if *bin == "" {
-			return generate(ctx, Runner{Dir: *dir}, filepath.Join(*dir, *review), *out, split(*comps), split(*plats), *agg, stderr)
+			return generate(ctx, Runner{Dir: *dir}, reviewFile(*dir, *review), *out, split(*comps), split(*plats), *agg, stderr)
 		}
 		if len(split(*comps)) != 1 || *plats != "" || *agg != "" {
 			return errors.New("generate: -binary needs exactly one -component and no -platform or -aggregate")
@@ -95,7 +95,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if err := generate(ctx, Runner{Dir: *dir}, filepath.Join(*dir, *review), *out, split(*comps), []string{p.String()}, "", stderr); err != nil {
+		if err := generate(ctx, Runner{Dir: *dir}, reviewFile(*dir, *review), *out, split(*comps), []string{p.String()}, "", stderr); err != nil {
 			return err
 		}
 		inv, err := readInventory(filepath.Join(*out, split(*comps)[0], InventoryFile))
@@ -120,7 +120,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if *gl == "" {
 			return errors.New("classify: -go-licenses is required")
 		}
-		return classify(ctx, Runner{Dir: *dir}, filepath.Join(*dir, *review), *gl, *update, stdout, stderr)
+		return classify(ctx, Runner{Dir: *dir}, reviewFile(*dir, *review), *gl, *update, stdout, stderr)
 	case "check-binary":
 		invPath := fs.String("inventory", "", "third-party-components.json to check against")
 		self := fs.String("self", "github.com/projectbeskar/virtrigaud", "the project's module path")
@@ -260,6 +260,15 @@ func classify(ctx context.Context, r Runner, reviewPath, goLicenses string, upda
 	}
 	_, _ = fmt.Fprintf(stdout, "Licence classification matches the review record for %d modules.\n", len(rev.Modules))
 	return nil
+}
+
+// reviewFile resolves the review record path against the module directory
+// unless it is absolute.
+func reviewFile(dir, review string) string {
+	if filepath.IsAbs(review) {
+		return review
+	}
+	return filepath.Join(dir, review)
 }
 
 func report(problems []string, w io.Writer) error {

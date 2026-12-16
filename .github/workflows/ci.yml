@@ -366,6 +366,13 @@ jobs:
       - name: Check dependency licences
         run: make verify-licenses
 
+      # Every module compiled into a release artefact is in the licence
+      # review record, has a licence file and is attributed; generation is
+      # reproducible (hack/third-party-notices, docs/licensing.md). Images
+      # are not built here: their contents are checked at release time.
+      - name: Check third-party attribution
+        run: make verify-notices
+
   generate:
     name: Verify Generated Files
     runs-on: ubuntu-22.04
