@@ -228,26 +228,30 @@ quarantined, revoked or retired (its VMs keep running on the network), not a
 placement the host still signs present (`PRESENT`, `CREATING`,
 `OTHER_BINDING`) or does not know (`NO_RECORD`), and not a NIC on an
 `antiSpoof: None` entry (which enforces nothing). A `DELETED` answer exists
-only if the host completed a Delete of that placement: in practice, a Delete
-the host completed while the manager could not reach it, followed by a
-force-delete of the VirtualMachine. After `orphan-on-delete` the host keeps
-the VM running and signs `PRESENT`, so the request is never carried out (see
-[Known limitations](#known-limitations) and
-[fencing-recovery-requests.md](fencing-recovery-requests.md#orphaned-network-address-claims)
-for what to do). The request needs a development manager with the fencing authority,
-an external authority log, per-host agent enrolment and
-`--dev-network-claims`.
+only if the host completed a Delete of that placement: a Delete the host
+completed while the manager could not reach it, followed by a force-delete of
+the VirtualMachine, or the host's own Delete of the placement carried out by an
+approved `placement_delete` recovery request. After `orphan-on-delete` the host
+keeps the VM running and signs `PRESENT`: file a `placement_delete` for the
+gone VM's placement first (it may stop the VM only when the approved request
+says `whenRunning: Stop`), and once it is `Completed` the host signs the
+placement `DELETED` and the `claim_release` completes on that answer (see
+[Placements of a gone VirtualMachine](fencing-recovery-requests.md#placements-of-a-gone-virtualmachine)).
+The `placement_delete` never releases claims itself. The requests need a
+development manager with the fencing authority, an external authority log,
+per-host agent enrolment (an agent of API version 11 or later, development
+build, for `placement_delete`) and `--dev-network-claims`.
 
 ### Known limitations
 
-- Once a VirtualMachine object is gone, no operator action in this release
-  removes its placement from its host: the manager sends a Delete only for a
-  VirtualMachine that exists, and no recovery action, annotation or manager
-  command deletes the VM on its host afterwards. An `Orphaned` claim whose
-  host still signs the placement `PRESENT` (after `orphan-on-delete`, or a
-  force-delete of a VM whose Delete the host never completed) therefore stays
-  `Orphaned`, its address taken, for good. Give the new VM other addresses,
-  and prefer a plain delete over the two annotations whenever the host can be
+- An `Orphaned` claim whose host signs the placement `NO_RECORD` (its records
+  are gone), whose host's tombstone was pruned, or whose host is quarantined,
+  revoked, retired or cannot be reached stays `Orphaned`, its address taken:
+  no `DELETED` answer can be had. A `placement_delete` whose Delete the host
+  holds with its outcome unknown cannot be settled while the VirtualMachine
+  object is gone (see
+  [fencing-recovery-requests.md](fencing-recovery-requests.md#not-implemented-yet)).
+  Prefer a plain delete over the two annotations whenever the host can be
   reached.
 
 ## Who may write claims

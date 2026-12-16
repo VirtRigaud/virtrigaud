@@ -35,11 +35,12 @@ its outcome unknown
 and the **claim release executor**, which carries out approved `claim_release` requests
 that release `Orphaned` network address claims on their host's signed proof
 ([Orphaned network address claims](#orphaned-network-address-claims)), and the
-**placement delete evaluator**, which judges approved `placement_delete` requests against
-the VirtualMachine's absence and the host's signed evidence but does not carry them out yet
+**placement delete executor**, which carries out approved `placement_delete` requests: the
+host deletes the placement of a VirtualMachine that is gone by its own Delete plan, and
+the request completes only on the host's signed proof of it
 ([Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)). Every other
-action, and every `placement_delete`, stays `Approved` until its `notAfter`, then becomes
-`Expired`; see [Not implemented yet](#not-implemented-yet).
+action stays `Approved` until its `notAfter`, then becomes `Expired`; see
+[Not implemented yet](#not-implemented-yet).
 
 ## Contents
 
@@ -1092,22 +1093,22 @@ completes the Delete. How the VirtualMachine was removed decides whether that ev
 | `virtrigaud.io/orphan-on-delete` | `Orphaned` | no: nothing is sent to the host, which keeps the VM running and signs `PRESENT`, so `claim_release` is refused (`ClaimProofMissing`) for as long as the VM exists there |
 | `virtrigaud.io/force-delete` while the manager cannot reach the host | `Orphaned` | only if the host completed a Delete of the placement anyway (one it had accepted before the manager lost its link to it); otherwise it signs `PRESENT` |
 
-So the one case `claim_release` resolves today is a Delete the host completed while the
-manager could not reach it, followed by a force-delete of the VirtualMachine.
+So without an operator action, the one case `claim_release` resolves is a Delete the host
+completed while the manager could not reach it, followed by a force-delete of the
+VirtualMachine.
 
-**Known limitation.** Once the VirtualMachine object is gone, the manager sends no
-Delete, and **no operator action in this release removes the placement from its host**:
-no recovery action, annotation or manager command deletes a VM whose object is gone
-(`placement_delete` is filed, authorised and judged, but not carried out yet: see
-[Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)).
-If no Delete of the placement ever completed on the host, the host answers `PRESENT` (or
-`NO_RECORD` once its records are gone) and the claims stay `Orphaned` for good, their
-addresses taken. That is deliberate (fail closed): the previous VM may still run there.
-What to do then: give the new VM other addresses; keep the old VM's host and its records;
-and prefer a plain delete (which waits for the host) over `force-delete` and
-`orphan-on-delete` whenever the host can be reached. Use `orphan-on-delete` on a VM with
-sent claims only if its addresses may stay taken for good. A claim whose host's tombstone
-was pruned stays `Orphaned` too.
+**When the host still signs `PRESENT`.** Once the VirtualMachine object is gone, the
+manager sends no Delete of its own. A `placement_delete` request has the host delete the
+placement by its own Delete plan
+([Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)); when it
+completes, the host signs the placement `DELETED`, and a `claim_release` of its claims then
+completes on that answer. The claims are never released by the `placement_delete` itself.
+What stays a residual: a placement the host signs `NO_RECORD` (its records are gone, so
+there is nothing to delete and no `DELETED` to sign), a claim whose host's tombstone was
+pruned, and a host that is quarantined, revoked, retired or cannot be reached: those claims
+stay `Orphaned`, their addresses taken. That is deliberate (fail closed): the previous VM
+may still run there. Prefer a plain delete (which waits for the host) over `force-delete`
+and `orphan-on-delete` whenever the host can be reached.
 
 **Which Host.** A Host name is unique only per namespace, and a VM may use a Provider of
 another namespace. Every claim therefore records, when the manager creates it, the
@@ -1209,11 +1210,11 @@ the executor's records, the VM leaf, the runtime directory, the storage binding 
 TAPs. The host keeps signing the placement `PRESENT`, so its network address claims stay
 `Orphaned` and `claim_release` is refused, and the VM leaf stays taken.
 
-`placement_delete` is the recovery action that will remove such a placement through the
-host's own, unchanged Delete of it. **In this release it is filed, authorised and judged,
-but never carried out**: nothing is consumed, nothing is sent to the host, and a request
-whose evidence holds stays `Approved` (`PlacementDeletePending`) until its `notAfter`, then
-becomes `Expired`.
+`placement_delete` is the recovery action that removes such a placement through the
+host's own, unchanged Delete of it (stop, kill, storage delete, forget), as one operation
+whose op_id the manager records in the authority log before it sends anything. The host's
+VM tombstone of that Delete is then the proof `claim_release` needs for the VM's `Orphaned`
+claims ([Orphaned network address claims](#orphaned-network-address-claims)).
 
 ```yaml
 apiVersion: infra.virtrigaud.io/v1alpha1
@@ -1243,10 +1244,12 @@ exactly one host. Take the VM uid and the binding from the VM's `Orphaned` claim
 `status.placement.bindingID`.
 
 **`whenRunning`.** `Refuse` (the default): while the host reports the VM's VMM running,
-the request is not acted on (`PlacementVMRunning`). `Stop`: the host's Delete stops and
-kills the VM before it removes anything. That an orphaned VM, possibly still serving, is
-stopped is a decision the approvers make: `whenRunning` is part of the spec digest they
-approve, so an approval of a `Refuse` request never approves a `Stop`.
+the request is not acted on (`PlacementVMRunning`); and the host itself refuses the Delete
+(`vm_running`) when it finds the VMM under the VM's lock as it admits it, whatever its last
+report said. `Stop`: the host's Delete stops and kills the VM before it removes anything.
+That an orphaned VM, possibly still serving, is stopped is a decision the approvers make:
+`whenRunning` is part of the spec digest they approve, so an approval of a `Refuse` request
+never approves a `Stop`.
 
 **Who.** The requester needs the verb `placement_delete` on `providers/fencing` of the
 Provider, which only `virtrigaud-fencing-placement-requester` grants (binding
@@ -1270,10 +1273,86 @@ checks, in this order, failing closed:
 | No operation holds the placement: the report names no busy operation, and neither the report nor the answer says `CREATING` | waits (`PlacementBusy`): settle the operation first (`operation_reinspect` or `operation_release`); a busy placement never reads `PlacementDeletePending` |
 | The report shows the VMM running only if the request says `whenRunning: Stop` | waits (`PlacementVMRunning`) |
 
-All of them hold: `Approved`, `PlacementDeletePending`. A refusal never consumes the
+All of them hold: the request is consumed (see below). A refusal never consumes the
 request, and the reason is on the `Execution` condition (and, when final, on the `Approved`
 condition). Without the fencing authority and per-host agent enrolment the manager does
-not judge these requests at all: they stay `Approved` until they expire.
+not judge these requests at all: they stay `Approved` until they expire. Without the host
+action executor (an external authority log), it judges them and leaves them `Approved`
+(`PlacementDeletePending`) until they expire.
+
+**How it is carried out.** The authority log comes first at every step:
+
+1. **Consumed.** Every check above runs again immediately before the request is consumed
+   (`request_consumed`, under the Provider's evaluation lock). From then on the request is
+   `Executing` and is never consumed again.
+2. **Recorded.** Every check runs again; then the manager draws the Delete's 16-byte
+   op_id and appends the per-host `host_action` record (`placement_delete`): the VM uid,
+   the binding, the op_id, whether a running VM may be stopped (`whenRunning: Stop`), the
+   VirtualMachine the request names, the SHA-256 and the signing enrolment of the host's
+   answer about the placement and of its residue answer, and their combined evidence
+   digest, under the enrolment and the operation store that signed that evidence. The
+   first record of the request is the one it follows: a second op_id is never drawn for
+   it, whatever restarts come between.
+3. **Asked, then delivered.** Each pass first asks the host about the op_id (a signed
+   operation answer). While the host records no operation under it, and only before the
+   request's `notAfter`, every check runs again immediately before the delivery (the
+   evidence must now be signed under the record's enrolment and store; the record's own
+   Delete never counts as an operation holding the placement), and the manager delivers an
+   administrative grant: a Delete at attempt 1 of the record's op_id, VM uid and binding,
+   at the manager term's epoch, in the host's current attestation session, naming the
+   record, which travels with it. It is delivered only to a host the manager holds in
+   fencing mode, whose agent advertises agent API version 11 or later, that completed its
+   activation of the term's epoch under the record's enrolment, and whose host ledger
+   adopted that session; otherwise nothing is sent and the host stays pending ("upgrade the
+   agent" for an older agent). The host verifies the record and decides the running check
+   under the VM's lock; see
+   [operation-grants-manager.md](operation-grants-manager.md#administrative-grants-of-a-placement-delete).
+4. **Completed** only when the host signs the operation `COMPLETED` under the op_id with
+   exactly the record's identity (a Delete of the VM uid and binding, under the record's
+   enrolment, whose intent digest is the SHA-256 of the record's body) **and** then signs
+   the placement `DELETED` with its tombstone's `delete_op_id` equal to the op_id. The
+   finished record (completed) is written first, then the status (`Completed`,
+   `PlacementDeleted`); it carries the request's placement delete with the SHA-256 of the
+   host's signed `DELETED` answer and the enrolment that signed it (a failed request's
+   finished record carries none). The claims are not released here: file a
+   `claim_release`.
+
+**Failure handling.** Every final outcome writes the finished record (not completed)
+before the status says `Failed`, and nothing is sent for the request afterwards:
+
+| What happens | Outcome |
+|---|---|
+| A check fails again after consumption with a final verdict (the VirtualMachine re-appeared, the host now signs `DELETED`, `NO_RECORD` or `OTHER_BINDING`, another owner or Provider), or the evidence is now signed under another enrolment or store than the record's | `Failed` (`PreconditionFailed`); nothing is sent |
+| A check that waits (stale or missing evidence, a held Provider, a busy placement) | stays `Executing`, nothing sent; `Failed` at `notAfter` |
+| The host refuses `vm_running` (`whenRunning: Refuse`) | `Failed` (`HostActionFailed`); the host changed nothing and keeps the refusal in its own audit; file a request with `whenRunning: Stop` |
+| `VM_NOT_OWNED`, `VM_BINDING_STALE`, `PROVIDER_MISMATCH`, `VM_BUSY` (settle that operation first), another store (`PRECONDITION_FAILED`), a full request index, `grant_invalid`, a quarantined store | `Failed` (`HostActionFailed`) |
+| An agent that answers the call Unimplemented although it advertises agent API 11 (a release build) | `Failed` (`HostActionFailed`): upgrade the agent to a development build, then file a new request |
+| `REQUEST_CONSUMED` or `OP_ID_CONFLICT` | the host is asked about the op_id again: if it holds the record's Delete (for example one it admitted before a new authority generation), the request follows it; if not, `Failed` |
+| Not attested, another epoch, ledger behind, no verified answer | retried with back-off until `notAfter`; then `Failed` |
+| The `notAfter` passes while the checks before a send run | nothing is sent; `Failed` (a running Delete is not delivered again) |
+| The stored record cannot be read from the authority log | retried until `notAfter`; then `Failed` |
+| The host cannot be asked about the op_id by `notAfter` | `Failed` (`HostActionFailed`); a Delete the host admitted before still completes on its own, and its `DELETED` is then the `claim_release` proof |
+| The host signs the Delete `FAILED_CLEAN` or `FAILED_DIRTY` | `Failed`; a dirty Delete leaves the placement to a new request |
+| The host holds the Delete `OUTCOME_UNKNOWN` | `Failed`, naming the op_id; the host changes nothing more on its own. Settling it needs `operation_reinspect` or `operation_release` naming that op_id, which today require the VirtualMachine object (see [Not implemented yet](#not-implemented-yet)) |
+| The host signs another identity or intent digest under the op_id, the placement `DELETED` by another op_id, or answers under another enrolment (re-enrolled) | `Failed`, never `Completed` |
+
+**Restarts.** Nothing is trusted from status: a restarted manager reads the consumption,
+the record (with its op_id) and the finished record from the authority log, asks the host
+about the op_id, and delivers again only while the host records nothing under it (or,
+paced, every 2 minutes while the host runs the Delete, which it answers `ALREADY_APPLIED`
+and adopts if its activated epoch changed). The host admits at most one Delete per request
+and enrolment, so a redelivery never starts a second one. A request whose finished record
+exists is never acted on again; a second request for a placement already deleted is
+`Rejected` (`PlacementAlreadyDeleted`) before it is consumed.
+
+**Audit.** The request and its approvals, the `request_consumed`, `host_action`
+(`placement_delete`) and finished records (a completed one with the `DELETED` answer's
+digest and signing enrolment) in the Provider's authority log, the host's own
+audit (the admission, or the `vm_running` refusal, under `recovery-request/<uid>`), the
+Events `PlacementDeleteAccepted`, `PlacementDeleted` and `PlacementDeleteRefused` on the
+request, and the manager's log lines `Placement delete recorded in the authority log` and
+`Placement deleted by an approved recovery request` (request uid, host, VM uid, binding,
+op_id, answer digest; never user names or reasons).
 
 **Accepted residual (owner confirmation).** A VM uid and binding are visible to whoever can
 read a Host's `status.agentResidue` or a claim. A requester who guesses the owner
@@ -1327,12 +1406,12 @@ possible; the regulated profile's approver signatures close this.
 
 | Field | Meaning |
 |---|---|
-| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)); for a host action also `Executing`, `Completed`, `Failed` (see [Host actions](#host-actions)); for a `clock_floor_reset` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Clock-floor reset batches](#clock-floor-reset-batches)); for a `claim_release` also `Executing`, `Completed`, `Failed` (see [Orphaned network address claims](#orphaned-network-address-claims)) |
+| `phase` | `Pending`, `Approved`, `Rejected`, `Expired`; for an `authority_restore` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Carrying out an authority restore](#carrying-out-an-authority-restore)); for a host action also `Executing`, `Completed`, `Failed` (see [Host actions](#host-actions)); for a `clock_floor_reset` also `AwaitingIssuer`, `Executing`, `Completed`, `Failed` (see [Clock-floor reset batches](#clock-floor-reset-batches)); for a `claim_release` and a `placement_delete` also `Executing`, `Completed`, `Failed` (see [Orphaned network address claims](#orphaned-network-address-claims) and [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)) |
 | `specDigest` | the digest approvals must name |
 | `observedProviderUIDs` | the covered Providers, as verified |
 | `approvals` | each approval: name, approver's user name, decision, whether it counts and why not |
 | `policy` | the recovery policy in force for the target Provider and when it took force |
-| `conditions` | `Approved` (reason: `Approved`, `AwaitingApprovals`, `RecoveryPolicyMissing`, `RecoveryHistoryUnavailable`, `RequesterNotAuthorized`, `TooManyRequests`, `InvalidRequest`, `ProviderMismatch`, `CreatedBeforePolicy`, `RequestConsumed`, `ApprovalRejected`, `Expired`; a rejected `placement_delete` carries its `Execution` reason here too) and `FencingApproverImpersonable`; for a `placement_delete` also `Execution` (reason: `PlacementDeletePending`, `PlacementOwnerPresent`, `PlacementAlreadyDeleted`, `PlacementNotHeld`, `PlacementOwnerMismatch`, `ProviderMismatch`, `PlacementEvidenceMissing`, `PlacementResidueUnreported`, `PlacementBusy`, `PlacementVMRunning`, `PreconditionFailed`, `InvalidRequest`; see [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)) |
+| `conditions` | `Approved` (reason: `Approved`, `AwaitingApprovals`, `RecoveryPolicyMissing`, `RecoveryHistoryUnavailable`, `RequesterNotAuthorized`, `TooManyRequests`, `InvalidRequest`, `ProviderMismatch`, `CreatedBeforePolicy`, `RequestConsumed`, `ApprovalRejected`, `Expired`; a rejected `placement_delete` carries its `Execution` reason here too) and `FencingApproverImpersonable`; for a `placement_delete` also `Execution` (reason: `PlacementDeletePending`, `PlacementOwnerPresent`, `PlacementAlreadyDeleted`, `PlacementNotHeld`, `PlacementOwnerMismatch`, `ProviderMismatch`, `PlacementEvidenceMissing`, `PlacementResidueUnreported`, `PlacementBusy`, `PlacementVMRunning`, `PreconditionFailed`, `InvalidRequest`, and once consumed `Executing`, `HostActionsPending`, `HostActionFailed`, `PlacementDeleted`, `ExecutionFailed`, `APIServiceSettling`; see [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)) |
 
 Phase changes are also recorded as Events on the request. `RecoveryHistoryUnavailable`
 means a covered Provider's authority log cannot be read or written now (unconfigured,
@@ -1494,7 +1573,18 @@ Against envtest's API server (`internal/fencing`):
   the placement requester's verb alone accepted, a self-approval, the regulated profile's two
   approvers; the CRD's rules and default; the judgement of each answer and report field, the
   target's shape and the spec digest over every parameter (unit tests); the chart's
-  placement requester role as the only one granting the verb;
+  placement requester role as the only one granting the verb; carried out on envtest with
+  the agent's real operation store in fencing mode as the host: consumed, recorded (op_id,
+  both evidence digests and enrolments) before the grant, one Delete admitted and run, and
+  `Completed` only on `DELETED` by the op_id, then a `claim_release` of the VM's claims
+  completing; the checks run again before the record and before each delivery (a VM that
+  re-appears, stale evidence: nothing sent); `vm_running` with `Refuse` (`Failed`, the
+  host's audit kept) and a deletion with `Stop`; restarts and redelivery with one op_id and
+  one Delete; an unreachable host until `notAfter`; a release agent; a mismatched intent
+  digest, `delete_op_id` or enrolment never `Completed`; `REQUEST_CONSUMED` and
+  `OP_ID_CONFLICT` with and without the host's operation; final and retried refusals; a
+  finished record never acted on again; and the delivery's gates and the signed answers
+  (`internal/controller`);
 - mutation guards (`internal/fencing/mutation_guard.go`,
   `internal/fencing/mutation_guard_restore.go`, `internal/fencing/mutation_guard_hostaction.go`,
   `internal/fencing/mutation_guard_batch.go`, `internal/fencing/mutation_guard_claimrelease.go`,
@@ -1511,12 +1601,11 @@ Against envtest's API server (`internal/fencing`):
   host's running VMs on the network), so `claim_release` accepts only the host's signed
   `DELETED` placement. A VM still present on an unreachable or lost host keeps its
   addresses taken.
-- Removing a placement from its host once its VirtualMachine object is gone:
-  `placement_delete` is filed, authorised and judged, but nothing carries it out yet (no
-  grant is sent and the host admits no such Delete), so an `Orphaned` claim whose host still
-  signs the placement `PRESENT` (after `orphan-on-delete`, or a force-delete of a VM whose
-  Delete the host never completed) can still never be released by `claim_release` (see
-  [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)).
+- Settling an operation of a VirtualMachine that is gone: `operation_reinspect` and
+  `operation_release` read the operation from the VM's attempt marker, so neither settles a
+  held operation once the VM object is gone, including a `placement_delete`'s own Delete
+  held `OUTCOME_UNKNOWN`. Such a placement stays on its host (`PlacementBusy` for a new
+  `placement_delete`).
 
 - Settling an operation held `OutcomeUnknown` by resuming it: a reinspection that proves
   some steps but finds a later one never begun keeps the hold (`step_not_started`); only a

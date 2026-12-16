@@ -114,5 +114,6 @@ func placementDeletedFor(v hostidentity.VerifiedAnswer, vmUID string, binding []
 func claimPlacementAnswerOf(host string, v hostidentity.VerifiedAnswer) fencing.ClaimPlacementAnswer {
 	return fencing.ClaimPlacementAnswer{Verified: v.VM != nil && v.Ready(), HostID: host,
 		EnrolmentID: bytes.Clone(v.Context.GetEnrolmentId()), VMUID: v.VM.GetVmUid(), BindingID: bytes.Clone(v.VM.GetBindingId()),
-		Presence: v.VM.GetPresence(), AnswerDigest: bytes.Clone(v.BlobSHA256[:]), VerifiedAt: v.VerifiedAt}
+		Presence: v.VM.GetPresence(), AnswerDigest: bytes.Clone(v.BlobSHA256[:]), StoreID: bytes.Clone(v.Position.StoreID[:]),
+		DeleteOpID: bytes.Clone(v.VM.GetDeleteOpId()), VerifiedAt: v.VerifiedAt}
 }
