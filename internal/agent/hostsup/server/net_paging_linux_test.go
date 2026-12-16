@@ -20,6 +20,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"sort"
 	"testing"
 
@@ -276,4 +277,53 @@ func TestTapListPagedThroughServer(t *testing.T) {
 		req = &pb.TapList{PageSize: role.MaxTapPage, After: res.GetNext(), Epoch: res.GetEpoch()}
 	}
 	t.Fatal("never ended")
+}
+
+// addOtherLinks adds n links that are not TAPs of the agent's shape.
+func addOtherLinks(f *fakeNet, n int) {
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("veth%d", i)
+		f.ls[name] = &link{Index: int32(100000 + i), Name: name, Kind: "veth", MTU: 1500, Up: true} //nolint:gosec // test indexes are small
+	}
+}
+
+// TestTapListManyOtherLinks: the link dump counts every link, not only the
+// agent's TAPs. A host with the TAP maximum and many other links is listed
+// fully; one with more TAPs than the maximum, and many other links, is
+// answered overflow.
+func TestTapListManyOtherLinks(t *testing.T) {
+	if rtnlMaxMessages < role.MaxTapList+role.MaxTapList/2 {
+		t.Fatalf("the dump bound %d leaves no room above %d TAPs", rtnlMaxMessages, role.MaxTapList)
+	}
+	b, f := pagedHost(t, role.MaxTapList)
+	addOtherLinks(f, 3*role.MaxTapList)
+	taps, _ := readPages(t, b, role.MaxTapPage)
+	if len(taps) != role.MaxTapList {
+		t.Fatalf("listed %d TAPs, want %d", len(taps), role.MaxTapList)
+	}
+	b, f = pagedHost(t, role.MaxTapList+1)
+	addOtherLinks(f, 3*role.MaxTapList)
+	o := b.listRequest(&pb.TapList{PageSize: role.MaxTapPage})
+	if o.status != pb.Status_OK || !o.list.GetOverflow() || len(o.list.GetTaps()) != 0 {
+		t.Fatalf("overflow: %v %+v", o.status, o.list)
+	}
+}
+
+// TestTapListLinkDumpTooLarge: a host whose link dump is past the dump bound
+// is answered overflow and no TAP (the incomplete list callers fail closed
+// on), never an internal error.
+func TestTapListLinkDumpTooLarge(t *testing.T) {
+	b, f := pagedHost(t, 10)
+	addOtherLinks(f, rtnlMaxMessages)
+	o := b.listRequest(&pb.TapList{PageSize: role.MaxTapPage})
+	if o.status != pb.Status_OK || !o.list.GetOverflow() || len(o.list.GetTaps()) != 0 || o.list.GetNext() != "" {
+		t.Fatalf("a dump past the bound: %v %s %v %+v", o.status, o.reason, o.err, o.list)
+	}
+	// The VLAN dump is bounded alike.
+	b, f = pagedHost(t, 10)
+	f.fail["portvlans"] = errRtnlTooMany
+	o = b.listRequest(&pb.TapList{PageSize: role.MaxTapPage})
+	if o.status != pb.Status_OK || !o.list.GetOverflow() {
+		t.Fatalf("a VLAN dump past the bound: %v %s %v %+v", o.status, o.reason, o.err, o.list)
+	}
 }
