@@ -199,6 +199,11 @@ type AnswerExpectation struct {
 	// state is allowed only when it is at least 1, and must pass
 	// VerifyNetwork; a VMAnswer's likewise, and must pass VerifyVMNetwork.
 	NetworkVersion uint32
+	// ResidueVersion is the residue version the manager sent in a GetHostInfo
+	// request (0: it asked for none). Only a HostAnswer uses it: a residue
+	// report is allowed only when it is at least 1, and must pass
+	// VerifyResidue.
+	ResidueVersion uint32
 	// LedgerVersion is the host ledger version the manager sent in the
 	// request (0: it asked for none). With 0, an operation, VM or host answer
 	// that sets any host ledger field is refused; with 1 or more, the answer
@@ -324,7 +329,8 @@ func refuse(format string, args ...any) error {
 // VerifyStoreCapacity, and its storage state, allowed only when
 // exp.StorageVersion is at least 1, passes VerifyStorage, and its network
 // state, allowed only when exp.NetworkVersion is at least 1, passes
-// VerifyNetwork. Nothing is decoded before the
+// VerifyNetwork, and its residue report, allowed only when
+// exp.ResidueVersion is at least 1, passes VerifyResidue. Nothing is decoded before the
 // signature verifies, and no inventory is judged before everything else
 // passed.
 func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedAnswer, error) {
@@ -486,6 +492,12 @@ func VerifyAnswer(blob *providerv1.SignedBlob, exp AnswerExpectation) (VerifiedA
 			return VerifiedAnswer{}, refuse("the request asked for network version %d, above %d", exp.NetworkVersion, NetworkVersion)
 		}
 		if err := VerifyNetwork(out.Host.GetNetwork(), exp.NetworkVersion, out.Host.GetAgentApiVersion()); err != nil {
+			return VerifiedAnswer{}, err
+		}
+		if exp.ResidueVersion > ResidueVersion {
+			return VerifiedAnswer{}, refuse("the request asked for residue version %d, above %d", exp.ResidueVersion, ResidueVersion)
+		}
+		if err := VerifyResidue(out.Host.GetResidue(), exp.ResidueVersion); err != nil {
 			return VerifiedAnswer{}, err
 		}
 		if pr := out.Host.GetPendingRenewal(); pr != nil {
