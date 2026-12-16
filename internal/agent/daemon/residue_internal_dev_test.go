@@ -72,7 +72,9 @@ type fakeResidueStore struct {
 
 func (f *fakeResidueStore) ResidueReady() error { return f.notReady }
 
-func (f *fakeResidueStore) ResidueTombstoned(context.Context, string, []byte) error { return f.notReady }
+func (f *fakeResidueStore) ResidueTombstoned(context.Context, string, []byte) error {
+	return f.notReady
+}
 
 func (f *fakeResidueStore) RecordResidueCollected(_ context.Context, vm string, _ []byte, kind string, _ int) error {
 	f.audited = append(f.audited, kind+"/"+vm)
