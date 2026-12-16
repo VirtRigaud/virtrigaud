@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hack/check-dco_test.sh`: regression tests for the DCO check.
 
 ### Changed
-- `.github/workflows/release.yml`: workflow token read-only by default, write scopes per job; attribution generated and checked; image contents verified; release files assembled, checksummed, verified and `checksums.txt` signed keylessly before publication.
+- `.github/workflows/release.yml`: workflow token read-only by default, write scopes per job; attribution generated and checked; image contents verified; release files assembled, checksummed, verified and `checksums.txt` signed keylessly before publication; each image SBOM is required; a `workflow_dispatch` must run from the release tag.
 - `.github/workflows/ci.yml`: the License Check job runs `make verify-notices`; CI Summary now covers Libvirt Integration, Project Metadata, License Check and the Integration Tests result.
 - `.github/workflows/dco.yml`, `hack/check-dco.sh`: the check runs from the base branch; the only exemption is the Dependabot identity on Dependabot pull requests.
 - `GOVERNANCE.md`, `MAINTAINERS.md`: administrative roles separated from maintainership; eligible maintainers and majorities defined for one to four maintainers and for no eligible maintainer; 12-month inactivity with 30 days to respond; 14 days of public comment for nominations and amendments; resignation on notice.
@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RELEASING.md`, `docs/licensing.md`: release verification and attribution.
 - `charts/virtrigaud-provider-runtime/Chart.yaml`, `providers/catalog.yaml`: maintainer contact points to `MAINTAINERS.md` instead of an address on a domain that does not resolve.
 - `docs/adr/`: issue and pull request links point to VirtRigaud/virtrigaud.
+- `cmd/vrtg-provider/publish.go`: `--maintainer` accepts an email address or a URL (help text only).
 
 ### Why
 Release artefacts shipped no third-party licence texts or notices, the published `checksums.txt` could not be used to verify the flat release assets and was unsigned, and every release job held every write scope. Governance needed concrete periods and voting rules for a project with one maintainer.
