@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 18:00] - placement_delete recovery requests judged up to Approved, not carried out yet (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `api/infra.virtrigaud.io/v1alpha1/zz_generated.deepcopy.go`, `charts/virtrigaud/files/dev-crds/infra.virtrigaud.io_fencingrecoveryrequests.yaml`: the `FencingRecoveryRequest` action `placement_delete` and `parameters.placementDelete` (`vm{namespace,name,uid}`, `bindingID`, `whenRunning: Refuse|Stop`, default `Refuse`), with CEL rules: the parameters are required for the action and only for it, and the request names exactly one host. Additive (v1alpha1, development builds only).
+- `internal/fencing/placementdelete.go`, `internal/fencing/recovery_controller.go`: `PlacementDeleteEvaluator`. After the standard evaluation approves a request, every evaluation checks, failing closed: the host is a Host of the target Provider (by uid) and the Provider is not held; the VirtualMachine is gone, read uncached by namespace and name and in a paged cluster-wide list by uid (one being deleted is waited for; another namespace's object is never named); the host's fresh verified answer signs the placement `PRESENT` or `CREATING` (`DELETED`, `NO_RECORD` and `OTHER_BINDING` reject the request); the host's measured residue report, signed under the same enrolment and from a recent snapshot, lists the placement as a record of the request's Provider and VM (the recorded owner is never named); a running VMM passes only with `whenRunning: Stop`. New reasons `PlacementDeletePending`, `PlacementOwnerPresent`, `PlacementAlreadyDeleted`, `PlacementNotHeld`, `PlacementOwnerMismatch`, `PlacementEvidenceMissing`, `PlacementResidueUnreported`, `PlacementVMRunning`. Nothing is consumed and nothing is sent to a host: a request whose evidence holds stays `Approved` until its `notAfter`.
+- `internal/controller/placement_delete_prover.go`, `cmd/manager/fencing.go`, `cmd/manager/main.go`: `PlacementDeleteProver`, the host's signed residue report as evidence (verified as the Host heartbeat's answer is, in the host ledger's session where it applies), and the evaluator wired beside `claim_release`.
+- `charts/virtrigaud/templates/fencing-recovery.yaml`, `charts/virtrigaud/values.yaml`, `internal/fencing/recovery_seal.go`: the opt-in ClusterRole `virtrigaud-fencing-placement-requester`, bound to nobody, the only one granting the `placement_delete` verb; `virtrigaud-fencing-operation-requester` does not.
+- `internal/fencing/mutation_guard_placementdelete.go`: mutation guards `fencing-placement-delete-*`, `fencing-placement-evidence-*`, `fencing-placement-residue-*` and `fencing-placement-when-running`, each killed by a test.
+- `internal/fencing/placementdelete_test.go`, `internal/fencing/recovery_placementdelete_test.go`, `internal/fencing/chart_recovery_test.go`, `internal/fencing/recovery_env_test.go`, `internal/fencing/recovery_seal_test.go`, `internal/fencing/lock_test.go`: the approved path with fresh evidence; refusals with nothing consumed (VM present by name, by uid elsewhere and on a later list page, a Host of another Provider, a held Provider, stale or unverified evidence, `DELETED`, `NO_RECORD`, `OTHER_BINDING`, no or unmeasured residue report, owner and Provider mismatch, running with `Refuse`); `Stop` accepted; role separation, self-approval and two approvers in the regulated profile; the CRD rules; the spec digest over every parameter; the chart's role.
+
+### Changed
+- `internal/fencing/recovery.go`: the regulated profile needs two approvers for `placement_delete`, as for `operation_release`.
+- `docs/fencing-recovery-requests.md`, `examples/fencing-recovery-request.yaml`: `placement_delete`, its opt-in role, `whenRunning`, approvals, the evidence checked and what is not carried out yet.
+
+### Why
+A VirtualMachine removed without a completed Delete on its host leaves its placement there for good, keeping its network address claims Orphaned and a VM leaf taken. This is the first step of an operator action to remove it: operators can file the request and see, before anything can be executed, whether the VM is provably gone and what the host's signed evidence says.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-16 15:00] - Agent admits a placement delete of an approved recovery request: the host's own Delete plan, once, under the VM lock (development builds only)
 **Author:** @wrkode (William Rizzo)
 
