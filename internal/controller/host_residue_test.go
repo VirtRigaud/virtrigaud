@@ -75,8 +75,7 @@ func residueTAP(i int, c providerv1.ResidueClass) *providerv1.ResiduePlacement {
 
 // tamperedResidueAnswer is a, its residue report changed after signing
 // (every placement made owned, the counts dropped), the signature kept.
-func tamperedResidueAnswer(t testing.TB, a *contracts.SignedAnswer) *contracts.SignedAnswer {
-	t.Helper()
+func tamperedResidueAnswer(t require.TestingT, a *contracts.SignedAnswer) *contracts.SignedAnswer {
 	ha := &providerv1.HostAnswer{}
 	require.NoError(t, proto.Unmarshal(a.Body, ha))
 	ha.Residue.Counts = nil

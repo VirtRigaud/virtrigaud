@@ -235,6 +235,12 @@ func (p *provider) signedHostInfo(req *providerv1.GetHostInfoRequest, hs *hostSt
 			}
 		}
 	}
+	if v := req.GetResidueVersion(); v >= 1 && p.residue != nil {
+		if r := p.residue(); r != nil {
+			r.RequestedVersion, r.Version = v, min(v, hostidentity.ResidueVersion)
+			a.Residue = r
+		}
+	}
 	if v := req.GetStoreCapacityVersion(); v >= 1 {
 		// An agent of the current API version always answers the capacity
 		// it is asked for (a manager refuses its answer without it).
