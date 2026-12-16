@@ -302,7 +302,7 @@ func (c *residueCollector) collectTombstoned(ctx context.Context) {
 		removed += out.Removed
 		c.collected[name] += uint64(out.Removed) // #nosec G115 -- a count of removed objects
 		c.log.Info("tombstoned residue removed", "kind", name, "vm", it.VMUID, "removed", out.Removed)
-		if aerr := c.store.RecordResidueCollected(ctx, it.VMUID, it.Binding, name, out.Removed); aerr != nil {
+		if aerr := c.store.RecordResidueCollected(context.WithoutCancel(ctx), it.VMUID, it.Binding, name, out.Removed); aerr != nil {
 			c.log.Info("the residue removal was not audited in the store", "kind", name, "vm", it.VMUID, "error", aerr.Error())
 		}
 	}
