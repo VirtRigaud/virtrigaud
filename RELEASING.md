@@ -92,13 +92,25 @@ broken, publish a new patch release.
 | Security Scan Images | Scans the images with Trivy |
 | Generate SBOM | Generates an SPDX SBOM for each image with Syft and attaches it to the image as a cosign attestation |
 | Build Helm chart | Generates the chart CRDs and packages the chart with the release version |
-| Build CLI tools | Builds `vrtg`, `vrtg-provider`, `vcts` and `virtrigaud-loadgen` for Linux, macOS and Windows |
-| Create GitHub Release | Publishes the release with the chart, the CLI binaries, the SBOMs, `checksums.txt` and its signature bundle |
+| Build CLI tools | Builds `vrtg`, `vrtg-provider`, `vcts` and `virtrigaud-loadgen` for Linux, macOS and Windows, and checks each binary against its third-party attribution |
+| Third-Party Notices | Generates `THIRD_PARTY_NOTICES`, `third-party-components.json` and `LICENSE` for the release files ([docs/licensing.md](docs/licensing.md)) |
+| Verify Image Contents | Checks that both architectures of each image carry the attribution for their own platform in `/usr/share/licenses/virtrigaud/` |
+| Assemble Release Files | Collects the release files, writes `checksums.txt` and runs `hack/verify-release-artifacts.sh` on them |
+| Sign Checksums | Signs `checksums.txt` with keyless cosign and verifies the bundle against the release workflow identity |
+| Create GitHub Release | Re-checks the checksums and publishes the release with the chart, the CLI binaries, the SBOMs, the attribution, `checksums.txt` and its signature bundle |
 | Update Helm repository | Adds the chart to the Helm repository served from the `gh-pages` branch |
 | Tag Go modules | Tags `sdk/vX.Y.Z` and `proto/vX.Y.Z` on the release commit |
 
 The workflow authenticates to GHCR with the repository's `GITHUB_TOKEN` and
 signs with the workflow's OIDC identity. It uses no long-lived signing key.
+
+The token is read-only by default. Each job requests only what it needs:
+`packages: write` to push images and attestations, `id-token: write` only in
+the jobs that sign or attest (merge and sign, SBOM, provenance, sign
+checksums), `security-events: write` only for the scan upload, and
+`contents: write` only to publish the release, update `gh-pages` and tag the
+Go modules. The jobs that publish the release and sign the checksums run no
+repository code.
 
 ## Release artefacts
 
@@ -110,6 +122,8 @@ signs with the workflow's OIDC identity. It uses no long-lived signing key.
 | CLI binaries | The GitHub release |
 | SBOMs (SPDX JSON) | The GitHub release, and as image attestations |
 | `checksums.txt` (SHA-256) and `checksums.txt.bundle` | The GitHub release |
+| `THIRD_PARTY_NOTICES`, `third-party-components.json`, `LICENSE` | The GitHub release, for the CLI binaries and the images together |
+| Per-image attribution | `/usr/share/licenses/virtrigaud/` in each image built from this repository |
 
 ## Verifying a release
 
@@ -134,20 +148,46 @@ slsa-verifier verify-image ghcr.io/virtrigaud/virtrigaud/manager@sha256:<digest>
 ```
 
 For downloaded files, from a release that publishes `checksums.txt.bundle`
-(releases after v0.4.3):
+(releases after v0.4.3). The signing identity is the release workflow at the
+release tag, issued by GitHub Actions:
 
 ```bash
 gh release download "$VERSION" -R VirtRigaud/virtrigaud \
   -p checksums.txt -p checksums.txt.bundle -p vrtg-linux-amd64
 
+# 1. The manifest was signed by this release's workflow run.
 cosign verify-blob checksums.txt --bundle checksums.txt.bundle \
-  --certificate-identity-regexp "$ID_RE" --certificate-oidc-issuer "$ISSUER"
-sha256sum --check --ignore-missing checksums.txt
+  --certificate-identity-regexp "${ID_RE}${VERSION#v}\$" \
+  --certificate-oidc-issuer "$ISSUER"
+
+# 2. The file you downloaded has an entry, and it matches.
+grep '  vrtg-linux-amd64$' checksums.txt | sha256sum --check --strict
 ```
+
+Both commands exit non-zero on failure. The second fails when the file was
+modified, and also when `checksums.txt` has no entry for it (`sha256sum`
+then reads no checksum line). To check every file in a directory of
+downloads at once, use `sha256sum --check --ignore-missing --strict
+checksums.txt`: it fails on a modified file or when no listed file is
+present, but it does not report downloaded files that have no entry.
 
 In v0.4.3 and earlier, `checksums.txt` is not signed and lists build paths
 rather than file names; the website page above shows how to check a file
 against it.
+
+## Rehearsing the release files
+
+`make verify-release-artifacts` builds the standalone release files locally
+with the release flags, generates the attribution, writes and verifies
+`checksums.txt`, signs it with a throwaway cosign key without the
+transparency log, and checks that a modified binary and a modified manifest
+are rejected. It publishes nothing and uses no release credential. Set
+`RELEASE_REHEARSAL_DIR` to keep the output.
+
+It does not cover the container images, keyless signing with the release
+workflow identity, the transparency log entry or publication. Those are
+exercised only by a release run; check them on the first release candidate
+after a change to the release workflow.
 
 ## After the release
 
@@ -177,6 +217,7 @@ against it.
 
 - [ ] CI is green on the branch to be tagged
 - [ ] `make ci`, `make verify-project`, `make helm-lint` pass locally
+- [ ] `make verify-notices` and `make verify-release-artifacts` pass locally
 - [ ] Release notes in `docs/release-notes/vX.Y.Z.md`
 - [ ] `docs/upgrading.md` updated if the upgrade needs any action
 - [ ] `CHANGELOG.md` updated
@@ -184,7 +225,8 @@ against it.
 - [ ] Preparation pull request merged
 - [ ] `make check-module-versions VERSION=vX.Y.Z` passes on the merged commit
 - [ ] Tag pushed and the release workflow succeeded
-- [ ] Release page complete; images and checksums verified
+- [ ] Release page complete, including `THIRD_PARTY_NOTICES`, `third-party-components.json`, `LICENSE` and `checksums.txt.bundle`
+- [ ] Images, image attribution and checksums verified as above
 - [ ] Website updated
 - [ ] Maintenance branch changes merged back into `main` where they apply
 - [ ] Security advisory published, for a security release
