@@ -170,15 +170,19 @@ func TestAdminGrant_PlacementDeleteRecordRefusals(t *testing.T) {
 	refused("the record is missing", noRecord)
 	refused("a jump approval's record", placementCall(t, pki, seal(t, pki, jumpRecord(pki)), nil))
 	for name, edit := range map[string]func(*providerv1.EALRecord){
-		"another action":       func(m *providerv1.EALRecord) { m.GetHostAction().Action = grantverify.AdminActionJumpApproval },
-		"no placement":         func(m *providerv1.EALRecord) { m.GetHostAction().PlacementDelete = nil },
-		"another op_id":        func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().OpId = bytesOf(1, 16) },
-		"another VM":           func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().VmUid = "vm-other" },
-		"another binding":      func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().BindingId = bytesOf(1, 16) },
-		"no evidence digest":   func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().EvidenceDigest = nil },
-		"long owner namespace": func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().OwnerNamespace = string(bytesOf('n', 64)) },
-		"long owner name":      func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().OwnerName = string(bytesOf('n', 254)) },
-		"a target counter":     func(m *providerv1.EALRecord) { m.GetHostAction().TargetCounter = adminCounter },
+		"another action":     func(m *providerv1.EALRecord) { m.GetHostAction().Action = grantverify.AdminActionJumpApproval },
+		"no placement":       func(m *providerv1.EALRecord) { m.GetHostAction().PlacementDelete = nil },
+		"another op_id":      func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().OpId = bytesOf(1, 16) },
+		"another VM":         func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().VmUid = "vm-other" },
+		"another binding":    func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().BindingId = bytesOf(1, 16) },
+		"no evidence digest": func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().EvidenceDigest = nil },
+		"long owner namespace": func(m *providerv1.EALRecord) {
+			m.GetHostAction().GetPlacementDelete().OwnerNamespace = string(bytesOf('n', 64))
+		},
+		"long owner name": func(m *providerv1.EALRecord) {
+			m.GetHostAction().GetPlacementDelete().OwnerName = string(bytesOf('n', 254))
+		},
+		"a target counter": func(m *providerv1.EALRecord) { m.GetHostAction().TargetCounter = adminCounter },
 		"an operation": func(m *providerv1.EALRecord) {
 			m.GetHostAction().Operation = &providerv1.HostActionOperation{OpId: placementOp}
 		},
