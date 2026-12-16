@@ -105,14 +105,20 @@ func (d *PlacementDeleteRecord) check() error {
 		return errors.New("no 32-byte answer digests")
 	case len(d.PlacementEnrolmentID) != recordIDLen || len(d.ResidueEnrolmentID) != recordIDLen:
 		return errors.New("no 16-byte evidence enrolments")
-	case !(len(d.ReleasedOpID) == 0 && len(d.ReleasedAnswerDigest) == 0) &&
-		!(len(d.ReleasedOpID) == recordIDLen && len(d.ReleasedAnswerDigest) == 32) && !mutationOff(guardPlacementRecordReleased):
+	case !d.releasedShape() && !mutationOff(guardPlacementRecordReleased):
 		return errors.New("a released operation without its 16-byte op_id and 32-byte answer digest")
 	case !bytes.Equal(d.EvidenceDigest, PlacementEvidenceDigest(d.PlacementAnswerDigest, d.ResidueAnswerDigest)) &&
 		!mutationOff(guardPlacementRecordEvidenceDigest):
 		return errors.New("an evidence digest that is not the digest of its answers")
 	}
 	return nil
+}
+
+// releasedShape reports whether d names no released operation, or one with
+// its 16-byte op_id and the 32-byte digest of the answer that showed it.
+func (d *PlacementDeleteRecord) releasedShape() bool {
+	none := len(d.ReleasedOpID) == 0 && len(d.ReleasedAnswerDigest) == 0
+	return none || (len(d.ReleasedOpID) == recordIDLen && len(d.ReleasedAnswerDigest) == 32)
 }
 
 // hasProof reports whether d names the host's DELETED answer.
