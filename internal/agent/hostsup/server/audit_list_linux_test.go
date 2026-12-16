@@ -40,15 +40,15 @@ func TestAuditTapListReadsKeepToTheirOwnBudget(t *testing.T) {
 	log := funcr.New(func(prefix, args string) { lines = append(lines, args) }, funcr.Options{})
 	now := time.Unix(1000, 0)
 	a := NewAuditor(log, role.Net, func() time.Time { return now })
-	reads := int(auditBudget.Burst) * 3
+	reads := auditBudget.Burst * 3
 	for i := 0; i < reads; i++ {
 		a.Record(Record{Verb: role.VerbTapList, Status: pb.Status_OK, Dispatched: true})
 	}
 	written := len(lines)
-	if written == 0 || written > int(listAuditBudget.Burst) {
-		t.Fatalf("%d of %d list reads written, own budget %d", written, reads, int(listAuditBudget.Burst))
+	if written == 0 || written > listAuditBudget.Burst {
+		t.Fatalf("%d of %d list reads written, own budget %d", written, reads, listAuditBudget.Burst)
 	}
-	for i := 0; i < int(auditBudget.Burst); i++ {
+	for i := 0; i < auditBudget.Burst; i++ {
 		a.Record(Record{Verb: role.VerbTapEnsure, Status: pb.Status_BAD_REQUEST, Reason: role.ReasonDecode})
 	}
 	refused := 0
@@ -57,8 +57,8 @@ func TestAuditTapListReadsKeepToTheirOwnBudget(t *testing.T) {
 			refused++
 		}
 	}
-	if refused != int(auditBudget.Burst) {
-		t.Fatalf("%d of %d refusals written after the burst", refused, int(auditBudget.Burst))
+	if refused != auditBudget.Burst {
+		t.Fatalf("%d of %d refusals written after the burst", refused, auditBudget.Burst)
 	}
 	a.Record(Record{Verb: role.VerbTapList, Status: pb.Status_BAD_REQUEST, Reason: role.ReasonInvalid, Dispatched: true})
 	if !strings.Contains(lines[len(lines)-1], `"status"="BAD_REQUEST"`) {
