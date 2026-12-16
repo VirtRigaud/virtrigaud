@@ -106,7 +106,7 @@ The command must be run from within a provider project directory.`,
 	cmd.Flags().StringVar(&opts.image, "image", "", "Container image repository (required)")
 	cmd.Flags().StringVar(&opts.tag, "tag", "latest", "Container image tag")
 	cmd.Flags().StringVar(&opts.repo, "repo", "", "Source code repository URL (required)")
-	cmd.Flags().StringVar(&opts.maintainer, "maintainer", "", "Maintainer email address (required)")
+	cmd.Flags().StringVar(&opts.maintainer, "maintainer", "", "Maintainer contact: an email address or a URL (required)")
 	cmd.Flags().StringVar(&opts.license, "license", "Apache-2.0", "License identifier (SPDX format)")
 	cmd.Flags().BoolVar(&opts.skipVerify, "skip-verify", false, "Skip VCTS verification")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Show what would be published without making changes")

@@ -94,7 +94,7 @@ broken, publish a new patch release.
 | Build Helm chart | Generates the chart CRDs and packages the chart with the release version |
 | Build CLI tools | Builds `vrtg`, `vrtg-provider`, `vcts` and `virtrigaud-loadgen` for Linux, macOS and Windows, and checks each binary against its third-party attribution |
 | Third-Party Notices | Generates `THIRD_PARTY_NOTICES`, `third-party-components.json` and `LICENSE` for the release files ([docs/licensing.md](docs/licensing.md)) |
-| Verify Image Contents | Checks that both architectures of each image carry the attribution for their own platform in `/usr/share/licenses/virtrigaud/` |
+| Verify Image Contents | Checks that both architectures of the manager and provider images carry the attribution for their own platform in `/usr/share/licenses/virtrigaud/` |
 | Assemble Release Files | Collects the release files, writes `checksums.txt` and runs `hack/verify-release-artifacts.sh` on them |
 | Sign Checksums | Signs `checksums.txt` with keyless cosign and verifies the bundle against the release workflow identity |
 | Create GitHub Release | Re-checks the checksums and publishes the release with the chart, the CLI binaries, the SBOMs, the attribution, `checksums.txt` and its signature bundle |
@@ -123,7 +123,7 @@ repository code.
 | SBOMs (SPDX JSON) | The GitHub release, and as image attestations |
 | `checksums.txt` (SHA-256) and `checksums.txt.bundle` | The GitHub release |
 | `THIRD_PARTY_NOTICES`, `third-party-components.json`, `LICENSE` | The GitHub release, for the CLI binaries and the images together |
-| Per-image attribution | `/usr/share/licenses/virtrigaud/` in each image built from this repository |
+| Per-image attribution | `/usr/share/licenses/virtrigaud/` in the manager and provider images (the `kubectl` image is not covered, see [docs/licensing.md](docs/licensing.md#container-images-and-bundled-tools)) |
 
 ## Verifying a release
 
@@ -157,7 +157,7 @@ gh release download "$VERSION" -R VirtRigaud/virtrigaud \
 
 # 1. The manifest was signed by this release's workflow run.
 cosign verify-blob checksums.txt --bundle checksums.txt.bundle \
-  --certificate-identity-regexp "${ID_RE}${VERSION#v}\$" \
+  --certificate-identity-regexp "${ID_RE}$(printf %s "${VERSION#v}" | sed 's/\./\\./g')\$" \
   --certificate-oidc-issuer "$ISSUER"
 
 # 2. The file you downloaded has an entry, and it matches.

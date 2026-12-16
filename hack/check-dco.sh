@@ -62,8 +62,10 @@ exempt="$(tr '[:upper:]' '[:lower:]' <<<"${DCO_EXEMPT_AUTHORS:-}")"
 
 failed=()
 checked=0
+seen=0
 while read -r sha; do
     [[ -z "${sha}" ]] && continue
+    seen=$((seen + 1))
     author_name="$(git log -1 --format='%an' "${sha}")"
     author_email="$(git log -1 --format='%ae' "${sha}")"
     identity="$(tr '[:upper:]' '[:lower:]' <<<"${author_name} <${author_email}>")"
@@ -83,6 +85,17 @@ while read -r sha; do
         failed+=("${sha}")
     fi
 done < <(git rev-list --no-merges --reverse "${base}..${head}")
+
+# The process substitution above hides a failure of git rev-list; count the
+# range again so that a failure cannot pass as "no commits".
+expected="$(git rev-list --no-merges --count "${base}..${head}")" || {
+    echo "check-dco: cannot list ${base}..${head}" >&2
+    exit 2
+}
+if [[ "${seen}" -ne "${expected}" ]]; then
+    echo "check-dco: read ${seen} commit(s), expected ${expected}" >&2
+    exit 2
+fi
 
 if [[ ${#failed[@]} -gt 0 ]]; then
     cat >&2 <<MSG

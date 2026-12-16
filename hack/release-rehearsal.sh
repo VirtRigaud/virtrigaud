@@ -41,7 +41,7 @@ out="${1:-$(mktemp -d)}"
 mkdir -p "${out}"
 out="$(cd "${out}" && pwd)"
 files="${out}/release-files"
-rm -rf "${files}" "${out}/build" "${out}/third-party" "${out}/cosign"
+rm -rf "${files}" "${out}/build" "${out}/third-party" "${out}/third-party-cli" "${out}/cosign"
 mkdir -p "${files}" "${out}/build"
 cd "${root}"
 
