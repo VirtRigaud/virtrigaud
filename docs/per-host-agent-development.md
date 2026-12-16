@@ -1962,7 +1962,8 @@ tool. Only tombstoned residue is collected, by the agent, re-checked item by ite
   read that fails keeps the previous snapshot, and a snapshot older than five minutes
   is reported `NOT_MEASURED`, never as current. A snapshot is taken at most once a
   minute, off the request path. A record or claim name that is not a regular file is
-  counted as `INCONSISTENT` and never opened; a TAP list that overflows counts no TAP.
+  counted as `INCONSISTENT` and never opened; a TAP list that is incomplete (over the host
+  maximum, or never held still, see [The TAP list](#the-tap-list)) counts no TAP.
 - **Classes.** Each item is in exactly one class:
   - `OWNED`: the store records the item's VM, and the item is of that record's
     placement (or is keyed by the VM UID alone: a leaf, a runtime directory, a
@@ -2039,7 +2040,7 @@ store, an unstamped TAP, an executor record without its store record) stay repor
   is a regular file. Never an executor record, a uid claim, a storage binding (storage
   tombstones keep their own retention, see
   [Storage pools](#storage-pools-development-builds)) or a store record. TAPs are not
-  collected while the TAP list overflows one answer.
+  collected while the TAP list is incomplete (see [The TAP list](#the-tap-list)).
 - **Bounds and failures.** At most 16 items and 30 seconds a pass, none while the store does not
   admit operations or the agent is stopping its VMs. Each item is removed on its own
   and idempotently: a missing item is already collected, a removal that fails stays
@@ -3703,9 +3704,54 @@ claim, while a TAP is not released: a uid is never claimed again while a TAP
 it owns exists. It then also releases every TAP whose stamp names exactly the VM
 and the placement that the record does not list (a TAP made before a crash
 stopped the record's write); a TAP of the VM stamped for another binding, or
-unstamped, is left. When the TAPs cannot be listed in one answer, it releases each
-of the VM's NIC names for the placement instead, which the helper refuses for a TAP
-stamped otherwise. Guard: `ch-forget-unlisted-taps`.
+unstamped, is left. When the TAPs cannot be listed completely (see
+[The TAP list](#the-tap-list)), it releases each of the VM's NIC names for the placement
+instead, which the helper refuses for a TAP stamped otherwise. Guard: `ch-forget-unlisted-taps`.
+
+#### The TAP list
+
+The net helper's `TAP_LIST` answers every TAP of the agent's shape with its VLANs and its
+filter, and whether the helper enforces TAP filters now. The answer is read in pages, so the
+host is not limited by what one response holds:
+
+- **Limits.** The helper lists at most 4096 TAPs of the agent's shape (the host maximum). A
+  page holds at most 256 TAPs and ends earlier where the response would exceed its 16 KiB size
+  bound; the agent asks for pages of 256. A host with more than 4096 TAPs is answered
+  `overflow` and no TAP: the list is refused, never cut. A request's page size (1 to 256), cursor
+  (a TAP name of the agent's shape) and epoch (exactly 32 bytes) are checked before anything is
+  read; a cursor and an epoch always go together, and neither is accepted on an unpaged request.
+  `TAP_LIST` is rate limited at 50 requests a second (burst 200), so that a list of the host
+  maximum is read in a few dozen pages, and a few restarts.
+- **Order and cursor.** A page is cut from the list ordered by TAP name, strictly after the
+  cursor (the name of the previous page's last TAP). The helper reads the whole list again for
+  every page (links, VLANs, filters), so a page is never cut from a cache.
+- **Consistency.** Every page carries the epoch of the list it was cut from: the SHA-256 of
+  every TAP as listed (name, stamp, state, MAC, MTU, master, VLANs, filter) and of whether the
+  helper filters. A request for a later page carries the first page's epoch; if the list is not
+  that list any more (a TAP came, went, was set up or down, or the filtering changed) the helper
+  answers `changed` and no TAP. The agent checks too: pages of another epoch, or one that says
+  another thing about the helper's filtering, are never mixed. It starts the list again, at most
+  four times, and then refuses it as unstable (`netlife.ErrListUnstable`). What the agent
+  takes as "the helper filters" is the one value every page of one list agreed on, or nothing.
+  A list with a name out of order, a repeated name, a cursor that is not the page's last TAP,
+  an empty page that continues, or a count other than the total the first page said is a
+  protocol error. Guards: `helper-net-tap-list-bound`, `helper-net-tap-list-epoch`,
+  `helper-net-tap-list-request-bounds`, `helper-net-tap-list-page-bytes`,
+  `helper-net-tap-list-sorted`, `client-tap-list-epoch`, `client-tap-list-filtering`,
+  `client-tap-list-progress`, `client-tap-list-total`.
+- **Refusals.** A list over the host maximum (`netlife.ErrListOverflow`) or one that never
+  held still (`netlife.ErrListUnstable`) leaves a TAP missing from it unknown, never absent, and
+  whether the helper filters unknown. Every caller treats both the same, fail closed: a filtered
+  Create, power-on or restart is refused, the residue scan counts no TAP and the collection
+  removes none, the forget step releases each NIC name for the placement, and the network report
+  shows the physical networks not ready (and so no capability). The anti-spoofing refusal logs which of the two it was.
+- **Older helpers and agents.** The paged request only adds fields. An agent of the first
+  protocol sends an empty `TAP_LIST` and is answered as before: the first 256 TAPs and
+  `overflow` when there are more (a helper of this version never sends it a paging field, which
+  its strict decoder would refuse). An agent of this version whose first paged request is refused as
+  undecodable (`BAD_REQUEST`, `decode`: a helper of the first protocol) lists as before, one
+  answer, until its next `IDENTIFY`; there a host with more than 256 TAPs is still an overflow.
+  Any other refusal is an error, not a reason to list without pages.
 
 **Anti-spoofing is refused before anything runs.** A NIC with an
 anti-spoofing mode (`MACOnly`, `Strict`) is realised only while the net

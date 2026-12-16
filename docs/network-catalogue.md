@@ -472,8 +472,10 @@ run again after an agent restart), it fails dirty (`FailedDirty`,
 plain Delete removes it. A power-on or restart fails clean before it starts
 anything; a restart of a running VM with a filtered NIC is therefore refused
 while the helper does not filter (fail closed). A helper whose TAP list
-overflows cannot say whether it filters, and is treated as not filtering
-(the agent logs that cause separately). A mode is never realised weaker than
+is incomplete (more than 4096 TAPs of the agent's shape on the host, or a list that
+changed on every attempt to read it) cannot say whether it filters, and is treated as
+not filtering (the agent logs that cause separately; see
+[The TAP list](per-host-agent-development.md#the-tap-list)). A mode is never realised weaker than
 authorised.
 A power-on of a stopped VM may carry other addresses than the
 ones recorded (they replace them; its NIC forwards nothing meanwhile); a
