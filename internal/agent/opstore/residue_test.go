@@ -40,9 +40,9 @@ func TestResidueView(t *testing.T) {
 	h.do(h.req("uid-gone", gone.BindingID, kDelete, 1))
 
 	called := false
-	v, err := h.s.ResidueView(context.Background(), []string{"uid-gone", "uid-never"}, func(*journal.Tx) error {
+	v, err := h.s.ResidueView(context.Background(), []string{"uid-never"}, func(*journal.Tx) ([]string, error) {
 		called = true
-		return nil
+		return []string{"uid-gone"}, nil
 	})
 	if err != nil {
 		t.Fatal(err)

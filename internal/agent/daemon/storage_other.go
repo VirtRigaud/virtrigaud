@@ -61,5 +61,9 @@ func (s *agentStorage) netSource() server.NetworkSource { return nil }
 // vmNetSource reports no VM NIC state: this build runs no VM networking.
 func (s *agentStorage) vmNetSource() server.VMNetworkSource { return nil }
 
+// residueSource is nil: this build takes no residue snapshot, and the server
+// answers a request for the residue report NOT_MEASURED.
+func (s *agentStorage) residueSource() server.ResidueSource { return nil }
+
 // maxVMs is 0: no host helpers, so no VM limit is known.
 func (s *agentStorage) maxVMs() uint32 { return 0 }

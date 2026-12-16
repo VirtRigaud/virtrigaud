@@ -56,19 +56,28 @@ type ResidueView struct {
 }
 
 // ResidueView reads the store's VM records, and the VM tombstones of every
-// VM UID of uids and of every recorded VM, in one read transaction; also,
-// when set, is called in the same transaction (the storage layer's bindings
-// are read there). It reads only: it never changes a record. It answers only
+// VM UID of uids, of every recorded VM and of every VM UID also returns, in
+// one read transaction; also, when set, is called first in the same
+// transaction (the storage layer's bindings are read there) and returns the
+// VM UIDs of what it read. It reads only: it never changes a record. It answers only
 // from a store that would admit operations (ErrStoreQuarantined, ErrNotReady
 // otherwise), before and after the read, like the owner-filtered listing: a
 // quarantine that lands while it reads voids it.
-func (s *Store) ResidueView(ctx context.Context, uids []string, also func(tx *journal.Tx) error) (ResidueView, error) {
+func (s *Store) ResidueView(ctx context.Context, uids []string, also func(tx *journal.Tx) ([]string, error)) (ResidueView, error) {
 	if err := s.ownerListState(); err != nil {
 		return ResidueView{}, err
 	}
 	var out ResidueView
 	err := s.j.View(ctx, func(tx *journal.Tx) error {
 		out = ResidueView{Tombstones: map[string][][]byte{}}
+		more := uids
+		if also != nil {
+			extra, err := also(tx)
+			if err != nil {
+				return err
+			}
+			more = append(append([]string(nil), uids...), extra...)
+		}
 		if err := tx.ForEach(bucketVMs, nil, func(_, raw []byte) error {
 			vm := &pb.VMRecord{}
 			if err := unmarshalRecord(raw, vm); err != nil {
@@ -108,13 +117,10 @@ func (s *Store) ResidueView(ctx context.Context, uids []string, also func(tx *jo
 				return err
 			}
 		}
-		for _, vm := range uids {
+		for _, vm := range more {
 			if err := read(vm); err != nil {
 				return err
 			}
-		}
-		if also != nil {
-			return also(tx)
 		}
 		return nil
 	})
