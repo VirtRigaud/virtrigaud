@@ -688,8 +688,12 @@ verify-project-metadata: ## Check MAINTAINERS.md, EMERITUS.md and CODEOWNERS for
 verify-workflows: ## Lint the GitHub Actions workflows with actionlint
 	@go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) -shellcheck= -pyflakes=
 
+.PHONY: test-project-scripts
+test-project-scripts: ## Run the regression tests of the project check scripts (DCO)
+	@./hack/check-dco_test.sh
+
 .PHONY: verify-project
-verify-project: verify-doc-links verify-project-metadata verify-workflows ## Run the project documentation, metadata and workflow checks
+verify-project: verify-doc-links verify-project-metadata verify-workflows test-project-scripts ## Run the project documentation, metadata and workflow checks and their tests
 
 .PHONY: third-party-licenses
 third-party-licenses: ## Print a CSV of every Go dependency and its licence, for third-party attribution

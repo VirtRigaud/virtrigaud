@@ -17,12 +17,25 @@
 #
 # Checks that every commit in BASE..HEAD carries a Developer Certificate of
 # Origin sign-off ("Signed-off-by: Name <email>") whose email matches the
-# commit author's email. Merge commits and commits authored by GitHub bots
-# (author name ending in "[bot]") are skipped. Commits reachable from BASE
-# are never checked, so history before a pull request does not matter.
+# commit author's email, compared case-insensitively. Any one of several
+# Signed-off-by trailers may match. Only the trailer block at the end of the
+# commit message counts. Commits reachable from BASE are never checked, so
+# history before a pull request does not matter.
+#
+# Merge commits are skipped: they carry no authored change of their own in a
+# pull request, and the commits they bring in are checked individually.
+#
+# Commits are exempt only when their author is listed, name and email exactly,
+# in DCO_EXEMPT_AUTHORS (newline-separated "Name <email>" entries; empty by
+# default). A bot-like author name on its own exempts nothing. The DCO
+# workflow sets the variable only for pull requests opened by Dependabot,
+# whose sign-off names a different address from its author address.
 #
 # Both revisions must be present in the local repository; in CI, check out
 # with full history (actions/checkout fetch-depth: 0).
+#
+# Exit status: 0 when every checked commit is signed off, 1 when at least one
+# is not, 2 on a usage error or a missing revision.
 
 set -euo pipefail
 
@@ -44,14 +57,18 @@ done
 # Shown in the fix-up instructions; CI passes the base branch name here.
 hint="${DCO_BASE_HINT:-${base}}"
 
+# Exact "name <email>" identities that are exempt, lower-cased.
+exempt="$(tr '[:upper:]' '[:lower:]' <<<"${DCO_EXEMPT_AUTHORS:-}")"
+
 failed=()
 checked=0
 while read -r sha; do
     [[ -z "${sha}" ]] && continue
     author_name="$(git log -1 --format='%an' "${sha}")"
     author_email="$(git log -1 --format='%ae' "${sha}")"
-    if [[ "${author_name}" == *"[bot]" ]]; then
-        echo "skip ${sha:0:12} (bot: ${author_name})"
+    identity="$(tr '[:upper:]' '[:lower:]' <<<"${author_name} <${author_email}>")"
+    if [[ -n "${exempt}" ]] && grep -qxF -- "${identity}" <<<"${exempt}"; then
+        echo "skip ${sha:0:12} (exempt author: ${author_name})"
         continue
     fi
     checked=$((checked + 1))
@@ -62,6 +79,7 @@ while read -r sha; do
         echo "ok   ${sha:0:12} $(git log -1 --format='%s' "${sha}")"
     else
         echo "FAIL ${sha:0:12} $(git log -1 --format='%s' "${sha}")"
+        echo "     author: ${author_name} <${author_email}>"
         failed+=("${sha}")
     fi
 done < <(git rev-list --no-merges --reverse "${base}..${head}")
