@@ -72,7 +72,7 @@ func TestResidueMutationSeq(t *testing.T) {
 	})
 	_, err := x.exec.ReconcileNetwork(context.Background())
 	require.NoError(t, err)
-	assert.Greater(t, x.exec.MutationSeq(), seq)
+	assert.GreaterOrEqual(t, x.exec.MutationSeq(), seq+2, "counted before and after the TAP is made again")
 
 	seq = x.exec.MutationSeq()
 	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)

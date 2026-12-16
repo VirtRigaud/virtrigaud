@@ -18,6 +18,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -257,6 +259,69 @@ func TestHostResidue_StaleSnapshot(t *testing.T) {
 	h = f.reconcile(t)
 	requireCond(t, h, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionTrue, infravirtrigaudiov1beta1.HostReasonResidueUnrecorded)
 	assert.Equal(t, 1.0, residueGauge(t, "Unrecorded"))
+}
+
+// TestHostResidue_HeldOrUntrustedNotClean: no path that gets no verified
+// answer leaves a clean (False/None) verdict as current: a host whose store
+// regressed (held), or whose enrolment the manager no longer holds, is
+// Unknown/Stale and leaves the residue metric; a revoked one loses the
+// mirror and the condition; a Host whose Provider stops running per-host
+// agents loses them too.
+func TestHostResidue_HeldOrUntrustedNotClean(t *testing.T) {
+	report := func() *providerv1.ResidueReport { return residueTestReport() }
+	setup := func(t *testing.T) *invFixture {
+		f := newResidueFixture(t, &report)
+		for range 4 {
+			f.clock.advance(time.Second)
+			h := f.reconcile(t)
+			requireCond(t, h, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionFalse, infravirtrigaudiov1beta1.HostReasonResidueNone)
+		}
+		require.Equal(t, 1.0, residueGauge(t, "Owned"))
+		return f
+	}
+
+	t.Run("store regressed", func(t *testing.T) {
+		f := setup(t)
+		f.signed.host.rollBack(3)
+		h := f.reconcile(t)
+		requireCond(t, h, HostConditionAgentStoreRegressed, metav1.ConditionTrue, reasonHostStoreRegressed)
+		requireCond(t, h, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionUnknown, infravirtrigaudiov1beta1.HostReasonResidueStale)
+		assert.Equal(t, 0.0, residueGauge(t, "Owned"))
+	})
+	t.Run("no enrolment", func(t *testing.T) {
+		f := setup(t)
+		f.r.HostAnswers.Trust = noEnrolmentTrust{f.r.HostAnswers.Trust}
+		f.clock.advance(time.Second)
+		h := f.reconcile(t)
+		requireCond(t, h, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerNoTrust)
+		requireCond(t, h, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionUnknown, infravirtrigaudiov1beta1.HostReasonResidueStale)
+		assert.NotNil(t, h.Status.AgentResidue, "the mirror is kept, with its age")
+		assert.Equal(t, 0.0, residueGauge(t, "Owned"))
+	})
+	t.Run("no enrolment, revoked", func(t *testing.T) {
+		f := setup(t)
+		f.r.HostAnswers.Trust = noEnrolmentTrust{f.r.HostAnswers.Trust}
+		h := f.reconcile(t)
+		h.Spec.Revoked = true
+		require.NoError(t, f.r.Update(context.Background(), h))
+		f.clock.advance(time.Second)
+		h = f.reconcile(t)
+		assert.Nil(t, meta.FindStatusCondition(h.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue))
+		assert.Nil(t, h.Status.AgentResidue)
+		assert.Equal(t, 0.0, residueGauge(t, "Owned"))
+	})
+	t.Run("provider stops running per-host agents", func(t *testing.T) {
+		f := setup(t)
+		p := &infravirtrigaudiov1beta1.Provider{}
+		require.NoError(t, f.r.Get(context.Background(), client.ObjectKeyFromObject(f.provider), p))
+		p.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeLibvirt
+		require.NoError(t, f.r.Update(context.Background(), p))
+		f.clock.advance(time.Second)
+		h := f.reconcile(t)
+		assert.Nil(t, meta.FindStatusCondition(h.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue))
+		assert.Nil(t, h.Status.AgentResidue)
+		assert.Equal(t, 0.0, residueGauge(t, "Owned"))
+	})
 }
 
 // residueEvents drains the recorded events and counts the HostResidue ones

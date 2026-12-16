@@ -122,6 +122,13 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 			} else {
 				markStorageStale(host)
 			}
+			// The residue verdict is never left as current: removed for a
+			// revoked host, made stale otherwise.
+			if host.Spec.Revoked {
+				clearAgentResidue(host)
+			} else {
+				markResidueStale(host)
+			}
 		} else {
 			// The trust state could not be read (a Secret read failed, say):
 			// the host is still checked once it can be.
@@ -145,6 +152,7 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 		// re-enrolled host lifts it).
 		clearStorePressure(host)
 		markStorageStale(host)
+		markResidueStale(host)
 		setHostCondition(host, HostConditionAgentStoreRegressed, metav1.ConditionTrue, reasonHostStoreRegressed,
 			"the host's operation store was replaced, rolled back or forked since the manager last verified it; "+
 				"its VMs are held and nothing new is signed for it until it is re-enrolled")

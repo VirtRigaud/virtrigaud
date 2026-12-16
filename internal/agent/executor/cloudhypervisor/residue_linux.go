@@ -72,6 +72,18 @@ func (e *Executor) MutationSeq() uint64 {
 // mutated counts one action that may change what a residue scan lists.
 func (e *Executor) mutated() { e.mutations.Add(1) }
 
+// planChanges reports whether a network reconcile plan makes a TAP again or
+// releases one (what a residue scan lists changes).
+func planChanges(p netlife.ReconcilePlan) bool {
+	for _, a := range p.Actions {
+		switch a.Kind {
+		case netlife.ActRecreate, netlife.ActRelease, netlife.ActForget:
+			return true
+		}
+	}
+	return false
+}
+
 var _ executor.ResidueScanner = (*Executor)(nil)
 
 // ResidueScan implements executor.ResidueScanner. It lists, reading only and

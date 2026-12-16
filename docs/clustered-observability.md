@@ -72,9 +72,10 @@ scheduling, and nothing is removed because of it. An agent that does not report 
 leaves the condition and `agentResidue` absent. `agentResidue` changes only when the
 report's content changes (`observedAt` is when that content was first verified;
 `snapshotAt` is when the agent took the snapshot, rounded down to five minutes). A
-heartbeat that gets no verified answer keeps the mirror and makes the condition
-`Unknown`/`Stale`; so does a verified report whose snapshot is older than three
-minutes. A host whose condition is `Stale` is not counted in
+heartbeat that gets no verified answer (including a host held because its store
+regressed, and one whose enrolment the manager no longer holds) keeps the mirror and
+makes the condition `Unknown`/`Stale`; so does a verified report whose snapshot is older
+than three minutes. A revoked host loses both. A host whose condition is `Stale` is not counted in
 `virtrigaud_host_residue_items`. Both are removed when the host is no longer polled for
 signed answers.
 

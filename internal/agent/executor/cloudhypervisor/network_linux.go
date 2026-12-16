@@ -1014,7 +1014,14 @@ func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string,
 			mine = append(mine, o)
 		}
 	}
-	rep, err := netlife.RunPlan(ctx, b, netlife.Plan(desired, mine))
+	plan := netlife.Plan(desired, mine)
+	changes := planChanges(plan)
+	if changes {
+		// A TAP made again or released changes what a residue scan lists,
+		// from the moment the plan starts to when it ends.
+		e.mutated()
+	}
+	rep, err := netlife.RunPlan(ctx, b, plan)
 	err = errors.Join(append([]error{err}, offErrs...)...)
 	rep.Deactivated = append(rep.Deactivated, setDown...)
 	rep.Drift = append(rep.Drift, skipped...)
@@ -1033,8 +1040,7 @@ func (e *Executor) reconcileVM(ctx context.Context, b Network, v VMM, vm string,
 		rec.NICs = left
 		err = errors.Join(err, e.rec.write(vm, rec))
 	}
-	if len(rep.Recreated) != 0 || len(rep.Released) != 0 {
-		// A TAP made again or released changes what a residue scan lists.
+	if changes || len(rep.Recreated) != 0 || len(rep.Released) != 0 {
 		e.mutated()
 	}
 	return rep, err
