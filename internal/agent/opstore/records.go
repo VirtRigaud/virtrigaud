@@ -72,7 +72,7 @@ var keyAuditEmitted = []byte("audit_emitted")
 // buckets lists every bucket of the operation store.
 func buckets() []string {
 	return []string{bucketMeta, bucketEnrolments, bucketOps, bucketTombstones, bucketVMs, bucketVMTombstones,
-		bucketAttempts, bucketAudit}
+		bucketAttempts, bucketAudit, bucketAdminOps}
 }
 
 // marshal is the deterministic encoding used for every record, so that the
