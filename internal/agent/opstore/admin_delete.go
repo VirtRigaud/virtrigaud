@@ -397,7 +397,7 @@ func (s *Store) adminDeleteCheck(tx *journal.Tx, storeID [16]byte, r AdminDelete
 		}
 		return known(rec.GetIdentity(), viewOfRecord(rec), rec)
 	}
-	if indexed {
+	if indexed && bytes.Equal(idx.GetOpId(), r.OpID) {
 		// The index names this op_id, and the store holds neither its
 		// record nor its tombstone (written in the same commit, and kept
 		// for the enrolment's life): never admitted again.

@@ -72,11 +72,20 @@ type testExec struct {
 	traceErr error
 	// traceCalls counts the Traces calls.
 	traceCalls int
+	// vmm are the VMs whose VMM the world runs (HoldVM).
+	vmm map[string]bool
+	// holdHook, when set, is called by HoldVM under the VM's hold, before
+	// it reads the world.
+	holdHook func()
+	// holdErr, when set, fails HoldVM.
+	holdErr error
+	// held counts the holds not released.
+	held int
 }
 
 func newTestExec() *testExec {
 	return &testExec{runs: map[string]int{}, present: map[string]bool{}, fail: map[string]error{}, payload: map[string][]byte{},
-		placements: map[string]bool{}}
+		placements: map[string]bool{}, vmm: map[string]bool{}}
 }
 
 // placementKey names a VM placement of the world.
@@ -106,6 +115,27 @@ func (e *testExec) Traces(_ context.Context, op executor.Operation) (executor.Tr
 	}
 	t.Placement = op.Kind == kCreate && e.placements[placementKey(op.VMUID, op.BindingID)]
 	return t, nil
+}
+
+// HoldVM implements executor.VMHolder: the world's VMM of vm.
+func (e *testExec) HoldVM(_ context.Context, vm string) (func(), bool, error) {
+	e.mu.Lock()
+	hook, err := e.holdHook, e.holdErr
+	e.mu.Unlock()
+	if err != nil {
+		return nil, false, err
+	}
+	if hook != nil {
+		hook()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.held++
+	return func() {
+		e.mu.Lock()
+		e.held--
+		e.mu.Unlock()
+	}, e.vmm[vm], nil
 }
 
 func effKey(opID []byte, step string) string { return fmt.Sprintf("%x/%s", opID, step) }
