@@ -689,8 +689,9 @@ verify-workflows: ## Lint the GitHub Actions workflows with actionlint
 	@go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) -shellcheck= -pyflakes=
 
 .PHONY: test-project-scripts
-test-project-scripts: ## Run the regression tests of the project check scripts (DCO)
+test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files)
 	@./hack/check-dco_test.sh
+	@./hack/verify-release-artifacts_test.sh
 
 .PHONY: verify-project
 verify-project: verify-doc-links verify-project-metadata verify-workflows test-project-scripts ## Run the project documentation, metadata and workflow checks and their tests
@@ -714,6 +715,10 @@ verify-notices: ## Check that every distributed module is reviewed and attribute
 .PHONY: update-notices-review
 update-notices-review: ## Rewrite hack/third-party-notices/licenses.json from the licence classifier; review the diff
 	go run ./hack/third-party-notices classify -update -go-licenses "$$(./hack/check-licenses.sh tool)"
+
+.PHONY: verify-release-artifacts
+verify-release-artifacts: ## Rehearse the release files locally (build, attribution, checksums, test signing); publishes nothing
+	@./hack/release-rehearsal.sh $(RELEASE_REHEARSAL_DIR)
 
 .PHONY: third-party-licenses
 third-party-licenses: ## Print a CSV of every Go dependency and its licence, for third-party attribution
