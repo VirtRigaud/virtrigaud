@@ -198,7 +198,9 @@ func TestPlacementDeleteExec_CompletionProof(t *testing.T) {
 	}
 	t.Run("intent-digest", func(t *testing.T) {
 		f, req := admitted(t)
-		f.host.set(func() { f.host.editOp = func(a *PlacementOperationAnswer) { a.IntentDigest = bytes.Repeat([]byte{9}, 32) } })
+		f.host.set(func() {
+			f.host.editOp = func(a *PlacementOperationAnswer) { a.IntentDigest = bytes.Repeat([]byte{9}, 32) }
+		})
 		req = f.reconcile(req)
 		c := requirePD(t, req, infrav1alpha1.PhaseFailed, ReasonHostActionFailed)
 		assert.Contains(t, c.Message, "intent digest")
@@ -217,7 +219,9 @@ func TestPlacementDeleteExec_CompletionProof(t *testing.T) {
 	t.Run("not-deleted", func(t *testing.T) {
 		f, req := admitted(t)
 		f.host.set(func() {
-			f.host.editVM = func(a *ClaimPlacementAnswer) { a.Presence, a.DeleteOpID = providerv1.VMPresence_VM_PRESENCE_PRESENT, nil }
+			f.host.editVM = func(a *ClaimPlacementAnswer) {
+				a.Presence, a.DeleteOpID = providerv1.VMPresence_VM_PRESENCE_PRESENT, nil
+			}
 		})
 		req = f.reconcile(req)
 		requirePD(t, req, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
