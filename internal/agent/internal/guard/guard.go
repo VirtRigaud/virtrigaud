@@ -2027,6 +2027,47 @@ const (
 	NetReportRefreshBeforeRepair Name = "net-report-refresh-before-repair"
 )
 
+// The residue report's guards: the classifier of what the host holds for
+// VM placements, and the report the agent signs from it.
+const (
+	// ResidueStampParsed: an item whose stamp does not parse (a TAP of the
+	// agent's shape) is INCONSISTENT and never named as a placement.
+	ResidueStampParsed Name = "residue-stamp-parsed"
+	// ResidueTombstoneRequired: an item is TOMBSTONED only when the store
+	// holds a VM tombstone of its placement (of the VM, for an item keyed by
+	// the VM UID alone).
+	ResidueTombstoneRequired Name = "residue-tombstone-required"
+	// ResidueNoLiveRecord: an item is TOMBSTONED only when no live store VM
+	// record of the VM exists.
+	ResidueNoLiveRecord Name = "residue-no-live-record"
+	// ResidueNoExecutorClaim: an item is TOMBSTONED only when no executor
+	// record or uid claim names its placement (any placement of the VM, for
+	// an item keyed by the VM UID alone).
+	ResidueNoExecutorClaim Name = "residue-no-executor-claim"
+	// ResidueNoPopulatedLeaf: an item is TOMBSTONED only when the VM has no
+	// populated leaf.
+	ResidueNoPopulatedLeaf Name = "residue-no-populated-leaf"
+	// ResidueRecordBindingMatch: an item of another placement of a recorded
+	// VM is never OWNED.
+	ResidueRecordBindingMatch Name = "residue-record-binding-match"
+	// ResiduePlacementsBounded: a report with more placements than it may
+	// list (or above its size bound) lists none and is marked over its
+	// limit.
+	ResiduePlacementsBounded Name = "residue-placements-bounded"
+	// ResidueOwnerShape: a placement names its recorded Provider and owner
+	// only when they have the shape Kubernetes admits.
+	ResidueOwnerShape Name = "residue-owner-shape"
+	// ResidueOnlyWhenAsked: the residue report is put only in the answer of
+	// a GetHostInfo that asked for it.
+	ResidueOnlyWhenAsked Name = "residue-only-when-asked"
+	// ResidueInvalidNotSigned: a report that breaks the contract's rules is
+	// replaced by NOT_MEASURED, never signed.
+	ResidueInvalidNotSigned Name = "residue-invalid-not-signed"
+	// ResidueStableSnapshot: a snapshot during which an executor step ran is
+	// discarded, never published.
+	ResidueStableSnapshot Name = "residue-stable-snapshot"
+)
+
 // All lists every guard, in a fixed order.
 func All() []Name {
 	return []Name{
@@ -2275,5 +2316,8 @@ func All() []Name {
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,
 		CHLaunchInspectRequest, CHBootRespawnFilterChecked, CHBootSentInDoubt,
+		ResidueStampParsed, ResidueTombstoneRequired, ResidueNoLiveRecord, ResidueNoExecutorClaim, ResidueNoPopulatedLeaf,
+		ResidueRecordBindingMatch, ResiduePlacementsBounded, ResidueOwnerShape, ResidueOnlyWhenAsked, ResidueInvalidNotSigned,
+		ResidueStableSnapshot,
 	}
 }

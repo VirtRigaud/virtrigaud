@@ -71,6 +71,10 @@ var (
 // maxOwnerName is the longest VirtualMachine name.
 const maxOwnerName = 253
 
+// ResidueBusyState reports whether s is a state a placement's busy
+// operation may be reported in (one that holds a VM).
+func ResidueBusyState(s providerv1.OperationRecordState) bool { return residueBusyStates[s] }
+
 // residueBusyStates are the operation states a placement's busy operation
 // may be reported in: the ones that hold a VM.
 var residueBusyStates = map[providerv1.OperationRecordState]bool{
@@ -196,7 +200,7 @@ func residuePlacementRule(p *providerv1.ResiduePlacement) string {
 		return "the owner is half named"
 	case p.GetOwnerNamespace() != "" && p.GetProviderUid() == "":
 		return "an owner without its Provider"
-	case p.GetOwnerNamespace() != "" && !residueOwnerShaped(p.GetOwnerNamespace(), p.GetOwnerName()) &&
+	case p.GetOwnerNamespace() != "" && !ResidueOwnerShaped(p.GetOwnerNamespace(), p.GetOwnerName()) &&
 		!mutationOff(guardAnswerResidueOwnerShape):
 		return "the owner is not a Kubernetes namespace and name"
 	case len(p.GetBusyOpId()) != 0 && len(p.GetBusyOpId()) != IDLen:
@@ -215,8 +219,12 @@ func residuePlacementRule(p *providerv1.ResiduePlacement) string {
 	return ""
 }
 
-// residueOwnerShaped reports whether namespace and name have the shape
+// ResidueIDShaped reports whether s has the shape of a VM UID or Provider
+// UID in a residue report.
+func ResidueIDShaped(s string) bool { return residueIDRE.MatchString(s) }
+
+// ResidueOwnerShaped reports whether namespace and name have the shape
 // Kubernetes admits for a namespace and a VirtualMachine name.
-func residueOwnerShaped(namespace, name string) bool {
+func ResidueOwnerShaped(namespace, name string) bool {
 	return ownerNamespaceRE.MatchString(namespace) && len(name) <= maxOwnerName && ownerNameRE.MatchString(name)
 }
