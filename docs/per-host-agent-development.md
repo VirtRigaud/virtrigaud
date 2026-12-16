@@ -1984,7 +1984,9 @@ every heartbeat. Nothing is removed: the report is evidence and a discovery tool
   and its class. Never a path, a TAP name, an address, a MAC or error text. More
   placements (or a report above 16 KiB) list none and keep the counts (`over_limit`).
   A report the contract's rules refuse is replaced by `NOT_MEASURED` before it is
-  signed, so a fault in the report never costs the host its answer.
+  signed, so a fault in the report never costs the host its answer; an answer above
+  its size bound first loses the report's placements (counts kept, `over_limit`),
+  before anything else of the answer is reduced.
 - **When there is none.** An agent of another executor, a release build, and an
   agent before its first snapshot answer `NOT_MEASURED`.
 
