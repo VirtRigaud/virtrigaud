@@ -71,6 +71,13 @@ type fakeList struct {
 	pages, unpaged int
 }
 
+// counts returns the paged and unpaged requests so far.
+func (f *fakeList) counts() (pages, unpaged int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pages, f.unpaged
+}
+
 func newFakeList(n int) *fakeList {
 	f := &fakeList{perPage: role.MaxTapPage, epoch: 1}
 	for i := 0; i < n; i++ {
@@ -78,6 +85,13 @@ func newFakeList(n int) *fakeList {
 	}
 	sort.Strings(f.names)
 	return f
+}
+
+// current returns the list's names and epoch now.
+func (f *fakeList) current() ([]string, []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.names...), f.epochBytes()
 }
 
 func (f *fakeList) epochBytes() []byte { return bytes.Repeat([]byte{f.epoch}, role.TapListEpochLen) }
@@ -169,17 +183,18 @@ func TestClientTapListPaged(t *testing.T) {
 		f.perPage = 100
 		c, rc := listClient(t, f)
 		taps, filtering, err := c.ListTapsFiltering(context.Background())
+		names, epoch := f.current()
 		if err != nil || len(taps) != n || !filtering {
 			t.Fatalf("%d TAPs: %d listed, filtering %v, %v", n, len(taps), filtering, err)
 		}
 		for i, ti := range taps {
-			if ti.Name != f.names[i] {
+			if ti.Name != names[i] {
 				t.Fatalf("%d TAPs: TAP %d is %s, want %s", n, i, ti.Name, f.names[i])
 			}
 		}
 		wantPages := max(1, (n+99)/100)
-		if f.pages != wantPages || f.unpaged != 0 {
-			t.Fatalf("%d TAPs: %d pages (want %d), %d unpaged", n, f.pages, wantPages, f.unpaged)
+		if pg, up := f.counts(); pg != wantPages || up != 0 {
+			t.Fatalf("%d TAPs: %d pages (want %d), %d unpaged", n, pg, wantPages, up)
 		}
 		rc.mu.Lock()
 		reqs := rc.reqs[role.Net][1:] // the first is IDENTIFY
@@ -188,7 +203,7 @@ func TestClientTapListPaged(t *testing.T) {
 			t.Fatalf("%d TAPs: first request %+v", n, first)
 		}
 		for _, r := range reqs[1:] {
-			if tl := r.GetTapList(); tl.GetAfter() == "" || !bytes.Equal(tl.GetEpoch(), f.epochBytes()) {
+			if tl := r.GetTapList(); tl.GetAfter() == "" || !bytes.Equal(tl.GetEpoch(), epoch) {
 				t.Fatalf("%d TAPs: a later request %+v", n, tl)
 			}
 		}
@@ -235,11 +250,12 @@ func TestClientTapListChangesBetweenPages(t *testing.T) {
 		}
 		c, _ := listClient(t, f)
 		taps, _, err := c.ListTapsFiltering(context.Background())
+		names, _ := f.current()
 		if err != nil || len(taps) != 500 {
 			t.Fatalf("%s: %d listed, %v", what, len(taps), err)
 		}
 		for i, ti := range taps {
-			if ti.Name != f.names[i] {
+			if ti.Name != names[i] {
 				t.Fatalf("%s: TAP %d is %s: pages of two lists were mixed", what, i, ti.Name)
 			}
 		}
@@ -364,8 +380,8 @@ func TestClientTapListOlderHelper(t *testing.T) {
 			t.Fatalf("older helper: %d, %v", len(taps), err)
 		}
 	}
-	if f.pages != 1 || f.unpaged != 3 {
-		t.Fatalf("%d paged requests, %d unpaged: the older helper was asked again", f.pages, f.unpaged)
+	if pg, up := f.counts(); pg != 1 || up != 3 {
+		t.Fatalf("%d paged requests, %d unpaged: the older helper was asked again", pg, up)
 	}
 	// A list over its one answer is an overflow, as before.
 	f.mu.Lock()
@@ -381,8 +397,9 @@ func TestClientTapListOlderHelper(t *testing.T) {
 	if _, err := c.Identify(context.Background(), role.Net); err != nil {
 		t.Fatal(err)
 	}
-	if taps, err := c.ListTaps(context.Background()); err != nil || len(taps) != 257 || f.pages != 3 {
-		t.Fatalf("after Identify: %d, %v, %d pages", len(taps), err, f.pages)
+	taps, err := c.ListTaps(context.Background())
+	if pg, _ := f.counts(); err != nil || len(taps) != 257 || pg != 3 {
+		t.Fatalf("after Identify: %d, %v, %d pages", len(taps), err, pg)
 	}
 
 	// Another refusal is an error, never a reason to list without pages.
@@ -394,8 +411,10 @@ func TestClientTapListOlderHelper(t *testing.T) {
 		g := newFakeList(5)
 		g.refuse = refuse
 		c, _ := listClient(t, g)
-		if _, err := c.ListTaps(context.Background()); !IsStatus(err, refuse.Status, refuse.Reason) || g.unpaged != 0 {
-			t.Fatalf("%v: %v, %d unpaged", refuse.Status, err, g.unpaged)
+		if _, err := c.ListTaps(context.Background()); !IsStatus(err, refuse.Status, refuse.Reason) || unpagedOf(g) != 0 {
+			t.Fatalf("%v: %v, %d unpaged", refuse.Status, err, unpagedOf(g))
 		}
 	}
 }
+
+func unpagedOf(f *fakeList) int { _, up := f.counts(); return up }
