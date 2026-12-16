@@ -312,6 +312,10 @@ type Options struct {
 	// that asks for it; nil (an agent that runs no VM networking, a release
 	// build) answers with no NICs.
 	VMNetwork VMNetworkSource
+	// Residue supplies the host's residue report for a GetHostInfo that
+	// asks for it; nil (an agent that takes no residue snapshot, a release
+	// build) answers NOT_MEASURED.
+	Residue ResidueSource
 	// Throttle sets the pre-handshake limits (see Throttle); zero fields
 	// take their defaults.
 	Throttle Throttle
@@ -501,6 +505,16 @@ type NetworkSource interface {
 	// the request path of GetHostInfo, so it must never wait. Names and
 	// reasons only: never a bridge or interface name.
 	NetworkState(ctx context.Context) []*providerv1.PhysnetState
+}
+
+// ResidueSource gives the host's read-only residue report.
+type ResidueSource interface {
+	// ResidueReport returns the report of the latest residue snapshot for a
+	// request that asked for residue version requested (nil: none, which is
+	// answered NOT_MEASURED). It is called on the request path of
+	// GetHostInfo, so it must never wait: the snapshot is taken off the
+	// request path.
+	ResidueReport(requested uint32) *providerv1.ResidueReport
 }
 
 // Defaults of the per-identity answer limit, below the signer's answer budget
@@ -830,15 +844,15 @@ func (s *Server) helloAnswer(ctx context.Context, nonce []byte) *providerv1.Sign
 
 // hostAnswerAsks are the versions a GetHostInfo asked for (0: none).
 type hostAnswerAsks struct {
-	inventory, renewal, storeCapacity, ledger, fencing, storage, network uint32
+	inventory, renewal, storeCapacity, ledger, fencing, storage, network, residue uint32
 }
 
 // hostAnswerWithInventory is hostAnswer for a request that asked for the host
 // inventory in version a.inventory, for the pending renewal request in
 // version a.renewal, for the store's capacity in version a.storeCapacity,
 // for the host ledger state in version a.ledger, for the storage state in
-// version a.storage and for the network state in version a.network (0: it
-// asked for none). See signWith for what happens
+// version a.storage, for the network state in version a.network and for the
+// residue report in version a.residue (0: it asked for none). See signWith for what happens
 // when the inventory cannot be signed. The capacity is read just after the
 // store's view (Agent.StoreCapacity: two counters, not a scan); the answer
 // carries it only when the request asked for it (answer.HostAnswer). The
@@ -861,6 +875,10 @@ func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, cont
 		h.NetworkRequested = a.network
 		if a.network != 0 && s.opts.Network != nil {
 			h.Physnets = s.opts.Network.NetworkState(ctx)
+		}
+		h.ResidueRequested = a.residue
+		if a.residue != 0 && s.opts.Residue != nil {
+			h.Residue = s.opts.Residue.ResidueReport(a.residue)
 		}
 		return answer.HostAnswer(h)
 	})
