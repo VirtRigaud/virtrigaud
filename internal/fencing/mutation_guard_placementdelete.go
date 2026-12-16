@@ -69,6 +69,9 @@ const (
 	// guardPlacementWhenRunning: a running VMM passes only with
 	// whenRunning: Stop.
 	guardPlacementWhenRunning mutationGuard = "fencing-placement-when-running"
+	// guardPlacementNotBusy: a placement an operation still holds (busy, or
+	// CREATING) waits; it never reaches PlacementDeletePending.
+	guardPlacementNotBusy mutationGuard = "fencing-placement-not-busy"
 )
 
 // placementDeleteMutationGuards lists the guards declared in this file.
@@ -77,5 +80,5 @@ func placementDeleteMutationGuards() []mutationGuard {
 		guardPlacementDeleteVMGoneByName, guardPlacementDeleteVMGoneByUID, guardPlacementDeleteVMListPaged, guardPlacementEvidenceHost,
 		guardPlacementEvidenceBinding, guardPlacementEvidenceFresh, guardPlacementEvidencePresence, guardPlacementResidueRequired,
 		guardPlacementResidueSameEnrolment, guardPlacementResidueFresh, guardPlacementResidueListed, guardPlacementResidueProvider,
-		guardPlacementResidueOwner, guardPlacementWhenRunning}
+		guardPlacementResidueOwner, guardPlacementWhenRunning, guardPlacementNotBusy}
 }

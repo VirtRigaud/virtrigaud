@@ -44,8 +44,9 @@ package fencing
 //     record of another binding and no record reject the request), and its
 //     measured residue report, signed under the same enrolment, which must
 //     list the placement as a record of the request's Provider, of the
-//     request's VirtualMachine when it names an owner, and, while the VM's
-//     VMM runs, the request must say whenRunning: Stop.
+//     request's VirtualMachine when it names an owner, not held by an
+//     operation (busy, or CREATING: waited for, to be settled first), and,
+//     while the VM's VMM runs, the request must say whenRunning: Stop.
 //
 // Nothing is consumed and nothing is sent to a host: a request whose
 // evidence holds stays Approved (PlacementDeletePending) until its notAfter.
@@ -99,6 +100,10 @@ const (
 	// ReasonPlacementVMRunning: the host reports the placement's VMM running
 	// and the request does not say whenRunning: Stop.
 	ReasonPlacementVMRunning = "PlacementVMRunning"
+	// ReasonPlacementBusy: an operation still holds the placement (the host
+	// reports a busy operation, or the placement CREATING); it is settled
+	// first.
+	ReasonPlacementBusy = "PlacementBusy"
 )
 
 // Bounds of the placement delete evidence.
@@ -335,9 +340,6 @@ func (x *PlacementDeleteEvaluator) judge(ctx context.Context, fr *infrav1alpha1.
 	if entry.GetVmmRunning() {
 		running = "; the host reports its VMM running and the request says whenRunning: Stop"
 	}
-	if len(entry.GetBusyOpId()) > 0 {
-		running += "; the host reports the placement busy with an operation"
-	}
 	return pdWait(ReasonPlacementDeletePending, fmt.Sprintf("the evidence holds: the VirtualMachine is gone and the host signs the "+
 		"placement %s%s. placement_delete is not carried out by this release: nothing is consumed or changed, and the request "+
 		"stays Approved until its notAfter", presenceName(a.Presence), running)), nil
@@ -375,12 +377,15 @@ func (x *PlacementDeleteEvaluator) hostOfProvider(ctx context.Context, fr *infra
 // uncached by the request's namespace and name and in a paged cluster-wide
 // list.
 func (x *PlacementDeleteEvaluator) vmGone(ctx context.Context, t placementTarget) (placementVerdict, error) {
-	present := func(vm *infrav1beta1.VirtualMachine, what string) placementVerdict {
+	// One message for an object found by name and one found by uid, so the
+	// outcome tells nothing about where it lives.
+	present := func(vm *infrav1beta1.VirtualMachine) placementVerdict {
 		if !vm.DeletionTimestamp.IsZero() {
-			return pdWait(ReasonPlacementOwnerPresent, what+" is being deleted; its own Delete may still remove the placement")
+			return pdWait(ReasonPlacementOwnerPresent, "a VirtualMachine with the placement's uid is being deleted; its own "+
+				"Delete may still remove the placement")
 		}
-		return pdReject(ReasonPlacementOwnerPresent, what+" exists; a live VirtualMachine's placement is removed by deleting the "+
-			"VirtualMachine")
+		return pdReject(ReasonPlacementOwnerPresent, "a VirtualMachine with the placement's uid exists; a live VirtualMachine's "+
+			"placement is removed by deleting the VirtualMachine")
 	}
 	vm := &infrav1beta1.VirtualMachine{}
 	err := x.Reader.Get(ctx, types.NamespacedName{Namespace: t.vm.Namespace, Name: t.vm.Name}, vm)
@@ -389,7 +394,7 @@ func (x *PlacementDeleteEvaluator) vmGone(ctx context.Context, t placementTarget
 	case err != nil:
 		return placementVerdict{}, fmt.Errorf("read the request's VirtualMachine: %w", err)
 	case string(vm.UID) == t.vm.UID && !mutationOff(guardPlacementDeleteVMGoneByName):
-		return present(vm, "the VirtualMachine the request names"), nil
+		return present(vm), nil
 	}
 	if mutationOff(guardPlacementDeleteVMGoneByUID) {
 		return placementVerdict{}, nil
@@ -411,7 +416,7 @@ func (x *PlacementDeleteEvaluator) vmGone(ctx context.Context, t placementTarget
 		for i := range list.Items {
 			if string(list.Items[i].UID) == t.vm.UID {
 				// Another namespace's object is never named.
-				return present(&list.Items[i], "a VirtualMachine with the placement's uid"), nil
+				return present(&list.Items[i]), nil
 			}
 		}
 		cont = list.Continue
@@ -513,6 +518,10 @@ func judgePlacementResidue(res PlacementResidueAnswer, a ClaimPlacementAnswer, t
 		// The recorded owner is never named: it may be another tenant's.
 		return pdReject(ReasonPlacementOwnerMismatch, "the host recorded the placement for another VirtualMachine than the "+
 			"request names"), nil
+	case (len(entry.GetBusyOpId()) > 0 || entry.GetPresence() == providerv1.VMPresence_VM_PRESENCE_CREATING ||
+		a.Presence == providerv1.VMPresence_VM_PRESENCE_CREATING) && !mutationOff(guardPlacementNotBusy):
+		return pdWait(ReasonPlacementBusy, "an operation still holds the placement (the host reports it busy or CREATING); "+
+			"settle it first (operation_reinspect or operation_release), then the request is judged again"), nil
 	case entry.GetVmmRunning() && !t.stop && !mutationOff(guardPlacementWhenRunning):
 		return pdWait(ReasonPlacementVMRunning, "the host reports the placement's VMM running (vm_running) and the request "+
 			"says whenRunning: Refuse; file a request with whenRunning: Stop to have the host stop the VM"), nil
