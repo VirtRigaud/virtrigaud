@@ -19,6 +19,7 @@ package opstore
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -166,7 +167,8 @@ const (
 	// AdminDeleteRefused: refused with Refusal; nothing changed.
 	AdminDeleteRefused
 	// AdminDeleteNotApplicable: a VMM of the VM is found and the request
-	// does not allow a running VM (ReasonVMRunning); nothing changed.
+	// does not allow a running VM (ReasonVMRunning); only the refusal's audit
+	// event (EventPlacementDeleteRefused) is recorded.
 	AdminDeleteNotApplicable
 )
 
@@ -239,7 +241,8 @@ type adminDeleteVerdict struct {
 //     ledger gate's backlog bound (ledger behind);
 //  6. under the executor's VM lock (executor.VMHolder; ErrNoVMHold
 //     without one): a VMM found while the record does not allow a running
-//     VM is AdminDeleteNotApplicable{vm_running};
+//     VM is AdminDeleteNotApplicable{vm_running}, with one stored audit
+//     event (recordVMRunning) and nothing else written;
 //  7. under the store lock and the VM lock, rows 1 to 5 again in the
 //     commit's transaction, then one commit: the Delete's record (state
 //     ACCEPTED, identity at the host's next attempt, the record digest as
@@ -285,14 +288,42 @@ func (s *Store) AdminDelete(ctx context.Context, r AdminDeleteRequest) (AdminDel
 		}
 		defer release()
 		if vmm && !r.AllowRunning && !guard.Off(guard.AdminDeleteRunning) {
-			s.emitNonStored(AuditEvent{Event: "refused", Ref: OpRef{EnrolmentID: r.Admin.EnrolmentID, OpID: r.OpID}, VMUID: r.VMUID,
-				Kind: providerv1.OperationKind_OPERATION_KIND_DELETE, Actor: recoveryActorPrefix + r.Admin.RequestUID, Reason: ReasonVMRunning})
+			if err := s.recordVMRunning(ctx, r); err != nil {
+				return AdminDeleteResult{}, fmt.Errorf("placement delete: record the refusal: %w", err)
+			}
 			return AdminDeleteResult{Outcome: AdminDeleteNotApplicable, Reason: ReasonVMRunning}, nil
 		}
 	case !guard.Off(guard.AdminDeleteVMHold):
 		return AdminDeleteResult{}, fmt.Errorf("placement delete: %w", ErrNoVMHold)
 	}
 	return s.adminDeleteCommit(ctx, storeID, r)
+}
+
+// EventPlacementDeleteRefused is the stored audit event of a placement
+// delete refused because a VMM of the VM is found and the approved request
+// does not allow a running VM (ReasonVMRunning): an operator decision is
+// due, so the refusal is kept durably with the request (actor
+// recovery-request/<uid>), the op_id, the VM UID and the binding.
+const EventPlacementDeleteRefused = "placement_delete_refused"
+
+// recordVMRunning commits, under the store lock, the audit event of a
+// placement delete refused vm_running, and nothing else: no operation
+// record, no request index entry, no busy mark, no attempt mark. Its reason
+// is "vm_running binding=<hex>"; it names no path and no address.
+func (s *Store) recordVMRunning(ctx context.Context, r AdminDeleteRequest) error {
+	if guard.Off(guard.AdminDeleteRunningAudited) {
+		return nil
+	}
+	buf := s.newAuditBuf()
+	s.mu.Lock()
+	_, err := s.j.Update(ctx, func(tx *journal.Tx) error {
+		return buf.write(tx, AuditEvent{Event: EventPlacementDeleteRefused, Ref: OpRef{EnrolmentID: r.Admin.EnrolmentID, OpID: r.OpID},
+			VMUID: r.VMUID, Kind: providerv1.OperationKind_OPERATION_KIND_DELETE, Actor: recoveryActorPrefix + r.Admin.RequestUID,
+			Reason: ReasonVMRunning + " binding=" + hex.EncodeToString(r.BindingID)})
+	})
+	s.mu.Unlock()
+	s.settle(buf, err)
+	return err
 }
 
 // adminDeleteReady is AdminDelete's readiness rule (row 1's start): done
@@ -313,6 +344,13 @@ func (s *Store) adminDeleteReady() (AdminDeleteResult, bool, error) {
 // refusal, or the known operation (adopted first when its verdict says so).
 func (s *Store) adminDeleteDecided(ctx context.Context, r AdminDeleteRequest, v adminDeleteVerdict) (AdminDeleteResult, error) {
 	if v.adopt {
+		// v was read in a View without the store lock, so the activated
+		// epoch in v.f may be stale by now. That is safe: adoptLocked reads
+		// the record again under the lock and only raises its adopted epoch
+		// (laterAdoption) to v.f's epoch, which, when stale, is below the
+		// activated one and so never lets a step run (runsAtEpoch needs the
+		// activated epoch itself); the operation then waits for a delivery
+		// under the activated epoch, as any inherited operation does.
 		s.mu.Lock()
 		err := s.adoptLocked(ctx, opKey(r.Admin.EnrolmentID, r.OpID), v.f)
 		s.mu.Unlock()

@@ -2195,6 +2195,9 @@ const (
 	// AdminOpsDiscarded: a confirmed discard removes the retired
 	// enrolment's request index entries with its other records.
 	AdminOpsDiscarded Name = "admin-ops-discarded"
+	// AdminDeleteRunningAudited: a placement delete refused vm_running is
+	// recorded durably in the store's audit bucket.
+	AdminDeleteRunningAudited Name = "admin-delete-running-audited"
 )
 
 // All lists every guard, in a fixed order.
@@ -2455,6 +2458,6 @@ func All() []Name {
 		AdminDeleteSession, AdminDeleteGrantState, AdminDeletePrecondition, AdminDeleteIndexed, AdminDeleteReplay,
 		AdminDeleteConsumedJournal, AdminDeleteIndexBound, AdminDeleteOpIDConflict, AdminDeleteVMOwned, AdminDeleteBinding,
 		AdminDeleteProvider, AdminDeleteBusy, AdminDeleteVMHold, AdminDeleteRunning, AdminDeleteRecheck, AdminDeleteStoreFull,
-		AdminRequestIndexReserved, AdminOpsDiscarded,
+		AdminRequestIndexReserved, AdminOpsDiscarded, AdminDeleteRunningAudited,
 	}
 }

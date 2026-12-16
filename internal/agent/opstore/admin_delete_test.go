@@ -19,11 +19,16 @@ package opstore_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -135,6 +140,27 @@ func (p *placement) indexed() int {
 		p.t.Fatal(err)
 	}
 	return n
+}
+
+// records reads every client record of the store but its meta bucket,
+// by bucket/key.
+func (p *placement) records() map[string]string {
+	p.t.Helper()
+	out := map[string]string{}
+	if err := p.h.s.Journal().View(p.t.Context(), func(tx *journal.Tx) error {
+		for _, b := range []string{"enrolments", "ops", "tombstones", "vms", "vm_tombstones", "attempts", "audit", "admin_ops", "fencing"} {
+			if err := tx.ForEach(b, nil, func(k, v []byte) error {
+				out[b+"/"+string(k)] = string(v)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		p.t.Fatal(err)
+	}
+	return out
 }
 
 // nothingRecorded asserts r left no operation and no index entry, and the
@@ -376,11 +402,43 @@ func TestAdminDelete_Running(t *testing.T) {
 	p := newPlacement(t, nil)
 	p.h.exec.vmm[p.vm] = true
 	r := p.req("req-refuse")
+	before := p.records()
 	res, err := p.apply(r)
 	if err != nil || res.Outcome != opstore.AdminDeleteNotApplicable || res.Reason != opstore.ReasonVMRunning {
 		t.Fatalf("%+v %v, want vm_running", res, err)
 	}
 	p.nothingRecorded(r, 0)
+	// Exactly one durable audit record, and nothing else changed.
+	after := p.records()
+	var added []*journalpb.AuditEvent
+	for k, v := range after {
+		if before[k] == v {
+			continue
+		}
+		bucket, _, _ := strings.Cut(k, "/")
+		if bucket != "audit" {
+			t.Fatalf("the refusal changed %s", bucket)
+		}
+		ev := &journalpb.AuditEvent{}
+		if err := proto.Unmarshal([]byte(v), ev); err != nil {
+			t.Fatal(err)
+		}
+		added = append(added, ev)
+	}
+	for k := range before {
+		if _, ok := after[k]; !ok {
+			t.Fatalf("the refusal removed %s", k)
+		}
+	}
+	if len(added) != 1 {
+		t.Fatalf("%d audit records added, want 1", len(added))
+	}
+	ev := added[0]
+	if ev.GetEvent() != opstore.EventPlacementDeleteRefused || ev.GetActor() != "recovery-request/req-refuse" ||
+		!bytes.Equal(ev.GetOpId(), r.OpID) || ev.GetVmUid() != p.vm ||
+		ev.GetReason() != opstore.ReasonVMRunning+" binding="+hex.EncodeToString(p.b) {
+		t.Fatalf("audit record %v", ev)
+	}
 	if p.h.exec.held != 0 {
 		t.Fatalf("%d VM holds not released", p.h.exec.held)
 	}
