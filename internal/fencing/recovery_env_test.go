@@ -181,7 +181,8 @@ func recoveryActions() []infrav1alpha1.FencingRecoveryAction {
 	return []infrav1alpha1.FencingRecoveryAction{infrav1alpha1.ActionAuthorityRestore, infrav1alpha1.ActionClockFloorReset,
 		infrav1alpha1.ActionWKeyRotate, infrav1alpha1.ActionSiteRestore, infrav1alpha1.ActionFence,
 		infrav1alpha1.ActionQuarantine, infrav1alpha1.ActionReenrol, infrav1alpha1.ActionJumpApproval,
-		infrav1alpha1.ActionOperationReinspect, infrav1alpha1.ActionOperationRelease, infrav1alpha1.ActionClaimRelease}
+		infrav1alpha1.ActionOperationReinspect, infrav1alpha1.ActionOperationRelease, infrav1alpha1.ActionClaimRelease,
+		infrav1alpha1.ActionPlacementDelete}
 }
 
 // newRequest returns an authority_restore request for provider by id,
