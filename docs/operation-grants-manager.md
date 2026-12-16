@@ -76,7 +76,10 @@ For a `placement_delete` the request (`AdminMintRequest`) carries:
 - `RecordDigest`: the SHA-256 of the body of the `host_action` record the `AdminRequest`
   carries in `authority_record`, whose `HostAction.placement_delete` names the same
   `op_id`, VM UID and binding, the `evidence_digest` of the host-signed evidence the
-  manager acted on, and `allow_running` (the approved request's `whenRunning: Stop`);
+  manager acted on (with each answer's digest and signing enrolment:
+  `placement_answer_digest`, `placement_enrolment_id`, `residue_answer_digest`,
+  `residue_enrolment_id`), and `allow_running` (the approved request's
+  `whenRunning: Stop`);
 - `StoreID`: the host's operation store, as for every administrative grant; the grant's
   epoch must be the host's activated epoch.
 
@@ -86,8 +89,29 @@ signed. The host verifies the record itself and refuses the grant without it (se
 [Placement deletes](per-host-agent-development.md#placement-deletes)). The operation the
 host admits records the record's digest as its `intent_digest`: its `OperationAnswer`s
 carry it, so a manager compares an admin-origin operation's identity with the
-`host_action` record that names its `op_id`, never with a request digest. Nothing in the
-manager sends these grants yet.
+`host_action` record that names its `op_id`, never with a request digest.
+
+The placement delete executor (`internal/fencing/placementdelete_exec.go`) sends them, and
+`controller.PlacementDeleteHost` delivers them:
+
+- the record is written first, with the op_id drawn once for the request; every delivery
+  of the request names that op_id and carries that stored record, with a fresh single-use
+  nonce;
+- a grant goes only to a host the manager holds in fencing mode, whose last verified host
+  answer advertises agent API version 11 (`hostidentity.PlacementDeleteAgentAPIVersion`)
+  or later, that completed its activation of the manager term's epoch under the record's
+  enrolment (with every inherited page read), and whose host ledger adopted an attestation
+  session: the grant's epoch is the term's (the host's activated epoch) and its
+  `attestation_id` that session. Otherwise nothing is sent and the delivery is retried.
+  The version is never trusted alone: an agent that answers `Admin` Unimplemented (a
+  release build reports the same version) fails the request;
+- the host's answer is verified as every administrative answer is (signature, enrolment,
+  nonce and grant digest), and the executor asks the host about the op_id with a signed
+  `TaskStatus` before every delivery. The request completes only when the host signs the
+  operation `COMPLETED` with the record's identity (a `DELETE` of the VM UID and binding,
+  under the record's enrolment, whose `intent_digest` is the record's body digest) and
+  then signs the placement `DELETED` with `delete_op_id` equal to the op_id. See
+  [Placements of a gone VirtualMachine](fencing-recovery-requests.md#placements-of-a-gone-virtualmachine).
 
 ## Sending: two phases
 
@@ -932,7 +956,10 @@ the claims' host's fresh signed answer that the VM's placement of the claims' bi
 `DELETED` (the proof a plain delete gets): see
 [Orphaned network address claims](fencing-recovery-requests.md#orphaned-network-address-claims).
 A VM left on its host by `orphan-on-delete` or `force-delete` keeps its addresses taken
-until it is removed on the host and the host signs its placement deleted.
+until it is removed on the host and the host signs its placement deleted: an approved
+`placement_delete` recovery request has the host delete it by its own Delete plan, after
+which a `claim_release` completes on the host's `DELETED` (see
+[Placements of a gone VirtualMachine](fencing-recovery-requests.md#placements-of-a-gone-virtualmachine)).
 
 **A Create released by `operation_release`.** A Create its host ended on an approved
 `operation_release` recovery request (signed `FAILED_DIRTY` with the reason
