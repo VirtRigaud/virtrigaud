@@ -72,6 +72,43 @@ const (
 	// guardPlacementNotBusy: a placement an operation still holds (busy, or
 	// CREATING) waits; it never reaches PlacementDeletePending.
 	guardPlacementNotBusy mutationGuard = "fencing-placement-not-busy"
+	// guardPlacementEvidenceSameStore: the residue answer and the answer
+	// about the placement name the same operation store.
+	guardPlacementEvidenceSameStore mutationGuard = "fencing-placement-evidence-same-store"
+	// guardPlacementRecordEvidenceDigest: a placement delete record's
+	// evidence digest is the digest of its two answer digests.
+	guardPlacementRecordEvidenceDigest mutationGuard = "fencing-placement-record-evidence-digest"
+	// guardPlacementExecFinished: a request the log records as finished is
+	// never acted on again.
+	guardPlacementExecFinished mutationGuard = "fencing-placement-exec-finished"
+	// guardPlacementExecRecheckBeforeRecord: every check runs again before
+	// the record is written.
+	guardPlacementExecRecheckBeforeRecord mutationGuard = "fencing-placement-exec-recheck-before-record"
+	// guardPlacementExecRecheckBeforeSend: every check runs again
+	// immediately before each delivery.
+	guardPlacementExecRecheckBeforeSend mutationGuard = "fencing-placement-exec-recheck-before-send"
+	// guardPlacementExecSameEnrolment: the host's answers are signed under
+	// the record's enrolment (and store).
+	guardPlacementExecSameEnrolment mutationGuard = "fencing-placement-exec-same-enrolment"
+	// guardPlacementExecOpBinding: an operation the host records under the
+	// op_id is a Delete of the placement whose intent digest is the record's
+	// digest.
+	guardPlacementExecOpBinding mutationGuard = "fencing-placement-exec-op-binding"
+	// guardPlacementExecNotAfter: nothing is delivered at or after
+	// notAfter, and an unreachable host ends the request there.
+	guardPlacementExecNotAfter mutationGuard = "fencing-placement-exec-not-after"
+	// guardPlacementExecDeleted: the request completes only on the host's
+	// signed DELETED.
+	guardPlacementExecDeleted mutationGuard = "fencing-placement-exec-deleted"
+	// guardPlacementExecDeletedOpID: the DELETED tombstone's delete_op_id is
+	// the record's op_id.
+	guardPlacementExecDeletedOpID mutationGuard = "fencing-placement-exec-deleted-op-id"
+	// guardPlacementExecRefusalFinal: a refusal the host repeats ends the
+	// request.
+	guardPlacementExecRefusalFinal mutationGuard = "fencing-placement-exec-refusal-final"
+	// guardPlacementExecTakenLiveness: a REQUEST_CONSUMED or OP_ID_CONFLICT
+	// is final only when the host records no operation under the op_id.
+	guardPlacementExecTakenLiveness mutationGuard = "fencing-placement-exec-taken-liveness"
 )
 
 // placementDeleteMutationGuards lists the guards declared in this file.
@@ -80,5 +117,8 @@ func placementDeleteMutationGuards() []mutationGuard {
 		guardPlacementDeleteVMGoneByName, guardPlacementDeleteVMGoneByUID, guardPlacementDeleteVMListPaged, guardPlacementEvidenceHost,
 		guardPlacementEvidenceBinding, guardPlacementEvidenceFresh, guardPlacementEvidencePresence, guardPlacementResidueRequired,
 		guardPlacementResidueSameEnrolment, guardPlacementResidueFresh, guardPlacementResidueListed, guardPlacementResidueProvider,
-		guardPlacementResidueOwner, guardPlacementWhenRunning, guardPlacementNotBusy}
+		guardPlacementResidueOwner, guardPlacementWhenRunning, guardPlacementNotBusy, guardPlacementEvidenceSameStore,
+		guardPlacementRecordEvidenceDigest, guardPlacementExecFinished, guardPlacementExecRecheckBeforeRecord,
+		guardPlacementExecRecheckBeforeSend, guardPlacementExecSameEnrolment, guardPlacementExecOpBinding, guardPlacementExecNotAfter,
+		guardPlacementExecDeleted, guardPlacementExecDeletedOpID, guardPlacementExecRefusalFinal, guardPlacementExecTakenLiveness}
 }

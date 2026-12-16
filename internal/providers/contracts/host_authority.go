@@ -274,9 +274,12 @@ type AdminOrder struct {
 	// action record that authorises the action (a jump approval): the
 	// grant names its body's digest and the request carries it.
 	AuthorityRecord []byte
-	// Operation is, for an operation action, the operation it names; nil
-	// otherwise.
+	// Operation is, for an operation action and a placement delete, the
+	// operation it names; nil otherwise.
 	Operation *AdminOperation
+	// AttestationID is, for a placement delete, the host's 16-byte current
+	// attestation session the grant names; nil otherwise.
+	AttestationID []byte
 }
 
 // HostAdministrator is an optional capability of a Provider client: the

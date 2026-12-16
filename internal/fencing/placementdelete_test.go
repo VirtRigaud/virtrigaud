@@ -47,7 +47,7 @@ func pdTarget(stop bool) placementTarget {
 func pdAnswer(t placementTarget, now time.Time) ClaimPlacementAnswer {
 	return ClaimPlacementAnswer{Verified: true, HostID: t.host, EnrolmentID: bytes.Clone(haEnrolment), VMUID: t.vm.UID,
 		BindingID: bytes.Clone(t.bindingID), Presence: providerv1.VMPresence_VM_PRESENCE_PRESENT,
-		AnswerDigest: bytes.Repeat([]byte{0x5a}, 32), VerifiedAt: now}
+		AnswerDigest: bytes.Repeat([]byte{0x5a}, 32), StoreID: bytes.Clone(haStore), VerifiedAt: now}
 }
 
 // pdResidue is a verified, measured residue report from t's host at now
@@ -55,6 +55,7 @@ func pdAnswer(t placementTarget, now time.Time) ClaimPlacementAnswer {
 // tenant's placement.
 func pdResidue(t placementTarget, now time.Time) PlacementResidueAnswer {
 	return PlacementResidueAnswer{Verified: true, HostID: t.host, EnrolmentID: bytes.Clone(haEnrolment), VerifiedAt: now,
+		AnswerDigest: bytes.Repeat([]byte{0x6b}, 32), StoreID: bytes.Clone(haStore),
 		Report: &providerv1.ResidueReport{State: providerv1.ResidueReportState_RESIDUE_REPORT_STATE_MEASURED, SnapshotAgeSeconds: 10,
 			Placements: []*providerv1.ResiduePlacement{
 				{VmUid: "0000", BindingId: bytes.Repeat([]byte{1}, 16), ProviderUid: t.provider.UID, OwnerNamespace: "tenant-b",
@@ -199,7 +200,7 @@ func TestPlacementDelete_JudgeResidue(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&res)
 			}
-			v, entry := judgePlacementResidue(res, a, tg, readAt, now)
+			v, entry := judgePlacementResidue(res, a, tg, readAt, now, nil)
 			assert.Equal(t, tc.reason, v.reason, v.msg)
 			assert.Equal(t, tc.final, v.final, v.msg)
 			assert.NotContains(t, v.msg, pdOtherTenant, "another tenant's VirtualMachine is never named")
@@ -220,7 +221,7 @@ func TestPlacementDelete_JudgeCreatingAnswerBusy(t *testing.T) {
 	a := pdAnswer(tg, now)
 	a.Presence = providerv1.VMPresence_VM_PRESENCE_CREATING
 	require.Empty(t, judgePlacementAnswer(a, tg, now.Add(-time.Second), now).reason, "CREATING is a placement the host holds")
-	v, _ := judgePlacementResidue(pdResidue(tg, now), a, tg, now.Add(-time.Second), now)
+	v, _ := judgePlacementResidue(pdResidue(tg, now), a, tg, now.Add(-time.Second), now, nil)
 	assert.Equal(t, ReasonPlacementBusy, v.reason, v.msg)
 	assert.False(t, v.final)
 	assert.Contains(t, v.msg, "operation_release")

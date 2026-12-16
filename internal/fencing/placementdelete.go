@@ -27,8 +27,8 @@ package fencing
 // opt-in placement requester role grants; the seal; the recovery policy and
 // its continuity; distinct approvers, two in the regulated profile).
 //
-// This release judges the evidence only. Once the request is Approved, every
-// evaluation checks, in this order, failing closed:
+// Once the request is Approved, every evaluation checks, in this order,
+// failing closed:
 //
 //  1. The request's one host is a Host of the target Provider (by name in the
 //     request's namespace, and the Provider by uid), and the Provider is not
@@ -48,9 +48,12 @@ package fencing
 //     operation (busy, or CREATING: waited for, to be settled first), and,
 //     while the VM's VMM runs, the request must say whenRunning: Stop.
 //
-// Nothing is consumed and nothing is sent to a host: a request whose
-// evidence holds stays Approved (PlacementDeletePending) until its notAfter.
-// A refusal never consumes the request either.
+// The evaluator alone consumes nothing and sends nothing to a host: a
+// request whose evidence holds stays Approved (PlacementDeletePending) until
+// its notAfter. The placement delete executor (placementdelete_exec.go) runs
+// the same checks immediately before it consumes the request and again
+// immediately before every delivery to the host. A refusal never consumes
+// the request.
 
 import (
 	"bytes"
@@ -76,8 +79,8 @@ import (
 // also the Approved condition's).
 const (
 	// ReasonPlacementDeletePending: every precondition and the host's
-	// evidence hold; the request is not carried out by this release and
-	// stays Approved until its notAfter.
+	// evidence hold; without the placement delete executor the request stays
+	// Approved until its notAfter.
 	ReasonPlacementDeletePending = "PlacementDeletePending"
 	// ReasonPlacementOwnerPresent: a VirtualMachine with the placement's uid
 	// exists (being deleted: waited for; otherwise rejected).
@@ -144,6 +147,11 @@ type PlacementResidueAnswer struct {
 	EnrolmentID []byte
 	// Report is the answer's residue report (nil: the answer carries none).
 	Report *providerv1.ResidueReport
+	// AnswerDigest is the SHA-256 of the signed answer.
+	AnswerDigest []byte
+	// StoreID is the 16-byte operation store the answer's chain position
+	// names.
+	StoreID []byte
 	// VerifiedAt is the manager's clock when the answer verified.
 	VerifiedAt time.Time
 }
@@ -289,6 +297,19 @@ func (p *placementDeletePass) transient(err error) RecoveryEvaluation {
 // first, then, for an Approved request, the preconditions and the host's
 // evidence. It writes nothing anywhere and consumes nothing.
 func (x *PlacementDeleteEvaluator) Run(ctx context.Context, r *RecoveryReconciler, fr *infrav1alpha1.FencingRecoveryRequest) RecoveryEvaluation {
+	return x.run(ctx, r, fr, false)
+}
+
+// evaluate is Run for the placement delete executor, which consumes a
+// request whose evidence holds.
+func (x *PlacementDeleteEvaluator) evaluate(ctx context.Context, r *RecoveryReconciler,
+	fr *infrav1alpha1.FencingRecoveryRequest) RecoveryEvaluation {
+	return x.run(ctx, r, fr, true)
+}
+
+// run is Run; executes is set when the executor carries the request out.
+func (x *PlacementDeleteEvaluator) run(ctx context.Context, r *RecoveryReconciler, fr *infrav1alpha1.FencingRecoveryRequest,
+	executes bool) RecoveryEvaluation {
 	ev := r.Evaluate(ctx, fr)
 	if ev.Status.Phase != infrav1alpha1.PhaseApproved || ev.Transient != nil {
 		return ev
@@ -299,22 +320,40 @@ func (x *PlacementDeleteEvaluator) Run(ctx context.Context, r *RecoveryReconcile
 		return p.out(pdReject(ReasonInvalidRequest, invalid))
 	}
 	p.t = t
-	v, err := x.judge(ctx, fr, t)
+	v, _, err := x.judge(ctx, fr, t, nil)
 	if err != nil {
 		return p.transient(err)
+	}
+	if v.reason == ReasonPlacementDeletePending && !executes {
+		v.msg += ". placement_delete is not carried out by this manager (it runs without the placement delete executor): " +
+			"nothing is consumed or changed, and the request stays Approved until its notAfter"
 	}
 	return p.out(v)
 }
 
+// placementEvidence is the host-signed evidence a passing judgement relied
+// on.
+type placementEvidence struct {
+	// answer is the verified answer about the placement.
+	answer ClaimPlacementAnswer
+	// residue is the verified residue answer.
+	residue PlacementResidueAnswer
+	// entry is the residue report's entry of the placement.
+	entry *providerv1.ResiduePlacement
+}
+
 // judge runs every check of an approved request in order and returns the
-// first verdict that is not ok, or PlacementDeletePending.
-func (x *PlacementDeleteEvaluator) judge(ctx context.Context, fr *infrav1alpha1.FencingRecoveryRequest, t placementTarget) (placementVerdict,
-	error) {
+// first verdict that is not ok, or PlacementDeletePending with the evidence
+// it relied on. ownOp is the op_id of the request's own Delete once it is
+// recorded (nil before): the host's busy mark of that operation does not
+// hold the placement against its own request.
+func (x *PlacementDeleteEvaluator) judge(ctx context.Context, fr *infrav1alpha1.FencingRecoveryRequest, t placementTarget,
+	ownOp []byte) (placementVerdict, placementEvidence, error) {
 	if v, err := x.hostOfProvider(ctx, fr, t); err != nil || v.reason != "" {
-		return v, err
+		return v, placementEvidence{}, err
 	}
 	if v, err := x.vmGone(ctx, t); err != nil || v.reason != "" {
-		return v, err
+		return v, placementEvidence{}, err
 	}
 	// The VM was read gone just now: the evidence must come from requests
 	// made after that reading.
@@ -323,26 +362,26 @@ func (x *PlacementDeleteEvaluator) judge(ctx context.Context, fr *infrav1alpha1.
 		BindingID: bytes.Clone(t.bindingID)}
 	a, err := x.Prover.PlacementAnswer(ctx, q)
 	if err != nil {
-		return pdWait(ReasonPlacementEvidenceMissing, "no signed answer of the host about the placement: "+err.Error()), nil
+		return pdWait(ReasonPlacementEvidenceMissing, "no signed answer of the host about the placement: "+err.Error()),
+			placementEvidence{}, nil
 	}
 	if v := judgePlacementAnswer(a, t, readAt, x.now()); v.reason != "" {
-		return v, nil
+		return v, placementEvidence{}, nil
 	}
 	res, err := x.Prover.ResidueAnswer(ctx, PlacementResidueQuery{Provider: t.provider, HostID: t.host})
 	if err != nil {
-		return pdWait(ReasonPlacementResidueUnreported, "no signed residue report of the host: "+err.Error()), nil
+		return pdWait(ReasonPlacementResidueUnreported, "no signed residue report of the host: "+err.Error()), placementEvidence{}, nil
 	}
-	v, entry := judgePlacementResidue(res, a, t, readAt, x.now())
+	v, entry := judgePlacementResidue(res, a, t, readAt, x.now(), ownOp)
 	if v.reason != "" {
-		return v, nil
+		return v, placementEvidence{}, nil
 	}
 	running := ""
 	if entry.GetVmmRunning() {
 		running = "; the host reports its VMM running and the request says whenRunning: Stop"
 	}
 	return pdWait(ReasonPlacementDeletePending, fmt.Sprintf("the evidence holds: the VirtualMachine is gone and the host signs the "+
-		"placement %s%s. placement_delete is not carried out by this release: nothing is consumed or changed, and the request "+
-		"stays Approved until its notAfter", presenceName(a.Presence), running)), nil
+		"placement %s%s", presenceName(a.Presence), running)), placementEvidence{answer: a, residue: res, entry: entry}, nil
 }
 
 // hostOfProvider judges step 1: t's host is a Host of the target Provider
@@ -447,8 +486,8 @@ func judgePlacementAnswer(a ClaimPlacementAnswer, t placementTarget, readAt, now
 		return pdWait(ReasonPlacementEvidenceMissing, "the signed answer predates this reading of the VirtualMachine")
 	case now.Sub(a.VerifiedAt) > PlacementEvidenceMaxAge && !mutationOff(guardPlacementEvidenceFresh):
 		return pdWait(ReasonPlacementEvidenceMissing, fmt.Sprintf("the signed answer is older than %s", PlacementEvidenceMaxAge))
-	case len(a.EnrolmentID) != recordIDLen || len(a.AnswerDigest) != 32:
-		return pdWait(ReasonPlacementEvidenceMissing, "the signed answer names no enrolment or digest")
+	case len(a.EnrolmentID) != recordIDLen || len(a.AnswerDigest) != 32 || len(a.StoreID) != recordIDLen:
+		return pdWait(ReasonPlacementEvidenceMissing, "the signed answer names no enrolment, store or digest")
 	}
 	if mutationOff(guardPlacementEvidencePresence) {
 		return placementVerdict{}
@@ -471,10 +510,12 @@ func judgePlacementAnswer(a ClaimPlacementAnswer, t placementTarget, readAt, now
 // after readAt and fresh at now, with a measured report of a recent
 // snapshot that lists t's placement as a record of the request's Provider,
 // of the request's VirtualMachine when it names an owner, and whose VMM
-// runs only when the request says whenRunning: Stop. It returns the
-// placement's entry when the verdict is ok.
+// runs only when the request says whenRunning: Stop; the residue answer
+// names its digest and the store the answer about the placement names. A
+// busy mark of ownOp (the request's own recorded Delete) does not hold the
+// placement. It returns the placement's entry when the verdict is ok.
 func judgePlacementResidue(res PlacementResidueAnswer, a ClaimPlacementAnswer, t placementTarget, readAt,
-	now time.Time) (placementVerdict, *providerv1.ResiduePlacement) {
+	now time.Time, ownOp []byte) (placementVerdict, *providerv1.ResiduePlacement) {
 	r := res.Report
 	switch {
 	case !res.Verified:
@@ -495,6 +536,11 @@ func judgePlacementResidue(res PlacementResidueAnswer, a ClaimPlacementAnswer, t
 			PlacementResidueSnapshotMaxAge)), nil
 	case r.GetOverLimit():
 		return pdWait(ReasonPlacementResidueUnreported, "the host's residue report holds more placements than it lists"), nil
+	case len(res.AnswerDigest) != 32 || len(res.StoreID) != recordIDLen:
+		return pdWait(ReasonPlacementResidueUnreported, "the signed residue answer names no digest or store"), nil
+	case !bytes.Equal(res.StoreID, a.StoreID) && !mutationOff(guardPlacementEvidenceSameStore):
+		return pdWait(ReasonPlacementResidueUnreported, "the residue report and the answer about the placement name different "+
+			"operation stores"), nil
 	}
 	var entry *providerv1.ResiduePlacement
 	for _, e := range r.GetPlacements() {
@@ -518,7 +564,8 @@ func judgePlacementResidue(res PlacementResidueAnswer, a ClaimPlacementAnswer, t
 		// The recorded owner is never named: it may be another tenant's.
 		return pdReject(ReasonPlacementOwnerMismatch, "the host recorded the placement for another VirtualMachine than the "+
 			"request names"), nil
-	case (len(entry.GetBusyOpId()) > 0 || entry.GetPresence() == providerv1.VMPresence_VM_PRESENCE_CREATING ||
+	case ((len(entry.GetBusyOpId()) > 0 && (len(ownOp) == 0 || !bytes.Equal(entry.GetBusyOpId(), ownOp))) ||
+		entry.GetPresence() == providerv1.VMPresence_VM_PRESENCE_CREATING ||
 		a.Presence == providerv1.VMPresence_VM_PRESENCE_CREATING) && !mutationOff(guardPlacementNotBusy):
 		return pdWait(ReasonPlacementBusy, "an operation still holds the placement (the host reports it busy or CREATING); "+
 			"settle it first (operation_reinspect or operation_release), then the request is judged again"), nil

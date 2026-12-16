@@ -69,7 +69,7 @@ func (p *fakePlacementProver) PlacementAnswer(_ context.Context, q ClaimPlacemen
 	}
 	a := ClaimPlacementAnswer{Verified: true, HostID: q.HostID, EnrolmentID: bytes.Clone(haEnrolment), VMUID: q.VMUID,
 		BindingID: bytes.Clone(q.BindingID), Presence: providerv1.VMPresence_VM_PRESENCE_PRESENT,
-		AnswerDigest: bytes.Repeat([]byte{0x5a}, 32), VerifiedAt: p.now()}
+		AnswerDigest: bytes.Repeat([]byte{0x5a}, 32), StoreID: bytes.Clone(haStore), VerifiedAt: p.now()}
 	if p.editVM != nil {
 		p.editVM(&a)
 	}
@@ -82,6 +82,7 @@ func (p *fakePlacementProver) ResidueAnswer(_ context.Context, q PlacementResidu
 	defer p.mu.Unlock()
 	p.resCalls++
 	r := PlacementResidueAnswer{Verified: true, HostID: q.HostID, EnrolmentID: bytes.Clone(haEnrolment), VerifiedAt: p.now(),
+		AnswerDigest: bytes.Repeat([]byte{0x6b}, 32), StoreID: bytes.Clone(haStore),
 		Report: &providerv1.ResidueReport{State: providerv1.ResidueReportState_RESIDUE_REPORT_STATE_MEASURED, SnapshotAgeSeconds: 20,
 			Placements: []*providerv1.ResiduePlacement{{VmUid: p.last.VMUID, BindingId: bytes.Clone(p.last.BindingID),
 				ProviderUid: p.providerUID, OwnerNamespace: p.last.VMNamespace, OwnerName: p.last.VMName,
@@ -231,7 +232,7 @@ func TestPlacementDelete_ApprovedWithEvidence(t *testing.T) {
 	req := f.file("pd", "h1", nil)
 	req = f.run(req)
 	c := f.requireOutcome(req, infrav1alpha1.PhaseApproved, ReasonPlacementDeletePending)
-	assert.Contains(t, c.Message, "not carried out by this release")
+	assert.Contains(t, c.Message, "not carried out by this manager")
 	assert.Contains(t, c.Message, "PRESENT")
 	requirePhase(t, req.Status, infrav1alpha1.PhaseApproved, ReasonApproved)
 	assert.Equal(t, "h1", f.prover.last.HostID)

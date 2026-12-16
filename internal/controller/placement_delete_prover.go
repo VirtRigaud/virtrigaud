@@ -79,5 +79,6 @@ func (p *PlacementDeleteProver) ResidueAnswer(ctx context.Context, q fencing.Pla
 		return fencing.PlacementResidueAnswer{}, errors.New("the host's answer is not from the host ledger's adopted session")
 	}
 	return fencing.PlacementResidueAnswer{Verified: v.Ready(), HostID: q.HostID, EnrolmentID: bytes.Clone(v.Context.GetEnrolmentId()),
-		Report: v.Host.GetResidue(), VerifiedAt: v.VerifiedAt}, nil
+		Report: v.Host.GetResidue(), AnswerDigest: bytes.Clone(v.BlobSHA256[:]), StoreID: bytes.Clone(v.Position.StoreID[:]),
+		VerifiedAt: v.VerifiedAt}, nil
 }

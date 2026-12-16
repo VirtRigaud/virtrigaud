@@ -211,6 +211,18 @@ const (
 	// request it journalled already counts as executed, not as a final
 	// failure.
 	guardHostActionQuarantineConsumed mutationGuard = "host-action-quarantine-consumed"
+	// guardPlacementDeliverFencingMode: a placement delete is delivered only
+	// to a host whose enrolment the manager holds in fencing mode.
+	guardPlacementDeliverFencingMode mutationGuard = "placement-deliver-fencing-mode"
+	// guardPlacementDeliverAPIVersion: a placement delete is delivered only
+	// to an agent that advertises the API version that admits it.
+	guardPlacementDeliverAPIVersion mutationGuard = "placement-deliver-api-version"
+	// guardPlacementDeliverActivated: a placement delete is delivered only
+	// to a host that completed its activation of the term's epoch.
+	guardPlacementDeliverActivated mutationGuard = "placement-deliver-activated"
+	// guardPlacementDeliverSession: a placement delete names the host
+	// ledger's adopted attestation session.
+	guardPlacementDeliverSession mutationGuard = "placement-deliver-session"
 	// guardHostActionAgentUnsupported: an agent that does not serve
 	// administrative grants is reported as such, and retried.
 	guardHostActionAgentUnsupported mutationGuard = "host-action-agent-unsupported"
@@ -295,5 +307,6 @@ func mutationGuards() []mutationGuard {
 		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff, guardDirtyCreateDeleteGuidance,
 		guardNICFreshAfterWrite, guardNICExpiryOnDeletion, guardNICExpiryKeepsImmediate,
 		guardMultiNICAgentLabel, guardNICSegmentVerified, guardResidueUnchangedKeepsMirror, guardResidueStatusPlacements,
-		guardResidueNotMeasuredUnknown, guardResidueWithdrawnUnknown, guardResidueStaleUnknown, guardResidueSnapshotStale}
+		guardResidueNotMeasuredUnknown, guardResidueWithdrawnUnknown, guardResidueStaleUnknown, guardResidueSnapshotStale,
+		guardPlacementDeliverFencingMode, guardPlacementDeliverAPIVersion, guardPlacementDeliverActivated, guardPlacementDeliverSession}
 }
