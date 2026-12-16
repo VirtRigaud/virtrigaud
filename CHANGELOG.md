@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 18:00] - Third-party attribution in releases, signed release checksums, scoped release permissions, governance periods
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/third-party-notices/`: generator for `THIRD_PARTY_NOTICES`, `third-party-components.json` and `LICENSE` per release component and platform, from the modules each build uses; checks a built binary against them; `licenses.json` is the reviewed licence record. `make generate-notices`, `make verify-notices`, `make update-notices-review`.
+- `build/Dockerfile.manager`, `cmd/provider-{libvirt,proxmox,vsphere}/Dockerfile`: images carry their attribution in `/usr/share/licenses/virtrigaud/`; the build fails if the binary contains an unattributed module.
+- `hack/release-checksums.sh`, `hack/verify-release-artifacts.sh` (and `_test.sh`), `hack/release-rehearsal.sh`, `make verify-release-artifacts`: flat `checksums.txt`, verification of the release files (including that no development-only program is present), and a local rehearsal with a throwaway key.
+- `hack/ci-summary.sh` (and `_test.sh`): the CI Summary decision; the test fails if a CI job is missing from its `needs`.
+- `hack/check-dco_test.sh`: regression tests for the DCO check.
+
+### Changed
+- `.github/workflows/release.yml`: workflow token read-only by default, write scopes per job; attribution generated and checked; image contents verified; release files assembled, checksummed, verified and `checksums.txt` signed keylessly before publication.
+- `.github/workflows/ci.yml`: the License Check job runs `make verify-notices`; CI Summary now covers Libvirt Integration, Project Metadata, License Check and the Integration Tests result.
+- `.github/workflows/dco.yml`, `hack/check-dco.sh`: the check runs from the base branch; the only exemption is the Dependabot identity on Dependabot pull requests.
+- `GOVERNANCE.md`, `MAINTAINERS.md`: administrative roles separated from maintainership; eligible maintainers and majorities defined for one to four maintainers and for no eligible maintainer; 12-month inactivity with 30 days to respond; 14 days of public comment for nominations and amendments; resignation on notice.
+- `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md`: responsibility for assisted contributions; the two gating CI checks.
+- `RELEASING.md`, `docs/licensing.md`: release verification and attribution.
+- `charts/virtrigaud-provider-runtime/Chart.yaml`, `providers/catalog.yaml`: maintainer contact points to `MAINTAINERS.md` instead of an address on a domain that does not resolve.
+- `docs/adr/`: issue and pull request links point to VirtRigaud/virtrigaud.
+
+### Why
+Release artefacts shipped no third-party licence texts or notices, the published `checksums.txt` could not be used to verify the flat release assets and was unsigned, and every release job held every write scope. Governance needed concrete periods and voting rules for a project with one maintainer.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
 ## [2026-12-16 14:30] - The net helper lists TAPs in pages, up to 4096, and the 256-TAP cliff is gone (development builds only)
 **Author:** @wrkode (William Rizzo)
 
