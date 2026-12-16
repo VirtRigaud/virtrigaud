@@ -283,10 +283,13 @@ func TestNetworkLaunchRecheckRefusesDirty(t *testing.T) {
 // filtered Create is refused (clean), like one on a helper that does not
 // filter.
 func TestNetworkAntiSpoofListOverflowRefused(t *testing.T) {
-	x, n := newNetHx(t)
-	x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
-	n.set(func(n *fakeNetwork) { n.probeErr = fmt.Errorf("fake: %w", netlife.ErrListOverflow) })
-	vm := "vm-a"
-	v := x.run(vm, rid(), kCreate, authPayload(t, `[{"Name":"eth0"}]`, modeAuth(macOnlyMode)))
-	assertCleanRefusal(t, x, n, vm, v)
+	// Also a list that never held still: neither says whether it filters.
+	for _, listErr := range []error{netlife.ErrListOverflow, netlife.ErrListUnstable} {
+		x, n := newNetHx(t)
+		x.exec.SetPhysnetState(capsPhysnet(allAntiSpoofCaps...))
+		n.set(func(n *fakeNetwork) { n.probeErr = fmt.Errorf("fake: %w", listErr) })
+		vm := "vm-a"
+		v := x.run(vm, rid(), kCreate, authPayload(t, `[{"Name":"eth0"}]`, modeAuth(macOnlyMode)))
+		assertCleanRefusal(t, x, n, vm, v)
+	}
 }
