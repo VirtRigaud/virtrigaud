@@ -1312,7 +1312,10 @@ action executor (an external authority log), it judges them and leaves them `App
    enrolment, whose intent digest is the SHA-256 of the record's body) **and** then signs
    the placement `DELETED` with its tombstone's `delete_op_id` equal to the op_id. The
    finished record (completed) is written first, then the status (`Completed`,
-   `PlacementDeleted`). The claims are not released here: file a `claim_release`.
+   `PlacementDeleted`); it carries the request's placement delete with the SHA-256 of the
+   host's signed `DELETED` answer and the enrolment that signed it (a failed request's
+   finished record carries none). The claims are not released here: file a
+   `claim_release`.
 
 **Failure handling.** Every final outcome writes the finished record (not completed)
 before the status says `Failed`, and nothing is sent for the request afterwards:
@@ -1326,6 +1329,8 @@ before the status says `Failed`, and nothing is sent for the request afterwards:
 | An agent that answers the call Unimplemented although it advertises agent API 11 (a release build) | `Failed` (`HostActionFailed`): upgrade the agent to a development build, then file a new request |
 | `REQUEST_CONSUMED` or `OP_ID_CONFLICT` | the host is asked about the op_id again: if it holds the record's Delete (for example one it admitted before a new authority generation), the request follows it; if not, `Failed` |
 | Not attested, another epoch, ledger behind, no verified answer | retried with back-off until `notAfter`; then `Failed` |
+| The `notAfter` passes while the checks before a send run | nothing is sent; `Failed` (a running Delete is not delivered again) |
+| The stored record cannot be read from the authority log | retried until `notAfter`; then `Failed` |
 | The host cannot be asked about the op_id by `notAfter` | `Failed` (`HostActionFailed`); a Delete the host admitted before still completes on its own, and its `DELETED` is then the `claim_release` proof |
 | The host signs the Delete `FAILED_CLEAN` or `FAILED_DIRTY` | `Failed`; a dirty Delete leaves the placement to a new request |
 | The host holds the Delete `OUTCOME_UNKNOWN` | `Failed`, naming the op_id; the host changes nothing more on its own. Settling it needs `operation_reinspect` or `operation_release` naming that op_id, which today require the VirtualMachine object (see [Not implemented yet](#not-implemented-yet)) |
@@ -1341,7 +1346,8 @@ exists is never acted on again; a second request for a placement already deleted
 `Rejected` (`PlacementAlreadyDeleted`) before it is consumed.
 
 **Audit.** The request and its approvals, the `request_consumed`, `host_action`
-(`placement_delete`) and finished records in the Provider's authority log, the host's own
+(`placement_delete`) and finished records (a completed one with the `DELETED` answer's
+digest and signing enrolment) in the Provider's authority log, the host's own
 audit (the admission, or the `vm_running` refusal, under `recovery-request/<uid>`), the
 Events `PlacementDeleteAccepted`, `PlacementDeleted` and `PlacementDeleteRefused` on the
 request, and the manager's log lines `Placement delete recorded in the authority log` and

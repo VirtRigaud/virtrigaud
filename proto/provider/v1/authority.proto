@@ -780,6 +780,13 @@ message HostActionPlacementDelete {
   // 16-byte enrolment that signed it. Additive.
   bytes residue_answer_digest = 10;
   bytes residue_enrolment_id = 11;
+  // deleted_answer_digest is, on the finished record of a completed
+  // placement delete only (a Provider-level record), the SHA-256 of the
+  // host's signed answer that the placement is DELETED by op_id, and
+  // deleted_enrolment_id the 16-byte enrolment that signed it; unset on
+  // every per-host record. Additive.
+  bytes deleted_answer_digest = 12;
+  bytes deleted_enrolment_id = 13;
 }
 
 // HostActionClaimRelease records one claim release: the Orphaned network

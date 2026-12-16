@@ -472,6 +472,11 @@ func (x *PlacementDeleteExecutor) follow(ctx context.Context, p *placementExecPa
 	}
 	blob, err := x.HostActions.Records.RecordBlob(ctx, t.provider.UID, rec.Position)
 	if err != nil {
+		if !x.now().Before(fr.Spec.NotAfter.Time) && !mutationOff(guardPlacementExecRecordUnreadable) {
+			return x.finish(ctx, p, digest, false, ReasonHostActionFailed, fmt.Sprintf("the placement delete record could not be "+
+				"read by the request's notAfter (%v); if the host admitted the Delete %s, it completes it on its own and then signs the "+
+				"placement DELETED", err, opHex))
+		}
 		return p.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("read the placement delete record: %w", err))
 	}
 	_, recordDigest, err := operation.CeremonyRecordOf(blob)
@@ -682,6 +687,11 @@ func (x *PlacementDeleteExecutor) deliver(ctx context.Context, p *placementExecP
 	if why != "" {
 		return x.pending(p, ReasonHostActionsPending, why+"; nothing was sent")
 	}
+	if !x.beforeNotAfter(fr) {
+		// The checks took the request past its notAfter.
+		return x.finish(ctx, p, digest, false, ReasonHostActionFailed, fmt.Sprintf("the request's notAfter passed before the Delete "+
+			"%s was sent; nothing was sent", opHex))
+	}
 	d, err := x.Host.DeliverPlacementDelete(ctx, o)
 	return x.delivered(ctx, p, digest, rec, d, err)
 }
@@ -697,12 +707,19 @@ func (x *PlacementDeleteExecutor) redeliver(ctx context.Context, p *placementExe
 		return
 	}
 	o, why := x.order(ctx, p, digest, rec, blob, enrolment)
-	if why != "" {
+	if why != "" || !x.beforeNotAfter(p.fr) {
 		return
 	}
 	d, err := x.Host.DeliverPlacementDelete(ctx, o)
 	ctrl.LoggerFrom(ctx).V(1).Info("Placement delete delivered again", "requestUID", p.fr.UID, "host", p.t.host,
 		"outcome", d.Outcome.String(), "reason", d.Reason, "error", errString(err))
+}
+
+// beforeNotAfter reports whether fr's notAfter has not passed, read again
+// immediately before a send (the checks before it ask the host and the API
+// server, which takes time).
+func (x *PlacementDeleteExecutor) beforeNotAfter(fr *infrav1alpha1.FencingRecoveryRequest) bool {
+	return x.now().Before(fr.Spec.NotAfter.Time) || mutationOff(guardPlacementExecNotAfterAtSend)
 }
 
 // errString is err's text ("" for nil).
@@ -821,7 +838,9 @@ func (x *PlacementDeleteExecutor) complete(ctx context.Context, p *placementExec
 	}
 	msg := fmt.Sprintf("the host deleted the placement: it signs it DELETED by the Delete %s; a claim_release now releases the "+
 		"VirtualMachine's Orphaned network address claims", opHex)
-	ev := x.finish(ctx, p, digest, true, ReasonPlacementDeleted, msg)
+	proof := pd.DeepCopy()
+	proof.DeletedAnswerDigest, proof.DeletedEnrolmentID = bytes.Clone(a.AnswerDigest), bytes.Clone(a.EnrolmentID)
+	ev := x.finishWith(ctx, p, digest, true, ReasonPlacementDeleted, msg, proof)
 	if ev.Status.Phase == infrav1alpha1.PhaseCompleted {
 		ctrl.LoggerFrom(ctx).Info("Placement deleted by an approved recovery request", "request", client.ObjectKeyFromObject(fr),
 			"requestUID", fr.UID, "host", t.host, "vmUID", t.vm.UID, "binding", hex.EncodeToString(t.bindingID), "opID", opHex,
@@ -855,8 +874,15 @@ func (x *PlacementDeleteExecutor) pending(p *placementExecPass, reason, msg stri
 // finish records the request's end in the authority log, then reports it.
 func (x *PlacementDeleteExecutor) finish(ctx context.Context, p *placementExecPass, digest string, completed bool, reason,
 	msg string) RecoveryEvaluation {
-	if _, err := x.HostActions.Authority.FinishHostAction(ctx, p.fr.Spec.ProviderUID, string(p.fr.UID), digest,
-		HostActionPlacementDelete, completed); err != nil {
+	return x.finishWith(ctx, p, digest, completed, reason, msg, nil)
+}
+
+// finishWith is finish; a completed request's finished record carries
+// proof, the placement delete with the host's DELETED answer.
+func (x *PlacementDeleteExecutor) finishWith(ctx context.Context, p *placementExecPass, digest string, completed bool, reason,
+	msg string, proof *PlacementDeleteRecord) RecoveryEvaluation {
+	if _, err := x.HostActions.Authority.FinishPlacementDelete(ctx, p.fr.Spec.ProviderUID, string(p.fr.UID), digest, completed,
+		proof); err != nil {
 		return p.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("record the request's end in the authority log: %w", err))
 	}
 	x.forget(string(p.fr.UID))

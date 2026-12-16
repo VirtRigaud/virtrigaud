@@ -110,7 +110,10 @@ The placement delete executor (`internal/fencing/placementdelete_exec.go`) sends
   `TaskStatus` before every delivery. The request completes only when the host signs the
   operation `COMPLETED` with the record's identity (a `DELETE` of the VM UID and binding,
   under the record's enrolment, whose `intent_digest` is the record's body digest) and
-  then signs the placement `DELETED` with `delete_op_id` equal to the op_id. See
+  then signs the placement `DELETED` with `delete_op_id` equal to the op_id; the finished
+  record then carries that answer's digest and signing enrolment
+  (`deleted_answer_digest`, `deleted_enrolment_id`). The `notAfter` is read again
+  immediately before every send. See
   [Placements of a gone VirtualMachine](fencing-recovery-requests.md#placements-of-a-gone-virtualmachine).
 
 ## Sending: two phases

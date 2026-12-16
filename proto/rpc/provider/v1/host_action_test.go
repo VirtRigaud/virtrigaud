@@ -35,7 +35,7 @@ func fullHostActionPlacementDelete() *HostActionPlacementDelete {
 	return &HostActionPlacementDelete{VmUid: "7d1e0000-0000-4000-8000-000000000001", BindingId: fill(0x9a, 16),
 		OpId: fill(0x0c, 16), AllowRunning: true, OwnerNamespace: "tenant-a", OwnerName: "web-1", EvidenceDigest: fill(0xe1, 32),
 		PlacementAnswerDigest: fill(0xa1, 32), PlacementEnrolmentId: fill(0xa2, 16), ResidueAnswerDigest: fill(0xb1, 32),
-		ResidueEnrolmentId: fill(0xb2, 16)}
+		ResidueEnrolmentId: fill(0xb2, 16), DeletedAnswerDigest: fill(0xc1, 32), DeletedEnrolmentId: fill(0xc2, 16)}
 }
 
 func TestHostAction_PlacementDeleteRoundTrip(t *testing.T) {
@@ -78,6 +78,8 @@ func TestHostAction_FieldNumbersPinned(t *testing.T) {
 		{"placement_enrolment_id", 9, protoreflect.BytesKind, "", false},
 		{"residue_answer_digest", 10, protoreflect.BytesKind, "", false},
 		{"residue_enrolment_id", 11, protoreflect.BytesKind, "", false},
+		{"deleted_answer_digest", 12, protoreflect.BytesKind, "", false},
+		{"deleted_enrolment_id", 13, protoreflect.BytesKind, "", false},
 	}, true)
 	if got := string((&HostActionPlacementDelete{}).ProtoReflect().Descriptor().FullName()); got != hostActionPlacementDeleteName {
 		t.Errorf("HostActionPlacementDelete full name = %q", got)

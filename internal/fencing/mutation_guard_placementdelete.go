@@ -109,6 +109,16 @@ const (
 	// guardPlacementExecTakenLiveness: a REQUEST_CONSUMED or OP_ID_CONFLICT
 	// is final only when the host records no operation under the op_id.
 	guardPlacementExecTakenLiveness mutationGuard = "fencing-placement-exec-taken-liveness"
+	// guardPlacementExecNotAfterAtSend: notAfter is read again immediately
+	// before each send, after the checks.
+	guardPlacementExecNotAfterAtSend mutationGuard = "fencing-placement-exec-not-after-at-send"
+	// guardPlacementExecRecordUnreadable: a record that cannot be read ends
+	// the request at notAfter.
+	guardPlacementExecRecordUnreadable mutationGuard = "fencing-placement-exec-record-unreadable"
+	// guardPlacementExecFinishedProof: a completed placement delete's
+	// finished record carries the host's DELETED answer digest and its
+	// signing enrolment.
+	guardPlacementExecFinishedProof mutationGuard = "fencing-placement-exec-finished-proof"
 )
 
 // placementDeleteMutationGuards lists the guards declared in this file.
@@ -120,5 +130,6 @@ func placementDeleteMutationGuards() []mutationGuard {
 		guardPlacementResidueOwner, guardPlacementWhenRunning, guardPlacementNotBusy, guardPlacementEvidenceSameStore,
 		guardPlacementRecordEvidenceDigest, guardPlacementExecFinished, guardPlacementExecRecheckBeforeRecord,
 		guardPlacementExecRecheckBeforeSend, guardPlacementExecSameEnrolment, guardPlacementExecOpBinding, guardPlacementExecNotAfter,
-		guardPlacementExecDeleted, guardPlacementExecDeletedOpID, guardPlacementExecRefusalFinal, guardPlacementExecTakenLiveness}
+		guardPlacementExecDeleted, guardPlacementExecDeletedOpID, guardPlacementExecRefusalFinal, guardPlacementExecTakenLiveness,
+		guardPlacementExecNotAfterAtSend, guardPlacementExecRecordUnreadable, guardPlacementExecFinishedProof}
 }

@@ -125,8 +125,13 @@ func checkHostAction(rec LogRecord) error {
 		switch {
 		case h.Operation != nil:
 			return fmt.Errorf("%w: a Provider-level host action record names an operation", errRecordInvalid)
-		case h.PlacementDelete != nil:
-			return fmt.Errorf("%w: a Provider-level host action record names a placement delete", errRecordInvalid)
+		case h.PlacementDelete != nil && (!h.Finished || !h.Completed || h.Action != HostActionPlacementDelete ||
+			h.PlacementDelete.checkProof() != nil):
+			return fmt.Errorf("%w: a Provider-level host action record names a placement delete that is not the proof of a "+
+				"completed placement delete's finished record", errRecordInvalid)
+		case h.Finished && h.Completed && h.Action == HostActionPlacementDelete && h.PlacementDelete == nil &&
+			!mutationOff(guardPlacementExecFinishedProof):
+			return fmt.Errorf("%w: a completed placement delete's finished record names no DELETED proof", errRecordInvalid)
 		case h.ClaimRelease != nil && (!h.Finished || !h.Completed || h.Action != HostActionClaimRelease ||
 			len(h.ClaimRelease.EnrolmentID) != recordIDLen || h.ClaimRelease.check() != nil):
 			return fmt.Errorf("%w: a Provider-level host action record names a claim release that is not the proof of a completed "+
@@ -173,6 +178,8 @@ func checkHostAction(rec LogRecord) error {
 			errRecordInvalid)
 	case h.PlacementDelete != nil && h.PlacementDelete.check() != nil:
 		return fmt.Errorf("%w: a placement delete record: %v", errRecordInvalid, h.PlacementDelete.check())
+	case h.PlacementDelete != nil && h.PlacementDelete.hasProof():
+		return fmt.Errorf("%w: a per-host placement delete record names a DELETED proof", errRecordInvalid)
 	case h.PlacementDelete != nil && rec.EnrolmentID != hex.EncodeToString(h.PlacementDelete.PlacementEnrolmentID):
 		return fmt.Errorf("%w: a placement delete record names another enrolment than the one that signed its evidence",
 			errRecordInvalid)
