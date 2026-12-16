@@ -61,6 +61,34 @@ request type. The body is serialised once and the signature covers those exact b
 ECDSA P-256 over SHA-256, ASN.1 DER, with `signer_cert_chain` holding the leaf and its
 path length 0 issuer. The trust anchor is never sent.
 
+### Administrative grants of a placement delete
+
+`operation.MintAdminGrant` builds a version 3 `GRANT_KIND_ADMIN` body for one host's part
+of an approved recovery request (development builds only; a release build refuses it).
+For a `placement_delete` the request (`AdminMintRequest`) carries:
+
+- `Operation`: the placement and the operation the manager minted for it: `OpID` (16
+  bytes, minted once and written in the request's `host_action` authority log record
+  before any grant), `VMUID`, `BindingID`, `Kind` `DELETE` and `Attempt` 1 (a
+  placeholder: the host assigns the attempt);
+- `AttestationID`: the host's current attestation session (16 bytes; every other
+  administrative action leaves it unset);
+- `RecordDigest`: the SHA-256 of the body of the `host_action` record the `AdminRequest`
+  carries in `authority_record`, whose `HostAction.placement_delete` names the same
+  `op_id`, VM UID and binding, the `evidence_digest` of the host-signed evidence the
+  manager acted on, and `allow_running` (the approved request's `whenRunning: Stop`);
+- `StoreID`: the host's operation store, as for every administrative grant; the grant's
+  epoch must be the host's activated epoch.
+
+The minter runs `grantverify.CheckAdminBody` before signing, so a placement delete
+without its session or record digest, or naming another kind or attempt, is never
+signed. The host verifies the record itself and refuses the grant without it (see
+[Placement deletes](per-host-agent-development.md#placement-deletes)). The operation the
+host admits records the record's digest as its `intent_digest`: its `OperationAnswer`s
+carry it, so a manager compares an admin-origin operation's identity with the
+`host_action` record that names its `op_id`, never with a request digest. Nothing in the
+manager sends these grants yet.
+
 ## Sending: two phases
 
 A client in operation-identity mode (`grpc.NewOperationIdentityClient`, development builds

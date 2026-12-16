@@ -70,6 +70,10 @@ const (
 	// guardAnswerResidueOwnerShape: a residue placement's owner is a
 	// Kubernetes namespace and name, never a free string.
 	guardAnswerResidueOwnerShape mutationGuard = "answer-residue-owner-shape"
+	// guardAnswerResidueAnsweredWhenAsked: an agent of
+	// PlacementDeleteAgentAPIVersion or later answers a request that asked
+	// for the residue report with one.
+	guardAnswerResidueAnsweredWhenAsked mutationGuard = "answer-residue-answered-when-asked"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
@@ -77,5 +81,5 @@ func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho, guardAnswerFencingReasons,
 		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons, guardAnswerClockAlarms,
 		guardAnswerCeremonyDigest, guardVMNetworkVLANRange, guardAnswerResidueOnlyWhenAsked, guardAnswerResidueBounded,
-		guardAnswerResidueNotMeasuredEmpty, guardAnswerResidueOwnerShape}
+		guardAnswerResidueNotMeasuredEmpty, guardAnswerResidueOwnerShape, guardAnswerResidueAnsweredWhenAsked}
 }

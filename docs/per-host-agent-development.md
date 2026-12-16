@@ -833,22 +833,25 @@ advance never enters restored mode, whatever its cause.
 ### Administrative grants
 
 A host in fencing mode serves `HostAuthority/Admin`: an `ADMIN` grant at grant version 3
-carrying one host's part of an approved recovery request. Four actions exist:
+carrying one host's part of an approved recovery request. Five actions exist:
 
 - **`quarantine`**: the host quarantines its operation store;
 - **`jump_approval`**: the host may activate once at the grant's epoch even when that
   epoch is more than 2^20 above its activated one;
 - **`operation_reinspect`** and **`operation_release`**: the host settles one operation
   held `OutcomeUnknown` (see
-  [Operation actions](#operation-actions) below).
+  [Operation actions](#operation-actions) below);
+- **`placement_delete`**: the host runs its own Delete plan for one VM placement whose
+  VirtualMachine is gone (see [Placement deletes](#placement-deletes) below; agent API
+  version 11).
 
 The grant verifier checks, beyond the common fields (an epoch holder that is not all
 zero): `target_namespace` (1 to 63 bytes), `request_uid` (1 to 253 bytes), `action` (one
 of the two), `spec_digest` (32 bytes), `single_use_nonce` (16 bytes), `precondition`
 naming exactly a 16-byte `store_id` (no other precondition field), and `eal_seq` of at
-least 1. No operation field (except the operation identity of an operation action, below),
-`reset_floor`, ledger field, `attestation_id`,
-`issued_floor` or `ledger_hw_acked` may be set. A quarantine names no
+least 1. No operation field (except the operation identity of an operation action or a
+placement delete, below), `reset_floor`, ledger field, `attestation_id` (except for a
+placement delete), `issued_floor` or `ledger_hw_acked` may be set. A quarantine names no
 `ceremony_record_digest` and carries no `authority_record`. A jump approval must name one
 and carry the record it names: a host action record (`EAL_RECORD_KIND_HOST_ACTION`,
 action `jump_approval`) signed like a ceremony record by the very issuer in the grant's
@@ -938,6 +941,95 @@ then:
 The signed answer names the operation (`op_id`) and its state after the grant. Each step's
 proof is logged by the agent with the request uid, and the store's audit log records the
 commit with the actor `recovery-request/<uid>`.
+
+### Placement deletes
+
+`placement_delete` (agent API version 11) removes one VM placement (VM UID and binding)
+whose VirtualMachine is gone. The host does not get a new way to delete: it admits an
+ordinary Delete operation, with the `op_id` the manager minted, that runs the executor's
+unchanged Delete plan (for Cloud Hypervisor: stop, kill, storage-delete, forget) with its
+step journal, witnesses, restart recovery, deadline and `OutcomeUnknown`, and whose
+terminal transaction writes the VM tombstone. Only the admission is new.
+
+**The grant.** An `ADMIN` grant at grant version 3 with action `placement_delete`:
+
+- the operation identity: `op_id` and `binding_id` (16 bytes each), `vm_uid`, `kind`
+  `DELETE` and `attempt` 1 (a placeholder: the host assigns the attempt);
+- `attestation_id`: the host's current attestation session (16 bytes). The host runs steps
+  for it, so, like an operation, it is admitted only in that session. Every other
+  administrative action still names no session;
+- `ceremony_record_digest` naming the host action record the request carries in
+  `authority_record`. The host verifies it before it acts: an `EAL_RECORD_KIND_HOST_ACTION`
+  record signed by the issuer in the grant's chain, for the grant's installation,
+  Provider, authority generation, host, enrolment, request and spec digest, with action
+  `placement_delete`, the precondition's store, and a `placement_delete` payload naming
+  the grant's `op_id`, VM UID and binding, a 32-byte evidence digest and whether a running
+  VM may be stopped (`allow_running`, from the approved request's `whenRunning: Stop`). A
+  record with a field of another action (a target counter, an operation, a claim release,
+  a re-key request, a finished flag) is refused. **The host refuses to act without a valid
+  audit record**: any mismatch is `grant_invalid`.
+
+**Admission** (`opstore.Store.AdminDelete`), in order, writing nothing on a refusal:
+
+1. the store must admit operations (`UNATTESTED` otherwise), the active enrolment must be
+   in fencing mode and be the grant's (`enrolment_not_active`), the precondition must name
+   this store (`PRECONDITION_FAILED`); the authority generation (`grant_invalid`,
+   `JUMP_TOO_LARGE`), the epoch, which must **equal** the activated one, as for an
+   operation (`STALE_EPOCH` below, `EPOCH_NOT_ACTIVATED` above), and clock probation
+   (`CLOCK_PROBATION`); the grant's session must be the current one (`UNATTESTED` without
+   one, `stale_attestation` otherwise);
+2. the **request index**: one entry per approved request, under the enrolment, naming the
+   one `op_id` it admitted. The same request with the same `op_id` is answered
+   `ALREADY_APPLIED` with the operation's current state (from its record or tombstone; a
+   runnable Delete not yet adopted at the activated epoch is adopted, as a re-delivered
+   operation is); with another `op_id` it is `REQUEST_CONSUMED`. A request uid in the
+   consumed request journal (another action's) is `REQUEST_CONSUMED`, and a request uid in
+   the index is `REQUEST_CONSUMED` for every other action. The index replaces, for this
+   action only, the consumed request journal and its 1024-entry bound: it holds at most
+   65,536 entries per enrolment (about 100 bytes each, counted in the store's size;
+   `REQUEST_JOURNAL_FULL` beyond), survives compaction, and is removed with the
+   enrolment's other records when a re-key discards it;
+3. the `op_id`: a record or tombstone with the same identity is answered as in step 2; any
+   other is `OP_ID_CONFLICT` (an ordinary Delete grant can never name an admitted
+   placement delete's operation: its recorded intent digest is the host action record's
+   digest);
+4. the VM record: none `VM_NOT_OWNED`, another binding `VM_BINDING_STALE`, another
+   Provider `PROVIDER_MISMATCH`, held by an operation `VM_BUSY` (an operation an approved
+   `operation_release` ended lets this Delete in, as it lets an ordinary Delete in);
+5. the store above its size threshold (`STORE_FULL`) or the ledger gate's backlog bound
+   (`LEDGER_BEHIND`);
+6. **under the executor's VM lock** (every step of the VM holds it; the wait is bounded at
+   10 seconds, `store_busy` after it): if a VMM of the VM is found (running or not) and
+   the record does not allow a running VM, the answer is `NOT_APPLICABLE` with the reason
+   `vm_running`, the `op_id` and `NO_RECORD`. The store records the refusal durably as one
+   audit event (`placement_delete_refused`, actor `recovery-request/<uid>`, the `op_id`,
+   the VM UID and the reason `vm_running binding=<hex>`) and changes nothing else: no
+   operation record, no index entry, no busy or attempt mark. An executor that cannot
+   hold a VM's lock admits no placement delete;
+7. still under the VM lock, and under the store lock, steps 1 to 5 run again in the
+   commit's own transaction, and one commit writes the Delete's record (`ACCEPTED`, kind
+   `DELETE`, attempt one above the host's mark of the VM's Deletes, the host action
+   record's digest as its intent digest, the request uid), the VM's busy mark, the attempt
+   mark, the index entry and an audit event with the actor `recovery-request/<uid>`.
+
+Once committed, the Delete holds the VM's busy slot, so nothing can start the VM before the
+plan's own stop and kill steps run; the agent never starts a VM on its own. The answer is
+`APPLIED` with the state `ACCEPTED`, and the agent starts the Delete's runner. With the
+ledger gate it waits, like any accepted operation, for a ledger mark that covers its
+acceptance, then runs without request bytes (the Cloud Hypervisor executor runs every
+kind but Create without them). When it completes, the host's signed answer for the
+placement is `DELETED` with `delete_op_id` the minted `op_id`, and `TaskStatus` of the
+`op_id` answers the operation like any other. A crash at any point is recovered exactly as
+an ordinary Delete stopped at the same point.
+
+**Versions and downgrade.** Agent API version 11 serves the action and always answers
+the residue report a `GetHostInfo` asks for; a manager refuses an answer from such an agent
+that lacks it. An agent of an earlier version refuses the action `grant_invalid` (an
+action it does not know) and changes nothing. The journal changes are additive (a field on
+the operation record and the index bucket): an earlier agent opening the store finishes an
+admitted Delete through recovery and never admits the request again (its replay is
+`grant_invalid` there). Update the Cloud Hypervisor Providers before the agents: a
+Provider of version 11 routes agents of versions 11 and 10.
 
 ## Operations
 

@@ -135,6 +135,19 @@ const (
 	// guardAdminRecordBinding: the host action record names the grant's
 	// host, enrolment, request, spec digest, store and epoch counter.
 	guardAdminRecordBinding mutationGuard = "verify-admin-record-binding"
+	// guardAdminPlacementShape: a placement delete names a Delete at
+	// attempt 1.
+	guardAdminPlacementShape mutationGuard = "verify-admin-placement-shape"
+	// guardAdminPlacementSession: a placement delete names a 16-byte
+	// attestation session, and no other administrative grant names one.
+	guardAdminPlacementSession mutationGuard = "verify-admin-placement-session"
+	// guardAdminPlacementRecordPaired: a placement delete names a host
+	// action record digest.
+	guardAdminPlacementRecordPaired mutationGuard = "verify-admin-placement-record-paired"
+	// guardAdminPlacementRecord: a placement delete's host action record
+	// names the grant's op_id, VM uid and binding, carries a 32-byte
+	// evidence digest and nothing of another action.
+	guardAdminPlacementRecord mutationGuard = "verify-admin-placement-record"
 )
 
 // mutationGuards lists every verifier mutation guard.
@@ -148,5 +161,6 @@ func mutationGuards() []mutationGuard {
 		guardResetIssuerPinned, guardResetLeafWindow, guardResetRecordDigest, guardResetRecordAuthority,
 		guardResetRecordGenerationFloor, guardResetRecordBinding, guardResetApprovers, guardResetRecordKeyDigests,
 		guardAdminFields, guardAdminPrecondition, guardAdminRecordPaired, guardAdminRecordDigest, guardAdminRecordKind,
-		guardAdminRecordBinding}
+		guardAdminRecordBinding, guardAdminPlacementShape, guardAdminPlacementSession, guardAdminPlacementRecordPaired,
+		guardAdminPlacementRecord}
 }

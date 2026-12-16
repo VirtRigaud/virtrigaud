@@ -294,6 +294,10 @@ func (s *Store) operationAdminCheck(tx *journal.Tx, storeID [16]byte, r Operatio
 	case !bytes.Equal(e.GetEnrolmentId(), r.Admin.EnrolmentID):
 		return nil, res, false, ErrEnrolmentNotActive
 	}
+	if indexed, err := requestIndexed(tx, r.Admin.EnrolmentID, r.RequestUID()); err != nil || indexed {
+		// A placement delete executed this request.
+		return nil, res, false, errors.Join(err, requestConsumedIf(indexed))
+	}
 	consumed := slices.Contains(f.GetConsumedRequestUids(), r.RequestUID())
 	if !consumed {
 		// The grant's own rules first: another store, a generation below

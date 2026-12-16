@@ -2139,6 +2139,65 @@ const (
 	// for the placement that the VM record does not list, before the uid
 	// claim is released.
 	CHForgetUnlistedTAPs Name = "ch-forget-unlisted-taps"
+	// AdminDeleteSession: a placement delete is admitted only in the
+	// attestation session its grant names, the host's current one.
+	AdminDeleteSession Name = "admin-delete-session"
+	// AdminDeleteGrantState: a placement delete's grant passes the
+	// generation rule, the epoch-equals-activated rule and clock probation.
+	AdminDeleteGrantState Name = "admin-delete-grant-state"
+	// AdminDeletePrecondition: a placement delete's precondition names this
+	// operation store.
+	AdminDeletePrecondition Name = "admin-delete-precondition"
+	// AdminDeleteIndexed: the admission commit of a placement delete writes
+	// its request uid and op_id into the request index.
+	AdminDeleteIndexed Name = "admin-delete-indexed"
+	// AdminDeleteReplay: a request uid in the request index under another
+	// op_id is REQUEST_CONSUMED.
+	AdminDeleteReplay Name = "admin-delete-replay"
+	// AdminDeleteConsumedJournal: a request uid the consumed request
+	// journal holds (another administrative action) is REQUEST_CONSUMED.
+	AdminDeleteConsumedJournal Name = "admin-delete-consumed-journal"
+	// AdminDeleteIndexBound: the request index holds at most
+	// MaxAdminOps entries per enrolment (REQUEST_JOURNAL_FULL).
+	AdminDeleteIndexBound Name = "admin-delete-index-bound"
+	// AdminDeleteOpIDConflict: an op_id the store holds under other
+	// identity fields is OP_ID_CONFLICT.
+	AdminDeleteOpIDConflict Name = "admin-delete-op-id-conflict"
+	// AdminDeleteVMOwned: a placement delete of a VM the store holds no
+	// record of is VM_NOT_OWNED.
+	AdminDeleteVMOwned Name = "admin-delete-vm-owned"
+	// AdminDeleteBinding: a placement delete naming another binding than the
+	// VM record's is VM_BINDING_STALE.
+	AdminDeleteBinding Name = "admin-delete-binding"
+	// AdminDeleteProvider: a VM record of another Provider is
+	// PROVIDER_MISMATCH.
+	AdminDeleteProvider Name = "admin-delete-provider"
+	// AdminDeleteBusy: a VM held by an operation that does not release it
+	// for a Delete is VM_BUSY.
+	AdminDeleteBusy Name = "admin-delete-busy"
+	// AdminDeleteVMHold: a placement delete is admitted only under the
+	// executor's VM lock (executor.VMHolder); an executor without one gives
+	// none.
+	AdminDeleteVMHold Name = "admin-delete-vm-hold"
+	// AdminDeleteRunning: a VMM found under the VM lock refuses a placement
+	// delete whose record does not allow a running VM (vm_running).
+	AdminDeleteRunning Name = "admin-delete-running"
+	// AdminDeleteRecheck: every admission check runs again in the commit's
+	// transaction, under the store lock and the VM lock.
+	AdminDeleteRecheck Name = "admin-delete-recheck"
+	// AdminDeleteStoreFull: a placement delete is refused above the store's
+	// size threshold.
+	AdminDeleteStoreFull Name = "admin-delete-store-full"
+	// AdminRequestIndexReserved: a quarantine, a jump approval or an
+	// operation action of a request uid the request index holds is
+	// REQUEST_CONSUMED.
+	AdminRequestIndexReserved Name = "admin-request-index-reserved"
+	// AdminOpsDiscarded: a confirmed discard removes the retired
+	// enrolment's request index entries with its other records.
+	AdminOpsDiscarded Name = "admin-ops-discarded"
+	// AdminDeleteRunningAudited: a placement delete refused vm_running is
+	// recorded durably in the store's audit bucket.
+	AdminDeleteRunningAudited Name = "admin-delete-running-audited"
 )
 
 // All lists every guard, in a fixed order.
@@ -2396,5 +2455,9 @@ func All() []Name {
 		ResidueCollectStoreReady, ResidueCollectTombstone, ResidueCollectNoLiveRecord, ResidueCollectNoExecutorClaim,
 		ResidueCollectNoVMM, ResidueStampExact, ResidueCollectVMLock, ResidueCollectBounded, ResidueCollectShape,
 		CHForgetUnlistedTAPs, ResidueCollectIntent,
+		AdminDeleteSession, AdminDeleteGrantState, AdminDeletePrecondition, AdminDeleteIndexed, AdminDeleteReplay,
+		AdminDeleteConsumedJournal, AdminDeleteIndexBound, AdminDeleteOpIDConflict, AdminDeleteVMOwned, AdminDeleteBinding,
+		AdminDeleteProvider, AdminDeleteBusy, AdminDeleteVMHold, AdminDeleteRunning, AdminDeleteRecheck, AdminDeleteStoreFull,
+		AdminRequestIndexReserved, AdminOpsDiscarded, AdminDeleteRunningAudited,
 	}
 }

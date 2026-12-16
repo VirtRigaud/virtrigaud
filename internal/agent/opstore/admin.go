@@ -19,6 +19,7 @@ package opstore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -205,6 +206,10 @@ func (s *Store) Admin(ctx context.Context, r AdminRequest) (AdminResult, error) 
 			return nil, ErrNotFencing
 		case !bytes.Equal(e.GetEnrolmentId(), r.EnrolmentID):
 			return nil, ErrEnrolmentNotActive
+		}
+		if indexed, err := requestIndexed(tx, r.EnrolmentID, r.RequestUID); err != nil || indexed {
+			// A placement delete executed this request.
+			return nil, errors.Join(err, requestConsumedIf(indexed))
 		}
 		already, err = adminVerdict(f, storeID, r)
 		return f, err

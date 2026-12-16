@@ -6359,7 +6359,12 @@ type GrantBody struct {
 	// "quarantine" (the host quarantines the store precondition.store_id
 	// names) and "jump_approval" (the host may activate once at the target
 	// counter of the host action record ceremony_record_digest names, beyond
-	// its jump bound); both require precondition.store_id.
+	// its jump bound); both require precondition.store_id. It also holds
+	// "operation_reinspect" and "operation_release" (one operation's identity
+	// in fields 10 to 14), and "placement_delete" (the host runs its own
+	// Delete plan for one VM placement as the operation op_id names, kind
+	// DELETE, attempt 1; the grant also names attestation_id and the host
+	// action record ceremony_record_digest names, which the host verifies).
 	Action string `protobuf:"bytes,22,opt,name=action,proto3" json:"action,omitempty"`
 	// spec_digest is the digest of the approved request's spec.
 	SpecDigest []byte `protobuf:"bytes,23,opt,name=spec_digest,json=specDigest,proto3" json:"spec_digest,omitempty"`

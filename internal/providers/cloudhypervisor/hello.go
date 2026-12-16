@@ -57,12 +57,17 @@ import (
 // the Provider does (the agent answers the state of a VM's NICs in the
 // VMAnswer of a Describe that asks for it, relayed unchanged); version 10
 // adds nothing the Provider does (the agent realises a VM with more than one
-// NIC; the manager places such a VM only on a host of version 10 or later).
-// This Provider therefore routes agents of versions 10 and 9. A Provider of
+// NIC; the manager places such a VM only on a host of version 10 or later);
+// version 11 adds nothing the Provider does either (the agent admits
+// placement deletes, relayed unchanged on HostAuthority Admin, and answers
+// every GetHostInfo that asks for the residue report with one; the manager
+// delivers a placement delete only to a host of version 11 or later). This
+// Provider therefore routes agents of versions 11 and 10 (update Providers
+// before agents). A Provider of
 // an older version, configured through Options.APIVersion, still answers the
 // host authority calls of an agent before HostAuthorityAgentAPIVersion
 // Unimplemented itself.
-const APIVersion uint32 = 10
+const APIVersion uint32 = 11
 
 // The signed host answer, as a per-host agent signs it (internal/agent/answer;
 // a test pins the two together). The Provider verifies only the answer to its

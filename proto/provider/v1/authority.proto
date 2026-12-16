@@ -699,11 +699,12 @@ message EALRecord {
 message HostAction {
   // action is the request's action, from a closed set of lower-case words
   // joined by underscores: "quarantine", "fence", "jump_approval",
-  // "reenrol", "operation_reinspect", "operation_release" or
-  // "claim_release".
+  // "reenrol", "operation_reinspect", "operation_release",
+  // "claim_release" or "placement_delete".
   string action = 1;
   // store_id is the random 16-byte identifier of the host's operation store
-  // the action requires (quarantine and jump approval); empty otherwise.
+  // the action requires (quarantine, jump approval and placement delete);
+  // empty otherwise.
   bytes store_id = 2;
   // target_counter is, for a jump approval, the one epoch counter the host
   // may activate at beyond its jump bound; 0 otherwise.
@@ -731,6 +732,42 @@ message HostAction {
   // claims the manager releases and the host-signed proof it releases them
   // on, verified before the record is written; unset otherwise. Additive.
   HostActionClaimRelease claim_release = 9;
+  // placement_delete is, for a placement delete ("placement_delete"), the
+  // VM placement the host deletes with its own Delete plan, the operation
+  // the manager minted for it and the evidence the manager acted on; unset
+  // otherwise. The host verifies this record before it admits the Delete.
+  // Additive.
+  HostActionPlacementDelete placement_delete = 10;
+}
+
+// HostActionPlacementDelete records one placement delete: the VM placement
+// (VM uid and binding) of a VirtualMachine that is gone, on the record's
+// host, which the host removes by running its own Delete plan as the one
+// operation op_id. The administrative grant that carries the record names
+// the same op_id, VM uid and binding; the host acts only on a grant whose
+// record it verified.
+message HostActionPlacementDelete {
+  // vm_uid is the gone VirtualMachine's metadata.uid, as the host recorded
+  // it.
+  string vm_uid = 1;
+  // binding_id is the placement's 16-byte binding.
+  bytes binding_id = 2;
+  // op_id is the 16-byte op_id of the Delete, minted by the manager before
+  // it wrote the record; every delivery of the request names it.
+  bytes op_id = 3;
+  // allow_running is set when the approved request allows the host to stop
+  // a VM it finds running (whenRunning Stop). When it is unset, the host
+  // refuses a placement whose VMM it finds (vm_running) and changes
+  // nothing.
+  bool allow_running = 4;
+  // owner_namespace and owner_name are the namespace and name of the gone
+  // VirtualMachine as the request names them. Informational: the host
+  // decides from vm_uid and binding_id.
+  string owner_namespace = 5;
+  string owner_name = 6;
+  // evidence_digest is the SHA-256 of the host-signed evidence (the VM
+  // answer and the residue report) the manager acted on.
+  bytes evidence_digest = 7;
 }
 
 // HostActionClaimRelease records one claim release: the Orphaned network

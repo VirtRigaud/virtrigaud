@@ -25,6 +25,29 @@ import (
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
+// PlacementDeleteAgentAPIVersion is the agent API version from which an
+// agent admits placement deletes (an administrative grant of action
+// placement_delete; development builds) and answers every request that asks
+// for the residue report with one, so that a manager that asked can tell a
+// request stripped in transit from an older agent. A manager delivers a
+// placement delete only to a host of this version or later.
+const PlacementDeleteAgentAPIVersion uint32 = 11
+
+// VerifyResidueFrom is VerifyResidue for the answer of an agent of API
+// version agentAPI: when the manager asked for the report (requested at
+// least 1), an agent of PlacementDeleteAgentAPIVersion or later must have
+// answered with one; its absence means the request lost its
+// residue_version in transit (or a faulty agent), never "not reported". A
+// nil report from an older agent stays valid.
+func VerifyResidueFrom(r *providerv1.ResidueReport, requested, agentAPI uint32) error {
+	if r == nil && requested != 0 && agentAPI >= PlacementDeleteAgentAPIVersion &&
+		!mutationOff(guardAnswerResidueAnsweredWhenAsked) {
+		return refuse("the request asked for the residue report and an agent of API version %d answered without it "+
+			"(the request was altered in transit, or the agent is faulty)", agentAPI)
+	}
+	return VerifyResidue(r, requested)
+}
+
 // ResidueVersion is the highest version of ResidueReport this build
 // implements: what a manager sends as GetHostInfoRequest.residue_version and
 // the highest an agent answers.

@@ -131,8 +131,12 @@ const (
 	// as read back from the host, in its VMAnswer
 	// (hostidentity.VMNetworkAgentAPIVersion); version 10 realises a VM with
 	// more than one NIC, each on one of its physical networks
-	// (hostidentity.MultiNICAgentAPIVersion).
-	AgentAPIVersion uint32 = 10
+	// (hostidentity.MultiNICAgentAPIVersion); version 11 (development
+	// builds) admits the placement deletes of approved recovery requests
+	// (HostAuthority Admin, action placement_delete) and answers every
+	// GetHostInfo that asks for the residue report with one
+	// (hostidentity.PlacementDeleteAgentAPIVersion).
+	AgentAPIVersion uint32 = 11
 	// GrantVersion is the one operation grant version the agent implements:
 	// the host ledger protocol's.
 	GrantVersion = grantverify.LedgerGrantVersion
