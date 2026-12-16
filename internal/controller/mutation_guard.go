@@ -253,6 +253,19 @@ const (
 	// access VLAN than its catalogue entry's is shown Degraded, with no
 	// address Authorized.
 	guardNICSegmentVerified mutationGuard = "nic-segment-verified"
+	// guardResidueUnchangedKeepsMirror: a verified residue report whose
+	// content is unchanged keeps Host.status.agentResidue as it is (no new
+	// ObservedAt, so nothing of it is written).
+	guardResidueUnchangedKeepsMirror mutationGuard = "residue-unchanged-keeps-mirror"
+	// guardResidueStatusPlacements: Host.status.agentResidue names only
+	// placements that are not owned, at most 16.
+	guardResidueStatusPlacements mutationGuard = "residue-status-placements"
+	// guardResidueNotMeasuredUnknown: a residue report without a snapshot
+	// makes HostResidue Unknown, never False ("no residue").
+	guardResidueNotMeasuredUnknown mutationGuard = "residue-not-measured-unknown"
+	// guardResidueWithdrawnUnknown: a verified answer without a residue
+	// report from a host that reported one makes HostResidue Unknown.
+	guardResidueWithdrawnUnknown mutationGuard = "residue-withdrawn-unknown"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -273,5 +286,6 @@ func mutationGuards() []mutationGuard {
 		guardTimeSyncTermEpoch, guardClockOverdueHostAlarm, guardTimeSyncAppliedOnly, guardTimeSyncOwnBucket, guardTimeSyncBackoff,
 		guardCHNetworkRefused, guardCHNetworkNoResend, guardCHNetworkExistingKeptOff, guardDirtyCreateDeleteGuidance,
 		guardNICFreshAfterWrite, guardNICExpiryOnDeletion, guardNICExpiryKeepsImmediate,
-		guardMultiNICAgentLabel, guardNICSegmentVerified}
+		guardMultiNICAgentLabel, guardNICSegmentVerified, guardResidueUnchangedKeepsMirror, guardResidueStatusPlacements,
+		guardResidueNotMeasuredUnknown, guardResidueWithdrawnUnknown}
 }

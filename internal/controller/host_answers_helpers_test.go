@@ -258,6 +258,13 @@ type signedHostStub struct {
 	// asks for one (an agent that reports it); unset, the host ignores the
 	// request's network version, as an older agent does.
 	network func() *providerv1.HostNetwork
+	// residue, when set, is the residue report of a signed GetHostInfo that
+	// asks for one (an agent that reports it); unset, the host ignores the
+	// request's residue version, as an older agent does.
+	residue func() *providerv1.ResidueReport
+	// tamperResidue changes the residue report after the answer is signed
+	// (a relay that alters it).
+	tamperResidue bool
 	// apiVersion overrides the host answers' agent API version (2).
 	apiVersion uint32
 	// rawSign signs host answers without the agent's own inventory checks,
@@ -459,12 +466,21 @@ func (s *signedHostStub) hostAnswer(q contracts.HostAnswerQuery) (contracts.Host
 			a.Network.RequestedVersion, a.Network.Version = q.NetworkVersion, min(q.NetworkVersion, hostidentity.NetworkVersion)
 		}
 	}
+	if s.residue != nil && q.ResidueVersion > 0 {
+		a.Residue = s.residue()
+		if a.Residue != nil {
+			a.Residue.RequestedVersion, a.Residue.Version = q.ResidueVersion, min(q.ResidueVersion, hostidentity.ResidueVersion)
+		}
+	}
 	switch {
 	case s.unsigned:
 	case s.rawSign:
 		read.Answer = s.host.signRaw(s.t, a)
 	default:
 		read.Answer = s.host.sign(s.t, a)
+	}
+	if s.tamperResidue && read.Answer != nil && a.Residue != nil {
+		read.Answer = tamperedResidueAnswer(s.t, read.Answer)
 	}
 	health := contracts.HostHealthReady
 	if s.hostHealth != "" {

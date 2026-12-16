@@ -876,6 +876,9 @@ type hostRead struct {
 	// networkVersion is the network version a GetHostInfo read asked for
 	// (0: none).
 	networkVersion uint32
+	// residueVersion is the residue version a GetHostInfo read asked for
+	// (0: none).
+	residueVersion uint32
 	// ledgerVersion is the host ledger version the read sent (0: none).
 	ledgerVersion uint32
 }
@@ -949,6 +952,7 @@ func (h *HostAnswers) verify(ctx context.Context, provider *infravirtrigaudiov1b
 	exp.StoreCapacityVersion = hr.storeCapacityVersion
 	exp.StorageVersion = hr.storageVersion
 	exp.NetworkVersion = hr.networkVersion
+	exp.ResidueVersion = hr.residueVersion
 	exp.LedgerVersion, exp.ContinuitySeq = hr.ledgerVersion, hr.snapshot.ContinuitySeq()
 	v, err := hostidentity.VerifyAnswer(blobOf(read.Answer), exp)
 	if err != nil {
@@ -1237,11 +1241,13 @@ func (h *HostAnswers) refreshHost(ctx context.Context, provider *infravirtrigaud
 	hr.storeCapacityVersion = hostidentity.StoreCapacityVersion
 	hr.storageVersion = hostidentity.StorageVersion
 	hr.networkVersion = hostidentity.NetworkVersion
+	hr.residueVersion = hostidentity.ResidueVersion
 	hr.ledgerVersion = ledgerVersion
 	out := hostRefresh{asked: hr.inventoryVersion, inventoryBackoff: hr.inventoryVersion == 0}
 	info, read, rerr := reader.HostAnswer(ctx, contracts.HostAnswerQuery{HostID: hostID, ContinuitySeq: hr.snapshot.ContinuitySeq(),
 		InventoryVersion: hr.inventoryVersion, RenewalVersion: hr.renewalVersion, StoreCapacityVersion: hr.storeCapacityVersion,
-		LedgerVersion: hr.ledgerVersion, StorageVersion: hr.storageVersion, NetworkVersion: hr.networkVersion})
+		LedgerVersion: hr.ledgerVersion, StorageVersion: hr.storageVersion, NetworkVersion: hr.networkVersion,
+		ResidueVersion: hr.residueVersion})
 	out.info, out.read = info, read
 	if rerr != nil {
 		out.verdict = answerNone

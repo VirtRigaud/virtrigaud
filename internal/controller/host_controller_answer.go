@@ -157,6 +157,7 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 		}
 		r.applyStoreCapacity(host, v.Host.GetStoreCapacity())
 		r.applyStorage(host, v.Host.GetStorage())
+		r.applyResidue(host, residueProviderKey(host), v.Host.GetResidue())
 		r.applyReportedLabels(ctx, host, v.Host.GetNetwork(), v.Host.GetAgentApiVersion())
 		// Display mirrors of the store position and the host ledger,
 		// refreshed at most every 30 s; nothing reads them back.

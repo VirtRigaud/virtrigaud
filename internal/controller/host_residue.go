@@ -1,0 +1,244 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+)
+
+// maxResidueStatusPlacements bounds the placements Host.status.agentResidue
+// names (the API's MaxItems).
+const maxResidueStatusPlacements = 16
+
+// residueClasses maps the wire classes to the API's, in order of
+// seriousness (lowest first).
+var residueClasses = map[providerv1.ResidueClass]infravirtrigaudiov1beta1.HostResidueClass{
+	providerv1.ResidueClass_RESIDUE_CLASS_OWNED:        infravirtrigaudiov1beta1.HostResidueOwned,
+	providerv1.ResidueClass_RESIDUE_CLASS_TOMBSTONED:   infravirtrigaudiov1beta1.HostResidueTombstoned,
+	providerv1.ResidueClass_RESIDUE_CLASS_UNRECORDED:   infravirtrigaudiov1beta1.HostResidueUnrecorded,
+	providerv1.ResidueClass_RESIDUE_CLASS_INCONSISTENT: infravirtrigaudiov1beta1.HostResidueInconsistent,
+}
+
+// residueKinds maps the wire kinds to the API's.
+var residueKinds = map[providerv1.ResidueKind]infravirtrigaudiov1beta1.HostResidueKind{
+	providerv1.ResidueKind_RESIDUE_KIND_STORE_RECORD:    infravirtrigaudiov1beta1.HostResidueStoreRecord,
+	providerv1.ResidueKind_RESIDUE_KIND_EXECUTOR_RECORD: infravirtrigaudiov1beta1.HostResidueExecutorRecord,
+	providerv1.ResidueKind_RESIDUE_KIND_UID_CLAIM:       infravirtrigaudiov1beta1.HostResidueUIDClaim,
+	providerv1.ResidueKind_RESIDUE_KIND_VM_LEAF:         infravirtrigaudiov1beta1.HostResidueVMLeaf,
+	providerv1.ResidueKind_RESIDUE_KIND_RUNTIME_DIR:     infravirtrigaudiov1beta1.HostResidueRuntimeDir,
+	providerv1.ResidueKind_RESIDUE_KIND_STORAGE_BINDING: infravirtrigaudiov1beta1.HostResidueStorageBinding,
+	providerv1.ResidueKind_RESIDUE_KIND_TAP:             infravirtrigaudiov1beta1.HostResidueTAP,
+	providerv1.ResidueKind_RESIDUE_KIND_FILTER_CHAIN:    infravirtrigaudiov1beta1.HostResidueFilterChain,
+	providerv1.ResidueKind_RESIDUE_KIND_TEMP_FILE:       infravirtrigaudiov1beta1.HostResidueTempFile,
+}
+
+// residuePresences maps the wire presences to the API's.
+var residuePresences = map[providerv1.VMPresence]string{
+	providerv1.VMPresence_VM_PRESENCE_CREATING:      "Creating",
+	providerv1.VMPresence_VM_PRESENCE_PRESENT:       "Present",
+	providerv1.VMPresence_VM_PRESENCE_DELETED:       "Deleted",
+	providerv1.VMPresence_VM_PRESENCE_OTHER_BINDING: "OtherBinding",
+	providerv1.VMPresence_VM_PRESENCE_NO_RECORD:     "NoRecord",
+}
+
+// residueMirror is the Host status mirror of a verified residue report r
+// (without ObservedAt): its counts by class and kind, and up to
+// maxResidueStatusPlacements placements that are not owned, the most
+// serious class first, then by VM UID and binding. It names placements by
+// VM UID and binding only: the owner namespace and name and the Provider
+// the host recorded stay in the signed answer, never in the Host's status
+// (whose readers need not be entitled to the names of other namespaces'
+// VMs).
+func residueMirror(r *providerv1.ResidueReport) *infravirtrigaudiov1beta1.HostAgentResidueStatus {
+	m := &infravirtrigaudiov1beta1.HostAgentResidueStatus{
+		Measured: r.GetState() == providerv1.ResidueReportState_RESIDUE_REPORT_STATE_MEASURED,
+	}
+	if !m.Measured {
+		return m
+	}
+	m.TapListOverflow, m.OverLimit = r.GetTapListOverflow(), r.GetOverLimit()
+	for _, c := range r.GetCounts() {
+		m.Counts = append(m.Counts, infravirtrigaudiov1beta1.HostAgentResidueCount{
+			Class: residueClasses[c.GetClass()], Kind: residueKinds[c.GetKind()], Count: int64(c.GetCount())})
+	}
+	var ps []*providerv1.ResiduePlacement
+	for _, p := range r.GetPlacements() {
+		if p.GetClass() != providerv1.ResidueClass_RESIDUE_CLASS_OWNED || mutationOff(guardResidueStatusPlacements) {
+			ps = append(ps, p)
+		}
+	}
+	sort.SliceStable(ps, func(i, j int) bool { return ps[i].GetClass() > ps[j].GetClass() })
+	for _, p := range ps {
+		if len(m.Placements) >= maxResidueStatusPlacements && !mutationOff(guardResidueStatusPlacements) {
+			break
+		}
+		sp := infravirtrigaudiov1beta1.HostAgentResiduePlacement{VMUID: p.GetVmUid(), BindingID: hex.EncodeToString(p.GetBindingId()),
+			Class: residueClasses[p.GetClass()], Presence: residuePresences[p.GetPresence()], VMMRunning: p.GetVmmRunning()}
+		for k := providerv1.ResidueKind_RESIDUE_KIND_STORE_RECORD; k <= providerv1.ResidueKind_RESIDUE_KIND_TEMP_FILE; k++ {
+			if p.GetItemKinds()&(1<<uint32(k)) != 0 { // #nosec G115 -- small enum numbers
+				sp.Kinds = append(sp.Kinds, residueKinds[k])
+			}
+		}
+		m.Placements = append(m.Placements, sp)
+	}
+	return m
+}
+
+// residueClassCounts is the number of items of each class of a measured
+// mirror m.
+func residueClassCounts(m *infravirtrigaudiov1beta1.HostAgentResidueStatus) map[infravirtrigaudiov1beta1.HostResidueClass]int64 {
+	out := map[infravirtrigaudiov1beta1.HostResidueClass]int64{}
+	if m == nil {
+		return out
+	}
+	for _, c := range m.Counts {
+		out[c.Class] += c.Count
+	}
+	return out
+}
+
+// residueCondition is the HostResidue status, reason and message of a mirror
+// m: Unknown/NotMeasured without a snapshot; True with the most serious
+// reason (Inconsistent, Unrecorded, TapListOverflow, Tombstoned) when the
+// host holds anything not owned or its TAPs overflowed; False/None
+// otherwise. The message carries counts only.
+func residueCondition(m *infravirtrigaudiov1beta1.HostAgentResidueStatus) (metav1.ConditionStatus, string, string) {
+	if !m.Measured && !mutationOff(guardResidueNotMeasuredUnknown) {
+		return metav1.ConditionUnknown, infravirtrigaudiov1beta1.HostReasonResidueNotMeasured,
+			"the host's agent has no residue snapshot yet"
+	}
+	n := residueClassCounts(m)
+	summary := fmt.Sprintf("items owned %d, tombstoned %d, unrecorded %d, inconsistent %d",
+		n[infravirtrigaudiov1beta1.HostResidueOwned], n[infravirtrigaudiov1beta1.HostResidueTombstoned],
+		n[infravirtrigaudiov1beta1.HostResidueUnrecorded], n[infravirtrigaudiov1beta1.HostResidueInconsistent])
+	var reason string
+	switch {
+	case n[infravirtrigaudiov1beta1.HostResidueInconsistent] > 0:
+		reason = infravirtrigaudiov1beta1.HostReasonResidueInconsistent
+	case n[infravirtrigaudiov1beta1.HostResidueUnrecorded] > 0:
+		reason = infravirtrigaudiov1beta1.HostReasonResidueUnrecorded
+	case m.TapListOverflow:
+		reason = infravirtrigaudiov1beta1.HostReasonResidueTapListOverflow
+	case n[infravirtrigaudiov1beta1.HostResidueTombstoned] > 0:
+		reason = infravirtrigaudiov1beta1.HostReasonResidueTombstoned
+	default:
+		return metav1.ConditionFalse, infravirtrigaudiov1beta1.HostReasonResidueNone, "every item the host holds belongs to a VM its store records; " + summary
+	}
+	msg := "the host holds items its store does not record as a live VM's (reported only; nothing is removed); " + summary
+	if m.TapListOverflow {
+		msg += "; the host has more TAPs than one list answer holds, so its TAPs are not counted"
+	}
+	return metav1.ConditionTrue, reason, msg
+}
+
+// applyResidue writes the residue report r of a verified host answer (nil
+// when the answer carried none) into host: the mirror and the HostResidue
+// condition, with an event on each change of the condition's status (Warning
+// to True, Normal back to False). The mirror is replaced only when the
+// report's content changed, so its ObservedAt says since when it shows that
+// content and an unchanged report writes nothing of it. An answer without a
+// report from a host that never reported one leaves both absent (an agent
+// older than the report); one from a host that did makes the condition
+// Unknown/NotReported and drops the mirror (an agent downgrade, or a
+// request that lost its residue version in transit: never "no residue").
+// providerKey labels the residue metric.
+func (r *HostReconciler) applyResidue(host *infravirtrigaudiov1beta1.Host, providerKey string, rep *providerv1.ResidueReport) {
+	hostKey := host.Namespace + "/" + host.Name
+	if rep == nil {
+		metrics.ObserveHostResidue(hostKey, providerKey, nil)
+		if host.Status.AgentResidue == nil && meta.FindStatusCondition(host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue) == nil {
+			return
+		}
+		host.Status.AgentResidue = nil
+		if mutationOff(guardResidueWithdrawnUnknown) {
+			meta.RemoveStatusCondition(&host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue)
+			return
+		}
+		setHostCondition(host, infravirtrigaudiov1beta1.HostConditionResidue, metav1.ConditionUnknown,
+			infravirtrigaudiov1beta1.HostReasonResidueNotReported,
+			"the host's verified answer carries no residue report although an earlier one did (an older agent, or a request altered in transit)")
+		return
+	}
+	next := residueMirror(rep)
+	if prev := host.Status.AgentResidue; prev != nil && !mutationOff(guardResidueUnchangedKeepsMirror) {
+		was := prev.DeepCopy()
+		was.ObservedAt = nil
+		if equality.Semantic.DeepEqual(was, next) {
+			next = prev
+		}
+	}
+	if next != host.Status.AgentResidue {
+		now := metav1.NewTime(r.inventoryNow())
+		next.ObservedAt = &now
+		host.Status.AgentResidue = next
+	}
+	if next.Measured {
+		counts := map[string]int64{}
+		for c, n := range residueClassCounts(next) {
+			counts[string(c)] = n
+		}
+		metrics.ObserveHostResidue(hostKey, providerKey, counts)
+	} else {
+		metrics.ObserveHostResidue(hostKey, providerKey, nil)
+	}
+	var prevStatus metav1.ConditionStatus
+	if c := meta.FindStatusCondition(host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue); c != nil {
+		prevStatus = c.Status
+	}
+	status, reason, msg := residueCondition(next)
+	setHostCondition(host, infravirtrigaudiov1beta1.HostConditionResidue, status, reason, msg)
+	if r.Recorder == nil || status == prevStatus || status == metav1.ConditionUnknown {
+		return
+	}
+	switch {
+	case status == metav1.ConditionTrue:
+		r.Recorder.Event(host, corev1.EventTypeWarning, eventReasonHostResidue, msg)
+	case prevStatus == metav1.ConditionTrue:
+		r.Recorder.Event(host, corev1.EventTypeNormal, eventReasonHostResidue, msg)
+	}
+}
+
+// eventReasonHostResidue is the reason of the events of a HostResidue
+// condition that becomes True, or False again.
+const eventReasonHostResidue = "HostResidue"
+
+// clearAgentResidue removes the residue mirror and the HostResidue
+// condition of a Host that is no longer polled for, or cannot be checked
+// with, signed answers, and forgets it in the residue metric.
+func clearAgentResidue(host *infravirtrigaudiov1beta1.Host) {
+	host.Status.AgentResidue = nil
+	meta.RemoveStatusCondition(&host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue)
+	metrics.ForgetHostResidue(host.Namespace + "/" + host.Name)
+}
+
+// residueProviderKey is the residue metric's provider label of host: its
+// Provider's "namespace/name" (a Host's Provider is in its namespace).
+func residueProviderKey(host *infravirtrigaudiov1beta1.Host) string {
+	return strings.Join([]string{host.Namespace, host.Spec.ProviderRef.Name}, "/")
+}

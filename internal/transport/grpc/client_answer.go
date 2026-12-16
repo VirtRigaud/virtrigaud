@@ -103,7 +103,8 @@ func (c *Client) VMAnswer(ctx context.Context, q contracts.VMAnswerQuery) (contr
 // fresh nonce that asks for the host inventory when q.InventoryVersion is at
 // least 1, for the pending renewal request when q.RenewalVersion is, for the
 // store capacity when q.StoreCapacityVersion is, for the storage state when
-// q.StorageVersion is, and for the network state when q.NetworkVersion is.
+// q.StorageVersion is, for the network state when q.NetworkVersion is, and
+// for the residue report when q.ResidueVersion is.
 func (c *Client) HostAnswer(ctx context.Context, q contracts.HostAnswerQuery) (contracts.HostInfo, contracts.SignedRead, error) {
 	nonce, err := drawAnswerNonce()
 	if err != nil {
@@ -115,7 +116,7 @@ func (c *Client) HostAnswer(ctx context.Context, q contracts.HostAnswerQuery) (c
 	resp, err := c.client.GetHostInfo(ctx, &providerv1.GetHostInfoRequest{HostId: q.HostID, AnswerNonce: nonce,
 		ContinuitySeq: q.ContinuitySeq, InventoryVersion: q.InventoryVersion, RenewalVersion: q.RenewalVersion,
 		StoreCapacityVersion: q.StoreCapacityVersion, LedgerVersion: q.LedgerVersion, StorageVersion: q.StorageVersion,
-		NetworkVersion: q.NetworkVersion})
+		NetworkVersion: q.NetworkVersion, ResidueVersion: q.ResidueVersion})
 	if err != nil {
 		read.Answer = answerFromStatus(err)
 		return contracts.HostInfo{}, read, c.mapGRPCError("getHostInfo", err)

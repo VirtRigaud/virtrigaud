@@ -97,6 +97,11 @@ type HostAnswerQuery struct {
 	// implements, or 0 for none. An agent older than the field ignores it and
 	// answers without one.
 	NetworkVersion uint32
+	// ResidueVersion asks for the host's read-only residue report in the
+	// signed answer: the highest residue version the caller implements, or 0
+	// for none. An agent older than the field ignores it and answers without
+	// one.
+	ResidueVersion uint32
 }
 
 // VMAnswerQuery names one VM placement for a Describe that asks for a signed
@@ -133,6 +138,7 @@ type HostAnswerReader interface {
 	// HostAnswer asks the host about itself (GetHostInfo), with its host
 	// inventory when q.InventoryVersion is at least 1, its store capacity
 	// when q.StoreCapacityVersion is, its storage state when
-	// q.StorageVersion is and its network state when q.NetworkVersion is.
+	// q.StorageVersion is, its network state when q.NetworkVersion is and its
+	// residue report when q.ResidueVersion is.
 	HostAnswer(ctx context.Context, q HostAnswerQuery) (HostInfo, SignedRead, error)
 }

@@ -172,11 +172,12 @@ func clearAgentStorage(host *infravirtrigaudiov1beta1.Host) {
 }
 
 // clearAgentAnswerStatus removes what the Host status holds from signed
-// answers about the host's agent store and storage (clearStorePressure,
-// clearAgentStorage).
+// answers about the host's agent store, storage and residue
+// (clearStorePressure, clearAgentStorage, clearAgentResidue).
 func clearAgentAnswerStatus(host *infravirtrigaudiov1beta1.Host) {
 	clearStorePressure(host)
 	clearAgentStorage(host)
+	clearAgentResidue(host)
 }
 
 // markAgentAnswerStale is a heartbeat that got no verified answer from a
