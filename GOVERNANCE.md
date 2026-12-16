@@ -98,8 +98,9 @@ has the following administrative roles:
 
 Holding an administrative role does not make a person a maintainer and gives
 no vote in the decisions described in this document. Administrative roles
-are held by maintainers wherever possible. When the project needs a
-non-maintainer to hold one, for example to keep a second organisation owner
+are held by maintainers wherever possible. Release authority is held only by
+maintainers. When the project needs a non-maintainer to hold another
+administrative role, for example to keep a second organisation owner
 for account recovery, the maintainers decide by majority, record the
 decision in a public pull request or issue without listing credentials, and
 the person acts on the maintainers' instructions except as described under
@@ -138,7 +139,8 @@ subject of a proposed removal. The current state stays in place, the
 limitation is stated on the issue or pull request where that is possible,
 and the matter can be decided once there is an eligible maintainer. This does
 not prevent a maintainer from stepping down, and it does not prevent the
-emergency actions described under [Succession](#succession).
+appointment of maintainers by the organisation owners or the emergency
+actions described under [Succession](#succession).
 
 | Decision | How it is made |
 |----------|----------------|
@@ -283,7 +285,10 @@ becomes unavailable:
 - the maintainers keep a private record of the project's administrative
   accounts and who holds access to them.
 
-If no active maintainer is able to act, the owners of the VirtRigaud GitHub
+No active maintainer is able to act when every active maintainer has been
+notified in a public issue, and privately where possible, and none has
+responded within 30 calendar days, or when every active maintainer has said
+they cannot act. In that case the owners of the VirtRigaud GitHub
 organisation may appoint maintainers using the criteria and the public
 nomination process above, including its 14-day comment period. Organisation
 ownership does not by itself make a person a maintainer, and an owner who is
