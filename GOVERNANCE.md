@@ -145,8 +145,8 @@ emergency actions described under [Succession](#succession).
 | Routine changes: bug fixes, features within the current design, tests, documentation, dependency updates | A pull request reviewed and merged by a maintainer. |
 | Significant architectural changes | An ADR in [`docs/adr/`](docs/adr/), proposed in a pull request with status **Proposed**, discussed in the open, and accepted by a maintainer majority. |
 | Incompatible changes to the Kubernetes API, the provider gRPC contract, the SDK or the Helm chart | As for architectural changes, plus the deprecation and upgrade rules in [docs/compatibility.md](docs/compatibility.md). |
-| Appointing or removing a maintainer | A maintainer majority, as described below. |
-| Changes to this document | A pull request that changes this file, open for public comment, and approved by a maintainer majority. |
+| Appointing or removing a maintainer | A maintainer majority, as described below. Appointments are open for public comment for 14 calendar days. |
+| Changes to this document | A pull request that changes this file, open for public comment for 14 calendar days, and approved by a maintainer majority. |
 | Security emergencies | Any maintainer may act at once, as described below. |
 
 ### Changes made while the project has one maintainer
@@ -199,7 +199,9 @@ maintainers look for:
 3. The nomination is opened as a public pull request that adds the nominee to
    [MAINTAINERS.md](MAINTAINERS.md) (or as a reviewer), with a short summary
    of their contributions.
-4. The appointment is approved by a maintainer majority.
+4. The pull request stays open for public comment for at least 14 calendar
+   days. Comments are answered before a decision. The appointment is then
+   approved by a maintainer majority.
 5. After the merge, the new maintainer is given the repository permissions
    the role needs, and is introduced to the release, security and
    administrative procedures.
@@ -208,19 +210,38 @@ Reviewers are appointed the same way.
 
 ### Stepping down
 
-A maintainer may step down at any time by opening a pull request that moves
-their entry from [MAINTAINERS.md](MAINTAINERS.md) to
-[EMERITUS.md](EMERITUS.md). They are asked, where they can, to hand over open
-work, release duties and any credentials or administrative access they hold.
+A maintainer may step down at any time by telling the other maintainers, in
+an issue, a pull request or privately. Stepping down takes effect when they
+give notice, or on a later handover date agreed with the other maintainers.
+A pull request then moves their entry from [MAINTAINERS.md](MAINTAINERS.md)
+to [EMERITUS.md](EMERITUS.md). They are asked, where they can, to hand over
+open work, release duties and any credentials or administrative access they
+hold.
 
 ### Inactivity
 
-A maintainer who has not taken part in reviews, issues, releases or other
-project work for an extended period may be asked by another maintainer
-whether they wish to continue. If they do not wish to continue, or do not
-respond within a reasonable time, a maintainer majority may move them to
-emeritus status. Moving a maintainer to emeritus status for inactivity is not
-a judgement of their work.
+A maintainer is inactive when they have taken no part in reviews, issues,
+pull requests, releases, security handling or other project work for 12
+consecutive months. An absence the maintainer announced to the other
+maintainers beforehand, such as leave, does not count towards the 12 months.
+
+Inactivity never removes a maintainer automatically:
+
+1. Another maintainer notifies the inactive maintainer, in a public issue
+   and, where possible, privately as well, and asks whether they wish to
+   continue.
+2. The maintainer has 30 calendar days from the notification to respond.
+3. If they confirm they wish to continue, they stay active. If they wish to
+   step down, or do not respond within the 30 days, a maintainer majority,
+   not counting the maintainer concerned, may move them to emeritus status.
+   The decision is recorded in the pull request that moves their entry.
+
+Moving a maintainer to emeritus status for inactivity is not a judgement of
+their work. An emeritus maintainer may return through the normal appointment
+process, as described under [Reinstatement](#reinstatement).
+
+The inactivity procedure is for active maintainership. It does not delay
+the emergency actions described under [Succession](#succession).
 
 ### Removal
 
@@ -264,7 +285,7 @@ becomes unavailable:
 
 If no active maintainer is able to act, the owners of the VirtRigaud GitHub
 organisation may appoint maintainers using the criteria and the public
-nomination process above. Organisation
+nomination process above, including its 14-day comment period. Organisation
 ownership does not by itself make a person a maintainer, and an owner who is
 not a maintainer does not take technical decisions for the project.
 
@@ -321,5 +342,6 @@ rule for decisions with no eligible maintainer applies (see
 ## Changes to this document
 
 This document is changed by pull request. The pull request stays open for
-public comment before it is merged and needs approval by a maintainer
-majority.
+public comment for at least 14 calendar days before it is merged and needs
+approval by a maintainer majority. Corrections that change no rule, such as
+fixing a link or a typo, need no comment period.
