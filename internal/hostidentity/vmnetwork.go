@@ -50,8 +50,9 @@ const (
 //     it sent one (the manager treats a missing state as unknown);
 //   - a state echoes requested and names a content version between 1 and
 //     the lower of requested and VMNetworkVersion;
-//   - at most MaxNICStates NICs, each named once, with a 6-byte MAC and an
-//     enforcement of the closed set NONE, MAC_ONLY, STRICT;
+//   - at most MaxNICStates NICs, each named once, with a 6-byte MAC, an
+//     access VLAN of at most 4094 (0: none) and an enforcement of the
+//     closed set NONE, MAC_ONLY, STRICT;
 //   - authorised addresses only for STRICT: at most MaxNICAuthorizedIPs,
 //     each 4 or 16 bytes, unicast, IPv4 first and each family strictly
 //     ascending.
@@ -77,6 +78,8 @@ func VerifyVMNetwork(n *providerv1.VMNetworkState, requested uint32) error {
 			return refuse("VM network state NIC %d has no name, a name too long or a name used twice", i)
 		case len(c.GetMac()) != len(net.HardwareAddr{0, 0, 0, 0, 0, 0}):
 			return refuse("VM network state NIC %d has no 6-byte MAC", i)
+		case c.GetAccessVlan() > PhysnetMaxVLAN && !mutationOff(guardVMNetworkVLANRange):
+			return refuse("VM network state NIC %d names access VLAN %d, above %d", i, c.GetAccessVlan(), PhysnetMaxVLAN)
 		}
 		seen[c.GetName()] = true
 		switch c.GetEnforced() {

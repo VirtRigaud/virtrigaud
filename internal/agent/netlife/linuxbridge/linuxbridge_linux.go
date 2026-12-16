@@ -28,14 +28,17 @@ limitations under the License.
 // to the VMM, which needs no network privilege.
 //
 // Segmentation: a physical network is a bridge, optionally with one access
-// VLAN and an MTU. With a VLAN the helper makes each TAP exactly an access
+// VLAN (for attachments without a network authorisation), further access
+// VLANs an authorised attachment may be recorded with (the catalogue's), and
+// an MTU. With a VLAN the helper makes each TAP exactly an access
 // port of it on a VLAN-filtering bridge (its PVID, egress untagged, and no
 // other VLAN: the bridge's default PVID is removed) and refuses a bridge
 // that does not filter VLANs; without one it refuses a bridge that does.
 // A TAP's MTU is always the bridge's; a configured MTU must be the bridge's
-// and no smaller than any of its ports'. An attachment recorded with another
-// segment than its physical network's is refused (netlife.ErrSegment), never
-// moved.
+// and no smaller than any of its ports'. An attachment recorded with a
+// segment its physical network does not permit (another MTU, a VLAN it does
+// not carry, no VLAN on a bridge with VLANs) is refused (netlife.ErrSegment),
+// never moved.
 //
 // Anti-spoofing: an attachment with a mode (MACOnly, Strict) gets a TAP the
 // net helper filters with nftables (package netfilter documents the rules):
@@ -55,6 +58,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -182,13 +186,40 @@ func (b *Backend) LiveFilterCapabilities(maxAge time.Duration) []string {
 	return append([]string(nil), netfilter.Capabilities...)
 }
 
-// Physnet is one physical network of the host: a preconfigured bridge and
-// the segment every attachment on it gets.
+// Physnet is one physical network of the host: a preconfigured bridge, the
+// segment an attachment without a network authorisation gets, and the
+// other access VLANs an authorised attachment may be recorded with.
 type Physnet struct {
 	// Bridge is the bridge's name.
 	Bridge string
 	// Segment is the access VLAN (or none) and the MTU (or the bridge's).
 	Segment netlife.Segment
+	// AccessVLANs are the further VLANs (1 to netlife.MaxVLAN) an
+	// attachment may be an access port of, at the segment's MTU: the
+	// VLANs of the catalogue entries the host carries on this physical
+	// network. Its bridge filters VLANs.
+	AccessVLANs []uint16
+}
+
+// filters reports whether the physical network's bridge filters VLANs (it
+// has an access VLAN of any kind).
+func (pn Physnet) filters() bool {
+	return pn.Segment.AccessVLAN != 0 || len(pn.AccessVLANs) != 0
+}
+
+// permits reports whether the physical network realises an attachment
+// recorded with seg: its configured segment, or one of its further access
+// VLANs at its MTU. An untagged segment is never realised on a bridge that
+// filters VLANs, nor a VLAN on one that does not.
+func (pn Physnet) permits(seg netlife.Segment) bool {
+	if seg == pn.Segment {
+		return seg.AccessVLAN != 0 || !pn.filters()
+	}
+	if guard.Off(guard.NetAccessVLANPermitted) {
+		// The mutation: any VLAN at the physical network's MTU.
+		return seg.MTU == pn.Segment.MTU
+	}
+	return seg.MTU == pn.Segment.MTU && seg.AccessVLAN != 0 && slices.Contains(pn.AccessVLANs, seg.AccessVLAN)
 }
 
 // Backend is the Linux bridge backend.
@@ -223,6 +254,14 @@ func New(h Helper, physnets map[string]Physnet) (*Backend, error) {
 		if err := pn.Segment.Validate(); err != nil {
 			return nil, fmt.Errorf("linuxbridge: physical network %q: %w", p, err)
 		}
+		seen := map[uint16]bool{}
+		for _, v := range pn.AccessVLANs {
+			if v < 1 || v > netlife.MaxVLAN || seen[v] {
+				return nil, fmt.Errorf("linuxbridge: physical network %q: access VLAN %d is outside 1 to %d or repeated", p, v, netlife.MaxVLAN)
+			}
+			seen[v] = true
+		}
+		pn.AccessVLANs = slices.Clone(pn.AccessVLANs)
 		m[p] = pn
 	}
 	return &Backend{h: h, physnets: m, now: time.Now}, nil
@@ -237,7 +276,7 @@ func (b *Backend) Name() string { return Name }
 func (b *Backend) Capabilities() netlife.Capabilities {
 	c := netlife.Capabilities{EndpointKinds: []netlife.EndpointKind{netlife.EndpointTapFD}}
 	for _, pn := range b.physnets {
-		if pn.Segment.AccessVLAN != 0 && len(c.Segmentation) == 0 {
+		if pn.filters() && len(c.Segmentation) == 0 {
 			c.Segmentation = []string{netlife.SegmentationAccess}
 		}
 		c.MTUMax = max(c.MTUMax, pn.Segment.MTU)
@@ -303,13 +342,12 @@ func (b *Backend) ensure(ctx context.Context, a netlife.Attachment) (client.TapI
 	if !ok {
 		return client.TapInfo{}, fmt.Errorf("%w: physical network %q is not configured on this host", netlife.ErrInvalid, a.Physnet)
 	}
-	seg := pn.Segment
-	if a.Segment != seg {
-		if !guard.Off(guard.NetSegmentMatch) {
-			return client.TapInfo{}, fmt.Errorf("%w: recorded VLAN %d MTU %d, configured VLAN %d MTU %d", netlife.ErrSegment,
-				a.Segment.AccessVLAN, a.Segment.MTU, seg.AccessVLAN, seg.MTU)
-		}
-		seg = a.Segment
+	// The attachment's recorded segment, only when its physical network
+	// permits it: never moved to another VLAN or MTU.
+	seg := a.Segment
+	if !pn.permits(seg) && !guard.Off(guard.NetSegmentMatch) {
+		return client.TapInfo{}, fmt.Errorf("%w: recorded VLAN %d MTU %d, configured VLAN %d MTU %d and %d further access VLANs",
+			netlife.ErrSegment, a.Segment.AccessVLAN, a.Segment.MTU, pn.Segment.AccessVLAN, pn.Segment.MTU, len(pn.AccessVLANs))
 	}
 	name, err := a.TapName()
 	if err != nil {
@@ -443,6 +481,9 @@ func (b *Backend) String() string {
 		s := p + "=" + pn.Bridge
 		if pn.Segment.AccessVLAN != 0 {
 			s += fmt.Sprintf(" vlan %d", pn.Segment.AccessVLAN)
+		}
+		if len(pn.AccessVLANs) != 0 {
+			s += fmt.Sprintf(" +%d access vlans", len(pn.AccessVLANs))
 		}
 		if pn.Segment.MTU != 0 {
 			s += fmt.Sprintf(" mtu %d", pn.Segment.MTU)

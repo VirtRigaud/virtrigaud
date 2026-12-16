@@ -144,8 +144,12 @@ func twoNICReport(uid string, running bool) []*providerv1.NICState {
 	var out []*providerv1.NICState
 	for i := range 2 {
 		name := netcatalog.DerivedNICName(i)
-		out = append(out, &providerv1.NICState{Name: name, Mac: netmac.Derive(uid, name, 0), Active: running,
-			Enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_MAC_ONLY})
+		n := &providerv1.NICState{Name: name, Mac: netmac.Derive(uid, name, 0), Active: running,
+			Enforced: providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_MAC_ONLY}
+		if i == 0 {
+			n.AccessVlan = 120 // the first NIC's entry is on access VLAN 120, the second's untagged
+		}
+		out = append(out, n)
 	}
 	return out
 }

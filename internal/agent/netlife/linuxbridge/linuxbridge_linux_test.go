@@ -376,6 +376,69 @@ func TestSegment(t *testing.T) {
 	}
 }
 
+// TestFurtherAccessVLANs: a physical network with further access VLANs (the
+// catalogue's) realises an attachment recorded with any of them, at its
+// MTU, as exactly that VLAN's access port (at Prepare and at a reconcile's
+// re-assertion and re-creation), several attachments on several VLANs at
+// once; an attachment recorded with a VLAN it does not carry, with another
+// MTU, or untagged (its bridge filters VLANs) is refused before the helper
+// is asked.
+func TestFurtherAccessVLANs(t *testing.T) {
+	f := newFakeHelper()
+	b, err := New(f, map[string]Physnet{"dev": {Bridge: "vrtgbr0", Segment: netlife.Segment{MTU: 9000}, AccessVLANs: []uint16{120, 121}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := b.Capabilities(); len(c.Segmentation) != 1 || c.Segmentation[0] != netlife.SegmentationAccess {
+		t.Errorf("capabilities %+v", c)
+	}
+	ctx := context.Background()
+	a, c := att(vm1, 1), att("1f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", 2)
+	a.Segment, c.Segment = netlife.Segment{AccessVLAN: 120, MTU: 9000}, netlife.Segment{AccessVLAN: 121, MTU: 9000}
+	an, _ := a.TapName()
+	cn, _ := c.TapName()
+	for _, x := range []netlife.Attachment{a, c} {
+		if _, err := b.Prepare(ctx, x); err != nil {
+			t.Fatalf("prepare %+v: %v", x.Segment, err)
+		}
+	}
+	if f.segs[an] != (client.TapSegment{AccessVLAN: 120, MTU: 9000}) || f.segs[cn] != (client.TapSegment{AccessVLAN: 121, MTU: 9000}) {
+		t.Fatalf("segments asked: %+v", f.segs)
+	}
+	delete(f.taps, an)
+	f.segs = map[string]client.TapSegment{}
+	rep, err := b.Reconcile(ctx, []netlife.Desired{{Attachment: a}, {Attachment: c}})
+	if err != nil || len(rep.Recreated) != 1 || len(rep.Adopted) != 1 || f.segs[an].AccessVLAN != 120 || f.segs[cn].AccessVLAN != 121 {
+		t.Fatalf("reconcile: %v %+v %+v", err, rep, f.segs)
+	}
+	for _, other := range []netlife.Segment{{MTU: 9000}, {AccessVLAN: 130, MTU: 9000}, {AccessVLAN: 120, MTU: 1500}, {AccessVLAN: 120}} {
+		x := a
+		x.Segment = other
+		f.calls = nil
+		if _, err := b.Prepare(ctx, x); !errors.Is(err, netlife.ErrSegment) || len(f.calls) != 0 {
+			t.Errorf("segment %+v: %v, calls %v", other, err, f.calls)
+		}
+	}
+	// A physical network's own VLAN stays realised next to further ones.
+	own, err := New(newFakeHelper(), map[string]Physnet{"dev": {Bridge: "vrtgbr0", Segment: netlife.Segment{AccessVLAN: 110}, AccessVLANs: []uint16{120}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []uint16{110, 120} {
+		x := a
+		x.Segment = netlife.Segment{AccessVLAN: v}
+		if _, err := own.Prepare(ctx, x); err != nil {
+			t.Errorf("VLAN %d: %v", v, err)
+		}
+	}
+	for _, m := range []map[string]Physnet{{"dev": {Bridge: "br0", AccessVLANs: []uint16{0}}}, {"dev": {Bridge: "br0", AccessVLANs: []uint16{4095}}},
+		{"dev": {Bridge: "br0", AccessVLANs: []uint16{5, 5}}}} {
+		if _, err := New(newFakeHelper(), m); err == nil {
+			t.Errorf("New(%v) accepted", m)
+		}
+	}
+}
+
 // TestAntiSpoof: a filtered attachment's TAP is ensured with its filter's
 // mode and guest MAC, activated through its filter (never a plain set up),
 // with exactly its allow-set; a malformed allow-set is refused; the

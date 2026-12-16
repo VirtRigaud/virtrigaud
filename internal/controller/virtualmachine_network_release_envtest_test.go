@@ -44,8 +44,9 @@ type hostNICs struct {
 }
 
 func (h *hostNICs) report(uid string, running bool) []*providerv1.NICState {
+	// On the entry's access VLAN (120), as the host reads it back.
 	n := &providerv1.NICState{Name: "net0", Mac: netmac.Derive(uid, "net0", 0), Active: running,
-		Enforced: providerv1.EnforcedAntiSpoof(h.enforced.Load())}
+		Enforced: providerv1.EnforcedAntiSpoof(h.enforced.Load()), AccessVlan: 120}
 	if n.Enforced == providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT {
 		if p := h.ips.Load(); p != nil {
 			for _, s := range *p {

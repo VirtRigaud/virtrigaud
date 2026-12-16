@@ -42,7 +42,7 @@ func statusFixture(mode string) ([]infrav1.VMNetworkRef, []infrav1.VMNetworkInte
 }
 
 func nicState(enforced providerv1.EnforcedAntiSpoof, active bool, ips ...string) *providerv1.VMNetworkState {
-	n := &providerv1.NICState{Name: "net0", Mac: []byte{6, 0, 0, 0, 0, 9}, Active: active, Enforced: enforced}
+	n := &providerv1.NICState{Name: "net0", Mac: []byte{6, 0, 0, 0, 0, 9}, Active: active, Enforced: enforced, AccessVlan: 120}
 	for _, s := range ips {
 		n.AuthorizedIps = append(n.AuthorizedIps, netip.MustParseAddr(s).AsSlice())
 	}
@@ -149,6 +149,45 @@ func TestObservedNetworks_DegradedAndInactive(t *testing.T) {
 		state: &providerv1.VMNetworkState{RequestedVersion: 1, Version: 1}})
 	if absent[0].Enforcement != infrav1.NICEnforcementInactive || absent[0].AntiSpoof != "" {
 		t.Fatalf("absent = %+v", absent[0])
+	}
+}
+
+// TestObservedNetworks_SegmentVerified: a NIC its host signs active on
+// another access VLAN than its entry's (or on none, for an Access entry; on
+// one, for an Untagged entry) is Degraded and none of its addresses is
+// Authorized, whatever its filter enforces; on its entry's VLAN it is
+// Current; an inactive NIC is Inactive whatever VLAN it shows.
+func TestObservedNetworks_SegmentVerified(t *testing.T) {
+	spec, prev, resolved := statusFixture(infrav1.NetworkAntiSpoofStrict)
+	observe := func(res []netcatalog.ResolvedNIC, vlan uint32, active bool) infrav1.VMNetworkInterfaceStatus {
+		st := nicState(providerv1.EnforcedAntiSpoof_ENFORCED_ANTI_SPOOF_STRICT, active, "192.0.2.10")
+		st.Nics[0].AccessVlan = vlan
+		return observedNetworks(spec, prev, nicObservation{resolved: res, state: st,
+			claims: heldClaimView(infrav1.NetworkClaimPhaseInUse)})[0]
+	}
+	if got := observe(resolved, 120, true); got.Enforcement != infrav1.NICEnforcementCurrent ||
+		got.Addresses[0].State != infrav1.NICAddressAuthorized {
+		t.Fatalf("on its VLAN = %+v", got)
+	}
+	for _, vlan := range []uint32{121, 0} {
+		got := observe(resolved, vlan, true)
+		if got.Enforcement != infrav1.NICEnforcementDegraded || got.Addresses[0].State != infrav1.NICAddressClaimed {
+			t.Errorf("on VLAN %d = %+v", vlan, got)
+		}
+		if names := newlyDegraded(prev, []infrav1.VMNetworkInterfaceStatus{got}); len(names) != 1 {
+			t.Errorf("on VLAN %d: not named degraded", vlan)
+		}
+	}
+	if got := observe(resolved, 121, false); got.Enforcement != infrav1.NICEnforcementInactive {
+		t.Errorf("inactive = %+v", got)
+	}
+	untagged := []netcatalog.ResolvedNIC{resolved[0]}
+	untagged[0].Identity.Mode, untagged[0].Identity.VLANID = infrav1.NetworkSegmentationUntagged, 0
+	if got := observe(untagged, 0, true); got.Enforcement != infrav1.NICEnforcementCurrent {
+		t.Errorf("untagged = %+v", got)
+	}
+	if got := observe(untagged, 120, true); got.Enforcement != infrav1.NICEnforcementDegraded {
+		t.Errorf("untagged entry, NIC on a VLAN = %+v", got)
 	}
 }
 

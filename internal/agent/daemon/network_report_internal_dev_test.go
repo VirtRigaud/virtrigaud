@@ -137,6 +137,67 @@ func TestNetReporter_Check(t *testing.T) {
 	}
 }
 
+// TestNetReporter_CheckAccessVLANs: a physical network with access VLANs
+// is ready only while its bridge filters VLANs with 802.1Q (NOT_FILTERING
+// otherwise), is not untagged, and lists exactly the configured VLANs the
+// net helper's configuration allows on the bridge, as ranges; without an
+// allow-list it lists none.
+func TestNetReporter_CheckAccessVLANs(t *testing.T) {
+	n := &config.CloudHypervisorNetwork{Physnet: "lab", Bridge: "br0", AccessVLAN: 120, AccessVLANs: []uint16{121, 122, 130, 200}}
+	allows := func(bridge string, v uint16) bool { return bridge == "br0" && v != 200 }
+	vlanBridge := func(dir, filtering, proto string) {
+		fakeBridge(t, dir, "br0", "1500", filtering)
+		if proto != "" {
+			if err := os.WriteFile(filepath.Join(dir, "br0", "bridge", "vlan_protocol"), []byte(proto+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		setup  func(dir string)
+		allows func(string, uint16) bool
+		want   *providerv1.PhysnetState
+	}{
+		"filtering 802.1Q": {func(dir string) { vlanBridge(dir, "1", "0x8100") }, allows,
+			&providerv1.PhysnetState{Name: "lab", Ready: true, Mtu: 1500, AccessVlans: []*providerv1.VLANRange{
+				{First: 120, Last: 122}, {First: 130, Last: 130}}}},
+		"no allow-list": {func(dir string) { vlanBridge(dir, "1", "0x8100") }, nil,
+			&providerv1.PhysnetState{Name: "lab", Ready: true, Mtu: 1500}},
+		"not filtering": {func(dir string) { vlanBridge(dir, "0", "0x8100") }, allows,
+			&providerv1.PhysnetState{Name: "lab", Reason: hostidentity.PhysnetNotFiltering}},
+		"802.1ad": {func(dir string) { vlanBridge(dir, "1", "0x88a8") }, allows,
+			&providerv1.PhysnetState{Name: "lab", Reason: hostidentity.PhysnetNotFiltering}},
+		"protocol unreadable": {func(dir string) { vlanBridge(dir, "1", "") }, allows,
+			&providerv1.PhysnetState{Name: "lab", Reason: hostidentity.PhysnetCheckerFailed}},
+		"protocol garbage": {func(dir string) { vlanBridge(dir, "1", "8100") }, allows,
+			&providerv1.PhysnetState{Name: "lab", Reason: hostidentity.PhysnetCheckerFailed}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.setup(dir)
+			r := newNetReporter(n, dir, time.Now, nil)
+			r.allows = tc.allows
+			got := r.check()
+			if !proto.Equal(got, tc.want) {
+				t.Fatalf("check = %v, want %v", got, tc.want)
+			}
+			nw := &providerv1.HostNetwork{RequestedVersion: 1, Version: 1, Physnets: []*providerv1.PhysnetState{got}}
+			if err := hostidentity.VerifyNetwork(nw, 1, hostidentity.NetworkAgentAPIVersion); err != nil {
+				t.Fatalf("the report breaks the contract: %v", err)
+			}
+		})
+	}
+	// The reports of several physical networks get the allow-list.
+	dir := t.TempDir()
+	vlanBridge(dir, "1", "0x8100")
+	rs := newNetReports([]config.CloudHypervisorNetwork{*n}, dir, time.Now, nil, nil)
+	rs.setAllows(allows)
+	rs.refresh()
+	if st := rs.states(); len(st) != 1 || len(st[0].GetAccessVlans()) != 2 {
+		t.Fatalf("states %v", st)
+	}
+}
+
 // TestNetReporter_Stale: no snapshot, or one older than netReportMaxAge, is
 // reported not ready.
 func TestNetReporter_Stale(t *testing.T) {

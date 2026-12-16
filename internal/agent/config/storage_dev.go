@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/safefile"
@@ -145,10 +146,41 @@ type CloudHypervisorNetwork struct {
 	// (network.accessVLANs). 0 or absent: none, and the bridge must not
 	// filter VLANs.
 	AccessVLAN uint16 `json:"accessVLAN,omitempty"`
+	// AccessVLANs are the VLANs (1 to 4094, each once, at most
+	// MaxPhysnetAccessVLANs) a NIC may be made an untagged access port of
+	// when its network authorisation (a catalogue entry with segmentation
+	// Access) names that VLAN; AccessVLAN, when set, is one too. The bridge
+	// must filter VLANs (802.1Q) and the helper configuration must allow
+	// each on it (network.accessVLANs). A physical network with
+	// AccessVLANs and no AccessVLAN realises no NIC without an
+	// authorisation (it has no VLAN for one). Absent: only AccessVLAN.
+	AccessVLANs []uint16 `json:"accessVLANs,omitempty"`
 	// MTU is the physical network's MTU (1280 to 9216): the bridge's MTU
 	// must be exactly this and no port of the bridge may have a smaller
 	// one. 0 or absent: the bridge's MTU, unchecked.
 	MTU uint32 `json:"mtu,omitempty"`
+}
+
+// MaxPhysnetAccessVLANs bounds CloudHypervisorNetwork.AccessVLANs: the
+// helper's bound on the access VLANs of one bridge.
+const MaxPhysnetAccessVLANs = 256
+
+// FiltersVLANs reports whether the physical network's NICs are access ports
+// of VLANs (AccessVLAN or AccessVLANs set): its bridge must filter VLANs.
+func (n CloudHypervisorNetwork) FiltersVLANs() bool {
+	return n.AccessVLAN != 0 || len(n.AccessVLANs) != 0
+}
+
+// PermittedVLANs returns the VLANs an authorised NIC may be an access port
+// of on the physical network: AccessVLANs and AccessVLAN, ascending, each
+// once.
+func (n CloudHypervisorNetwork) PermittedVLANs() []uint16 {
+	out := slices.Clone(n.AccessVLANs)
+	if n.AccessVLAN != 0 && !slices.Contains(out, n.AccessVLAN) {
+		out = append(out, n.AccessVLAN)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // The bounds of CloudHypervisorNetwork's VLAN and MTU (netlife's).
@@ -279,6 +311,10 @@ func checkPhysicalNetworks(chc *CloudHypervisorConfig) error {
 			return fmt.Errorf("storage configuration: %s needs a physnet name and a bridge interface name", field)
 		case n.AccessVLAN > maxAccessVLAN:
 			return fmt.Errorf("storage configuration: %s.accessVLAN must be between 1 and %d", field, maxAccessVLAN)
+		case len(n.AccessVLANs) > MaxPhysnetAccessVLANs:
+			return fmt.Errorf("storage configuration: %s.accessVLANs names more than %d VLANs", field, MaxPhysnetAccessVLANs)
+		case !distinctVLANs(n.AccessVLANs):
+			return fmt.Errorf("storage configuration: %s.accessVLANs must name VLANs between 1 and %d, each once", field, maxAccessVLAN)
 		case n.MTU != 0 && (n.MTU < minNetMTU || n.MTU > maxNetMTU):
 			return fmt.Errorf("storage configuration: %s.mtu must be between %d and %d", field, minNetMTU, maxNetMTU)
 		case physnets[n.Physnet]:
@@ -289,4 +325,17 @@ func checkPhysicalNetworks(chc *CloudHypervisorConfig) error {
 		physnets[n.Physnet], bridges[n.Bridge] = true, true
 	}
 	return nil
+}
+
+// distinctVLANs reports whether every VLAN of vs is 1 to 4094 and named
+// once.
+func distinctVLANs(vs []uint16) bool {
+	seen := make(map[uint16]bool, len(vs))
+	for _, v := range vs {
+		if v < 1 || v > maxAccessVLAN || seen[v] {
+			return false
+		}
+		seen[v] = true
+	}
+	return true
 }

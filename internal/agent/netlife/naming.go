@@ -183,8 +183,10 @@ const (
 )
 
 // Segment is an attachment's place on its physical network: the access VLAN
-// it is an untagged port of and the MTU. The administrator sets both per
-// physical network on the host; no tenant field selects either.
+// it is an untagged port of and the MTU. The administrator sets the MTU and
+// the VLANs each physical network carries on the host; the VLAN of an
+// authorised attachment is its signed network authorisation's (the
+// catalogue's), one of those; no tenant field selects either.
 type Segment struct {
 	// AccessVLAN is the one VLAN (1 to MaxVLAN) the endpoint is an access
 	// port of: untagged frames from the VM enter that VLAN, and frames of

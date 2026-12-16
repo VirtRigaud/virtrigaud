@@ -35,18 +35,23 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netfilter"
 	"github.com/projectbeskar/virtrigaud/internal/agent/netlife"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // The network authorisation of a Create, power-on or reboot
 // (NetworkAuthorization, in the signed request) is realised exactly or not
 // at all. The agent's admission already refused one it cannot realise in
-// kind (a VLAN, an anti-spoofing mode, a malformed MAC or address); the executor
+// kind (an anti-spoofing mode, a malformed MAC or address); the executor
 // checks it against this host: every NIC is on the host's physical network,
-// which must be ready, not filtering VLANs, and at exactly the authorised
-// MTU, its anti-spoofing mode must be enforced there now (the network
+// which must be ready and at exactly the authorised MTU; an untagged NIC's
+// bridge must not filter VLANs, and an access VLAN NIC's VLAN must be one
+// the agent's configuration permits on that physical network and its
+// current report lists (the bridge filters VLANs and the net helper allows
+// it); its anti-spoofing mode must be enforced there now (the network
 // report's live capabilities, and the net helper asked at that moment), and
-// a power-on's or reboot's NICs are the ones the VM was created with. A
+// a power-on's or reboot's NICs are the ones the VM was created with, on the
+// access VLAN they were created with (never moved). A
 // mismatch is a definite refusal, before anything is made or started: a
 // Create's at its prepare-storage step (admitNetwork), before its uid is
 // claimed, so it fails clean; a power-on's or reboot's at its first step.
@@ -101,31 +106,51 @@ func checkNoAuthorizedNICs(auth *providerv1.NetworkAuthorization) error {
 	return nil
 }
 
+// authorizedVLAN is NIC authorisation n's access VLAN (0: untagged),
+// refused outside 0 to netlife.MaxVLAN.
+func authorizedVLAN(n *providerv1.NICAuthorization) (uint16, error) {
+	v := n.GetAccessVlan()
+	if v > netlife.MaxVLAN {
+		return 0, fmt.Errorf("access VLAN %d is outside 1 to %d", v, netlife.MaxVLAN)
+	}
+	return uint16(v), nil // #nosec G115 -- at most netlife.MaxVLAN, checked above
+}
+
 // checkSegment checks that every NIC of auth can be realised exactly on
 // this host, each on the physical network its authorisation names: one this
-// host configures, reported ready, untagged, at the authorised MTU and
-// enforcing the NIC's anti-spoofing mode now. One NIC that cannot be is a
-// refusal of all of them.
+// host configures, reported ready, at the authorised MTU and enforcing the
+// NIC's anti-spoofing mode now; untagged (the bridge does not filter VLANs)
+// for an untagged NIC; for an access VLAN NIC, a VLAN the agent's
+// configuration permits on the physical network and its current report
+// lists (the bridge filters VLANs with 802.1Q and the net helper allows the
+// VLAN). One NIC that cannot be is a refusal of all of them.
 func (e *Executor) checkSegment(auth *providerv1.NetworkAuthorization) error {
 	for i, n := range auth.GetNics() {
-		_, configured := e.physnetSegment(n.GetPhysicalNetwork())
+		p, configured := e.physnet(n.GetPhysicalNetwork())
 		st := e.currentPhysnet(n.GetPhysicalNetwork())
 		if guard.Off(guard.CHNetPhysnetPerNIC) {
 			// The mutation: every NIC checked against the first NIC's
 			// physical network.
-			_, configured = e.physnetSegment(auth.GetNics()[0].GetPhysicalNetwork())
+			p, configured = e.physnet(auth.GetNics()[0].GetPhysicalNetwork())
 			st = e.currentPhysnet(auth.GetNics()[0].GetPhysicalNetwork())
 		}
+		vlan, verr := authorizedVLAN(n)
 		switch {
 		case !configured:
 			return fmt.Errorf("%w: authorised NIC %d is on a physical network this host does not have", errRequest, i)
-		case n.GetAccessVlan() != 0:
-			return fmt.Errorf("%w: authorised NIC %d asks for what this host does not realise", errRequest, i)
+		case verr != nil:
+			return fmt.Errorf("%w: authorised NIC %d: %w", errRequest, i, verr)
 		case st == nil || !st.GetReady():
 			return fmt.Errorf("%w: authorised NIC %d's physical network is not ready", errRequest, i)
-		case !st.GetUntagged():
+		case vlan == 0 && !st.GetUntagged():
 			return fmt.Errorf("%w: authorised NIC %d's physical network's bridge filters VLANs; the untagged segment is not realised",
 				errRequest, i)
+		case vlan != 0 && !p.permitsVLAN(vlan) && !guard.Off(guard.CHNetVLANConfigured):
+			return fmt.Errorf("%w: authorised NIC %d's access VLAN is not one this host's configuration permits on its physical network",
+				errRequest, i)
+		case vlan != 0 && (st.GetUntagged() || !hostidentity.PhysnetAllowsVLAN(st, uint32(vlan))) && !guard.Off(guard.CHNetVLANReported):
+			return fmt.Errorf("%w: authorised NIC %d's access VLAN is not reported on its physical network now (its bridge does not "+
+				"filter VLANs, or the net helper does not allow the VLAN)", errRequest, i)
 		case st.GetMtu() != n.GetMtu():
 			return fmt.Errorf("%w: authorised NIC %d's MTU is not the physical network's", errRequest, i)
 		case !enforces(st, n.GetAntiSpoof()):
@@ -457,6 +482,9 @@ func (e *Executor) checkPowerAuthorization(ctx context.Context, op executor.Oper
 		if n.Physnet != auth.GetNics()[i].GetPhysicalNetwork() {
 			return fmt.Errorf("%w: %w: NIC %d is on another physical network than authorised", executor.ErrNotPerformed, errRequest, i)
 		}
+		if err := checkVLANKept(i, n, auth.GetNics()[i]); err != nil {
+			return err
+		}
 		changed, err := checkClaims(i, n, auth.GetNics()[i], replace)
 		if err != nil {
 			return err
@@ -487,6 +515,24 @@ func (e *Executor) checkPowerAuthorization(ctx context.Context, op executor.Oper
 	return nil
 }
 
+// checkVLANKept checks the access VLAN of a power-on's or reboot's
+// authorisation a of NIC i against the VLAN the NIC n was realised with
+// (its recorded segment, and its recorded authorisation's): a NIC is never
+// moved to another VLAN, nor from a VLAN to the untagged segment or back,
+// whether its VM runs or not. A catalogue entry whose VLAN changed under a
+// placed VM is the manager's EntryChanged; an authorisation that still names
+// another VLAN is refused here, not performed.
+func checkVLANKept(i int, n nicRecord, a *providerv1.NICAuthorization) error {
+	if guard.Off(guard.CHNetVLANNeverMoved) {
+		return nil
+	}
+	if a.GetAccessVlan() != uint32(n.Segment.AccessVLAN) || (n.Authorized != nil && a.GetAccessVlan() != n.Authorized.AccessVLAN) {
+		return fmt.Errorf("%w: %w: NIC %d is authorised on another access VLAN than the one it was realised with",
+			executor.ErrNotPerformed, errRequest, i)
+	}
+	return nil
+}
+
 // mayRun reports whether vm may be running: true unless its VMM answers
 // that it does not run.
 func (e *Executor) mayRun(ctx context.Context, vm string) bool {
@@ -500,8 +546,10 @@ func (e *Executor) mayRun(ctx context.Context, vm string) bool {
 
 // checkRecordedAuthorization checks a power-on or reboot step run without
 // its request against the VM's NICs: a NIC with a recorded authorisation
-// must still be realisable exactly on this host (its physical network ready,
-// untagged and at the recorded MTU); a NIC realised without one (a VM
+// must still be realisable exactly on this host (its physical network ready
+// and at the recorded MTU; untagged for an untagged NIC, or filtering VLANs
+// with the NIC's recorded access VLAN permitted and listed, on the VLAN its
+// authorisation names); a NIC realised without one (a VM
 // created before authorisations, whose first authorised start was not
 // recorded before the agent restarted) is checked against the host's
 // current physical network: it must be the NIC's, reported ready, and
@@ -535,6 +583,9 @@ func (e *Executor) checkRecordedAuthorization(ctx context.Context, op executor.O
 		}
 		if n.Physnet != n.Authorized.PhysicalNetwork {
 			return fmt.Errorf("%w: %w: NIC %d is on another physical network than authorised", executor.ErrNotPerformed, errRequest, i)
+		}
+		if err := checkVLANKept(i, n, n.Authorized.wire(n.Name)); err != nil {
+			return fmt.Errorf("%w (checked against the NIC's recorded authorisation: the request was not kept)", err)
 		}
 		// A stopped VM's Strict NIC is never activated from its recorded
 		// addresses: while it was stopped the manager may have released

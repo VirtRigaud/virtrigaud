@@ -62,8 +62,8 @@ type networkExecutor interface {
 // an agent configured with a network), with each physical network's name
 // and segment, sorted by name, or nil when there is no section. The helper
 // configuration (the agent's own reading of it) must name every bridge
-// too, and allow each access VLAN on its bridge: one physical network that
-// does not fit refuses them all.
+// too, and allow each access VLAN (the host's own and the catalogue's) on
+// its bridge: one physical network that does not fit refuses them all.
 func (h *hostHelpers) newNetBackend(ctx context.Context, sc *config.StorageConfig) (*linuxbridge.Backend, []chexec.Physnet, error) {
 	if sc == nil || sc.CloudHypervisor == nil || len(sc.CloudHypervisor.PhysicalNetworks()) == 0 {
 		return nil, nil, nil
@@ -81,8 +81,13 @@ func (h *hostHelpers) newNetBackend(ctx context.Context, sc *config.StorageConfi
 		case seg.AccessVLAN != 0 && !h.cfg.Network.AllowsVLAN(n.Bridge, seg.AccessVLAN):
 			return nil, nil, fmt.Errorf("the helper configuration does not allow VLAN %d on bridge %q in network.accessVLANs", seg.AccessVLAN, n.Bridge)
 		}
-		m[n.Physnet] = linuxbridge.Physnet{Bridge: n.Bridge, Segment: seg}
-		out = append(out, chexec.Physnet{Name: n.Physnet, Segment: seg})
+		for _, v := range n.AccessVLANs {
+			if !h.cfg.Network.AllowsVLAN(n.Bridge, v) {
+				return nil, nil, fmt.Errorf("the helper configuration does not allow VLAN %d on bridge %q in network.accessVLANs", v, n.Bridge)
+			}
+		}
+		m[n.Physnet] = linuxbridge.Physnet{Bridge: n.Bridge, Segment: seg, AccessVLANs: n.AccessVLANs}
+		out = append(out, chexec.Physnet{Name: n.Physnet, Segment: seg, AccessVLANs: n.AccessVLANs})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	id, err := h.net.Identify(ctx, role.Net)
@@ -113,6 +118,9 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 		return err
 	}
 	s.netAttached = true
+	// The network report lists an access VLAN only when the helper's
+	// configuration (the agent's reading of it) allows it on the bridge.
+	s.netAllows = s.helpers.cfg.Network.AllowsVLAN
 	s.netCaps = b.FilterCapabilities
 	s.netLiveCaps = func() []string { return b.LiveFilterCapabilities(netReportMaxAge) }
 	log.Info("VM network attached", "backend", b.String())

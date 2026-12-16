@@ -115,7 +115,7 @@ run_model() {
 # The manager's guards and the tests that cover them.
 MANAGER_PKG="./internal/controller"
 MANAGER_TAGS="virtrigaud_dev,virtrigaud_mutation"
-MANAGER_RUN='^(TestAgentIdentity_Retire.*|TestAgentIdentity_NoRetireBeforeCeremony|TestRetireRevokedEnrolments|TestPredatesCeremony|TestAuthorityCustodySecretAccess|TestMutationGuardsListed|TestFencingManager_.*|TestFencingProtocolModel|TestCloudHypervisorImage.*|TestHostStorage_.*|TestStorageReadyCondition|TestRefuseCreateUnsupportedNetworks|TestUnsupportedNetworkRefusal|TestHoldExistingUnsupportedNetworks|TestAgentIdentity_NetworkRefusal.*)$'
+MANAGER_RUN='^(TestAgentIdentity_Retire.*|TestAgentIdentity_NoRetireBeforeCeremony|TestRetireRevokedEnrolments|TestPredatesCeremony|TestAuthorityCustodySecretAccess|TestMutationGuardsListed|TestFencingManager_.*|TestFencingProtocolModel|TestCloudHypervisorImage.*|TestHostStorage_.*|TestStorageReadyCondition|TestRefuseCreateUnsupportedNetworks|TestUnsupportedNetworkRefusal|TestHoldExistingUnsupportedNetworks|TestAgentIdentity_NetworkRefusal.*|TestObservedNetworks_SegmentVerified)$'
 
 # run_manager_tests runs the manager's retirement tests.
 run_manager_tests() {

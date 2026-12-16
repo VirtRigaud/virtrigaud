@@ -23,6 +23,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -136,6 +137,30 @@ func TestNewNetBackendSegment(t *testing.T) {
 		if _, _, err := h.newNetBackend(ctx, withVLAN); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	if len(f.identified) != 0 {
+		t.Error("the net role was identified for a VLAN the helper does not allow")
+	}
+}
+
+// A physical network's catalogue access VLANs reach the backend and the
+// executor only when the helper configuration allows each on the bridge.
+func TestNewNetBackendAccessVLANs(t *testing.T) {
+	ctx := context.Background()
+	sc := &config.StorageConfig{CloudHypervisor: &config.CloudHypervisorConfig{
+		Network: &config.CloudHypervisorNetwork{Physnet: "lab", Bridge: "vrtgbr0", AccessVLANs: []uint16{120, 121}}}}
+	allowed := &hsconfig.Network{Bridges: []string{"vrtgbr0"}, AccessVLANs: map[string][]uint16{"vrtgbr0": {120, 121, 122}}}
+	h := &hostHelpers{cfg: &hsconfig.Config{Network: allowed}, net: &fakeNetHelper{}, log: logr.Discard()}
+	b, physnets, err := h.newNetBackend(ctx, sc)
+	if err != nil || b == nil || len(physnets) != 1 || !slices.Equal(physnets[0].AccessVLANs, []uint16{120, 121}) ||
+		physnets[0].Segment != (netlife.Segment{}) {
+		t.Fatalf("backend %v %+v %v", b, physnets, err)
+	}
+	f := &fakeNetHelper{}
+	h = &hostHelpers{cfg: &hsconfig.Config{Network: &hsconfig.Network{Bridges: []string{"vrtgbr0"},
+		AccessVLANs: map[string][]uint16{"vrtgbr0": {120}}}}, net: f, log: logr.Discard()}
+	if _, _, err := h.newNetBackend(ctx, sc); err == nil {
+		t.Error("a catalogue VLAN the helper does not allow is accepted")
 	}
 	if len(f.identified) != 0 {
 		t.Error("the net role was identified for a VLAN the helper does not allow")

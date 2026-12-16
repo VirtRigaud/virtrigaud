@@ -559,14 +559,17 @@ derives a Host's scheduling labels from it (`Host.status.reportedLabels`, see
   `antispoof-ipv4`, `antispoof-ipv6`. An agent reports one only when it enforces it on
   every NIC of the physical network. The current agent reports none: it enforces no
   anti-spoofing yet.
-- **What the current agent reports.** Its one configured physical network, from the
+- **What the current agent reports.** Each configured physical network, from the
   bridge's sysfs attributes, read off the request path every 30 seconds: ready when
-  the bridge exists, is a Linux bridge, has an MTU within the bounds, does not
-  filter VLANs (it puts VM NICs on the untagged segment only) and has no port other
-  than a TAP with a smaller MTU than its own (`MTU_MISMATCH` otherwise: an uplink at
-  1500 under a bridge set to 9000 carries 1500); `BRIDGE_MISSING`,
-  `MTU_MISMATCH`, `FILTERING` or `CHECKER_FAILED` (also for a snapshot older than two
-  minutes) otherwise; `HELPER_UNAVAILABLE` until the VM network is attached.
+  the bridge exists, is a Linux bridge, has an MTU within the bounds, has no port
+  other than a TAP with a smaller MTU than its own (`MTU_MISMATCH` otherwise: an
+  uplink at 1500 under a bridge set to 9000 carries 1500), and either, configured
+  without access VLANs, does not filter VLANs (`untagged`; `FILTERING` otherwise) or,
+  configured with access VLANs, filters VLANs with 802.1Q (`access_vlans`: the
+  configured VLANs the net helper's configuration allows on the bridge;
+  `NOT_FILTERING` otherwise); `BRIDGE_MISSING`, `MTU_MISMATCH` or `CHECKER_FAILED`
+  (also for a snapshot older than two minutes) otherwise; `HELPER_UNAVAILABLE` until
+  the VM network is attached.
 - **Signature.** `network` is a field of the `HostAnswer` body, covered by its
   signature like every other field.
 

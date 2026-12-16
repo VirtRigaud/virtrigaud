@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/netmac"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -38,16 +39,19 @@ import (
 // with a weaker setting, not even when it is resumed without its request
 // bytes after a restart.
 //
-// This agent realises each NIC on the untagged segment of the physical
-// network the NIC's authorisation names (one of the host's; the NICs of one
-// VM may be on different ones), with anti-spoofing mode NONE, or MAC_ONLY or
+// This agent realises each NIC on the physical network the NIC's
+// authorisation names (one of the host's; the NICs of one VM may be on
+// different ones), on its untagged segment or on the access VLAN the
+// authorisation names, with anti-spoofing mode NONE, or MAC_ONLY or
 // STRICT on a physical network whose current network report carries the
 // mode's capabilities (the net helper filters TAPs: antispoof-mac for
 // MAC_ONLY, all three for STRICT).
 // It refuses:
 //   - a version other than 1, more than maxAuthorizedNICs NICs, an unnamed
 //     NIC, a name used twice;
-//   - an access VLAN (VLAN access ports are not realised by this agent);
+//   - an access VLAN that the NIC's physical network does not report now
+//     (ready, filtering VLANs, the VLAN listed: the agent's configuration
+//     permits it and the net helper allows it; the executor checks again);
 //   - an unspecified mode, and MAC_ONLY or STRICT on a physical network
 //     that does not report it enforced now (the executor checks again,
 //     against the then current report, before the NIC forwards);
@@ -133,6 +137,26 @@ func enforcedOn(physnets []*providerv1.PhysnetState, physnet string, mode provid
 	return false
 }
 
+// vlanReportedOn reports whether the physical network named physnet, among
+// physnets, is ready, filters VLANs (not untagged) and lists vlan (1 to
+// 4094) among its access VLANs: the agent reports a VLAN only when its
+// configuration permits it on the physical network and the net helper
+// allows it on the bridge.
+func vlanReportedOn(physnets []*providerv1.PhysnetState, physnet string, vlan uint32) bool {
+	if guard.Off(guard.AdmitAccessVLANReported) {
+		return true
+	}
+	if vlan < 1 || vlan > hostidentity.PhysnetMaxVLAN {
+		return false
+	}
+	for _, p := range physnets {
+		if p.GetName() == physnet {
+			return p.GetReady() && !p.GetUntagged() && hostidentity.PhysnetAllowsVLAN(p, vlan)
+		}
+	}
+	return false
+}
+
 func checkAuthorization(a *providerv1.NetworkAuthorization, vmUID string, physnets []*providerv1.PhysnetState) error {
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", errNetworkNotRealisable, fmt.Sprintf(format, args...))
@@ -152,8 +176,8 @@ func checkAuthorization(a *providerv1.NetworkAuthorization, vmUID string, physne
 			return bad("NIC %d has no name or a name used twice", i)
 		case n.GetPhysicalNetwork() == "":
 			return bad("NIC %d names no physical network", i)
-		case n.GetAccessVlan() != 0:
-			return bad("NIC %d asks for an access VLAN, which this agent does not realise", i)
+		case n.GetAccessVlan() != 0 && !vlanReportedOn(physnets, n.GetPhysicalNetwork(), n.GetAccessVlan()):
+			return bad("NIC %d asks for an access VLAN this host does not report on its physical network now", i)
 		case !enforcedOn(physnets, n.GetPhysicalNetwork(), n.GetAntiSpoof()):
 			return bad("NIC %d asks for anti-spoofing mode %s, which this host does not enforce on its physical network now", i, n.GetAntiSpoof())
 		case !validClaimedMAC(n.GetMac()):
