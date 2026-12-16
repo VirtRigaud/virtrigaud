@@ -13,12 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# check-licenses.sh check|report
+# check-licenses.sh check|report|tool
 #
 #   check   Fail if a Go dependency of the root, sdk or proto module is under
 #           a licence outside ALLOWED_LICENSES, or its licence is unknown.
 #   report  Print a CSV of every Go dependency and its licence, for
 #           third-party attribution (module, licence URL, licence).
+#   tool    Install go-licenses if needed and print its path (used by
+#           make verify-notices and make update-notices-review).
 #
 # Uses go-licenses at the pinned GO_LICENSES_VERSION. Only Go module
 # dependencies are covered: container base images and binaries added to
@@ -28,7 +30,8 @@ set -euo pipefail
 
 GO_LICENSES_VERSION="${GO_LICENSES_VERSION:-v2.0.1}"
 # Licences of the current dependency tree. Adding a licence here is a
-# maintainer decision; see docs/licensing.md.
+# maintainer decision; see docs/licensing.md. Keep the "accepted" list of
+# hack/third-party-notices/licenses.json in step with this one.
 ALLOWED_LICENSES="${ALLOWED_LICENSES:-Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC}"
 MODULES=(. sdk proto)
 SELF="github.com/projectbeskar/virtrigaud"
@@ -60,8 +63,13 @@ for m in "${MODULES[@]}"; do
         report)
             (cd "${root}/${m}" && "${tool}" report ./... --ignore "${SELF}" 2>/dev/null)
             ;;
+        tool)
+            # Print the path of the pinned go-licenses binary (installed above).
+            echo "${tool}"
+            exit 0
+            ;;
         *)
-            echo "usage: $0 check|report" >&2
+            echo "usage: $0 check|report|tool" >&2
             exit 2
             ;;
     esac
