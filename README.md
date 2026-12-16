@@ -45,7 +45,7 @@ VirtRigaud is for teams that run virtual machines on existing hypervisors and wa
 - **G6 Circuit Breaker**: One circuit breaker per Provider CR for automatic failure isolation (v0.3.6+)
 - **Secure-by-default gRPC**: mTLS wired end-to-end (TLS 1.3, SNI, certwatcher hot-reload); provider pods fail closed without credentials (#147/#148, v0.3.7)
 - **Libvirt SSH host-key verification**: `known_hosts` enforced by default; TOFU removed (#149, v0.3.7)
-- **Observability**: 11 `virtrigaud_*` Prometheus metric families (1 deprecated in v0.3.6; still exposed in v0.4.2, removal scheduled for a later release)
+- **Observability**: 11 `virtrigaud_*` Prometheus metric families (1 deprecated in v0.3.6; still exposed in v0.4.3, removal scheduled for a later release)
 
 ## Architecture
 
@@ -111,7 +111,7 @@ graph TB
     PXP -->|REST API| PVE
 ```
 
-### Security status (v0.4.2)
+### Security status (v0.4.3)
 
 The following issues were open in v0.3.6 and resolved in v0.3.7; they are closed in this release:
 
@@ -211,17 +211,17 @@ Per the [provider documentation](https://virtrigaud.io/docs/providers/), verifie
    helm repo update
    ```
 
-2. **Install VirtRigaud** (version 0.4.2):
+2. **Install VirtRigaud** (version 0.4.3):
    ```bash
    helm install virtrigaud virtrigaud/virtrigaud \
-     --version 0.4.2 \
+     --version 0.4.3 \
      -n virtrigaud-system --create-namespace
    ```
 
    CRDs are installed automatically via Helm hooks. To disable automatic CRD upgrades:
    ```bash
    helm install virtrigaud virtrigaud/virtrigaud \
-     --version 0.4.2 \
+     --version 0.4.3 \
      -n virtrigaud-system --create-namespace \
      --set crdUpgrade.enabled=false
    ```
@@ -237,14 +237,14 @@ Per the [provider documentation](https://virtrigaud.io/docs/providers/), verifie
 4. **Upgrade**:
    ```bash
    helm upgrade virtrigaud virtrigaud/virtrigaud \
-     --version 0.4.2 \
+     --version 0.4.3 \
      -n virtrigaud-system
    ```
 
    If you carry custom values across chart versions, prefer
    `--reset-then-reuse-values` (Helm 3.14+) over `--reuse-values` — see
    [Upgrading from v0.3.11](docs/upgrading.md) for why, and for the breaking
-   changes in v0.4.0, v0.4.1 and v0.4.2.
+   changes in v0.4.0, v0.4.1, v0.4.2 and v0.4.3.
 
 ### Development Installation
 
@@ -303,7 +303,7 @@ Go 1.26+ is required for source builds.
      credentialSecretRef:
        name: libvirt-creds
      runtime:
-       image: "ghcr.io/virtrigaud/virtrigaud/provider-libvirt:v0.4.2"
+       image: "ghcr.io/virtrigaud/virtrigaud/provider-libvirt:v0.4.3"
        service:
          port: 9443
    ```
@@ -321,7 +321,7 @@ Go 1.26+ is required for source builds.
      credentialSecretRef:
        name: vsphere-creds
      runtime:
-       image: "ghcr.io/virtrigaud/virtrigaud/provider-vsphere:v0.4.2"
+       image: "ghcr.io/virtrigaud/virtrigaud/provider-vsphere:v0.4.3"
        service:
          port: 9443
    ```
@@ -433,7 +433,7 @@ For full migration documentation including provider restart behaviour, see the [
 
 The manager exposes Prometheus metrics at `:8080/metrics` (HTTP by default; flip `--metrics-secure=true` for HTTPS).
 
-11 of 12 `virtrigaud_*` metric families are active. `virtrigaud_queue_depth` was deprecated in v0.3.6 (use `workqueue_depth{name}` instead); it is still exposed in v0.4.2 and removal is scheduled for a later release.
+11 of 12 `virtrigaud_*` metric families are active. `virtrigaud_queue_depth` was deprecated in v0.3.6 (use `workqueue_depth{name}` instead); it is still exposed in v0.4.3 and removal is scheduled for a later release.
 
 For the full metric catalog see [Observability](https://virtrigaud.io/docs/operate/observability/).
 
@@ -450,7 +450,7 @@ kubectl apply -f charts/virtrigaud/crds/
 
 # Or reinstall
 helm uninstall virtrigaud -n virtrigaud-system
-helm install virtrigaud virtrigaud/virtrigaud --version 0.4.2 \
+helm install virtrigaud virtrigaud/virtrigaud --version 0.4.3 \
   -n virtrigaud-system --create-namespace
 ```
 
