@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -182,6 +183,11 @@ type AdminDeleteResult struct {
 	Op OpView
 }
 
+// AdminDeleteHoldWait bounds the wait for the VM's lock (a step of the VM,
+// or a network reconcile, holds it): a placement delete that cannot have it
+// in time admits nothing, and the manager delivers it again.
+const AdminDeleteHoldWait = 10 * time.Second
+
 // ErrNoVMHold is returned when the executor cannot hold a VM's lock
 // (executor.VMHolder): the store never admits a placement delete it cannot
 // decide under the lock.
@@ -271,7 +277,9 @@ func (s *Store) AdminDelete(ctx context.Context, r AdminDeleteRequest) (AdminDel
 	case ok:
 		var vmm bool
 		var err error
-		release, vmm, err = holder.HoldVM(ctx, r.VMUID)
+		hctx, cancel := context.WithTimeout(ctx, AdminDeleteHoldWait)
+		release, vmm, err = holder.HoldVM(hctx, r.VMUID)
+		cancel()
 		if err != nil {
 			return AdminDeleteResult{}, fmt.Errorf("placement delete: hold the VM: %w", err)
 		}
