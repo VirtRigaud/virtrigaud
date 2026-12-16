@@ -107,12 +107,38 @@ the person acts on the maintainers' instructions except as described under
 
 ## Decision-making
 
-Decisions are approved by **a majority of the eligible maintainers**: more
-than half of the active maintainers, not counting any maintainer the decision
-is about. With one maintainer that is one approval; with two it is both; with
-three it is two. When a vote does not reach a majority, the proposal is not
-adopted and the current state stays in place, so a vote cannot deadlock the
-project.
+Decisions are approved by **a majority of the eligible maintainers**. The
+eligible maintainers are the active maintainers listed in
+[MAINTAINERS.md](MAINTAINERS.md), not counting a maintainer the decision is
+about and not counting a maintainer who has recused themselves (see
+[Conflicts of interest](#conflicts-of-interest)). A majority is more than half
+of the eligible maintainers, counted against all of them and not only those
+who vote: a maintainer who does not vote counts as not approving.
+
+| Eligible maintainers | Approvals needed |
+|----------------------|------------------|
+| 1 | 1 |
+| 2 | 2 |
+| 3 | 2 |
+| 4 | 3 |
+
+For example, with three active maintainers, a decision to remove one of them
+has two eligible maintainers and needs both. A nominee is not yet a
+maintainer and is never counted.
+
+When a vote does not reach a majority, the proposal is not adopted and the
+current state stays in place, so a vote cannot deadlock the project. Votes
+are cast on the pull request or issue concerned, or, for matters that must
+stay private, recorded by the maintainers and summarised publicly once
+privacy no longer requires it.
+
+If no maintainer is eligible, the decision cannot be made under this
+document. That happens, for example, when the only active maintainer is the
+subject of a proposed removal. The current state stays in place, the
+limitation is stated on the issue or pull request where that is possible,
+and the matter can be decided once there is an eligible maintainer. This does
+not prevent a maintainer from stepping down, and it does not prevent the
+emergency actions described under [Succession](#succession).
 
 | Decision | How it is made |
 |----------|----------------|
@@ -282,9 +308,15 @@ Code of Conduct matters are handled under the
 A maintainer discloses any interest that could affect their judgement on a
 decision, such as an employer's or a customer's interest in its outcome, and
 does not vote on decisions about themselves. Where other maintainers are able
-to decide, a maintainer with a conflict of interest recuses themselves. While
-the project has one maintainer, recusal is not possible; the maintainer
-discloses the interest on the issue or pull request instead.
+to decide, a maintainer with a conflict of interest recuses themselves and is
+not counted as eligible for that decision.
+
+While the project has one maintainer, recusal for a conflict of interest
+would leave no eligible maintainer, so that maintainer decides and discloses
+the interest on the issue or pull request instead. A decision about the
+maintainer themselves is different: they are never eligible for it, and the
+rule for decisions with no eligible maintainer applies (see
+[Decision-making](#decision-making)).
 
 ## Changes to this document
 
