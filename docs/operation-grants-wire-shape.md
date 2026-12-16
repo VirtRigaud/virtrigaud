@@ -1338,8 +1338,14 @@ without renumbering anything above.
   version 8 marks an agent that always answers it when asked. Agent API version 10
   marks an agent that realises a VM with more than one NIC (no wire change; the
   manager places such a VM only on a host of version 10 or later). Agent API version 11
-  (development builds) marks an agent that admits placement deletes and always answers
-  the residue report when asked. The Cloud Hypervisor Provider speaks agent API version
+  marks an agent that always answers the residue report when asked and, in a
+  development build on a host in fencing mode, admits placement deletes. A release-build
+  agent reports version 11 too and never admits one: it is never in fencing mode, so it
+  answers `HostAuthority/Admin` `Unimplemented` (and its verifier refuses every version 3
+  grant, `grant_invalid`). A manager must not decide to deliver a placement delete from
+  the version alone: it needs a host it holds in fencing mode (a fencing-mode
+  certificate, `AGENT_MODE_FENCING`) at version 11 or later, and treats `Unimplemented`
+  or `grant_invalid` from a host of version 11 as final, never as a reason to retry. The Cloud Hypervisor Provider speaks agent API version
   11 and routes agents of versions 11 and 10; update Providers before agents.
 - The placement delete (`HostAction.placement_delete`, `HostActionPlacementDelete`,
   the `placement_delete` action of a version 3 `ADMIN` grant) is additive in the same

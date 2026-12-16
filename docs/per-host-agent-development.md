@@ -1001,7 +1001,10 @@ terminal transaction writes the VM tombstone. Only the admission is new.
 6. **under the executor's VM lock** (every step of the VM holds it; the wait is bounded at
    10 seconds, `store_busy` after it): if a VMM of the VM is found (running or not) and
    the record does not allow a running VM, the answer is `NOT_APPLICABLE` with the reason
-   `vm_running`, the `op_id` and `NO_RECORD`, and nothing changes. An executor that cannot
+   `vm_running`, the `op_id` and `NO_RECORD`. The store records the refusal durably as one
+   audit event (`placement_delete_refused`, actor `recovery-request/<uid>`, the `op_id`,
+   the VM UID and the reason `vm_running binding=<hex>`) and changes nothing else: no
+   operation record, no index entry, no busy or attempt mark. An executor that cannot
    hold a VM's lock admits no placement delete;
 7. still under the VM lock, and under the store lock, steps 1 to 5 run again in the
    commit's own transaction, and one commit writes the Delete's record (`ACCEPTED`, kind
