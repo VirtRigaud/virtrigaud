@@ -77,6 +77,10 @@ type RecoveryHistory struct {
 	// lies after the newest checkpoint to the spec digest it recorded
 	// (checkpoints keep uids only).
 	ConsumedSpec map[string]string
+	// ConsumedApprovals maps the uid of every request whose
+	// request_consumed record lies after the newest checkpoint to the
+	// approver list it recorded (checkpoints keep uids only).
+	ConsumedApprovals map[string][]LogApproval
 }
 
 // SummariseHistory summarises a Provider's log records (from the newest
@@ -86,7 +90,8 @@ func SummariseHistory(recs []LogRecord) RecoveryHistory { return historyOf(recs)
 
 // historyOf summarises recs (from the newest checkpoint on).
 func historyOf(recs []LogRecord) RecoveryHistory {
-	h := RecoveryHistory{Consumed: map[string]bool{}, Certified: map[uint64]string{}, ConsumedSpec: map[string]string{}}
+	h := RecoveryHistory{Consumed: map[string]bool{}, Certified: map[uint64]string{}, ConsumedSpec: map[string]string{},
+		ConsumedApprovals: map[string][]LogApproval{}}
 	for _, r := range recs {
 		h.Generation = max(h.Generation, r.Generation)
 		switch r.Kind {
@@ -121,6 +126,7 @@ func historyOf(recs []LogRecord) RecoveryHistory {
 			if r.Consumed != nil {
 				h.Consumed[r.Consumed.RequestUID] = true
 				h.ConsumedSpec[r.Consumed.RequestUID] = r.Consumed.SpecDigest
+				h.ConsumedApprovals[r.Consumed.RequestUID] = cloneApprovals(r.Consumed.Approvals)
 			}
 		case LogRecordClockFloorReset:
 			if rs := r.Reset; rs != nil {

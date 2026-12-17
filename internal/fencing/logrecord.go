@@ -307,6 +307,26 @@ func checkConsumed(c ConsumedRequest) error {
 		if i == 0 && (ap.ApprovalUID != c.RequestUID || ap.ApprovalDigest != c.SpecDigest) {
 			return fmt.Errorf("%w: the first approval of a consumed request record is not the requester's", errRecordInvalid)
 		}
+		if err := checkApproverEvidence(ap, i == 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkApproverEvidence refuses an approver list entry whose approver
+// certificate and signature are not both unset or both set within their
+// bounds; the requester's entry carries neither.
+func checkApproverEvidence(ap LogApproval, requester bool) error {
+	nc, ns := len(ap.ApproverCertificate), len(ap.ApproverSignature)
+	switch {
+	case nc == 0 && ns == 0:
+		return nil
+	case requester:
+		return fmt.Errorf("%w: the requester's entry carries an approver signature", errRecordInvalid)
+	case nc == 0 || ns == 0 || nc > grantverify.MaxApproverCertificateBytes || ns > grantverify.MaxApproverSignatureBytes:
+		return fmt.Errorf("%w: an approval's approver certificate and signature are not both present within their bounds",
+			errRecordInvalid)
 	}
 	return nil
 }
@@ -327,7 +347,8 @@ func setConsumed(m *providerv1.EALRecord, c ConsumedRequest) error {
 		if err != nil {
 			return err
 		}
-		m.Approvals = append(m.Approvals, &providerv1.EALApproval{ApprovalUid: ap.ApprovalUID, ApprovalDigest: ad, IdentityDigest: id})
+		m.Approvals = append(m.Approvals, &providerv1.EALApproval{ApprovalUid: ap.ApprovalUID, ApprovalDigest: ad, IdentityDigest: id,
+			ApproverCertificate: nilIfEmpty(ap.ApproverCertificate), ApproverSignature: nilIfEmpty(ap.ApproverSignature)})
 	}
 	return nil
 }
@@ -337,7 +358,8 @@ func consumedOf(m *providerv1.EALRecord) (*ConsumedRequest, error) {
 	c := &ConsumedRequest{RequestUID: m.GetRequestUid(), SpecDigest: hex.EncodeToString(m.GetSpecDigest())}
 	for _, ap := range m.GetApprovals() {
 		c.Approvals = append(c.Approvals, LogApproval{ApprovalUID: ap.GetApprovalUid(),
-			ApprovalDigest: hex.EncodeToString(ap.GetApprovalDigest()), IdentityDigest: hex.EncodeToString(ap.GetIdentityDigest())})
+			ApprovalDigest: hex.EncodeToString(ap.GetApprovalDigest()), IdentityDigest: hex.EncodeToString(ap.GetIdentityDigest()),
+			ApproverCertificate: nilIfEmpty(ap.GetApproverCertificate()), ApproverSignature: nilIfEmpty(ap.GetApproverSignature())})
 	}
 	if err := checkConsumed(*c); err != nil {
 		return nil, err

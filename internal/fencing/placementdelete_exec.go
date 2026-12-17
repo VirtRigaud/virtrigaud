@@ -433,8 +433,12 @@ func (x *PlacementDeleteExecutor) record(ctx context.Context, p *placementExecPa
 		ev := p.transient(infrav1alpha1.PhaseExecuting, fmt.Errorf("draw the op_id: %w", err))
 		return LogRecord{}, &ev
 	}
+	approvals, ev := x.recordApprovals(ctx, p, digest)
+	if ev != nil {
+		return LogRecord{}, ev
+	}
 	a, res := e.answer, e.residue
-	pd := &PlacementDeleteRecord{VMUID: t.vm.UID, BindingID: bytes.Clone(t.bindingID), OpID: op, AllowRunning: t.stop,
+	pd := &PlacementDeleteRecord{Approvals: approvals, VMUID: t.vm.UID, BindingID: bytes.Clone(t.bindingID), OpID: op, AllowRunning: t.stop,
 		OwnerNamespace: t.vm.Namespace, OwnerName: t.vm.Name, PlacementAnswerDigest: bytes.Clone(a.AnswerDigest),
 		PlacementEnrolmentID: bytes.Clone(a.EnrolmentID), ResidueAnswerDigest: bytes.Clone(res.AnswerDigest),
 		ResidueEnrolmentID: bytes.Clone(res.EnrolmentID), ReleasedOpID: nilIfEmpty(e.released),
@@ -455,6 +459,31 @@ func (x *PlacementDeleteExecutor) record(ctx context.Context, p *placementExecPa
 		"vmUID", t.vm.UID, "binding", hex.EncodeToString(t.bindingID), "opID", hex.EncodeToString(rec.HostAction.PlacementDelete.OpID),
 		"evidenceSHA256", hex.EncodeToString(rec.HostAction.PlacementDelete.EvidenceDigest))
 	return rec, nil
+}
+
+// recordApprovals is, under the regulated profile, the approver list the
+// placement delete record carries for the host to verify: the request's
+// request_consumed record's, read from the authority log (never from the
+// request or its status). A log whose request_consumed record no longer
+// shows the list (a checkpoint after it) ends the request Failed: nothing
+// is recorded or sent. In the standard profile the record carries none.
+func (x *PlacementDeleteExecutor) recordApprovals(ctx context.Context, p *placementExecPass, digest string) ([]LogApproval,
+	*RecoveryEvaluation) {
+	if p.r.Profile != RecoveryProfileRegulated || mutationOff(guardPlacementRecordApprovals) {
+		return nil, nil
+	}
+	hist, err := x.HostActions.Authority.RecoveryHistory(ctx, p.t.provider.UID)
+	if err != nil {
+		ev := p.transient(infrav1alpha1.PhaseExecuting, err)
+		return nil, &ev
+	}
+	as := hist.ConsumedApprovals[string(p.fr.UID)]
+	if len(as) < 1+RequiredApprovers(p.r.Profile, p.fr.Spec.Action) || hist.ConsumedSpec[string(p.fr.UID)] != digest {
+		ev := x.finish(ctx, p, digest, false, ReasonExecutionFailed, "the authority log no longer shows the request's consumed "+
+			"approver list; nothing was recorded or sent")
+		return nil, &ev
+	}
+	return as, nil
 }
 
 // notNow is the evaluation of a check that does not pass now: a final
