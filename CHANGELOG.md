@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-16 23:30] - A TAP list answers overflow when the link dump is too large; accurate HostResidue message; lab agent restart around the unit alias (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/hostsup/server/rtnl_linux.go`, `internal/agent/hostsup/server/net_linux.go`, `internal/agent/internal/guard/guard.go`: the net helper's link dump counts every link of the host, not only the agent's TAPs, and was bounded at the TAP maximum (4096) too, so a host with that many links failed the dump first and `TAP_LIST` answered `INTERNAL` instead of the documented overflow; residue went Stale and NotMeasured, the network reconcile failed and Creates became unschedulable. The dump bound is now 16 times the TAP maximum (65536 messages), and a dump past it (the link or the bridge VLAN dump) is answered as overflow with no TAP, which callers already fail closed on. Guard `helper-net-tap-list-link-bound`.
+- `internal/controller/host_residue.go`, `docs/clustered-observability.md`: the `HostResidue` message and Warning event said "reported only; nothing is removed" for every reason. They now say by reason: `Tombstoned` items are collected automatically by the agent once it proves them unowned; `Unrecorded`, `Inconsistent` and `TapListOverflow` are reported only and never removed automatically (for a VM that is gone, the operator action `placement_delete`).
+- `test/agent-lab/ch-boot/mh-host.sh`: `boot-units` made the `vrtg-agent.service` alias and reloaded systemd while the agent ran, which left the unit shown inactive with the agent still running (stop did nothing, start looped on the journal lock). It now stops the agent first, makes the alias, reloads, starts it, and fails unless the unit is active with the agent as its main process.
+
+### Added
+- `internal/agent/hostsup/server/net_paging_linux_test.go`, `internal/agent/hostsup/server/net_linux_test.go`, `internal/controller/host_residue_test.go`: tests for a host with the TAP maximum and many other links (listed fully), more TAPs than the maximum with many other links (overflow), a link or VLAN dump past the bound (overflow, not `INTERNAL`), and the residue message by reason.
+
+### Why
+A nested lab run showed a TAP list failing with an internal error on a host with many non-TAP links, a residue message that contradicted the agent's automatic collection, and a harness step that left the agent unit inactive while it ran.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-16 22:00] - operation_reinspect and operation_release settle a held operation of a gone VirtualMachine from the host's signed answers (development builds only)
 **Author:** @wrkode (William Rizzo)
 

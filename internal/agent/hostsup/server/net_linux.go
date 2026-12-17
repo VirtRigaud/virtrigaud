@@ -847,6 +847,12 @@ func (b *netBackend) snapshot(limit int) (taps []*pb.TapInfo, overflow, filterin
 		return &o
 	}
 	ls, err := b.ops.links()
+	if errors.Is(err, errRtnlTooMany) && !guard.Off(guard.HelperNetTapListLinkBound) {
+		// More links than one dump holds (of any kind): the list is not
+		// read, so it is overflow, the answer for a host past the maximum,
+		// never an internal error.
+		return nil, true, false, nil
+	}
 	if err != nil {
 		return nil, false, false, refuse(err)
 	}
@@ -859,6 +865,9 @@ func (b *netBackend) snapshot(limit int) (taps []*pb.TapInfo, overflow, filterin
 	// The VLANs of every port, read once: a list whose VLANs cannot be read
 	// fails rather than answer TAPs without them.
 	vlans, err := b.ops.portVLANs()
+	if errors.Is(err, errRtnlTooMany) && !guard.Off(guard.HelperNetTapListLinkBound) {
+		return nil, true, false, nil
+	}
 	if err != nil {
 		return nil, false, false, refuse(fmt.Errorf("read the bridge VLANs: %w", err))
 	}

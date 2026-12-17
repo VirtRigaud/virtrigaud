@@ -90,6 +90,11 @@ func (f *fakeNet) link(name string, index int32) (link, error) {
 func (f *fakeNet) links() ([]link, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// A dump holds one message per link and one to end it, at most
+	// rtnlMaxMessages, as the real one does.
+	if len(f.ls)+1 > rtnlMaxMessages {
+		return nil, errRtnlTooMany
+	}
 	var out []link
 	for _, l := range f.ls {
 		out = append(out, *l)

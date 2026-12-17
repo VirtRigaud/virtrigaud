@@ -2019,6 +2019,8 @@ const (
 	HelperAuditListOwnBudget Name = "helper-audit-list-own-budget"
 	// HelperNetTapListBound: a TAP_LIST answer covers at most the host maximum of TAPs; a host with more is answered overflow, never a partial list.
 	HelperNetTapListBound Name = "helper-net-tap-list-bound"
+	// HelperNetTapListLinkBound: a TAP_LIST read whose link dump is larger than the helper reads (more links of any kind than the dump bound) is answered overflow and no TAP, never an internal error.
+	HelperNetTapListLinkBound Name = "helper-net-tap-list-link-bound"
 	// HelperNetTapListEpoch: a TAP_LIST page whose request names an epoch other than the current list's is answered changed, never a page of another list.
 	HelperNetTapListEpoch Name = "helper-net-tap-list-epoch"
 	// HelperNetTapListRequestBounds: a TAP_LIST request's page size, cursor and epoch are checked (page size within the page bound, cursor a TAP name, epoch of exact length, no cursor fields on an unpaged request).
@@ -2444,7 +2446,7 @@ func All() []Name {
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
 		NetReportVLANHelperAllowed, AdmitAccessVLANReported, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
-		HelperAuditListOwnBudget, HelperNetTapListBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal,
+		HelperAuditListOwnBudget, HelperNetTapListBound, HelperNetTapListLinkBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal,
 		CHNetVLANFilteringNow, CHNetNICStateVLANReported, NetReportAllowsFollowHelper, NetReportRefreshBeforeRepair,
 		CHTempSweepOnlyTemps,
 		CHDiscardClearsPID, CHLaunchInspectVMM, CHLaunchInspectNICs, CHBootRefusesMissingNIC,

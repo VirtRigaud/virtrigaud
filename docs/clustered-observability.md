@@ -69,7 +69,10 @@ binding only: never the VirtualMachine's namespace or name) and sets the Host co
 A Warning event `HostResidue` is recorded when the condition becomes `True`, and a
 Normal one when it returns to `False`. The condition is detective only: it never gates
 scheduling, and the manager removes nothing because of it (only the agent collects its
-own tombstoned residue). An agent that does not report residue
+own tombstoned residue). The event and condition message say so by reason: `Tombstoned`
+items are collected by the agent automatically once it proves them unowned; `Unrecorded`,
+`Inconsistent` and `TapListOverflow` are reported only and never removed automatically (for a
+VM that is gone, the operator action `placement_delete`). An agent that does not report residue
 leaves the condition and `agentResidue` absent. `agentResidue` changes only when the
 report's content changes (`observedAt` is when that content was first verified;
 `snapshotAt` is when the agent took the snapshot, rounded down to five minutes). A

@@ -163,7 +163,16 @@ func residueCondition(m *infravirtrigaudiov1beta1.HostAgentResidueStatus) (metav
 	default:
 		return metav1.ConditionFalse, infravirtrigaudiov1beta1.HostReasonResidueNone, "every item the host holds belongs to a VM its store records; " + summary
 	}
-	msg := "the host holds items its store does not record as a live VM's (reported only; nothing is removed); " + summary
+	var msg string
+	if reason == infravirtrigaudiov1beta1.HostReasonResidueTombstoned {
+		msg = "the host holds items of VMs its store records as deleted (the agent collects them automatically once it proves them unowned); " + summary
+	} else {
+		msg = "the host holds items its store does not record as a live VM's (reported only; the agent never removes them automatically; " +
+			"for a VM that is gone, the operator action placement_delete); " + summary
+		if n[infravirtrigaudiov1beta1.HostResidueTombstoned] > 0 {
+			msg += "; tombstoned items are collected automatically once proven unowned"
+		}
+	}
 	if m.TapListOverflow {
 		msg += "; the host has more TAPs than one list answer holds, so its TAPs are not counted"
 	}
