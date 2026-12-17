@@ -798,16 +798,28 @@ type RecoveryRequestRef struct {
 }
 
 // RecoveryApproverSignature is an approver's signature over their decision,
-// for the regulated profile.
+// for the regulated profile: a software-backed approver key, certified by
+// the installation's grant anchor for the approver's identity, signs the
+// approval statement of one request's uid and spec digest.
 type RecoveryApproverSignature struct {
-	// KeyID identifies the approver key (lower-case hex).
+	// KeyID identifies the approver certificate: the SHA-256 digest
+	// (lower-case hex) of Certificate's DER bytes.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{16,128}$`
 	KeyID string `json:"keyID"`
-	// Signature is the signature over the approval's request uid, spec
-	// digest and decision.
+	// Signature is the low-S ASN.1 ECDSA P-256 signature, by Certificate's
+	// key, over the SHA-256 of the approval statement (the install id, the
+	// request uid, the request's spec digest, the approver's identity digest
+	// and the decision approve; see docs/fencing-recovery-requests.md).
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	Signature []byte `json:"signature"`
+	// Certificate is the DER approver certificate: an ECDSA P-256 leaf
+	// signed directly by a grant anchor, naming the approver's identity
+	// digest in its one URI subject alternative name. The regulated profile
+	// counts no signature without it.
+	// +kubebuilder:validation:MaxLength=4096
+	// +optional
+	Certificate []byte `json:"certificate,omitempty"`
 }
 
 // FencingRecoveryApprovalSpec is an immutable decision on one recovery
@@ -830,8 +842,9 @@ type FencingRecoveryApprovalSpec struct {
 	// +kubebuilder:validation:MaxLength=512
 	// +optional
 	Comment string `json:"comment,omitempty"`
-	// ApproverSignature is the approver's signature (regulated profile;
-	// not verified yet).
+	// ApproverSignature is the approver's signature, required for an
+	// approval to count in the regulated profile (ignored in the standard
+	// profile).
 	// +optional
 	ApproverSignature *RecoveryApproverSignature `json:"approverSignature,omitempty"`
 }
