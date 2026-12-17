@@ -117,6 +117,15 @@ const (
 	// guardResetFlagsKeys: the manager's reset and proof time sources have
 	// distinct keys.
 	guardResetFlagsKeys mutationGuard = "fencing-reset-flags-keys"
+	// guardResetSourceDomains: a reset executor's time sources that declare
+	// an independence domain declare distinct ones.
+	guardResetSourceDomains mutationGuard = "fencing-reset-source-domains"
+	// guardResetTimeQuorum: with a time quorum, at least that many time
+	// sources are read.
+	guardResetTimeQuorum mutationGuard = "fencing-reset-time-quorum"
+	// guardResetIssuerValidity: the reset issuer's certificate is valid over
+	// the whole authenticated interval of the reading.
+	guardResetIssuerValidity mutationGuard = "fencing-reset-issuer-validity"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -128,5 +137,5 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
 		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources, guardResetRecordRead,
 		guardResetRecordAgain, guardResetAppliedDigest, guardResetSourceKeys,
-		guardResetRecordKeys, guardResetFlagsKeys}
+		guardResetRecordKeys, guardResetFlagsKeys, guardResetSourceDomains, guardResetTimeQuorum, guardResetIssuerValidity}
 }

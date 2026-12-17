@@ -39,8 +39,10 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
+	"github.com/projectbeskar/virtrigaud/internal/authtime"
 	"github.com/projectbeskar/virtrigaud/internal/controller"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	"github.com/projectbeskar/virtrigaud/internal/netclaim"
@@ -621,13 +623,36 @@ func newResetExecutor(restore *fencing.RestoreExecutor, log *fencing.ObjectLog, 
 	if err != nil {
 		return nil, fmt.Errorf("--%s: %w", fencing.DevResetIssuerFileFlagName, err)
 	}
+	exec := &fencing.ResetExecutor{Restore: restore, Records: log, AllowSingleTimeSource: f.SingleTimeSource,
+		Hosts: &controller.HostResets{Answers: answers, Reader: reader, Providers: providers, Signer: signer}}
+	if c, ok := signer.(interface{ Certificate() *x509.Certificate }); ok {
+		exec.IssuerCertificate = c.Certificate()
+	}
+	if f.AuthTimeConfig != "" {
+		metrics := authtime.NewMetrics()
+		ctrlmetrics.Registry.MustRegister(metrics.Collectors()...)
+		clock, err := f.LoadAuthenticatedTime(metrics)
+		if err != nil {
+			return nil, err
+		}
+		reset, proof := fencing.RoughtimeSources(clock)
+		for _, s := range reset {
+			exec.TimeSources = append(exec.TimeSources, s)
+		}
+		for _, p := range proof {
+			answers.TimeProvers = append(answers.TimeProvers, p)
+		}
+		exec.TimeQuorum = clock.Config().ResetQuorum
+		setupLog.Info("Clock-floor resets read the authenticated time from Roughtime sources", "resetSources", len(reset),
+			"proofSources", len(proof), "quorum", exec.TimeQuorum)
+		return exec, nil
+	}
 	resetSources, proofSources, err := f.LoadTimeSources()
 	if err != nil {
 		return nil, err
 	}
-	sources := make([]fencing.ResetTimeSource, 0, len(resetSources))
 	for _, s := range resetSources {
-		sources = append(sources, s)
+		exec.TimeSources = append(exec.TimeSources, s)
 	}
 	for _, s := range proofSources {
 		answers.TimeProvers = append(answers.TimeProvers, s)
@@ -636,6 +661,5 @@ func newResetExecutor(restore *fencing.RestoreExecutor, log *fencing.ObjectLog, 
 		setupLog.Info("WARNING: a single reset time source is accepted (--" + fencing.DevResetSingleTimeSourceFlagName +
 			"): it alone sets every reset floor; development and test installs only")
 	}
-	return &fencing.ResetExecutor{Restore: restore, Records: log, TimeSources: sources, AllowSingleTimeSource: f.SingleTimeSource,
-		Hosts: &controller.HostResets{Answers: answers, Reader: reader, Providers: providers, Signer: signer}}, nil
+	return exec, nil
 }

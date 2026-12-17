@@ -22,6 +22,8 @@ import (
 	"flag"
 	"fmt"
 	"strings"
+
+	"github.com/projectbeskar/virtrigaud/internal/authtime"
 )
 
 // The manager flags of the clock-floor reset (development builds with the
@@ -40,6 +42,13 @@ const (
 	// DevResetSingleTimeSourceFlagName accepts a single reset time source
 	// (development and test installs only).
 	DevResetSingleTimeSourceFlagName = "dev-fencing-reset-single-time-source"
+	// DevAuthTimeConfigFlagName names the authenticated time configuration
+	// file: the Roughtime servers (reset and proof sources) and their pinned
+	// keys (authtime.Config). It replaces the key-file time sources.
+	DevAuthTimeConfigFlagName = "dev-fencing-authenticated-time-config"
+	// DevAuthTimeFloorFlagName names the file the authenticated time floor
+	// is persisted in (required with DevAuthTimeConfigFlagName).
+	DevAuthTimeFloorFlagName = "dev-fencing-authenticated-time-floor-file"
 )
 
 // stringList is a repeatable string flag.
@@ -65,6 +74,11 @@ type ResetFlags struct {
 	ProofSources []string
 	// SingleTimeSource accepts a single reset time source.
 	SingleTimeSource bool
+	// AuthTimeConfig is the authenticated time configuration file (Roughtime
+	// sources); it replaces TimeSources and ProofSources.
+	AuthTimeConfig string
+	// AuthTimeFloorFile persists the authenticated time floor.
+	AuthTimeFloorFile string
 }
 
 // Register registers the flags on fs; devOnly prefixes their usage.
@@ -80,11 +94,18 @@ func (f *ResetFlags) Register(fs *flag.FlagSet, devOnly string) {
 		"probation never ends. Repeatable.")
 	fs.BoolVar(&f.SingleTimeSource, DevResetSingleTimeSourceFlagName, false, devOnly+"Accept a single reset time source "+
 		"(development and test installs only: that one source alone sets every reset floor).")
+	fs.StringVar(&f.AuthTimeConfig, DevAuthTimeConfigFlagName, "", devOnly+"Authenticated time configuration file (JSON, "+
+		"not writable by group or others): the Roughtime servers the reset floor is read from and that prove the time to "+
+		"hosts in clock probation, with their pinned public keys, operators and quorum. Replaces --"+
+		DevResetTimeSourceFlagName+" and --"+DevTimeProofSourceFlagName+"; needs --"+DevAuthTimeFloorFlagName+".")
+	fs.StringVar(&f.AuthTimeFloorFile, DevAuthTimeFloorFlagName, "", devOnly+"File the authenticated time floor is "+
+		"persisted in (on a persistent volume): an agreement of the time sources before it is refused.")
 }
 
 // Configured reports whether a reset flag is set.
 func (f ResetFlags) Configured() bool {
-	return f.IssuerFile != "" || len(f.TimeSources) != 0 || len(f.ProofSources) != 0 || f.SingleTimeSource
+	return f.IssuerFile != "" || len(f.TimeSources) != 0 || len(f.ProofSources) != 0 || f.SingleTimeSource ||
+		f.AuthTimeConfig != "" || f.AuthTimeFloorFile != ""
 }
 
 // Check refuses reset flags without the fencing authority, time sources
@@ -98,6 +119,18 @@ func (f ResetFlags) Check(enabled bool) error {
 	}
 	if !enabled {
 		return fmt.Errorf("--%s and the reset time sources need --%s", DevResetIssuerFileFlagName, DevFencingAuthorityFlagName)
+	}
+	if f.AuthTimeConfig != "" || f.AuthTimeFloorFile != "" {
+		switch {
+		case len(f.TimeSources) != 0 || len(f.ProofSources) != 0 || f.SingleTimeSource:
+			return fmt.Errorf("--%s replaces --%s, --%s and --%s", DevAuthTimeConfigFlagName, DevResetTimeSourceFlagName,
+				DevTimeProofSourceFlagName, DevResetSingleTimeSourceFlagName)
+		case f.AuthTimeConfig == "" || f.AuthTimeFloorFile == "":
+			return fmt.Errorf("--%s and --%s go together", DevAuthTimeConfigFlagName, DevAuthTimeFloorFlagName)
+		case f.IssuerFile == "":
+			return fmt.Errorf("--%s needs --%s", DevAuthTimeConfigFlagName, DevResetIssuerFileFlagName)
+		}
+		return nil
 	}
 	if (f.IssuerFile == "") != (len(f.TimeSources) == 0) {
 		return fmt.Errorf("--%s and --%s go together", DevResetIssuerFileFlagName, DevResetTimeSourceFlagName)
@@ -163,4 +196,26 @@ func (f ResetFlags) LoadTimeSources() (reset, proof []*DevTimeSource, err error)
 		keys[k] = s.Name()
 	}
 	return reset, proof, nil
+}
+
+// LoadAuthenticatedTime loads the authenticated time configuration and
+// returns its clock, with the floor persisted in AuthTimeFloorFile and
+// metrics updated when given (nil when no configuration is set).
+func (f ResetFlags) LoadAuthenticatedTime(metrics *authtime.Metrics) (*authtime.Clock, error) {
+	if f.AuthTimeConfig == "" {
+		return nil, nil
+	}
+	cfg, err := authtime.LoadConfig(f.AuthTimeConfig)
+	if err != nil {
+		return nil, fmt.Errorf("--%s: %w", DevAuthTimeConfigFlagName, err)
+	}
+	if f.AuthTimeFloorFile == "" {
+		return nil, fmt.Errorf("--%s needs --%s", DevAuthTimeConfigFlagName, DevAuthTimeFloorFlagName)
+	}
+	clock, err := authtime.NewClock(cfg, authtime.ClockOptions{Store: &authtime.FileFloorStore{Path: f.AuthTimeFloorFile},
+		Metrics: metrics})
+	if err != nil {
+		return nil, fmt.Errorf("--%s: %w", DevAuthTimeFloorFlagName, err)
+	}
+	return clock, nil
 }
