@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -110,7 +111,13 @@ func (r *RecoveryReconciler) approverStateOf(ctx context.Context) *approverState
 // valid approver signature for e's request (empty: it does), and returns
 // the key digest that signed it.
 func (e *evaluation) approverProblem(a *infrav1alpha1.FencingRecoveryApproval, digest string) (string, string) {
-	st := e.approvers
+	return approverProblemOf(e.approvers, e.r.InstallID, e.fr, a, digest, e.now)
+}
+
+// approverProblemOf is approverProblem with st, for the request fr of
+// installID at now.
+func approverProblemOf(st *approverState, installID []byte, fr *infrav1alpha1.FencingRecoveryRequest,
+	a *infrav1alpha1.FencingRecoveryApproval, digest string, now time.Time) (string, string) {
 	if st == nil || st.unavailable != "" {
 		why := "no approver verifier"
 		if st != nil {
@@ -126,7 +133,7 @@ func (e *evaluation) approverProblem(a *infrav1alpha1.FencingRecoveryApproval, d
 	if sig.KeyID != hex.EncodeToString(certDigest[:]) {
 		return "the approver signature's keyID is not the SHA-256 digest of its certificate", ""
 	}
-	cred, err := grantverify.VerifyApproverCertificate(sig.Certificate, st.pool, st.trustDomain, e.r.InstallID, e.now)
+	cred, err := grantverify.VerifyApproverCertificate(sig.Certificate, st.pool, st.trustDomain, installID, now)
 	if err != nil {
 		return "the approver certificate does not verify: " + err.Error(), ""
 	}
@@ -134,7 +141,7 @@ func (e *evaluation) approverProblem(a *infrav1alpha1.FencingRecoveryApproval, d
 	if (st.revoked[hex.EncodeToString(certDigest[:])] || st.revoked[keyDigest]) && !mutationOff(guardApproverRevoked) {
 		return "the approver certificate or its key is revoked", ""
 	}
-	id := IdentityDigest(e.r.InstallID, a.Spec.Approver.Username, a.Spec.Approver.UID)
+	id := IdentityDigest(installID, a.Spec.Approver.Username, a.Spec.Approver.UID)
 	if hex.EncodeToString(cred.IdentityDigest) != id && !mutationOff(guardApproverCertIdentity) {
 		return "the approver certificate is not for the approval's sealed identity", ""
 	}
@@ -142,13 +149,49 @@ func (e *evaluation) approverProblem(a *infrav1alpha1.FencingRecoveryApproval, d
 	if err != nil {
 		return "the request's spec digest is not hexadecimal", ""
 	}
-	if err := grantverify.VerifyApproverSignature(cred, sig.Signature, e.r.InstallID, string(e.fr.UID), spec); err != nil {
+	if err := grantverify.VerifyApproverSignature(cred, sig.Signature, installID, string(fr.UID), spec); err != nil {
 		return "the approver signature does not verify over this request's uid and spec digest", ""
 	}
 	if st.keys[keyDigest] && !mutationOff(guardApproverKeyDistinct) {
 		return "the approver key has already approved this request", ""
 	}
 	return "", keyDigest
+}
+
+// ApproverChecker verifies approver signatures as the manager does, without
+// the revocation list (which the manager reads): for the ceremony
+// principal's independent check of an approved request.
+type ApproverChecker struct {
+	st        *approverState
+	installID []byte
+}
+
+// NewApproverChecker returns a checker under anchors for trustDomain and
+// installID. Each request needs its own checker (it remembers the keys that
+// approved).
+func NewApproverChecker(anchors []*x509.Certificate, trustDomain string, installID []byte) *ApproverChecker {
+	st := &approverState{keys: map[string]bool{}, trustDomain: trustDomain, revoked: map[string]bool{}, pool: x509.NewCertPool()}
+	for _, a := range anchors {
+		if a != nil {
+			st.pool.AddCert(a)
+		}
+	}
+	if len(anchors) == 0 || trustDomain == "" {
+		st.unavailable = "no approver anchor or trust domain"
+	}
+	return &ApproverChecker{st: st, installID: bytes.Clone(installID)}
+}
+
+// Check says why approval a (decision approve) of fr, whose spec digest is
+// digest, carries no valid approver signature at now (empty: it does, and
+// its key now counts as used for fr).
+func (c *ApproverChecker) Check(fr *infrav1alpha1.FencingRecoveryRequest, a *infrav1alpha1.FencingRecoveryApproval, digest string,
+	now time.Time) string {
+	reason, key := approverProblemOf(c.st, c.installID, fr, a, digest, now)
+	if reason == "" {
+		c.st.keys[key] = true
+	}
+	return reason
 }
 
 // SignApproval returns the approver signature of an approval of the request

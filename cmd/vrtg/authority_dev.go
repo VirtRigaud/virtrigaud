@@ -184,6 +184,7 @@ func (o *options) newAuthorityCmd() *cobra.Command {
 	f.StringVar(&co.log.CredentialsDir, flagLogCredentials, "", "Directory holding read credentials for the log's store "+
 		"(files "+fencing.LogCredentialAccessKeyFile+" and "+fencing.LogCredentialSecretKeyFile+"); empty: the environment's identity")
 	cmd.AddCommand(certify)
+	cmd.AddCommand(o.newApproverCmds()...)
 	return cmd
 }
 
@@ -699,6 +700,13 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 		return fmt.Errorf("list approvals: %w", err)
 	}
 	counted := []infrav1alpha1.RecoveryIdentity{req.Spec.Requester}
+	var signatures *fencing.ApproverChecker
+	if profile == fencing.RecoveryProfileRegulated {
+		// The approver signatures are verified under the custody's anchor,
+		// which hosts pin; the revocation list is the manager's.
+		td, installID := env.custody.Authority()
+		signatures = fencing.NewApproverChecker([]*x509.Certificate{env.custody.Anchor()}, td, installID)
+	}
 	for i := range list.Items {
 		a := &list.Items[i]
 		if a.Spec.RequestRef.UID != string(req.UID) {
@@ -737,6 +745,9 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 				}
 			}
 		}
+		if reason == "" && signatures != nil && a.Spec.Decision == infrav1alpha1.DecisionApprove {
+			reason = signatures.Check(req, a, digest, env.now())
+		}
 		if reason != "" {
 			w.printf("Approval:         %q by %q, %q: NOT COUNTED (%s)\n", a.Name, a.Spec.Approver.Username, string(a.Spec.Decision),
 				reason)
@@ -747,9 +758,6 @@ func checkPeople(ctx context.Context, env certifyEnv, w *errWriter, req *infrav1
 			a.Spec.Approver.UID, a.Spec.Approver.Groups, string(a.Spec.Decision), a.CreationTimestamp.UTC().Format(time.RFC3339))
 	}
 	need := fencing.RequiredApprovers(profile, req.Spec.Action)
-	if profile == fencing.RecoveryProfileRegulated {
-		return fmt.Errorf("%w: approver signatures are not verified yet; no approval counts in the regulated profile", errCertify)
-	}
 	if len(counted)-1 < need {
 		return fmt.Errorf("%w: %d of %d approvals count", errCertify, len(counted)-1, need)
 	}
