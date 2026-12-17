@@ -2013,6 +2013,35 @@ const (
 	AdmitAccessVLANReported Name = "admit-access-vlan-reported"
 	// HelperNetSegmentRefusalSetsDown: a TAP_ENSURE refused for its segment (a VLAN no longer allowed, a VLAN on a bridge that does not filter VLANs with 802.1Q, no VLAN on one that does) sets the existing up TAP down.
 	HelperNetSegmentRefusalSetsDown Name = "helper-net-segment-refusal-sets-down"
+
+	// HelperNetWatchBridgeEvents: a bridge or bridge port link event makes the net helper check the forwarding TAPs at once, not at the next network report.
+	HelperNetWatchBridgeEvents Name = "helper-net-watch-bridge-events"
+	// HelperNetWatchSetsDown: the net helper's bridge watch sets a TAP down whose bridge no longer enforces its VLANs.
+	HelperNetWatchSetsDown Name = "helper-net-watch-sets-down"
+	// HelperNetWatchStartSync: the net helper's bridge watch checks every forwarding TAP when it starts (after a helper restart) and after its event socket is opened again.
+	HelperNetWatchStartSync Name = "helper-net-watch-start-sync"
+	// HelperNetWatchResyncOnOverflow: an overflow of the net helper's event socket (events lost) makes it read the links again in full.
+	HelperNetWatchResyncOnOverflow Name = "helper-net-watch-resync-on-overflow"
+	// HelperNetWatchOwnedOnly: the net helper's bridge watch sets down only a TAP of the agent's shape whose stamp names it, never another link.
+	HelperNetWatchOwnedOnly Name = "helper-net-watch-owned-only"
+	// HelperNetBridgeNameExact: the net helper uses a bridge only when its primary name is the configured one (an alternative name that resolves to another bridge is refused).
+	HelperNetBridgeNameExact Name = "helper-net-bridge-name-exact"
+	// HelperNetBridgeIdentity: TAP_ENSURE refuses a bridge whose interface index is not the one the helper first saw under its name (a bridge deleted and made again).
+	HelperNetBridgeIdentity Name = "helper-net-bridge-identity"
+	// HelperNetForwardingBridgeIdentity: a TAP is set up, and kept up by the bridge watch, only while its bridge is the one the helper first saw under its name.
+	HelperNetForwardingBridgeIdentity Name = "helper-net-forwarding-bridge-identity"
+	// HelperNetUpChecksMTU: a TAP is set up only while its MTU is its bridge's.
+	HelperNetUpChecksMTU Name = "helper-net-up-checks-mtu"
+	// NetReportBridgeIdentity: the network report shows a physical network ready only while its bridge is the one (same interface index) the agent attached to.
+	NetReportBridgeIdentity Name = "net-report-bridge-identity"
+	// NetBridgeIdentityAttach: the Linux bridge backend never makes or re-asserts a TAP on a bridge that is not the one the agent attached to.
+	NetBridgeIdentityAttach Name = "net-bridge-identity-attach"
+	// NetActivateMTUChecked: the Linux bridge backend sets a TAP down again, and refuses, when its MTU read back is not the entry's.
+	NetActivateMTUChecked Name = "net-activate-mtu-checked"
+	// NetPlanMTUDrift: the network reconcile sets a running TAP down, and flags it, when its MTU is not its entry's, before it re-asserts it.
+	NetPlanMTUDrift Name = "net-plan-mtu-drift"
+	// CHUIDClaimsReadableGate: a Create whose VM has nothing on the host is refused clean, before any step, while the host's uid-claim state cannot be read.
+	CHUIDClaimsReadableGate Name = "ch-uid-claims-readable-gate"
 	// HelperNetVLANReadbackFiltering: a TAP's bridge VLANs are answered only while its master bridge filters VLANs with 802.1Q.
 	HelperNetVLANReadbackFiltering Name = "helper-net-vlan-readback-filtering"
 	// HelperAuditListOwnBudget: the successful reads of TAP_LIST draw on an audit budget of their own, never on the one shared by the helper's other requests and refusals.
@@ -2461,5 +2490,8 @@ func All() []Name {
 		AdminDeleteConsumedJournal, AdminDeleteIndexBound, AdminDeleteOpIDConflict, AdminDeleteVMOwned, AdminDeleteBinding,
 		AdminDeleteProvider, AdminDeleteBusy, AdminDeleteVMHold, AdminDeleteRunning, AdminDeleteRecheck, AdminDeleteStoreFull,
 		AdminRequestIndexReserved, AdminOpsDiscarded, AdminDeleteRunningAudited,
+		HelperNetWatchBridgeEvents, HelperNetWatchSetsDown, HelperNetWatchStartSync, HelperNetWatchResyncOnOverflow, HelperNetWatchOwnedOnly,
+		HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,
+		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
 	}
 }

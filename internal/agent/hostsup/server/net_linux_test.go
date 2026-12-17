@@ -53,6 +53,9 @@ type fakeNet struct {
 	// vlans are the bridge ports' VLANs; a port that joins a bridge gets
 	// the bridge's default PVID (1), as the kernel gives it.
 	vlans map[int32][]bridgeVLAN
+	// alt maps an alternative name to the name of the link it resolves to,
+	// as the kernel resolves one in a link read by name.
+	alt map[string]string
 }
 
 func newFakeNet() *fakeNet {
@@ -78,6 +81,9 @@ func (f *fakeNet) link(name string, index int32) (link, error) {
 		return link{}, err
 	}
 	l := f.ls[name]
+	if to, ok := f.alt[name]; ok && l == nil {
+		l = f.ls[to]
+	}
 	if name == "" {
 		l = f.byIndex(index)
 	}
