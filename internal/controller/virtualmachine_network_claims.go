@@ -394,7 +394,7 @@ func (r *VirtualMachineReconciler) heldNetworkAuthorization(ctx context.Context,
 		return nil, &ref
 	}
 	auth = networkAuthorizationFor(g)
-	var missing error
+	var missing, unread error
 	ferr := fillClaimed(auth, g.decision, func(i int, n netcatalog.ResolvedNIC) (string, error) {
 		mac := n.MAC
 		if mac == "" {
@@ -423,13 +423,23 @@ func (r *VirtualMachineReconciler) heldNetworkAuthorization(ctx context.Context,
 			return false
 		}
 		held, err := r.holdsClaim(ctx, h, k, n.Name, true)
-		if err != nil || !held {
+		switch {
+		case err != nil:
+			// A claim that cannot be read is the store unavailable, not
+			// a claim the VM does not hold.
+			unread = err
+			return false
+		case !held:
 			missing = fmt.Errorf("NIC %s: an address claim is not held InUse for the attempt's binding", n.Name)
 			return false
 		}
 		return true
 	})
 	if ferr != nil {
+		if unread != nil {
+			ref := claimStoreUnavailable(ctx, unread)
+			return nil, &ref
+		}
 		if missing != nil {
 			ref := claimRefusal(k8s.ReasonNetworkClaimStoreUnavailable, msgClaimsNotHeld)
 			log.FromContext(ctx).Info("A stored request is not delivered: its claims are not held", "error", missing.Error())

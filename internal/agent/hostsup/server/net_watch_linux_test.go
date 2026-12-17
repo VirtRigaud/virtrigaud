@@ -480,6 +480,28 @@ func TestNetWatchBridgeReplaced(t *testing.T) {
 	waitDown(t, w, r.Name)
 }
 
+// TestNetBridgeIdentityAfterAHelperRestart: a helper that restarts keeps no
+// memory of the bridge it first saw: it records the bridge as it is then (the
+// agent's own record of the index is the other half), and refuses a replaced
+// one only for as long as it runs.
+func TestNetBridgeIdentityAfterAHelperRestart(t *testing.T) {
+	c, f := netCfg(t), newFakeNet()
+	r := ensureReq(c, testAttachment(1))
+	first := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	if o := first.ensure(r); o.status != pb.Status_OK {
+		t.Fatal(o.err)
+	}
+	f.ls[netTestBridge].Index = 31
+	f.ls[r.Name].Master = 31
+	if o := first.ensure(r); o.status != pb.Status_UNSUPPORTED_HOST {
+		t.Fatalf("the running helper accepted a replaced bridge: %v", o.status)
+	}
+	restarted := &netBackend{cfg: c, ops: f, log: logr.Discard()}
+	if o := restarted.ensure(r); o.status != pb.Status_OK {
+		t.Fatalf("the restarted helper: %v %v", o.status, o.err)
+	}
+}
+
 // TestNetEnsureRefusesAnAlternativeName: the kernel resolves an alternative
 // name of an interface to that interface; one that is not the bridge by its
 // primary name is not the configured bridge.

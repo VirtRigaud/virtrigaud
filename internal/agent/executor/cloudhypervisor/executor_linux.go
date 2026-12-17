@@ -241,6 +241,10 @@ type Executor struct {
 	vmLocks vmLocks
 	// stopping: StopAll began; the network reconcile does nothing more.
 	stopping atomic.Bool
+	// claimsReported is set while the host-level "the uid claims cannot be
+	// read" state has been logged (it is logged when it begins and when it
+	// ends, not at every read).
+	claimsReported atomic.Bool
 	// leaves reads the VM scope's leaves for the residue scan (nil: none
 	// attached, so no residue scan; AttachResidueLeaves).
 	leaves LeafLister
@@ -790,7 +794,16 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		// directory and TAPs come after it and go before it), so a VM
 		// with none has nothing here: a fresh run.
 		_, _, had, err := e.rec.claimOf(op.VMUID)
+		e.noteClaimState(err)
 		if err != nil {
+			// A VM with nothing on this host at all (no record, no leaf,
+			// no VMM, all of which a claim made by an earlier run
+			// precedes) is refused clean, before any step, while the
+			// claims cannot be read: whatever claim is unreadable is
+			// reported as a host problem, not made worse by this VM's.
+			if e.noTraceOfVM(ctx, op.VMUID) && !guard.Off(guard.CHUIDClaimsReadableGate) {
+				return fmt.Errorf("%w: %w: %w", executor.ErrNotPerformed, errClaimsUnreadable, err)
+			}
 			// A claim that cannot be read may be this VM's own, with its
 			// leaf or binding, from an earlier run: in doubt, never a clean
 			// failure (Inspect decides, and holds the VM when it cannot).

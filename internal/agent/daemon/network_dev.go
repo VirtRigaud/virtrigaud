@@ -53,6 +53,10 @@ var _ netHelper = (*client.Client)(nil)
 // ask is taken for one that does not.
 var _ chexec.FilterProber = (*linuxbridge.Backend)(nil)
 
+// The residue collector's loop reads the executor's uid claims in full at
+// every look, so the host-level claim state is reported.
+var _ claimStateChecker = (*chexec.Executor)(nil)
+
 // networkExecutor is an executor with VM networking (the cloudhypervisor
 // executor).
 type networkExecutor interface {
