@@ -286,6 +286,9 @@ func (v *Verifier) VerifyAuthority(fullMethod string, req proto.Message, clock C
 		}
 		if admin, ok := req.(*providerv1.AdminRequest); ok {
 			a, refusal := checkAdminRecord(admin, body, issuer)
+			if refusal == nil {
+				refusal = v.checkRegulatedApprovals(admin, body, authority.TrustDomain, now)
+			}
 			if refusal != nil {
 				return nil, refusal
 			}

@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"slices"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -481,4 +482,26 @@ func checkPlacementRecord(p *providerv1.HostAction, b *providerv1.GrantBody) *Re
 		return mismatch(RuleAdminRecord, "a placement delete's host action record carries a field of another action")
 	}
 	return nil
+}
+
+// checkRegulatedApprovals applies, on a verifier for a host that runs the
+// regulated recovery profile, the approvals rule of an administrative grant
+// whose action RegulatedRecordApprovers names: its host action record (which
+// checkAdminRecord verified and paired with the grant) must carry an
+// approver list that CheckRecordApprovals accepts for the grant's request,
+// spec digest and installation, at now, under the pinned anchors and the
+// trust domain the grant's issuer names. Every other verifier, and every
+// other action, passes.
+func (v *Verifier) checkRegulatedApprovals(req *providerv1.AdminRequest, b *providerv1.GrantBody, trustDomain string,
+	now time.Time) *Refusal {
+	need := RegulatedRecordApprovers(b.GetAction())
+	if !v.regulated || need == 0 || mutationOff(guardAdminRegulatedApprovals) {
+		return nil
+	}
+	m := &providerv1.EALRecord{}
+	if err := proto.Unmarshal(req.GetAuthorityRecord().GetBody(), m); err != nil {
+		return mismatch(RuleAdminRecord, "the host action record's body does not decode")
+	}
+	return CheckRecordApprovals(m.GetHostAction().GetPlacementDelete().GetApprovals(), need, b.GetRequestUid(), b.GetSpecDigest(),
+		b.GetInstallId(), v.anchors, trustDomain, now)
 }

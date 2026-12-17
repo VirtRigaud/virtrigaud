@@ -35,6 +35,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -126,6 +127,10 @@ func (s *Server) verifier() (*grantverify.Verifier, error) {
 		// A chain carrying a key of a reset issuer the enrolment pinned is
 		// never an ordinary grant's.
 		ResetPins: s.resetPins(),
+		// A host whose trust configuration names the regulated recovery
+		// profile admits a placement delete only on a record that proves
+		// its approvers' signatures.
+		RegulatedRecoveryApprovals: c.Trust.RecoveryProfile == trust.RecoveryProfileRegulated,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("grant verifier: %w", err)
