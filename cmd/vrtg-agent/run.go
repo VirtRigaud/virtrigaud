@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/go-logr/logr"
 
@@ -32,6 +33,10 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/systemd"
 	"github.com/projectbeskar/virtrigaud/internal/version"
 )
+
+// shutdownReadEvery is how often the agent asks systemd whether the host is
+// shutting down, while operations arrive.
+const shutdownReadEvery = time.Second
 
 // runCommand runs the agent until SIGTERM or SIGINT. Exit status 0 after a
 // graceful stop, 1 when the start is refused or the agent fails, 2 for bad
@@ -71,7 +76,8 @@ func runCommand(args []string, log logr.Logger, stderr io.Writer) int {
 	defer signal.Stop(signals)
 	err = daemon.Run(context.Background(), daemon.Options{
 		Config: cfg, Executor: exec, DevEnrolment: dev, Notifier: systemd.NewNotifier(), HeldFDs: held,
-		Log: log, Version: version.Version,
+		ShuttingDown: systemd.NewShutdownWatch(systemd.Systemctl{}, shutdownReadEvery).ShuttingDown,
+		Log:          log, Version: version.Version,
 	}, signals)
 	if err != nil {
 		if !errors.Is(err, daemon.ErrStartRefused) {

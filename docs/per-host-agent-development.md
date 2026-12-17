@@ -3387,8 +3387,9 @@ even after the step's deadline, bounded by 10 s.
 - The serial pipe's read end lives in the agent: after an agent restart a
   running VMM's serial output is no longer captured (its writes fail) until
   the VM's next start.
-- A host shutdown does not stop guests gracefully yet: the shutdown command
-  has no VMM implementation attached.
+- A guest that does not answer the power button within the executor's
+  power-off wait (60 s) is ended with `vmm.shutdown` at a host shutdown: the
+  host's shutdown does not stall, but that guest is not stopped cleanly.
 - uid claims whose VM record is gone are not collected. A clean Create
   failure releases a claim its own run made, but a run that resumes after
   an agent restart finds the claim already there and keeps it, so a claim
@@ -6322,10 +6323,8 @@ the manager's default limit, typically 5 starts in 10 seconds): its stops, start
 towards one, so a tight limit put it in `start-limit-hit` after routine
 maintenance, `Upholds=` then waited out the window before starting it
 again, and a reboot inside the window ran no stop action and stopped no VM. The unit never wants, requires or binds to `vrtg-agent.service`,
-so starting it never starts an agent stopped for maintenance; it is not
-ordered against the agent's unit either (`After=` would only order the two,
-never pull the agent in). That ordering is decided when the agent runs real
-VMs.
+so starting it never starts an agent stopped for maintenance. The ordering
+between the two is the other way round: see [Shutdown order](#shutdown-order).
 
 With the `cloudhypervisor` executor, `shutdown-vms` asks no host helper (the
 helpers serve the agent's unit only). It reads the VM leaves of the VM scope
@@ -6338,12 +6337,49 @@ after the shutdown unit. A VM stopped that way is not reported failed for its
 NICs' forwarding: `shutdown-vms` has no network backend, and the TAPs go with
 the host.
 
-Open question: the shutdown unit is not ordered against `vrtg-agent.service`,
-so at shutdown the two stop concurrently, and an agent that is still running
-can start a VM (a power-on in flight) after `shutdown-vms` read the VMs. In
-the worst case that VM is not stopped gracefully and the stop of the VM scope
-SIGKILLs it. Ordering the agent's stop before the shutdown unit's is not
-decided yet.
+#### Shutdown order
+
+systemd stops units in the reverse of their start order. At a host shutdown or
+reboot the units stop in this order, each only after the one before it:
+
+1. `vrtg-agent.service` (it is ordered `After=vrtg-vm-shutdown.service`, which
+   only orders the two and never starts either): the agent takes on no new
+   operation while the VMs are stopped. `KillMode=process` leaves the VMs
+   running when the agent stops. A Provider that sends an operation to a host
+   whose agent is stopped gets a refused connection, which is not a definite
+   refusal: the operation is asked again once the host is back.
+2. `vrtg-vm-shutdown.service`: its stop action stops every VM gracefully
+   (the power button, then `vmm.shutdown`, within the executor's power-off
+   wait). It is ordered after `local-fs.target`, `remote-fs.target` and
+   `network.target`, so the file systems and the network are still there.
+3. The host helpers (each is `Before=vrtg-vm-shutdown.service`, so it stops
+   after the VMs are stopped; the network helper is also
+   `After=network.target`) and the signer.
+4. The VM scope, the network and the file systems.
+
+Nothing restarts a VM meanwhile: the agent has `Restart=always`, but systemd
+does not restart a unit it was asked to stop; `multi-user.target`, which
+upholds the shutdown and boot-start units, is stopped first, so `Upholds=`
+starts nothing; the boot-start unit acts once per boot. At boot the order
+is the reverse: the helper sockets, the signer, the shutdown unit (armed), then
+the agent, started by `vrtg-agent-boot-start.service` (which is ordered after
+the helper sockets and the shutdown unit) or by its own `[Install]` section.
+`hack/verify-systemd-units.sh` checks every one of these orderings, and
+`systemd-analyze verify` finds a cycle.
+
+As a second line, for an agent that systemd has not stopped yet (a lab where
+the units were installed after the agent started, a stop job that is late):
+once systemd reports the shutdown (`systemctl is-system-running` reads
+`stopping`, or a start job of a shutdown target is queued, the same test as
+`shutdown-vms`), the agent refuses an op_id its store has no trace of with
+`UNATTESTED` and the cause `host_shutting_down` (`CauseHostShuttingDown`).
+Nothing is recorded or performed, and the refusal is not definite, so the
+manager asks again after the host is back. An op_id the store already holds
+is still answered from its record, but an accepted one is not resumed during
+the shutdown (it resumes after the next boot). The reading is cached for one
+second; a state systemd cannot answer counts as "not shutting down", so a
+broken `systemctl` never blocks the agent's operations (the stop action of
+the shutdown unit, which fails closed, is unaffected).
 
 `vrtg-agent-setup.service`: a `oneshot` unit (`RemainAfterExit=yes`, no
 default dependencies) that runs `systemd-sysusers virtrigaud-agent.conf`, an

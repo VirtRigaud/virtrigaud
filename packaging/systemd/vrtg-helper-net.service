@@ -30,7 +30,7 @@
 Description=VirtRigaud host helper (net) (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
 Requires=vrtg-agent-setup.service vrtg-helper-net.socket
-After=vrtg-agent-setup.service vrtg-helper-net.socket
+After=vrtg-agent-setup.service vrtg-helper-net.socket network.target
 Before=vrtg-vm-shutdown.service
 StartLimitIntervalSec=300
 StartLimitBurst=10

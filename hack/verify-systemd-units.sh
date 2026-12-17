@@ -19,6 +19,15 @@
 #    runtime directory kept across restarts of the unit);
 #  - the shutdown, boot-start and setup units are never start-limited; the
 #    agent and the signer (Restart=always) keep a start limit.
+#  - the shutdown order (systemd stops in the reverse of the start order):
+#    the agent is ordered after the shutdown unit so that it stops first and
+#    takes on nothing while the VMs are stopped; the shutdown unit is ordered
+#    after the file systems and the network and Before= by every helper, so
+#    that it stops VMs while the helpers, the network and the storage are
+#    still there; none of them opts out of the default shutdown
+#    dependencies (DefaultDependencies=no keeps a unit from being stopped at
+#    the shutdown); the boot-start unit starts after the shutdown unit and the
+#    helper sockets.
 #  - the host helper units (development builds only) deny the calls their
 #    capabilities make dangerous by name (open_by_handle_at first), keep
 #    journald's rate limit (never 0), and the vmm and fs roles are cut off
@@ -216,6 +225,49 @@ done
 if ! grep -qE '^d[[:space:]]+/run/virtrigaud-helper[[:space:]]+0750[[:space:]]+root[[:space:]]+virtrigaud-agent[[:space:]]+-$' "${UNIT_DIR}/virtrigaud-agent.tmpfiles.conf"; then
 	problem "virtrigaud-agent.tmpfiles.conf: no 'd /run/virtrigaud-helper 0750 root virtrigaud-agent -': the agent could not reach the helper sockets"
 fi
+# Shutdown order (see the header). lists FILE KEY ITEM succeeds when ITEM is
+# one of the space-separated values of any KEY= line of FILE.
+lists() {
+	value "$1" "$2" | tr ' ' '\n' | grep -qx "$3"
+}
+agent_unit="${UNIT_DIR}/vrtg-agent.service"
+shutdown_unit="${UNIT_DIR}/vrtg-vm-shutdown.service"
+if ! lists "${agent_unit}" After vrtg-vm-shutdown.service; then
+	problem "vrtg-agent.service: not ordered After=vrtg-vm-shutdown.service: at a host shutdown the agent would not stop before the VMs are stopped, and could take on an operation meanwhile"
+fi
+for want in local-fs.target remote-fs.target network.target; do
+	if ! lists "${shutdown_unit}" After "${want}"; then
+		problem "vrtg-vm-shutdown.service: not ordered After=${want}: the VMs could be stopped after it went away"
+	fi
+done
+for key in After Before Requires Wants BindsTo PartOf; do
+	if lists "${shutdown_unit}" "${key}" vrtg-agent.service; then
+		problem "vrtg-vm-shutdown.service: names vrtg-agent.service in ${key}=: the agent is ordered after the shutdown unit, never the reverse (a cycle, or the agent stopping after the VMs)"
+	fi
+done
+if ! lists "${UNIT_DIR}/vrtg-helper-net.service" After network.target; then
+	problem "vrtg-helper-net.service: not ordered After=network.target: the network could go away before the helper that serves the VMs' TAP devices"
+fi
+for role in scope vmm fs net; do
+	helper="${UNIT_DIR}/vrtg-helper-${role}.service"
+	if ! lists "${helper}" Before vrtg-vm-shutdown.service; then
+		problem "vrtg-helper-${role}.service: not ordered Before=vrtg-vm-shutdown.service: it could stop before the VMs are stopped"
+	fi
+	if lists "${helper}" After vrtg-vm-shutdown.service; then
+		problem "vrtg-helper-${role}.service: ordered After=vrtg-vm-shutdown.service: a cycle with its Before="
+	fi
+done
+for want in vrtg-vm-shutdown.service vrtg-helper-scope.socket vrtg-helper-vmm.socket vrtg-helper-fs.socket vrtg-helper-net.socket; do
+	if ! lists "${UNIT_DIR}/vrtg-agent-boot-start.service" After "${want}"; then
+		problem "vrtg-agent-boot-start.service: not ordered After=${want}: the agent could be started before it at boot"
+	fi
+done
+for f in "${UNIT_DIR}"/vrtg-agent.service "${UNIT_DIR}"/vrtg-agent-signer.service "${UNIT_DIR}"/vrtg-agent-boot-start.service \
+	"${UNIT_DIR}"/vrtg-vm-shutdown.service "${UNIT_DIR}"/vrtg-helper-*.service "${UNIT_DIR}"/vrtg-helper-*.socket; do
+	if [ "$(value "${f}" DefaultDependencies | tail -n 1)" = "no" ]; then
+		problem "$(basename "${f}"): DefaultDependencies=no: it would not be stopped by shutdown.target, nor ordered before it"
+	fi
+done
 if [ "${fail}" -ne 0 ]; then
 	exit 1
 fi
