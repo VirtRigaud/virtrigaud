@@ -21,7 +21,7 @@ import (
 )
 
 // FencingRecoveryAction is what a recovery request asks for.
-// +kubebuilder:validation:Enum=authority_restore;clock_floor_reset;wkey_rotate;site_restore;fence;quarantine;reenrol;jump_approval;operation_reinspect;operation_release;claim_release
+// +kubebuilder:validation:Enum=authority_restore;clock_floor_reset;wkey_rotate;site_restore;fence;quarantine;reenrol;jump_approval;operation_reinspect;operation_release;claim_release;placement_delete
 type FencingRecoveryAction string
 
 // Recovery actions.
@@ -61,6 +61,11 @@ const (
 	// only on a fresh host-signed answer that the VM's placement of the
 	// claims' binding is deleted on the claims' host.
 	ActionClaimRelease FencingRecoveryAction = "claim_release"
+	// ActionPlacementDelete removes one VM placement (VM uid and binding)
+	// from its host once its VirtualMachine is gone, through the host's own
+	// Delete of the placement. A running VM is stopped only when the
+	// approved spec says whenRunning: Stop.
+	ActionPlacementDelete FencingRecoveryAction = "placement_delete"
 )
 
 // OperationAction reports whether a names one VM operation
@@ -219,13 +224,37 @@ type RecoveryVMRef struct {
 
 // OperationParameters are the parameters of an operation_reinspect or an
 // operation_release: the one held operation attempt the request acts on.
+//
+// Without bindingID the VirtualMachine must exist: the attempt is read from
+// its status. With bindingID the VirtualMachine must be gone (no object with
+// its uid anywhere): the request names the placement (vm.uid and bindingID)
+// on the request's one host, and the manager names the operation only from
+// that host's fresh signed answers; opID may then be left out to act on the
+// operation that holds the placement.
+// +kubebuilder:validation:XValidation:rule="has(self.opID) || has(self.bindingID)",message="opID is required unless bindingID names the placement of a gone VirtualMachine"
 type OperationParameters struct {
 	// VM is the VirtualMachine whose attempt is held. It must use the
-	// request's target Provider.
+	// request's target Provider. With bindingID it is the gone
+	// VirtualMachine as its host recorded the placement's owner.
 	VM RecoveryVMRef `json:"vm"`
 	// OpID is the held attempt's op_id (status.operationAttempts[].opID).
+	// Required unless bindingID is set; with bindingID and no opID the
+	// request acts on the operation that holds the placement.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
-	OpID string `json:"opID"`
+	// +optional
+	OpID string `json:"opID,omitempty"`
+	// BindingID, when set, names the placement (with vm.uid) of a
+	// VirtualMachine that is gone: the operation's identity is then taken
+	// from the host's fresh signed answers, never from a status.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
+	// +optional
+	BindingID string `json:"bindingID,omitempty"`
+}
+
+// GoneVM reports whether p names the placement of a gone VirtualMachine
+// (bindingID set).
+func (p *OperationParameters) GoneVM() bool {
+	return p != nil && p.BindingID != ""
 }
 
 // RecoveryClaimRef names one NetworkAddressClaim (cluster-scoped) by name
@@ -265,6 +294,44 @@ type ClaimReleaseParameters struct {
 	Claims []RecoveryClaimRef `json:"claims"`
 }
 
+// PlacementWhenRunning says what a placement_delete does when the
+// placement's VM still runs on its host.
+// +kubebuilder:validation:Enum=Refuse;Stop
+type PlacementWhenRunning string
+
+// What a placement_delete does with a running VM.
+const (
+	// PlacementWhenRunningRefuse: nothing is done while the VM runs (the
+	// default).
+	PlacementWhenRunningRefuse PlacementWhenRunning = "Refuse"
+	// PlacementWhenRunningStop: the host's Delete stops the VM first. It is
+	// part of the spec the approvers approve.
+	PlacementWhenRunningStop PlacementWhenRunning = "Stop"
+)
+
+// PlacementDeleteParameters are the parameters of a placement_delete: one
+// placement (VM uid and binding) of a VirtualMachine that is gone. The
+// request's one host is the placement's host.
+type PlacementDeleteParameters struct {
+	// VM is the gone VirtualMachine as the host recorded its owner: its
+	// namespace, name and uid. No VirtualMachine with this uid may exist.
+	VM RecoveryVMRef `json:"vm"`
+	// BindingID is the placement's binding.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
+	BindingID string `json:"bindingID"`
+	// WhenRunning says what to do when the VM still runs on its host:
+	// Refuse (the default) or Stop.
+	// +kubebuilder:default=Refuse
+	// +optional
+	WhenRunning PlacementWhenRunning `json:"whenRunning,omitempty"`
+}
+
+// Stop reports whether p allows the host's Delete to stop a running VM:
+// only an explicit Stop does.
+func (p *PlacementDeleteParameters) Stop() bool {
+	return p != nil && p.WhenRunning == PlacementWhenRunningStop
+}
+
 // RecoveryParameters holds at most one member, the one that matches the
 // request's action.
 type RecoveryParameters struct {
@@ -287,6 +354,9 @@ type RecoveryParameters struct {
 	// ClaimRelease parameterises a claim_release (required for it).
 	// +optional
 	ClaimRelease *ClaimReleaseParameters `json:"claimRelease,omitempty"`
+	// PlacementDelete parameterises a placement_delete (required for it).
+	// +optional
+	PlacementDelete *PlacementDeleteParameters `json:"placementDelete,omitempty"`
 }
 
 // FencingRecoveryRequestSpec is an immutable request for a fencing recovery
@@ -301,6 +371,8 @@ type RecoveryParameters struct {
 // +kubebuilder:validation:XValidation:rule="!(self.action in ['operation_reinspect', 'operation_release']) || (has(self.hosts) && size(self.hosts) == 1)",message="operation_reinspect and operation_release name exactly one host, the attempt's"
 // +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.claimRelease)) == (self.action == 'claim_release')",message="parameters.claimRelease is required for claim_release and only for it"
 // +kubebuilder:validation:XValidation:rule="self.action != 'claim_release' || (has(self.hosts) && size(self.hosts) == 1)",message="claim_release names exactly one host, the claims' binding host"
+// +kubebuilder:validation:XValidation:rule="(has(self.parameters) && has(self.parameters.placementDelete)) == (self.action == 'placement_delete')",message="parameters.placementDelete is required for placement_delete and only for it"
+// +kubebuilder:validation:XValidation:rule="self.action != 'placement_delete' || (has(self.hosts) && size(self.hosts) == 1)",message="placement_delete names exactly one host, the placement's"
 // +kubebuilder:validation:XValidation:rule="!has(self.additionalProviders) || size(self.additionalProviders) == 0 || self.action in ['authority_restore', 'clock_floor_reset', 'wkey_rotate', 'site_restore']",message="additionalProviders is only for actions that advance the authority generation"
 // +kubebuilder:validation:XValidation:rule="!has(self.excludedHosts) || size(self.excludedHosts) == 0 || self.action in ['authority_restore', 'clock_floor_reset', 'wkey_rotate', 'site_restore']",message="excludedHosts is only for actions that advance the authority generation"
 type FencingRecoveryRequestSpec struct {
@@ -333,7 +405,8 @@ type FencingRecoveryRequestSpec struct {
 
 	// Hosts scope a host action (fence, quarantine, reenrol; for
 	// operation_reinspect and operation_release exactly the held attempt's
-	// host; for claim_release exactly the claims' binding host).
+	// host; for claim_release exactly the claims' binding host; for
+	// placement_delete exactly the placement's host).
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=256
 	// +kubebuilder:validation:items:MaxLength=253

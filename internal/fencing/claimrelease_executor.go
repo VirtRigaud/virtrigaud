@@ -210,6 +210,12 @@ type ClaimPlacementAnswer struct {
 	Presence providerv1.VMPresence
 	// AnswerDigest is the SHA-256 of the signed answer.
 	AnswerDigest []byte
+	// StoreID is the 16-byte operation store the answer's chain position
+	// names.
+	StoreID []byte
+	// DeleteOpID is, for a placement signed DELETED, the op_id of the Delete
+	// whose terminal transaction wrote its tombstone; nil otherwise.
+	DeleteOpID []byte
 	// VerifiedAt is the manager's clock when the answer verified.
 	VerifiedAt time.Time
 }

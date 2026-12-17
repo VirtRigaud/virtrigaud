@@ -31,13 +31,23 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 )
 
 // rtnlTimeout bounds one rtnetlink exchange.
 const rtnlTimeout = 2 * time.Second
 
-// rtnlMaxMessages bounds the messages of one dump.
-const rtnlMaxMessages = 4096
+// rtnlMaxMessages bounds the messages of one dump. A link dump holds every
+// link of the host, not only the agent's TAPs, so the bound leaves room
+// above role.MaxTapList for the others (bridges, physical ports, other
+// tools' TAPs, veth pairs): 16 times the TAP maximum, 65536 messages. The
+// helper holds at most this many parsed links; a dump past it is an
+// errRtnlTooMany, which a TAP_LIST answers as overflow.
+const rtnlMaxMessages = 16 * role.MaxTapList
+
+// errRtnlTooMany is a dump that did not end within rtnlMaxMessages.
+var errRtnlTooMany = errors.New("rtnetlink: too many messages")
 
 // rtnlRecvBuf is the receive buffer of one read (a dump answers in
 // several).
@@ -446,7 +456,7 @@ func (r *rtnl) do(typ, flags uint16, body []byte) ([]link, error) {
 			}
 		}
 	}
-	return nil, errors.New("rtnetlink: too many messages")
+	return nil, errRtnlTooMany
 }
 
 // getLink reads one link by name (index 0) or index; errNoLink when it

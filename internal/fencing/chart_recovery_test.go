@@ -129,7 +129,25 @@ func TestChart_FencingRecovery(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{RecoveryRequesterRole, RecoveryOperationRequesterRole, RecoveryApproverRole} {
+	// placement_delete: only the placement requester role grants it, and it
+	// grants nothing else on providers/fencing.
+	placementVerb := string(infrav1alpha1.ActionPlacementDelete)
+	granted := false
+	for name, r := range roles {
+		for _, rule := range r.Rules {
+			if !slices.Contains(rule.Resources, "providers/fencing") {
+				continue
+			}
+			if name != RecoveryPlacementRequesterRole {
+				assert.NotContains(t, rule.Verbs, placementVerb, "only %s grants placement_delete (%s)", RecoveryPlacementRequesterRole, name)
+				continue
+			}
+			granted = true
+			assert.Equal(t, []string{placementVerb}, rule.Verbs, "the placement requester role grants only placement_delete")
+		}
+	}
+	assert.True(t, granted, "the chart renders %s", RecoveryPlacementRequesterRole)
+	for _, name := range []string{RecoveryRequesterRole, RecoveryOperationRequesterRole, RecoveryPlacementRequesterRole, RecoveryApproverRole} {
 		r, ok := roles[name]
 		require.True(t, ok, name)
 		for _, rule := range r.Rules {

@@ -470,6 +470,61 @@ func newClaimReleaseExecutor(hostActions *fencing.HostActionExecutor, store *net
 		Prover: &controller.ClaimPlacementProver{Answers: answers, Reader: reader, Providers: providers}}
 }
 
+// newPlacementDeleteEvaluator builds the placement_delete evaluator when the
+// fencing authority and signed host answers are configured (nil otherwise:
+// approved placement_delete requests then stay Approved, unjudged, until
+// they expire). It judges the VM's absence and the host's signed evidence;
+// it never consumes a request or sends anything to a host.
+func newPlacementDeleteEvaluator(authority *fencing.Authority, answers *controller.HostAnswers, reader client.Reader,
+	providers controller.ProviderResolver) *fencing.PlacementDeleteEvaluator {
+	if authority == nil || answers == nil {
+		setupLog.Info("Approved placement_delete requests are not judged: they need the fencing authority and per-host agent enrolment")
+		return nil
+	}
+	return &fencing.PlacementDeleteEvaluator{Authority: authority, Reader: reader,
+		Prover: &controller.PlacementDeleteHost{PlacementDeleteProver: controller.PlacementDeleteProver{
+			ClaimPlacementProver: controller.ClaimPlacementProver{Answers: answers, Reader: reader, Providers: providers}}}}
+}
+
+// newPlacementDeleteExecutor builds the placement_delete executor when the
+// host action executor and the evaluator are configured (nil otherwise:
+// approved placement_delete requests are then only judged, and stay
+// Approved until they expire). It consumes a request whose evidence holds,
+// records the Delete's op_id in the authority log, delivers the
+// administrative grant to the host and completes the request on the host's
+// signed DELETED of that op_id.
+func newPlacementDeleteExecutor(hostActions *fencing.HostActionExecutor,
+	evaluator *fencing.PlacementDeleteEvaluator) *fencing.PlacementDeleteExecutor {
+	if hostActions == nil || evaluator == nil {
+		setupLog.Info("Approved placement_delete requests are not carried out: they need the host action executor")
+		return nil
+	}
+	host, ok := evaluator.Prover.(*controller.PlacementDeleteHost)
+	if !ok {
+		return nil
+	}
+	return &fencing.PlacementDeleteExecutor{HostActions: hostActions, Evaluator: evaluator, Host: host}
+}
+
+// setGoneVMOperations lets the host action executor carry out
+// operation_reinspect and operation_release on a gone VirtualMachine when
+// signed host answers are configured (the placement_delete evaluator's host
+// side): the operation is then named from the host's signed answers, read
+// after the VirtualMachine was read gone uncached through reader. Without
+// them such requests stay Approved until they expire.
+func setGoneVMOperations(hostActions *fencing.HostActionExecutor, evaluator *fencing.PlacementDeleteEvaluator, reader client.Reader) {
+	if hostActions == nil || evaluator == nil {
+		setupLog.Info("Operation actions on a gone VirtualMachine are not carried out: they need the host action executor and " +
+			"per-host agent enrolment")
+		return
+	}
+	host, ok := evaluator.Prover.(*controller.PlacementDeleteHost)
+	if !ok {
+		return
+	}
+	hostActions.GoneVM = &fencing.GoneVMOperations{Reader: reader, Prover: host}
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
 // CRDs are served, with the restore executor when there is one. Without
@@ -477,7 +532,8 @@ func newClaimReleaseExecutor(hostActions *fencing.HostActionExecutor, store *net
 // acted on.
 func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte,
 	maxPending int, executor *fencing.RestoreExecutor, reset *fencing.ResetExecutor, hostActions *fencing.HostActionExecutor,
-	claimReleases *fencing.ClaimReleaseExecutor) error {
+	claimReleases *fencing.ClaimReleaseExecutor, placementDeletes *fencing.PlacementDeleteEvaluator,
+	placementDeleteExec *fencing.PlacementDeleteExecutor) error {
 	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
 	if _, err := mgr.GetRESTMapper().RESTMapping(gk, infrav1alpha1.GroupVersion.Version); err != nil {
 		if meta.IsNoMatchError(err) {
@@ -503,6 +559,9 @@ func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority 
 
 		HostActions:   hostActions,
 		ClaimReleases: claimReleases,
+
+		PlacementDeletes:    placementDeletes,
+		PlacementDeleteExec: placementDeleteExec,
 
 		MaxPendingPerNamespace: maxPending,
 	}).SetupWithManager(mgr)

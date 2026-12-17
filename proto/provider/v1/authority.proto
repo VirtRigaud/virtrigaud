@@ -766,8 +766,35 @@ message HostActionPlacementDelete {
   string owner_namespace = 5;
   string owner_name = 6;
   // evidence_digest is the SHA-256 of the host-signed evidence (the VM
-  // answer and the residue report) the manager acted on.
+  // answer and the residue report) the manager acted on: the SHA-256 of the
+  // domain string "virtrigaud placement delete evidence v1" followed by
+  // placement_answer_digest and residue_answer_digest.
   bytes evidence_digest = 7;
+  // placement_answer_digest is the SHA-256 of the signed answer about the
+  // placement (PRESENT or CREATING) the manager acted on, and
+  // placement_enrolment_id the 16-byte enrolment that signed it. Additive.
+  bytes placement_answer_digest = 8;
+  bytes placement_enrolment_id = 9;
+  // residue_answer_digest is the SHA-256 of the signed host answer whose
+  // residue report listed the placement, and residue_enrolment_id the
+  // 16-byte enrolment that signed it. Additive.
+  bytes residue_answer_digest = 10;
+  bytes residue_enrolment_id = 11;
+  // deleted_answer_digest is, on the finished record of a completed
+  // placement delete only (a Provider-level record), the SHA-256 of the
+  // host's signed answer that the placement is DELETED by op_id, and
+  // deleted_enrolment_id the 16-byte enrolment that signed it; unset on
+  // every per-host record. Additive.
+  bytes deleted_answer_digest = 12;
+  bytes deleted_enrolment_id = 13;
+  // released_op_id is, when the manager counted the placement's busy
+  // operation as released by an operation_release (it admits a Delete of
+  // the VM and nothing else), that operation's 16-byte op_id, and
+  // released_answer_digest the SHA-256 of the host's signed answer that
+  // recorded it FAILED_DIRTY with the release's reason; both unset when no
+  // operation held the placement. Additive.
+  bytes released_op_id = 14;
+  bytes released_answer_digest = 15;
 }
 
 // HostActionClaimRelease records one claim release: the Orphaned network
@@ -812,4 +839,19 @@ message HostActionOperation {
   OperationKind kind = 4;
   // attempt is the operation's attempt number, at least 1.
   uint64 attempt = 5;
+  // Fields 6 to 9 are set, all four, only on the record of an operation
+  // action on a gone VirtualMachine, whose identity the manager read from
+  // the host's signed answers (never from a status); unset otherwise. They
+  // tie the record to those exact signed statements. Additive.
+  //
+  // residue_answer_digest is the SHA-256 of the signed host answer whose
+  // residue report listed the placement held by the operation, and
+  // residue_verified_at the manager's clock when it verified.
+  bytes residue_answer_digest = 6;
+  google.protobuf.Timestamp residue_verified_at = 7;
+  // operation_answer_digest is the SHA-256 of the host's signed answer
+  // about the operation (TaskStatus) that named its identity, and
+  // operation_verified_at the manager's clock when it verified.
+  bytes operation_answer_digest = 8;
+  google.protobuf.Timestamp operation_verified_at = 9;
 }

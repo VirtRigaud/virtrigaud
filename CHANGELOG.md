@@ -5,7 +5,7 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2026-12-16 18:00] - Third-party attribution in releases, signed release checksums, scoped release permissions, governance periods
+## [2026-12-17 08:50] - Third-party attribution in releases, signed release checksums, scoped release permissions, governance periods
 **Author:** @wrkode (William Rizzo)
 
 ### Added
@@ -32,6 +32,101 @@ Release artefacts shipped no third-party licence texts or notices, the published
 ### Impact
 - [ ] Breaking change
 - [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-16 23:30] - A TAP list answers overflow when the link dump is too large; accurate HostResidue message; lab agent restart around the unit alias (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/hostsup/server/rtnl_linux.go`, `internal/agent/hostsup/server/net_linux.go`, `internal/agent/internal/guard/guard.go`: the net helper's link dump counts every link of the host, not only the agent's TAPs, and was bounded at the TAP maximum (4096) too, so a host with that many links failed the dump first and `TAP_LIST` answered `INTERNAL` instead of the documented overflow; residue went Stale and NotMeasured, the network reconcile failed and Creates became unschedulable. The dump bound is now 16 times the TAP maximum (65536 messages), and a dump past it (the link or the bridge VLAN dump) is answered as overflow with no TAP, which callers already fail closed on. Guard `helper-net-tap-list-link-bound`.
+- `internal/controller/host_residue.go`, `docs/clustered-observability.md`: the `HostResidue` message and Warning event said "reported only; nothing is removed" for every reason. They now say by reason: `Tombstoned` items are collected automatically by the agent once it proves them unowned; `Unrecorded`, `Inconsistent` and `TapListOverflow` are reported only and never removed automatically (for a VM that is gone, the operator action `placement_delete`).
+- `test/agent-lab/ch-boot/mh-host.sh`: `boot-units` made the `vrtg-agent.service` alias and reloaded systemd while the agent ran, which left the unit shown inactive with the agent still running (stop did nothing, start looped on the journal lock). It now stops the agent first, makes the alias, reloads, starts it, and fails unless the unit is active with the agent as its main process.
+
+### Added
+- `internal/agent/hostsup/server/net_paging_linux_test.go`, `internal/agent/hostsup/server/net_linux_test.go`, `internal/controller/host_residue_test.go`: tests for a host with the TAP maximum and many other links (listed fully), more TAPs than the maximum with many other links (overflow), a link or VLAN dump past the bound (overflow, not `INTERNAL`), and the residue message by reason.
+
+### Why
+A nested lab run showed a TAP list failing with an internal error on a host with many non-TAP links, a residue message that contradicted the agent's automatic collection, and a harness step that left the agent unit inactive while it ran.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-16 22:00] - operation_reinspect and operation_release settle a held operation of a gone VirtualMachine from the host's signed answers (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/infra.virtrigaud.io_fencingrecoveryrequests.yaml`: `parameters.operation.bindingID` (optional, 32 lower-case hex characters) selects the gone-VM form of `operation_reinspect` and `operation_release`: the request names the placement (`vm.uid` and `bindingID`) and, optionally, `opID` (without it, the operation that holds the placement). `opID` is now optional only in that form (CEL: `has(self.opID) || has(self.bindingID)`). Additive (v1alpha1, development builds only); the spec digest of existing requests is unchanged.
+- `internal/fencing/hostaction_operation_gone.go`, `internal/fencing/hostaction_executor.go`: `GoneVMOperations` (`HostActionExecutor.GoneVM`). In the gone-VM form the VirtualMachine must be gone (read uncached by name and in a paged cluster-wide list by uid, as for `placement_delete`; present: rejected, being deleted: waits); then, asked after that reading, the host's fresh verified residue report must list the placement for the request's Provider and owner, held by the named (or reported) operation, and the host's fresh verified signed `TaskStatus` answer about that operation under its active enrolment, signed under the same enrolment and store, must record it `OUTCOME_UNKNOWN` for the request's VM UID and binding with a kind and attempt. The identity so read is written into the per-host `host_action` record under that enrolment and store at an evaluation, before anything is sent (never from the answer the driver hands over); from then on the request is an ordinary operation action. Approvals, seal, verbs, the regulated profile's count, grant shape and agent admission are unchanged. Messages never name another tenant's object or the recorded owner.
+- `internal/controller/placement_delete_host.go`, `cmd/manager/fencing.go`, `cmd/manager/main.go`: `PlacementDeleteHost.HeldOperationAnswer` (the signed operation answer under the host's active enrolment, Provider checked by uid) and the operation answer's attempt and store; wired with the manager's uncached reader when per-host agent enrolment and the host action executor are configured.
+- `proto/provider/v1/authority.proto`, `proto/rpc/provider/v1/authority.pb.go`, `proto/rpc/provider/v1/host_action_test.go`, `internal/fencing/hostaction_operation.go`, `internal/fencing/logrecord_hostaction.go`, `internal/fencing/placementdelete_record.go`: audit fields, additive and field-pinned. `HostActionOperation` 6 to 9 (`residue_answer_digest`, `residue_verified_at`, `operation_answer_digest`, `operation_verified_at`): a gone-VM operation record names the SHA-256 of the exact signed residue answer and TaskStatus answer its identity was read from and when each verified; all four or none (checked on write, read and checkpoint carry), and an operation without them encodes byte for byte as before. `HostActionPlacementDelete` 14 and 15 (`released_op_id`, `released_answer_digest`): when `placement_delete` counts a busy operation released, its per-host and finished records name that op_id and the digest of the signed answer that showed it; both or neither. `PlacementOperationAnswer.AnswerDigest` (SHA-256 of the verified signed answer).
+- `internal/fencing/hostaction_executor.go`: an operation action's `status.hosts[].reason` always names the op_id its record pinned.
+- `internal/fencing/mutation_guard_goneop.go`, `internal/fencing/mutation_guard.go`, `internal/fencing/lock_test.go`, `hack/agent-mutation.sh`: guards `fencing-gone-op-*`, `fencing-placement-released-proof` and `fencing-placement-record-released`, each killed by a test.
+- `internal/fencing/recovery_goneop_test.go`, `internal/fencing/recovery_placementdelete_exec_test.go`, `internal/controller/placement_delete_host_test.go`: envtest against the agent's real operation store in fencing mode: a launch held `OUTCOME_UNKNOWN` of a gone VM, `placement_delete` waiting `PlacementBusy`, `operation_release` naming no op_id (identity from the host's answers, kept across a restart), then `placement_delete` `Completed` on `DELETED` and `claim_release` completing; a `placement_delete`'s own Delete held `OUTCOME_UNKNOWN` released and deleted by a new request; a reinspection that proves nothing; refusals (VM present, being deleted, unverified, stale, pre-reading, other-host, other-enrolment, other-store answers, unmeasured report, another Provider or owner, a named op_id not holding the placement, not `OUTCOME_UNKNOWN`, another VM or binding); no host answers; the regulated profile; the CRD rules.
+
+### Changed
+- `internal/fencing/placementdelete.go`: a placement whose busy operation the host signs released (`FAILED_DIRTY` with the reason `operation_release`, fresh, same enrolment and store, the placement's VM UID and binding) no longer waits `PlacementBusy`, also when it is `CREATING` (a released launch); the VirtualMachine-gone read is shared with the gone-VM form.
+- `internal/fencing/placementdelete_exec.go`: a placement delete's Delete held `OUTCOME_UNKNOWN` names the gone-VM form to settle it.
+- `docs/fencing-recovery-requests.md`, `docs/operation-grants-manager.md`, `docs/network-address-claims.md`, `examples/fencing-recovery-request.yaml`, `internal/fencing/recovery_seal_test.go`: the gone-VM form, its checks, its audit fields and the release-then-`placement_delete` sequence; without `opID` approvers approve whatever operation holds the placement when the record is written (pinned then and shown in the status; include `opID`, always in the regulated profile); a request's `vm.namespace`/`vm.name` is only a label when the host recorded no owner; the "not implemented" entry and the known limitation it closes are removed; an example request (and the stale "only judged" note on the `placement_delete` example corrected).
+
+### Why
+A placement whose operation ended `OUTCOME_UNKNOWN` stays busy on its host; once its VirtualMachine was force-deleted no status named the operation, so it could never be settled and `placement_delete` waited `PlacementBusy` for good. The identity now comes only from the host's own fresh signed answers, and the host still matches it against its own record.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-16 21:00] - placement_delete carried out: one recorded op_id, the host's own Delete, completed only on its signed DELETED (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/placementdelete_exec.go`, `internal/fencing/recovery_controller.go`: `PlacementDeleteExecutor` (`RecoveryReconciler.PlacementDeleteExec`) carries out an approved `placement_delete`. Every evaluation check runs again immediately before the request is consumed, before its record is written and before each delivery (the request's own recorded Delete never counts as holding the placement). The manager draws the Delete's op_id once and appends the per-host `host_action` record (`placement_delete`) before anything is sent; the first record is the one the request follows, so a restart never draws a second op_id. Each pass asks the host about the op_id (signed `TaskStatus`) first and delivers the grant only while the host records nothing under it and before `notAfter` (paced redelivery while the host runs it, answered `ALREADY_APPLIED`). The request completes only when the host signs the operation `COMPLETED` with the record's identity (a `DELETE` of the VM UID and binding under the record's enrolment whose intent digest is the record's body digest) and then signs the placement `DELETED` with `delete_op_id` equal to the op_id; the finished record is written first and carries that `DELETED` answer's digest and signing enrolment (`Authority.FinishPlacementDelete`; required on a completed placement delete's finished record, refused anywhere else). The `notAfter` is read again immediately before every send, so the checks before it never let a grant out after it; a stored record that cannot be read ends the request at `notAfter`. `vm_running`, `VM_NOT_OWNED`, `VM_BINDING_STALE`, `PROVIDER_MISMATCH`, `VM_BUSY`, `PRECONDITION_FAILED`, a full request index, `grant_invalid`, a quarantined store, an agent that answers Unimplemented, `FAILED_CLEAN`/`FAILED_DIRTY`, `OUTCOME_UNKNOWN` (named op_id), another identity or enrolment, or a `DELETED` of another op_id end it `Failed` with the finished record; `REQUEST_CONSUMED`/`OP_ID_CONFLICT` are final only when the host holds no operation under the op_id; passing refusals and an unreachable host are retried until `notAfter`. Events `PlacementDeleteAccepted`, `PlacementDeleted`, `PlacementDeleteRefused`; reason `PlacementDeleted`. Claims are not released by it: `claim_release` then completes on the host's `DELETED`.
+- `internal/fencing/placementdelete_record.go`, `internal/fencing/logrecord_hostaction.go`: the `placement_delete` host action record (`PlacementDeleteRecord`): VM UID, binding, op_id, `allow_running`, owner, the digest and signing enrolment of the answer about the placement and of the residue answer, and their evidence digest (`PlacementEvidenceDigest`), checked on write, read and checkpoint carry (the record's enrolment is the evidence's, and only a per-host `placement_delete` record carries one).
+- `internal/controller/placement_delete_host.go`, `cmd/manager/fencing.go`, `cmd/manager/main.go`: `PlacementDeleteHost`, the host side: the signed operation answer about the op_id (verified as every operation answer is, in the host ledger's session where it applies), and the delivery of the administrative grant only to a host held in fencing mode whose agent advertises API version 11, that completed its activation of the term's epoch under the record's enrolment, and whose host ledger adopted a session (the grant's epoch and `attestation_id`); an agent that answers `Admin` Unimplemented is reported as such. Wired after the evaluator when the host action executor exists.
+- `proto/provider/v1/authority.proto`, `proto/rpc/provider/v1/authority.pb.go`, `proto/rpc/provider/v1/host_action_test.go`: `HostActionPlacementDelete` fields 8 to 13 (`placement_answer_digest`, `placement_enrolment_id`, `residue_answer_digest`, `residue_enrolment_id`; `deleted_answer_digest`, `deleted_enrolment_id` on a completed finished record only), additive; field numbers pinned.
+- `internal/fencing/mutation_guard_placementdelete.go`, `internal/controller/mutation_guard.go`: guards `fencing-placement-evidence-same-store`, `fencing-placement-record-evidence-digest`, `fencing-placement-exec-*` and `placement-deliver-*`, each killed by a test.
+- `internal/fencing/recovery_placementdelete_exec_test.go`, `internal/fencing/recovery_placementdelete_exec_more_test.go`, `internal/fencing/recovery_placementdelete_exec_review_test.go`, `internal/controller/placement_delete_host_test.go`, `hack/agent-mutation.sh` (the placement delete guards join the fencing guards it switches off): envtest end to end against the agent's real operation store in fencing mode (consumed, recorded, one Delete admitted and run, `Completed` on `DELETED` by the op_id, then `claim_release` completing); a VM that re-appears or stale evidence before the record or the send (nothing sent); `whenRunning` `Refuse` (`vm_running`, the host's audit kept) and `Stop`; restarts and redelivery with one op_id and one Delete; an unreachable host until `notAfter`; a release agent; a mismatched intent digest, `delete_op_id` or enrolment never `Completed`; taken liveness; final and retried refusals; a finished record never acted on again; `notAfter` passing during the checks before a send (nothing sent); an unreadable record failing at `notAfter`; the finished record's `DELETED` proof; the delivery's gates and the signed answers.
+
+### Changed
+- `internal/fencing/placementdelete.go`, `internal/fencing/claimrelease_executor.go`, `internal/controller/network_claim_prover.go`, `internal/controller/placement_delete_prover.go`: the evidence names its operation store (and, for `DELETED`, the Delete's op_id; for the residue answer, its digest); the residue answer must name the store the answer about the placement names. Without the executor the evaluator still leaves a request `Approved` (`PlacementDeletePending`).
+- `internal/providers/contracts/host_authority.go`, `internal/transport/grpc/client_authority.go`: `AdminOrder.AttestationID`, passed to the grant minter.
+- `docs/fencing-recovery-requests.md`, `docs/network-address-claims.md`, `docs/operation-grants-manager.md`: how a placement delete is carried out, its records, completion rule, failure handling and restarts; `DELETED` is now obtainable by `placement_delete` and then `claim_release`; the known limitation and the "not implemented" entry it closes are replaced by the residuals that remain (a gone VM's held operation cannot be settled yet).
+
+### Why
+A VirtualMachine removed without a completed Delete on its host kept its placement there for good, its network address claims Orphaned and its VM leaf taken. The host now deletes it by its own Delete plan on an approved request, exactly once, with the authority log written before any effect, and the request completes only on the host's own signed proof.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-16 18:00] - placement_delete recovery requests judged up to Approved, not carried out yet (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `api/infra.virtrigaud.io/v1alpha1/zz_generated.deepcopy.go`, `charts/virtrigaud/files/dev-crds/infra.virtrigaud.io_fencingrecoveryrequests.yaml`: the `FencingRecoveryRequest` action `placement_delete` and `parameters.placementDelete` (`vm{namespace,name,uid}`, `bindingID`, `whenRunning: Refuse|Stop`, default `Refuse`), with CEL rules: the parameters are required for the action and only for it, and the request names exactly one host. Additive (v1alpha1, development builds only).
+- `internal/fencing/placementdelete.go`, `internal/fencing/recovery_controller.go`: `PlacementDeleteEvaluator`. After the standard evaluation approves a request, every evaluation checks, failing closed: the host is a Host of the target Provider (by uid) and the Provider is not held; the VirtualMachine is gone, read uncached by namespace and name and in a paged cluster-wide list by uid (one being deleted is waited for; another namespace's object is never named); the host's fresh verified answer signs the placement `PRESENT` or `CREATING` (`DELETED`, `NO_RECORD` and `OTHER_BINDING` reject the request); the host's measured residue report, signed under the same enrolment and from a recent snapshot, lists the placement as a record of the request's Provider and VM (the recorded owner is never named); a placement an operation still holds (a busy operation, or `CREATING`) waits (`PlacementBusy`, settle it first), never reading as pending; a running VMM passes only with `whenRunning: Stop`. A VM found by name or by uid gives one message (no existence oracle). New reasons `PlacementDeletePending`, `PlacementOwnerPresent`, `PlacementAlreadyDeleted`, `PlacementNotHeld`, `PlacementOwnerMismatch`, `PlacementEvidenceMissing`, `PlacementResidueUnreported`, `PlacementBusy`, `PlacementVMRunning`. Nothing is consumed and nothing is sent to a host: a request whose evidence holds stays `Approved` until its `notAfter`.
+- `internal/controller/placement_delete_prover.go`, `cmd/manager/fencing.go`, `cmd/manager/main.go`: `PlacementDeleteProver`, the host's signed residue report as evidence (verified as the Host heartbeat's answer is, in the host ledger's session where it applies), and the evaluator wired beside `claim_release`.
+- `charts/virtrigaud/templates/fencing-recovery.yaml`, `charts/virtrigaud/values.yaml`, `internal/fencing/recovery_seal.go`: the opt-in ClusterRole `virtrigaud-fencing-placement-requester`, bound to nobody, the only one granting the `placement_delete` verb; `virtrigaud-fencing-operation-requester` does not.
+- `internal/fencing/mutation_guard_placementdelete.go`: mutation guards `fencing-placement-delete-*`, `fencing-placement-evidence-*`, `fencing-placement-residue-*`, `fencing-placement-not-busy` and `fencing-placement-when-running`, each killed by a test.
+- `internal/fencing/placementdelete_test.go`, `internal/fencing/recovery_placementdelete_test.go`, `internal/fencing/chart_recovery_test.go`, `internal/fencing/recovery_env_test.go`, `internal/fencing/recovery_seal_test.go`, `internal/fencing/lock_test.go`: the approved path with fresh evidence; refusals with nothing consumed (VM present by name, by uid elsewhere and on a later list page, a Host of another Provider, a held Provider, stale or unverified evidence, `DELETED`, `NO_RECORD`, `OTHER_BINDING`, no or unmeasured residue report, owner and Provider mismatch, a busy or `CREATING` placement, running with `Refuse`); one message for a VM found by name or by uid; `Stop` accepted; role separation, self-approval and two approvers in the regulated profile; the CRD rules; the spec digest over every parameter; the chart's role.
+
+### Changed
+- `internal/fencing/recovery.go`: the regulated profile needs two approvers for `placement_delete`, as for `operation_release`.
+- `docs/fencing-recovery-requests.md`, `examples/fencing-recovery-request.yaml`: `placement_delete`, its opt-in role, `whenRunning`, approvals, the evidence checked, what is not carried out yet, and the accepted residual that an owner mismatch can confirm a guessed owner (each guess costs an approved request).
+
+### Why
+A VirtualMachine removed without a completed Delete on its host leaves its placement there for good, keeping its network address claims Orphaned and a VM leaf taken. This is the first step of an operator action to remove it: operators can file the request and see, before anything can be executed, whether the VM is provably gone and what the host's signed evidence says.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
 - [ ] Config change only
 - [ ] Documentation only
 

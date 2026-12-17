@@ -168,6 +168,34 @@ func (a *Authority) FinishClaimRelease(ctx context.Context, providerUID, request
 	})
 }
 
+// FinishPlacementDelete appends the finished record of placement_delete
+// request requestUID as FinishHostAction does; a completed delete's record
+// also carries pd, the request's placement delete with the host's DELETED
+// answer digest and its signing enrolment (required). A finished record
+// already in the log is returned as it is.
+func (a *Authority) FinishPlacementDelete(ctx context.Context, providerUID, requestUID, specDigest string, completed bool,
+	pd *PlacementDeleteRecord) (LogRecord, error) {
+	h := HostActionRecord{Action: HostActionPlacementDelete, RequestUID: requestUID, SpecDigest: specDigest, Finished: true,
+		Completed: completed}
+	if completed {
+		h.PlacementDelete = pd.DeepCopy()
+	}
+	if err := checkHostAction(LogRecord{HostAction: &h}); err != nil {
+		return LogRecord{}, fmt.Errorf("finish placement delete: %w", err)
+	}
+	return a.appendLogRecord(ctx, providerUID, true, func(v view, hist RecoveryHistory) (*LogRecord, *LogRecord, error) {
+		if !hist.Consumed[requestUID] {
+			return nil, nil, fmt.Errorf("finish placement delete for request %s: %w", requestUID, ErrRequestNotConsumed)
+		}
+		if c, done := finishedIn(v.recs, requestUID); done {
+			hh := h
+			hh.Completed, hh.PlacementDelete = c, nil
+			return nil, &LogRecord{Kind: LogRecordHostAction, HostAction: &hh}, nil
+		}
+		return &LogRecord{Kind: LogRecordHostAction, HostAction: &h}, nil, nil
+	})
+}
+
 // HostActionRecords returns the per-host host action records of request
 // requestUID in providerUID's authority log (from the newest checkpoint on),
 // by host: the first one of each host, whether it lies after the newest

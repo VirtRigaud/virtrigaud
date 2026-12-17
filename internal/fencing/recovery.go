@@ -148,10 +148,15 @@ const (
 // operation_release (an administrative decision that ends a VM operation
 // whose outcome nobody established). operation_reinspect needs one there
 // too: it records only an effect the host itself proved, as its own
-// recovery would. Every consumed request record therefore names at least
-// two distinct people.
+// recovery would. placement_delete needs two there as well: it removes a
+// VM's disks and may stop the VM, which cannot be undone. Every consumed
+// request record therefore names at least two distinct people.
 func RequiredApprovers(profile RecoveryProfile, action infrav1alpha1.FencingRecoveryAction) int {
-	if profile == RecoveryProfileRegulated && (action.GenerationBumping() || action == infrav1alpha1.ActionOperationRelease) {
+	if profile != RecoveryProfileRegulated {
+		return 1
+	}
+	if action.GenerationBumping() || action == infrav1alpha1.ActionOperationRelease ||
+		(action == infrav1alpha1.ActionPlacementDelete && !mutationOff(guardPlacementDeleteTwoApprovers)) {
 		return 2
 	}
 	return 1

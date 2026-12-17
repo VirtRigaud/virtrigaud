@@ -80,6 +80,10 @@ type HostActionRecord struct {
 	// ClaimRelease is, for a claim release's per-host record, the claims it
 	// releases and the verified proof it releases them on; nil otherwise.
 	ClaimRelease *ClaimReleaseRecord
+	// PlacementDelete is, for a placement delete's per-host record, the
+	// placement the host deletes, the op_id the manager minted for it and
+	// the evidence it acted on; nil otherwise.
+	PlacementDelete *PlacementDeleteRecord
 }
 
 // maxHostActionNameLen bounds the host name a host action record names (a
@@ -88,7 +92,8 @@ const maxHostActionNameLen = 253
 
 // hostActionNeedsStore reports whether action requires the host's store.
 func hostActionNeedsStore(action string) bool {
-	return action == HostActionQuarantine || action == HostActionJumpApproval || operationHostAction(action)
+	return action == HostActionQuarantine || action == HostActionJumpApproval || operationHostAction(action) ||
+		action == HostActionPlacementDelete
 }
 
 // checkHostAction refuses a host action record that does not name its
@@ -102,7 +107,7 @@ func checkHostAction(rec LogRecord) error {
 	}
 	switch h.Action {
 	case HostActionQuarantine, HostActionFence, HostActionJumpApproval, HostActionReenrol, HostActionOperationReinspect,
-		HostActionOperationRelease, HostActionClaimRelease:
+		HostActionOperationRelease, HostActionClaimRelease, HostActionPlacementDelete:
 	default:
 		return fmt.Errorf("%w: a host action record names the unknown action %q", errRecordInvalid, h.Action)
 	}
@@ -120,6 +125,13 @@ func checkHostAction(rec LogRecord) error {
 		switch {
 		case h.Operation != nil:
 			return fmt.Errorf("%w: a Provider-level host action record names an operation", errRecordInvalid)
+		case h.PlacementDelete != nil && (!h.Finished || !h.Completed || h.Action != HostActionPlacementDelete ||
+			h.PlacementDelete.checkProof() != nil):
+			return fmt.Errorf("%w: a Provider-level host action record names a placement delete that is not the proof of a "+
+				"completed placement delete's finished record", errRecordInvalid)
+		case h.Finished && h.Completed && h.Action == HostActionPlacementDelete && h.PlacementDelete == nil &&
+			!mutationOff(guardPlacementExecFinishedProof):
+			return fmt.Errorf("%w: a completed placement delete's finished record names no DELETED proof", errRecordInvalid)
 		case h.ClaimRelease != nil && (!h.Finished || !h.Completed || h.Action != HostActionClaimRelease ||
 			len(h.ClaimRelease.EnrolmentID) != recordIDLen || h.ClaimRelease.check() != nil):
 			return fmt.Errorf("%w: a Provider-level host action record names a claim release that is not the proof of a completed "+
@@ -161,6 +173,16 @@ func checkHostAction(rec LogRecord) error {
 		return fmt.Errorf("%w: a per-host claim release names its enrolment as the record's own", errRecordInvalid)
 	case h.ClaimRelease != nil && h.ClaimRelease.check() != nil:
 		return fmt.Errorf("%w: a claim release record: %v", errRecordInvalid, h.ClaimRelease.check())
+	case (h.Action == HostActionPlacementDelete) != (h.PlacementDelete != nil):
+		return fmt.Errorf("%w: a placement delete in a record that is not a placement delete, or a placement delete without one",
+			errRecordInvalid)
+	case h.PlacementDelete != nil && h.PlacementDelete.check() != nil:
+		return fmt.Errorf("%w: a placement delete record: %v", errRecordInvalid, h.PlacementDelete.check())
+	case h.PlacementDelete != nil && h.PlacementDelete.hasProof():
+		return fmt.Errorf("%w: a per-host placement delete record names a DELETED proof", errRecordInvalid)
+	case h.PlacementDelete != nil && rec.EnrolmentID != hex.EncodeToString(h.PlacementDelete.PlacementEnrolmentID):
+		return fmt.Errorf("%w: a placement delete record names another enrolment than the one that signed its evidence",
+			errRecordInvalid)
 	case (h.Action == HostActionReenrol) != (h.RekeyRequest != ""):
 		return fmt.Errorf("%w: a re-key request value in a record that is not a re-enrolment, or a re-enrolment without one",
 			errRecordInvalid)
@@ -185,12 +207,14 @@ func hostActionMessage(h HostActionRecord) (*providerv1.HostAction, error) {
 	m := &providerv1.HostAction{Action: h.Action, StoreId: store, TargetCounter: h.TargetCounter, Counter: h.Counter,
 		Finished: h.Finished, Completed: h.Completed, RekeyRequest: h.RekeyRequest}
 	if o := h.Operation; o != nil {
-		m.Operation = &providerv1.HostActionOperation{OpId: bytes.Clone(o.OpID), BindingId: bytes.Clone(o.BindingID), VmUid: o.VMUID,
-			Kind: o.Kind, Attempt: o.Attempt}
+		m.Operation = o.message()
 	}
 	if c := h.ClaimRelease; c != nil {
 		m.ClaimRelease = &providerv1.HostActionClaimRelease{VmUid: c.VMUID, BindingId: bytes.Clone(c.BindingID),
 			Claims: slices.Clone(c.Claims), Proof: c.Proof, AnswerDigest: bytes.Clone(c.AnswerDigest), EnrolmentId: bytes.Clone(c.EnrolmentID)}
+	}
+	if d := h.PlacementDelete; d != nil {
+		m.PlacementDelete = d.message()
 	}
 	return m, nil
 }
@@ -205,8 +229,7 @@ func hostActionRecordOf(p *providerv1.HostAction, requestUID string, specDigest 
 		h.StoreID = hex.EncodeToString(p.GetStoreId())
 	}
 	if o := p.GetOperation(); o != nil {
-		h.Operation = &HostActionOperation{OpID: bytes.Clone(o.GetOpId()), BindingID: bytes.Clone(o.GetBindingId()), VMUID: o.GetVmUid(),
-			Kind: o.GetKind(), Attempt: o.GetAttempt()}
+		h.Operation = hostActionOperationOf(o)
 	}
 	if c := p.GetClaimRelease(); c != nil {
 		h.ClaimRelease = &ClaimReleaseRecord{VMUID: c.GetVmUid(), BindingID: bytes.Clone(c.GetBindingId()),
@@ -215,6 +238,9 @@ func hostActionRecordOf(p *providerv1.HostAction, requestUID string, specDigest 
 		if len(h.ClaimRelease.EnrolmentID) == 0 {
 			h.ClaimRelease.EnrolmentID = nil
 		}
+	}
+	if d := p.GetPlacementDelete(); d != nil {
+		h.PlacementDelete = placementDeleteRecordOf(d)
 	}
 	return h
 }
@@ -256,16 +282,20 @@ func hostActionOf(m *providerv1.EALRecord, rec *LogRecord) error {
 func (h HostActionRecord) Equal(o HostActionRecord) bool {
 	ho, oo := h.Operation, o.Operation
 	hc, oc := h.ClaimRelease, o.ClaimRelease
+	hp, op := h.PlacementDelete, o.PlacementDelete
 	h.Operation, o.Operation = nil, nil
 	h.ClaimRelease, o.ClaimRelease = nil, nil
-	if h != o || (ho == nil) != (oo == nil) || (hc == nil) != (oc == nil) {
+	h.PlacementDelete, o.PlacementDelete = nil, nil
+	if h != o || (ho == nil) != (oo == nil) || (hc == nil) != (oc == nil) || (hp == nil) != (op == nil) {
 		return false
 	}
 	if hc != nil && !hc.Equal(*oc) {
 		return false
 	}
-	return ho == nil || (bytes.Equal(ho.OpID, oo.OpID) && bytes.Equal(ho.BindingID, oo.BindingID) && ho.VMUID == oo.VMUID &&
-		ho.Kind == oo.Kind && ho.Attempt == oo.Attempt)
+	if hp != nil && !hp.Equal(*op) {
+		return false
+	}
+	return ho == nil || ho.Equal(*oo)
 }
 
 // Equal reports whether s and o are the same carried record.

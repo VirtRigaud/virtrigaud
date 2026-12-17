@@ -19,9 +19,11 @@ package providerv1
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // These tests pin the host action record payload (HostAction, the payload
@@ -33,7 +35,10 @@ const hostActionPlacementDeleteName = "provider.v1.HostActionPlacementDelete"
 
 func fullHostActionPlacementDelete() *HostActionPlacementDelete {
 	return &HostActionPlacementDelete{VmUid: "7d1e0000-0000-4000-8000-000000000001", BindingId: fill(0x9a, 16),
-		OpId: fill(0x0c, 16), AllowRunning: true, OwnerNamespace: "tenant-a", OwnerName: "web-1", EvidenceDigest: fill(0xe1, 32)}
+		OpId: fill(0x0c, 16), AllowRunning: true, OwnerNamespace: "tenant-a", OwnerName: "web-1", EvidenceDigest: fill(0xe1, 32),
+		PlacementAnswerDigest: fill(0xa1, 32), PlacementEnrolmentId: fill(0xa2, 16), ResidueAnswerDigest: fill(0xb1, 32),
+		ResidueEnrolmentId: fill(0xb2, 16), DeletedAnswerDigest: fill(0xc1, 32), DeletedEnrolmentId: fill(0xc2, 16),
+		ReleasedOpId: fill(0xd1, 16), ReleasedAnswerDigest: fill(0xd2, 32)}
 }
 
 func TestHostAction_PlacementDeleteRoundTrip(t *testing.T) {
@@ -72,6 +77,14 @@ func TestHostAction_FieldNumbersPinned(t *testing.T) {
 		{"owner_namespace", 5, protoreflect.StringKind, "", false},
 		{"owner_name", 6, protoreflect.StringKind, "", false},
 		{"evidence_digest", 7, protoreflect.BytesKind, "", false},
+		{"placement_answer_digest", 8, protoreflect.BytesKind, "", false},
+		{"placement_enrolment_id", 9, protoreflect.BytesKind, "", false},
+		{"residue_answer_digest", 10, protoreflect.BytesKind, "", false},
+		{"residue_enrolment_id", 11, protoreflect.BytesKind, "", false},
+		{"deleted_answer_digest", 12, protoreflect.BytesKind, "", false},
+		{"deleted_enrolment_id", 13, protoreflect.BytesKind, "", false},
+		{"released_op_id", 14, protoreflect.BytesKind, "", false},
+		{"released_answer_digest", 15, protoreflect.BytesKind, "", false},
 	}, true)
 	if got := string((&HostActionPlacementDelete{}).ProtoReflect().Descriptor().FullName()); got != hostActionPlacementDeleteName {
 		t.Errorf("HostActionPlacementDelete full name = %q", got)
@@ -94,5 +107,44 @@ func TestHostAction_UnsetPlacementDeleteEncodesAsBefore(t *testing.T) {
 	want = append(want, 0x18, 9)
 	if !bytes.Equal(got, want) {
 		t.Errorf("encoding = %x, want %x", got, want)
+	}
+}
+
+// TestHostAction_OperationFieldsPinned pins an operation action's
+// operation, whose fields 6 to 9 (the signed answers a gone VirtualMachine's
+// operation was named from) are additive: an operation without them encodes
+// byte for byte as before they existed.
+func TestHostAction_OperationFieldsPinned(t *testing.T) {
+	checkFields(t, (&HostActionOperation{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"op_id", 1, protoreflect.BytesKind, "", false},
+		{"binding_id", 2, protoreflect.BytesKind, "", false},
+		{"vm_uid", 3, protoreflect.StringKind, "", false},
+		{"kind", 4, protoreflect.EnumKind, "provider.v1.OperationKind", false},
+		{"attempt", 5, protoreflect.Uint64Kind, "", false},
+		{"residue_answer_digest", 6, protoreflect.BytesKind, "", false},
+		{"residue_verified_at", 7, protoreflect.MessageKind, "google.protobuf.Timestamp", false},
+		{"operation_answer_digest", 8, protoreflect.BytesKind, "", false},
+		{"operation_verified_at", 9, protoreflect.MessageKind, "google.protobuf.Timestamp", false},
+	}, true)
+	m := &HostActionOperation{OpId: fill(0x0c, 16), BindingId: fill(0x9a, 16), VmUid: "vm", Kind: OperationKind_OPERATION_KIND_CREATE,
+		Attempt: 1, ResidueAnswerDigest: fill(0xb1, 32), ResidueVerifiedAt: timestamppb.New(time.Unix(1700000000, 0)),
+		OperationAnswerDigest: fill(0xa1, 32), OperationVerifiedAt: timestamppb.New(time.Unix(1700000001, 0))}
+	assertEveryFieldSet(t, m)
+	if got := roundTrip(t, m); !proto.Equal(got, m) {
+		t.Errorf("round trip = %v, want %v", got, m)
+	}
+	plain := &HostActionOperation{OpId: fill(0x0c, 16), BindingId: fill(0x9a, 16), VmUid: "vm", Kind: OperationKind_OPERATION_KIND_CREATE,
+		Attempt: 1}
+	got, err := proto.MarshalOptions{Deterministic: true}.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{0x0a, 16}
+	want = append(want, fill(0x0c, 16)...)
+	want = append(want, 0x12, 16)
+	want = append(want, fill(0x9a, 16)...)
+	want = append(want, 0x1a, 2, 'v', 'm', 0x20, byte(OperationKind_OPERATION_KIND_CREATE), 0x28, 1)
+	if !bytes.Equal(got, want) {
+		t.Errorf("an operation without the gone-VM fields encodes as %x, want %x", got, want)
 	}
 }
