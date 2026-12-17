@@ -210,7 +210,18 @@ message TimeProof {
   // "virtrigaud.time-proof.v1" and one zero byte, then source's length
   // (1 byte) and source, the nonce, midpoint as Unix nanoseconds (8 bytes,
   // big-endian, two's complement) and radius_ms (4 bytes, big-endian).
+  // Empty when roughtime_reply is set.
   bytes signature = 5;
+  // roughtime_reply, when set, is the reply of a Roughtime server (IETF
+  // framing, draft-08 or draft-11, at most 2048 bytes) whose long-term key
+  // the host pins for source, and signature is empty. The request's nonce
+  // is the Roughtime chain nonce of no previous reply and a blind of the
+  // first 32 bytes of SHA-512 over the 29 ASCII bytes
+  // "virtrigaud.roughtime-proof.v1" and one zero byte, source's length (1
+  // byte) and source, and nonce. midpoint and radius_ms are the reply's
+  // signed midpoint and radius. The host verifies the reply itself; the
+  // manager that relays it cannot alter it.
+  bytes roughtime_reply = 6;
 }
 
 // ---------------------------------------------------------------------------

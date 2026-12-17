@@ -19,8 +19,11 @@ package grantverify
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha512"
 	"encoding/binary"
 	"time"
+
+	"github.com/cloudflare/roughtime/protocol"
 
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -30,8 +33,15 @@ import (
 // its time, carried beside a time synchronisation grant
 // (TimeSyncRequest.time_proofs). A host in clock probation after a reset
 // leaves it only on a proof from a current pinned source that the reset's
-// time sources do not include. This is a Roughtime-style stand-in, not the
-// Roughtime protocol: one signature, a midpoint and a radius.
+// time sources do not include.
+//
+// A proof takes one of two forms. A Roughtime proof carries the reply of a
+// Roughtime server (IETF draft-08 or draft-11 framing) to a request whose
+// nonce is bound to the host's challenge (RoughtimeProofNonce): the host
+// verifies the server's own signatures under the pinned long-term key, so
+// the manager that relays the proof cannot make one up. A signed proof is
+// the development stand-in: one Ed25519 signature by the pinned key over
+// TimeProofSignatureInput, made by a key file on the manager.
 
 // Time proof constants.
 const (
@@ -41,7 +51,38 @@ const (
 	MaxTimeProofs = 4
 	// MaxTimeProofRadius is the largest radius a proof may have.
 	MaxTimeProofRadius = 10 * time.Second
+	// RoughtimeProofDomain starts the input of a Roughtime proof's blind.
+	RoughtimeProofDomain = "virtrigaud.roughtime-proof.v1\x00"
+	// MaxRoughtimeReply bounds a Roughtime proof's reply.
+	MaxRoughtimeReply = 2048
+	// roughtimeNonceSize is the size of an IETF Roughtime nonce and blind.
+	roughtimeNonceSize = 32
 )
+
+// roughtimeVersions are the Roughtime versions a proof may answer in.
+var roughtimeVersions = []protocol.Version{protocol.VersionDraft11, protocol.VersionDraft08}
+
+// RoughtimeProofBlind is the blind of the Roughtime request a proof for
+// source and the host's time challenge nonce is fetched with: the first 32
+// bytes of SHA-512 over RoughtimeProofDomain, source's length (1 byte) and
+// source, and nonce.
+func RoughtimeProofBlind(source string, nonce []byte) []byte {
+	h := sha512.New()
+	h.Write([]byte(RoughtimeProofDomain))
+	h.Write([]byte{byte(len(source))})
+	h.Write([]byte(source))
+	h.Write(nonce)
+	return h.Sum(nil)[:roughtimeNonceSize]
+}
+
+// RoughtimeProofNonce is the nonce of that request: the Roughtime chain
+// nonce of no previous reply and RoughtimeProofBlind. A reply for it was
+// signed after the host drew its challenge.
+func RoughtimeProofNonce(source string, nonce []byte) []byte {
+	n := make([]byte, roughtimeNonceSize)
+	protocol.CalculateChainNonce(n, nil, RoughtimeProofBlind(source, nonce))
+	return n
+}
 
 // RuleTimeProof is the rule of a time proof that does not verify.
 const RuleTimeProof Rule = "time_proof"
@@ -86,7 +127,7 @@ func VerifyTimeProof(p *providerv1.TimeProof, pins []ClockPin, nonce []byte, wal
 		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof is for another challenge")
 	case p.GetMidpoint() == nil || p.GetMidpoint().CheckValid() != nil:
 		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof has no valid midpoint")
-	case time.Duration(p.GetRadiusMs())*time.Millisecond > MaxTimeProofRadius:
+	case time.Duration(p.GetRadiusMs())*time.Millisecond > MaxTimeProofRadius && !mutationOff(guardTimeProofRadius):
 		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof's radius is above %s", MaxTimeProofRadius)
 	}
 	var key []byte
@@ -98,10 +139,61 @@ func VerifyTimeProof(p *providerv1.TimeProof, pins []ClockPin, nonce []byte, wal
 	if key == nil {
 		return VerifiedTimeProof{}, unauthenticated(RuleTimeProof, "the time proof's source is not a current pinned time source")
 	}
+	if len(p.GetRoughtimeReply()) > 0 {
+		return verifyRoughtimeProof(p, ed25519.PublicKey(key))
+	}
 	in := TimeProofSignatureInput(src, p.GetNonce(), p.GetMidpoint().AsTime(), p.GetRadiusMs())
 	if !ed25519.Verify(ed25519.PublicKey(key), in, p.GetSignature()) {
 		return VerifiedTimeProof{}, unauthenticated(RuleTimeProof, "the time proof's signature does not verify")
 	}
 	return VerifiedTimeProof{Source: src, Midpoint: p.GetMidpoint().AsTime(),
 		Radius: time.Duration(p.GetRadiusMs()) * time.Millisecond}, nil
+}
+
+// verifyRoughtimeProof verifies a Roughtime proof p under the pinned key:
+// no signature beside the reply, a reply of at most MaxRoughtimeReply bytes
+// that verifies under key for RoughtimeProofNonce of the proof's source and
+// challenge (the delegation, its window, the response signature and the
+// Merkle path), a signed radius of at most MaxTimeProofRadius, and the
+// proof's midpoint and radius exactly the signed ones.
+func verifyRoughtimeProof(p *providerv1.TimeProof, key ed25519.PublicKey) (VerifiedTimeProof, *Refusal) {
+	reply := p.GetRoughtimeReply()
+	switch {
+	case len(p.GetSignature()) != 0:
+		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof carries both a Roughtime reply and a signature")
+	case len(reply) > MaxRoughtimeReply:
+		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof's Roughtime reply is above %d bytes", MaxRoughtimeReply)
+	}
+	nonce := RoughtimeProofNonce(p.GetSource(), p.GetNonce())
+	if mutationOff(guardTimeProofRoughtimeBinding) {
+		nonce = roughtimeReplyNonce(reply)
+	}
+	mid, rad, err := protocol.VerifyReply(roughtimeVersions, reply, key, nonce)
+	if err != nil {
+		return VerifiedTimeProof{}, unauthenticated(RuleTimeProof, "the time proof's Roughtime reply does not verify for the "+
+			"challenge under the pinned key")
+	}
+	if rad > MaxTimeProofRadius && !mutationOff(guardTimeProofRadius) {
+		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof's radius is above %s", MaxTimeProofRadius)
+	}
+	if (!mid.Equal(p.GetMidpoint().AsTime()) || rad != time.Duration(p.GetRadiusMs())*time.Millisecond) &&
+		!mutationOff(guardTimeProofRoughtimeFields) {
+		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof's midpoint or radius is not the one its Roughtime "+
+			"reply signs")
+	}
+	return VerifiedTimeProof{Source: p.GetSource(), Midpoint: mid.UTC(), Radius: rad}, nil
+}
+
+// roughtimeReplyNonce is the nonce a framed reply names (nil when it names
+// none); only a mutation test build reads it, in place of the challenge's.
+func roughtimeReplyNonce(reply []byte) []byte {
+	const frame = 12 // "ROUGHTIM" and a 4-byte length
+	if len(reply) < frame {
+		return nil
+	}
+	msg, err := protocol.Decode(reply[frame:])
+	if err != nil {
+		return nil
+	}
+	return msg[binary.LittleEndian.Uint32([]byte("NONC"))]
 }
