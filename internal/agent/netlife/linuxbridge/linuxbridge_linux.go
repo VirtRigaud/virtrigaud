@@ -239,6 +239,37 @@ type Backend struct {
 	listSeq atomic.Uint64
 	// now is the clock (time.Now; tests set their own).
 	now func() time.Time
+	// verify, when set, checks that a bridge is the one the agent attached
+	// to (nil error), or says why not.
+	verify atomic.Pointer[BridgeVerifier]
+}
+
+// BridgeVerifier checks that the bridge named is the one the agent attached
+// to: nil when it is (or does not exist at all, which the helper refuses),
+// an error when it is another bridge under the same name or cannot be read.
+type BridgeVerifier func(bridge string) error
+
+// SetBridgeVerifier makes the backend check every bridge with f before it
+// makes or re-asserts a TAP on it, and report a physical network not ready
+// while its bridge fails the check. A nil f removes the check.
+func (b *Backend) SetBridgeVerifier(f BridgeVerifier) {
+	if f == nil {
+		b.verify.Store(nil)
+		return
+	}
+	b.verify.Store(&f)
+}
+
+// checkBridge runs the bridge verifier, if any.
+func (b *Backend) checkBridge(bridge string) error {
+	f := b.verify.Load()
+	if f == nil || guard.Off(guard.NetBridgeIdentityAttach) {
+		return nil
+	}
+	if err := (*f)(bridge); err != nil {
+		return fmt.Errorf("%w: %w", netlife.ErrBridgeChanged, err)
+	}
+	return nil
 }
 
 var (
@@ -302,13 +333,15 @@ func (b *Backend) Segment(physnet string) (netlife.Segment, bool) {
 func (b *Backend) CheckReadiness(ctx context.Context) []netlife.PhysnetReadiness {
 	_, _, err := b.listTaps(ctx)
 	var out []netlife.PhysnetReadiness
-	for p := range b.physnets {
+	for p, pn := range b.physnets {
 		r := netlife.PhysnetReadiness{Physnet: p, Ready: err == nil}
 		switch {
 		case netlife.ListIncomplete(err):
 			r.Reason = "the net host helper's TAP list is incomplete"
 		case err != nil:
 			r.Reason = "the net host helper does not answer"
+		case b.checkBridge(pn.Bridge) != nil:
+			r.Ready, r.Reason = false, "the bridge is not the one the agent attached to"
 		}
 		out = append(out, r)
 	}
@@ -360,6 +393,11 @@ func (b *Backend) ensure(ctx context.Context, a netlife.Attachment) (client.TapI
 	}
 	name, err := a.TapName()
 	if err != nil {
+		return client.TapInfo{}, err
+	}
+	// Never made or re-asserted on a bridge that is not the one attached
+	// to: the helper enslaves by name.
+	if err := b.checkBridge(pn.Bridge); err != nil {
 		return client.TapInfo{}, err
 	}
 	ts := client.TapSegment{AccessVLAN: seg.AccessVLAN, MTU: seg.MTU}

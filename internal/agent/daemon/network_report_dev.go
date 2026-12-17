@@ -79,6 +79,9 @@ type netReporter struct {
 	// them in place of the snapshot's, so they follow the helper's
 	// filtering at once rather than one refresh late.
 	live func() []string
+	// ids, when set, holds the bridge's interface index as the agent
+	// attached to it: a bridge with another one is not ready.
+	ids *bridgeIdentities
 }
 
 // netCapsTimeout bounds the net helper's answer about its filters.
@@ -126,6 +129,20 @@ func (r *netReporter) check() *providerv1.PhysnetState {
 			return r.notReady(hostidentity.PhysnetBridgeMissing)
 		}
 		return r.notReady(hostidentity.PhysnetCheckerFailed)
+	}
+	// The name is not the bridge's identity: its interface index is. A
+	// bridge deleted and made again (or another interface that took the
+	// name) is not the one the agent attached to, and its physical network
+	// is not ready; one whose index cannot be read is not checked.
+	if r.ids != nil && !guard.Off(guard.NetReportBridgeIdentity) {
+		switch err := r.ids.check(r.bridge); {
+		case errors.Is(err, errBridgeReplaced):
+			return r.notReady(hostidentity.PhysnetBridgeMissing)
+		case errors.Is(err, fs.ErrNotExist):
+			return r.notReady(hostidentity.PhysnetBridgeMissing)
+		case err != nil:
+			return r.notReady(hostidentity.PhysnetCheckerFailed)
+		}
 	}
 	mtu, err := readSysUint(filepath.Join(dir, "mtu"))
 	if err != nil {
@@ -307,6 +324,14 @@ func newNetReports(physnets []config.CloudHypervisorNetwork, sysfs string, now f
 	return out
 }
 
+// setIdentities gives every report the record of the bridges' interface
+// indexes (nil: none is checked).
+func (s *netReports) setIdentities(ids *bridgeIdentities) {
+	for _, r := range s.reps {
+		r.ids = ids
+	}
+}
+
 // setAllows gives every report the net helper's VLAN allow-list (nil: no
 // access VLAN is listed).
 func (s *netReports) setAllows(allows func(bridge string, vlan uint16) bool) {
@@ -440,6 +465,7 @@ func (s *agentStorage) startNetReport(ctx context.Context, log logr.Logger) {
 	}
 	r := newNetReports(s.physnets(), sysClassNet, time.Now, s.netCaps, s.netLiveCaps)
 	r.setAllows(s.netAllows)
+	r.setIdentities(s.netIDs)
 	r.repair = func(ctx context.Context) { s.repairNetwork(ctx, log) }
 	r.prepare = func(ctx context.Context) { s.refreshNetAllows(ctx, log) }
 	r.prepare(ctx)

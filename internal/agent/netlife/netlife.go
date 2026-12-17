@@ -330,6 +330,10 @@ var (
 	// is not its physical network's configured one: its endpoint is never
 	// moved to another VLAN or MTU.
 	ErrSegment = errors.New("netlife: the attachment's VLAN or MTU is not its physical network's")
+	// ErrBridgeChanged refuses an attachment whose physical network's bridge
+	// is not the one the agent attached to (it was deleted and made again,
+	// or its identity cannot be read): nothing is made or re-asserted on it.
+	ErrBridgeChanged = errors.New("netlife: the bridge is not the one the agent attached to")
 	// ErrListOverflow is a list of endpoints larger than the backend lists
 	// (the host maximum): an endpoint missing from it is unknown, and so is
 	// whether the host filters.
