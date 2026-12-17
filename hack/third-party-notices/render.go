@@ -199,7 +199,7 @@ func (inv *Inventory) noticesBytes() []byte {
 
 // write stores the notices, the inventory and the project licence in dir.
 func (inv *Inventory) write(dir string, projectLicense []byte) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 G703 -- public licence notices shipped in images that run as a non-root user, so they must stay readable; dir is the output directory named on the command line
 		return err
 	}
 	j, err := inv.jsonBytes()
@@ -208,7 +208,7 @@ func (inv *Inventory) write(dir string, projectLicense []byte) error {
 	}
 	files := map[string][]byte{NoticesFile: inv.noticesBytes(), InventoryFile: j, ProjectFile: projectLicense}
 	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil { // #nosec G306 G703 -- public licence notices, readable by the images' non-root user; fixed file names under the output directory named on the command line
 			return err
 		}
 	}

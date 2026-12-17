@@ -30,7 +30,7 @@ const develVersion = "(devel)"
 
 // readInventory loads a third-party-components.json file.
 func readInventory(path string) (*Inventory, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 G703 -- reads the inventory file named on the command line of this build tool
 	if err != nil {
 		return nil, err
 	}

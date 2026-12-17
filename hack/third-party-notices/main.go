@@ -216,7 +216,7 @@ func classify(ctx context.Context, r Runner, reviewPath, goLicenses string, upda
 		}
 		all = append(all, mods...)
 		for _, p := range c.Platforms {
-			cmd := exec.CommandContext(ctx, goLicenses, append(append([]string{"report"}, c.Packages...), "--ignore", self)...)
+			cmd := exec.CommandContext(ctx, goLicenses, append(append([]string{"report"}, c.Packages...), "--ignore", self)...) // #nosec G204 G702 -- goLicenses is the path of the go-licenses tool given to this build tool; arguments are the release package list, passed as argv without a shell
 			cmd.Dir = r.Dir
 			cmd.Env = append(os.Environ(), "GOOS="+p.GOOS, "GOARCH="+p.GOARCH, "CGO_ENABLED="+p.CGO, "GOFLAGS=-mod=readonly")
 			var errBuf bytes.Buffer
@@ -236,7 +236,7 @@ func classify(ctx context.Context, r Runner, reviewPath, goLicenses string, upda
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(reviewPath, b, 0o644); err != nil {
+		if err := os.WriteFile(reviewPath, b, 0o644); err != nil { // #nosec G306 G703 -- licenses.json is a committed, public source file at a path the maintainer names; the umask still applies
 			return err
 		}
 		_, _ = fmt.Fprintf(stdout, "wrote %s (%d modules); review the diff before committing\n", reviewPath, len(rev.Modules))
