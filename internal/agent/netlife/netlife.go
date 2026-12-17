@@ -156,6 +156,11 @@ type AllowSet struct {
 	MACs []net.HardwareAddr
 	// Prefixes are the source addresses the VM may use.
 	Prefixes []netip.Prefix
+	// ExpectMTU, when not 0, is the MTU the endpoint must have when it is
+	// set up (the attachment's recorded entry MTU): a backend that reads a
+	// different one back sets the endpoint down again and refuses. It is no
+	// part of the anti-spoofing allow-set (Empty ignores it).
+	ExpectMTU uint32
 }
 
 // Empty reports an allow-set that names nothing and enforces nothing.

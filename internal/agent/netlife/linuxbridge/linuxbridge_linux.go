@@ -457,8 +457,11 @@ func (b *Backend) Activate(ctx context.Context, id netlife.AttachmentID, binding
 		if !allow.Empty() && !guard.Off(guard.NetActivateEmptyAllow) {
 			return fmt.Errorf("%w: an allow-set without an anti-spoofing mode", netlife.ErrNotSupported)
 		}
-		_, err = b.h.SetTapState(ctx, name, stamp, true)
-		return mapErr(err)
+		ti, serr := b.h.SetTapState(ctx, name, stamp, true)
+		if serr != nil {
+			return mapErr(serr)
+		}
+		return b.checkMTU(ctx, name, stamp, ti, allow.ExpectMTU)
 	}
 	addrs, ok := allow.Addrs()
 	switch {
@@ -467,8 +470,27 @@ func (b *Backend) Activate(ctx context.Context, id netlife.AttachmentID, binding
 	case allow.Mode == netlife.AntiSpoofMACOnly && len(addrs) != 0:
 		return fmt.Errorf("%w: addresses in an allow-set of mode MACOnly", netlife.ErrInvalid)
 	}
-	_, err = b.h.ActivateTap(ctx, name, stamp, client.TapFilter{Mode: filterMode(allow.Mode), GuestMAC: allow.MACs[0], Addresses: addrs})
-	return mapErr(err)
+	ti, err := b.h.ActivateTap(ctx, name, stamp, client.TapFilter{Mode: filterMode(allow.Mode), GuestMAC: allow.MACs[0], Addresses: addrs})
+	if err != nil {
+		return mapErr(err)
+	}
+	return b.checkMTU(ctx, name, stamp, ti, allow.ExpectMTU)
+}
+
+// checkMTU checks the MTU read back from a TAP just set up against the
+// entry's (want; 0: none recorded): a TAP that has another is set down again
+// and refused (netlife.ErrSegment), so a guest never gets a link whose MTU
+// differs from the one its seed and its entry say. The helper itself sets a
+// TAP up only with its bridge's MTU; this is the entry's.
+func (b *Backend) checkMTU(ctx context.Context, name, stamp string, ti client.TapInfo, want uint32) error {
+	if want == 0 || ti.MTU == want || guard.Off(guard.NetActivateMTUChecked) {
+		return nil
+	}
+	cause := fmt.Errorf("%w: the TAP's MTU is %d, the entry's is %d", netlife.ErrSegment, ti.MTU, want)
+	if _, err := b.h.SetTapState(ctx, name, stamp, false); err != nil {
+		return errors.Join(cause, fmt.Errorf("set the TAP down: %w", mapErr(err)))
+	}
+	return cause
 }
 
 // Deactivate implements netlife.Backend: an absent TAP forwards nothing.

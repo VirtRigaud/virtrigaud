@@ -516,9 +516,9 @@ func (n nicRecord) antiSpoof() netlife.AntiSpoof {
 func (n nicRecord) allowSet(mac net.HardwareAddr) netlife.AllowSet {
 	m := n.antiSpoof()
 	if m == netlife.AntiSpoofNone {
-		return netlife.AllowSet{}
+		return netlife.AllowSet{ExpectMTU: n.Segment.MTU}
 	}
-	out := netlife.AllowSet{Mode: m, MACs: []net.HardwareAddr{mac}}
+	out := netlife.AllowSet{Mode: m, MACs: []net.HardwareAddr{mac}, ExpectMTU: n.Segment.MTU}
 	if m != netlife.AntiSpoofStrict {
 		return out
 	}
