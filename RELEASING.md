@@ -91,11 +91,11 @@ broken, publish a new patch release.
 | Provenance | Generates SLSA provenance for each image with the SLSA GitHub generator |
 | Security Scan Images | Scans the images with Trivy |
 | Generate SBOM | Generates an SPDX SBOM for each image with Syft and attaches it to the image as a cosign attestation |
-| Build Helm chart | Generates the chart CRDs and packages the chart with the release version |
+| Build Helm chart | Generates the chart CRDs and packages the chart, with its `LICENSE`, with the release version |
 | Build CLI tools | Builds `vrtg`, `vrtg-provider`, `vcts` and `virtrigaud-loadgen` for Linux, macOS and Windows, and checks each binary against its third-party attribution |
 | Third-Party Notices | Generates `THIRD_PARTY_NOTICES`, `third-party-components.json` and `LICENSE` for the release files ([docs/licensing.md](docs/licensing.md)) |
 | Verify Image Contents | Checks that both architectures of the manager and provider images carry the attribution for their own platform in `/usr/share/licenses/virtrigaud/` |
-| Assemble Release Files | Collects the release files, writes `checksums.txt` and runs `hack/verify-release-artifacts.sh` on them |
+| Assemble Release Files | Collects the release files, writes `checksums.txt` and runs `hack/verify-release-artifacts.sh` on them (which also fails on a chart archive without `LICENSE`) |
 | Sign Checksums | Signs `checksums.txt` with keyless cosign and verifies the bundle against the release workflow identity |
 | Create GitHub Release | Re-checks the checksums and publishes the release with the chart, the CLI binaries, the SBOMs, the attribution, `checksums.txt` and its signature bundle |
 | Update Helm repository | Adds the chart to the Helm repository served from the `gh-pages` branch |
@@ -123,7 +123,8 @@ repository code.
 | SBOMs (SPDX JSON) | The GitHub release, and as image attestations |
 | `checksums.txt` (SHA-256) and `checksums.txt.bundle` | The GitHub release |
 | `THIRD_PARTY_NOTICES`, `third-party-components.json`, `LICENSE` | The GitHub release, for the CLI binaries and the images together |
-| Per-image attribution | `/usr/share/licenses/virtrigaud/` in the manager and provider images (the `kubectl` image is not covered, see [docs/licensing.md](docs/licensing.md#container-images-and-bundled-tools)) |
+| Per-image attribution | `/usr/share/licenses/virtrigaud/` in the manager and provider images; `/usr/share/licenses/kubernetes/` (the Kubernetes `LICENSE` and `LICENSES/` tree) and `/usr/share/licenses/virtrigaud/LICENSE` in the `kubectl` image (see [docs/licensing.md](docs/licensing.md#container-images-and-bundled-tools)) |
+| Chart licence | `LICENSE` in each chart archive |
 
 ## Verifying a release
 

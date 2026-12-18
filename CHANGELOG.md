@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-18 21:30] - Licence material in the kubectl image and the Helm charts; image contents checked on pull requests
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `build/Dockerfile.kubectl`: the image carried no licence text for kubectl. A build stage downloads the Kubernetes source release of the pinned version, checks it against a pinned SHA-256 (`KUBERNETES_SRC_SHA256`, changed together with `KUBECTL_VERSION`) and copies only `LICENSE` and `LICENSES/` to `/usr/share/licenses/kubernetes/`; VirtRigaud's `LICENSE` is added in `/usr/share/licenses/virtrigaud/`.
+- `charts/virtrigaud/LICENSE`, `charts/virtrigaud-provider-runtime/LICENSE`: the chart archives carried no licence text, only the `licenses` annotation.
+
+### Added
+- `hack/verify-chart-licenses.sh` (and `_test.sh`), `make verify-chart-licenses` (part of `make verify-project`): fails when a chart has no `LICENSE`, when it differs from the repository `LICENSE` or when `.helmignore` drops it; the test also packages the charts with `helm` and checks each archive.
+- `hack/inspect-image.py` (and `hack/inspect-image_test.sh`, in `make test-project-scripts`): checks a built image from a `docker save` or `docker export` archive, an OCI image layout or a filesystem directory: attribution files, Debian copyright files, Alpine licence records, no development-only program, entrypoint and UID 65532.
+
+### Changed
+- `.github/workflows/ci.yml`: the PR image job also builds the `kubectl` image, loads each image and runs `hack/inspect-image.py` on it.
+- `hack/verify-release-artifacts.sh` (and `_test.sh`): a chart archive without a non-empty `<chart>/LICENSE` fails the release checks.
+- `docs/licensing.md`, `RELEASING.md`: what the `kubectl` image and the chart archives now carry, and how images are checked.
+
+### Why
+The published `kubectl` image and chart archives shipped no licence texts, and no CI job looked at the contents of the built images.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-17 08:50] - Third-party attribution in releases, signed release checksums, scoped release permissions, governance periods
 **Author:** @wrkode (William Rizzo)
 

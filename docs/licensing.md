@@ -150,11 +150,62 @@ some provider images install additional tools from the distribution, for
 example `qemu-utils` in the vSphere provider image and the libvirt client
 tools in the libvirt provider image. Those packages keep their own licences,
 which include copyleft licences such as the GPL, and their copyright files
-stay in `/usr/share/doc/<package>/copyright` in the Debian-based images. The
-`kubectl` image repackages the upstream `kubectl` binary on Alpine and is
-not covered by the generated attribution. Changes that add a package or a
-binary to an image are reviewed for their licence and distribution
-requirements in the pull request that adds them.
+stay in `/usr/share/doc/<package>/copyright` in the Debian-based images.
+Changes that add a package or a binary to an image are reviewed for their
+licence and distribution requirements in the pull request that adds them.
+
+The `kubectl` image is the upstream `kubectl` binary on Alpine. It carries:
+
+- `/usr/share/licenses/kubernetes/`: `LICENSE` and the `LICENSES/` tree of
+  the Kubernetes source release of the same version
+  (`LICENSES/vendor/<module>/LICENSE` for each vendored dependency, and
+  `LICENSES/third_party/` for code Kubernetes includes from other projects,
+  with its `NOTICE` files). The build downloads
+  `kubernetes-src.tar.gz` for the pinned version, checks it against the
+  SHA-256 pinned next to the version in
+  [`build/Dockerfile.kubectl`](../build/Dockerfile.kubectl), and copies only
+  those paths into the image.
+- `/usr/share/licenses/virtrigaud/LICENSE`: VirtRigaud's own licence.
+
+Alpine does not ship licence texts in its packages; each package's licence
+identifier is recorded in `/lib/apk/db/installed`.
+
+### Checking an image
+
+[`hack/inspect-image.py`](../hack/inspect-image.py) checks a built image
+without running it. It reads a `docker save` or `docker export` archive, an
+OCI image layout (for example from `oras copy --to-oci-layout`) or a root
+filesystem directory, and checks, per image:
+
+- the attribution files in `/usr/share/licenses/virtrigaud/` (manager and
+  provider images: `LICENSE`, `THIRD_PARTY_NOTICES` and
+  `third-party-components.json` for that image and its platform), and for
+  `kubectl` the Kubernetes `LICENSE` and `LICENSES/vendor` tree;
+- a `/usr/share/doc/<package>/copyright` file for every installed Debian
+  package, and a recorded licence for every Alpine package;
+- that no development-only program (the static `qemu-img` and Cloud
+  Hypervisor builds, the per-host agent and its helpers) is present. The
+  vSphere provider's `qemu-img` from the Debian `qemu-utils` package is the
+  distribution's program and is reported, not refused;
+- the entrypoint, and that the image runs as UID 65532.
+
+CI builds every release image for `linux/amd64` on each pull request and runs
+this check on it.
+
+```bash
+oras copy --platform linux/amd64 \
+  ghcr.io/virtrigaud/virtrigaud/kubectl:vX.Y.Z --to-oci-layout ./kubectl:vX.Y.Z
+python3 -I hack/inspect-image.py kubectl ./kubectl
+```
+
+## Helm charts
+
+The chart archives carry the repository `LICENSE` (`<chart>/LICENSE`) in
+addition to the `licenses: Apache-2.0` annotation in `Chart.yaml`.
+`make verify-chart-licenses` fails when a chart under `charts/` has no
+`LICENSE`, when it differs from the repository `LICENSE` or when the chart's
+`.helmignore` excludes it, and the release checks
+(`hack/verify-release-artifacts.sh`) fail on a chart archive without it.
 
 The SPDX software bills of materials published with each release list the
 packages in each image (see [RELEASING.md](../RELEASING.md#release-artefacts)).

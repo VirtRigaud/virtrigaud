@@ -16,10 +16,10 @@ ARG KUBECTL_VERSION=1.35.10
 ARG KUBERNETES_SRC_SHA256=3049a97c6be1aed0cefe5db304d6a6ff1a440c95bcd031a7a9b6976049f40730
 
 # Licence material for kubectl: the Kubernetes LICENSE and its LICENSES/ tree
-# (LICENSES/vendor/<module>/LICENSE for every vendored dependency, plus the
-# NOTICE files kept there), taken from the pinned source release. Only those
-# paths are extracted; the build fails if the archive does not match the pinned
-# checksum or the extracted material is missing.
+# (LICENSES/vendor/<module>/LICENSE for every vendored dependency, and
+# LICENSES/third_party/ with its NOTICE files), taken from the pinned source
+# release. Only those paths are extracted; the build fails if the archive does
+# not match the pinned checksum or the extracted material is missing.
 FROM alpine:3.24 AS kubernetes-licenses
 ARG KUBECTL_VERSION
 ARG KUBERNETES_SRC_SHA256
