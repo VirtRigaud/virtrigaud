@@ -125,6 +125,19 @@ jobs:
       - name: Build and test the host helper without cgo
         run: make build-helper test-helper-nocgo
 
+      # The pinned source tarballs of the launcher toolchain and the static
+      # qemu-img, kept between runs so that an unreachable upstream host
+      # (musl.libc.org, zlib.net, ...) does not fail the job. The cache holds
+      # only files hack/fetch-pinned.sh verified against their pins, it is
+      # saved only when the job succeeds, and every restored file is checked
+      # against its pin again before use (a mismatch is discarded and
+      # downloaded again). The key changes with the scripts that hold the pins.
+      - name: Restore the pinned development sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: bin/pinned-sources
+          key: pinned-sources-${{ hashFiles('hack/launcher-toolchain.sh', 'hack/qemu-img-static.sh') }}
+
       # The launcher is a small static C program built with a pinned musl
       # toolchain (downloaded from musl.libc.org and checked against a
       # pinned SHA-256, built into bin/). Its tests run unprivileged: the
@@ -132,6 +145,8 @@ jobs:
       # generated seccomp program as a normal user.
       - name: Build the launcher toolchain
         run: make launcher-toolchain
+        env:
+          PINNED_SOURCES_DIR: ${{ github.workspace }}/bin/pinned-sources
 
       # The static qemu-img the launcher's qemu-img profiles run: pinned
       # sources (each checked against its SHA-256) built fully static with
@@ -141,6 +156,8 @@ jobs:
       # it under its profiles.
       - name: Build and check the static qemu-img (static ELF, mode 0711, manifest digest)
         run: make verify-qemu-img
+        env:
+          PINNED_SOURCES_DIR: ${{ github.workspace }}/bin/pinned-sources
 
       - name: Build and check the launcher (generated files current, static, reproducible, no test build or mutation shipped)
         run: make verify-launcher

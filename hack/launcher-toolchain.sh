@@ -16,7 +16,10 @@
 #   hack/launcher-toolchain.sh --path   print the musl-gcc path
 #
 # MUSL_TARBALL, when set, names an already downloaded tarball to use instead
-# of downloading; it is checked against the same pin.
+# of downloading; it is checked against the same pin. PINNED_SOURCES_DIR,
+# when set, is where the verified tarball is kept and reused (CI caches it);
+# the download goes through hack/fetch-pinned.sh, which keeps only content
+# that matches the pin.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,9 +53,8 @@ trap 'rm -rf "${work}"' EXIT
 
 tarball="${MUSL_TARBALL:-}"
 if [ -z "${tarball}" ]; then
-	tarball="${work}/musl-${MUSL_VERSION}.tar.gz"
-	echo "launcher-toolchain: downloading ${MUSL_URL}"
-	curl -fsSL --retry 5 --retry-delay 5 --max-time 900 -o "${tarball}" "${MUSL_URL}"
+	tarball="${PINNED_SOURCES_DIR:-${work}}/musl-${MUSL_VERSION}.tar.gz"
+	"${REPO_ROOT}/hack/fetch-pinned.sh" "${MUSL_URL}" "${MUSL_SHA256}" "${tarball}"
 fi
 got="$(sha256sum "${tarball}" | cut -d' ' -f1)"
 if [ "${got}" != "${MUSL_SHA256}" ]; then

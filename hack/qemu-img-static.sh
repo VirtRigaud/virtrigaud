@@ -29,9 +29,14 @@
 # Nothing is installed on the host and nothing outside the repository is
 # written: the tools, the libraries and the artefact live under bin/
 # (gitignored). QEMU_IMG_DL, when set, names a directory of already
-# downloaded tarballs; each is checked against the same pins.
+# downloaded tarballs; each is checked against the same pins (one that does
+# not match is discarded and downloaded again). PINNED_SOURCES_DIR, when
+# set, is where the verified tarballs are kept and reused (CI caches it).
+# Every download goes through hack/fetch-pinned.sh, which keeps only content
+# that matches the pin.
 #
-# Reproducibility and caching (a local concern; CI builds from scratch):
+# Reproducibility and caching (a local concern; CI builds from scratch,
+# from cached verified source tarballs):
 # each stage is skipped when its stamp is current. A stamp is the digest of
 # the pins, the toolchain path, the stage's own code and the previous
 # stage's stamp; it does not re-hash the stage's outputs, so a hand-edited
@@ -100,17 +105,16 @@ fetch() {
 	local name="$1" url sum f got
 	url="$(pin "${name}" 2)"
 	sum="$(pin "${name}" 3)"
-	mkdir -p "${WORK}/dl"
-	f="${WORK}/dl/${name}-$(pin "${name}" 1)-$(basename "${url}")"
-	if [ ! -s "${f}" ]; then
-		if [ -n "${QEMU_IMG_DL:-}" ] && [ -s "${QEMU_IMG_DL}/$(basename "${url}")" ]; then
-			cp "${QEMU_IMG_DL}/$(basename "${url}")" "${f}.part"
-		else
-			log "downloading ${url}" >&2
-			curl -fsSL --retry 5 --retry-delay 5 --max-time 1800 -o "${f}.part" "${url}"
-		fi
+	local dl="${PINNED_SOURCES_DIR:-${WORK}/dl}"
+	mkdir -p "${dl}"
+	f="${dl}/${name}-$(pin "${name}" 1)-$(basename "${url}")"
+	if [ ! -s "${f}" ] && [ -n "${QEMU_IMG_DL:-}" ] && [ -s "${QEMU_IMG_DL}/$(basename "${url}")" ]; then
+		cp "${QEMU_IMG_DL}/$(basename "${url}")" "${f}.part"
 		mv "${f}.part" "${f}"
 	fi
+	# Downloads (or re-downloads a file that does not match) and keeps only
+	# content that matches the pin; the check below repeats it.
+	"${REPO_ROOT}/hack/fetch-pinned.sh" "${url}" "${sum}" "${f}" >&2
 	got="$(sha256sum "${f}" | cut -d' ' -f1)"
 	if [ "${got}" != "${sum}" ]; then
 		rm -f "${f}"
