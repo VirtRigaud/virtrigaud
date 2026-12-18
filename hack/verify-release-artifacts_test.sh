@@ -52,8 +52,24 @@ release() {
     printf 'licence\n' > "$1/LICENSE"
     printf 'linux binary\n' > "$1/vrtg-linux-amd64"
     printf 'windows binary\n' > "$1/vrtg-windows-amd64.exe"
-    printf 'chart\n' > "$1/virtrigaud-0.0.0.tgz"
+    chart "$1/virtrigaud-0.0.0.tgz"
     bash "${here}/release-checksums.sh" "$1" >/dev/null
+}
+
+# chart TGZ [no-licence|empty-licence|no-chart-yaml]: a helm package style
+# archive of chart "virtrigaud", with a LICENSE unless told otherwise.
+chart() {
+    local src="${work}/chart-src"
+    rm -rf "${src}"
+    mkdir -p "${src}/virtrigaud"
+    [[ "${2:-}" == no-chart-yaml ]] || printf 'apiVersion: v2\nname: virtrigaud\nversion: 0.0.0\n' > "${src}/virtrigaud/Chart.yaml"
+    case "${2:-}" in
+        no-licence) ;;
+        empty-licence) : > "${src}/virtrigaud/LICENSE" ;;
+        *) printf 'licence\n' > "${src}/virtrigaud/LICENSE" ;;
+    esac
+    printf 'x: 1\n' > "${src}/virtrigaud/values.yaml"
+    tar -czf "$1" -C "${src}" virtrigaud
 }
 
 verify() { bash "${here}/verify-release-artifacts.sh" "$1"; }
@@ -109,6 +125,18 @@ for dev in qemu-img vrtg-agent-linux-amd64 cloud-hypervisor; do
     bash "${here}/release-checksums.sh" "${r}" >/dev/null
     check 1 "development-only artefact ${dev}" verify "${r}"
 done
+
+for variant in no-licence empty-licence no-chart-yaml; do
+    release "${r}"
+    chart "${r}/virtrigaud-0.0.0.tgz" "${variant}"
+    bash "${here}/release-checksums.sh" "${r}" >/dev/null
+    check 1 "chart archive: ${variant}" verify "${r}"
+done
+
+release "${r}"
+printf 'not an archive\n' > "${r}/virtrigaud-0.0.0.tgz"
+bash "${here}/release-checksums.sh" "${r}" >/dev/null
+check 1 "chart archive that is not a tar.gz" verify "${r}"
 
 release "${r}"
 mkdir "${r}/nested"

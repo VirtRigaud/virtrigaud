@@ -20,6 +20,8 @@
 #   - only regular files, no subdirectories or hidden files;
 #   - the attribution files THIRD_PARTY_NOTICES, third-party-components.json
 #     and LICENSE are present;
+#   - every Helm chart archive (*.tgz) holds <chart>/Chart.yaml and a
+#     non-empty <chart>/LICENSE;
 #   - checksums.txt is well formed: "<sha256>  <file name>" lines, names
 #     without paths, no duplicates, no entry for checksums.txt itself or its
 #     bundle;
@@ -74,6 +76,27 @@ done
 
 for required in THIRD_PARTY_NOTICES third-party-components.json LICENSE checksums.txt; do
     [[ -f "${dir}/${required}" ]] || fail "missing ${required}"
+done
+
+# Helm chart archives (helm package output, <chart>-<version>.tgz) must carry
+# the chart's LICENSE next to its Chart.yaml (hack/verify-chart-licenses.sh
+# keeps the chart sources in line).
+for name in "${names[@]}"; do
+    [[ "${name}" == *.tgz ]] || continue
+    if ! entries="$(tar -tzf "${dir}/${name}" 2>/dev/null)"; then
+        fail "${name} is not a gzip-compressed tar archive"
+        continue
+    fi
+    chart_yaml="$(grep -E '^[^/]+/Chart\.yaml$' <<<"${entries}" | head -n 1 || true)"
+    if [[ -z "${chart_yaml}" ]]; then
+        fail "${name} has no <chart>/Chart.yaml"
+        continue
+    fi
+    chart_dir="${chart_yaml%/Chart.yaml}"
+    if ! grep -qxF "${chart_dir}/LICENSE" <<<"${entries}" ||
+        [[ -z "$(tar -xzOf "${dir}/${name}" "${chart_dir}/LICENSE" 2>/dev/null)" ]]; then
+        fail "${name} has no licence text (${chart_dir}/LICENSE missing or empty)"
+    fi
 done
 
 manifest="${dir}/checksums.txt"

@@ -688,14 +688,19 @@ verify-project-metadata: ## Check MAINTAINERS.md, EMERITUS.md and CODEOWNERS for
 verify-workflows: ## Lint the GitHub Actions workflows with actionlint
 	@go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) -shellcheck= -pyflakes=
 
+.PHONY: verify-chart-licenses
+verify-chart-licenses: ## Check that every Helm chart carries the repository LICENSE
+	@./hack/verify-chart-licenses.sh
+
 .PHONY: test-project-scripts
-test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files, CI summary)
+test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files, CI summary, chart licences)
 	@./hack/check-dco_test.sh
 	@./hack/verify-release-artifacts_test.sh
 	@./hack/ci-summary_test.sh
+	@./hack/verify-chart-licenses_test.sh
 
 .PHONY: verify-project
-verify-project: verify-doc-links verify-project-metadata verify-workflows test-project-scripts ## Run the project documentation, metadata and workflow checks and their tests
+verify-project: verify-doc-links verify-project-metadata verify-workflows verify-chart-licenses test-project-scripts ## Run the project documentation, metadata and workflow checks and their tests
 
 # Third-party attribution shipped with the release artefacts
 # (hack/third-party-notices, docs/licensing.md).
