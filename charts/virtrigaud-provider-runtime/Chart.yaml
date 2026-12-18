@@ -17,7 +17,7 @@ home: https://github.com/virtrigaud/virtrigaud
 sources:
   - https://github.com/virtrigaud/virtrigaud
 maintainers:
-  - name: VirtRigaud Team
-    email: virtrigaud@projectbeskar.com
+  - name: VirtRigaud Maintainers
+    url: https://github.com/VirtRigaud/virtrigaud/blob/main/MAINTAINERS.md
 annotations:
   category: Infrastructure

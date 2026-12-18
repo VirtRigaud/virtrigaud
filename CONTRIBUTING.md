@@ -270,10 +270,15 @@ This adds a trailer with the name and email of your Git identity:
 Signed-off-by: Your Name <you@example.com>
 ```
 
-The sign-off must match the commit's author. The **DCO** CI check verifies
-every commit of a pull request (merge commits and commits by GitHub bots are
-skipped) and names any commit that is missing a matching sign-off. To fix
-your own commits:
+The sign-off must match the commit's author: one `Signed-off-by` trailer in
+the trailer block at the end of the message must carry the commit's author
+email, compared without regard to case. The **DCO** CI check verifies every
+commit of a pull request and names any commit that is missing a matching
+sign-off, with the author identity it compared against. Merge commits are
+skipped, but the commits they bring in are checked. The only exemption is
+for Dependabot's own pull requests, which sign off with an address other than
+the author address; a bot-like author name exempts nothing. To fix your own
+commits:
 
 ```bash
 # The last commit
@@ -292,6 +297,30 @@ You can run the same check locally:
 hack/check-dco.sh origin/main HEAD
 ```
 
+### Assisted contributions
+
+You may use code completion, generators or AI assistants to prepare a
+contribution. The same rules apply as to any other change you submit. You
+are responsible for:
+
+- understanding every change in the pull request and being able to explain
+  it in review;
+- reviewing generated code, tests and documentation as carefully as your own;
+- testing the change as described in [Testing](#testing);
+- having the right to submit the material under the Apache License 2.0, and
+  checking that it does not reproduce third-party code whose licence or
+  attribution you cannot carry over;
+- keeping any third-party copyright or licence notice that applies to the
+  material;
+- not including confidential information, credentials or data you are not
+  allowed to share, in the change or in the tool's input.
+
+Your `Signed-off-by` certifies the contribution under the DCO whichever tools
+you used. Say in the pull request description when a substantial part of the
+change was generated, so reviewers know where to look closely. You do not
+need to share prompts or tool transcripts. Only a person can sign off: a
+tool cannot certify the DCO on your behalf.
+
 ## Pull requests
 
 1. Fork the repository and create a branch from `main`.
@@ -300,6 +329,10 @@ hack/check-dco.sh origin/main HEAD
 4. Open a pull request and complete the template.
 5. Respond to review comments. Push follow-up commits rather than force
    pushing during review, so that reviewers can see what changed.
+
+Two checks decide whether CI passed: **CI Summary**, which passes only when
+every job of the CI workflow succeeded or was skipped by its own condition,
+and **DCO**. The individual jobs show where a failure is.
 
 ### What reviewers look for
 

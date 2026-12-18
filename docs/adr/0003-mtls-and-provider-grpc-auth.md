@@ -4,13 +4,13 @@
 
 **Accepted (2026-05-27)** — maintainer sign-off received; targeted at v0.3.7.
 
-**Implementation**: code-complete on `main`. PR-1 [#157](https://github.com/projectbeskar/virtrigaud/pull/157), PR-2 [#158](https://github.com/projectbeskar/virtrigaud/pull/158), and PR-3 [#159](https://github.com/projectbeskar/virtrigaud/pull/159) landed the wiring; this document is the PR-4 promotion of the design record. The operator-facing provisioning runbook and the website security-page updates are intentionally deferred to the **v0.3.7 release doc-sync** — the website documents released reality, and v0.3.7 is unreleased at promotion time. Tracked under umbrella [#156](https://github.com/projectbeskar/virtrigaud/issues/156).
+**Implementation**: code-complete on `main`. PR-1 [#157](https://github.com/VirtRigaud/virtrigaud/pull/157), PR-2 [#158](https://github.com/VirtRigaud/virtrigaud/pull/158), and PR-3 [#159](https://github.com/VirtRigaud/virtrigaud/pull/159) landed the wiring; this document is the PR-4 promotion of the design record. The operator-facing provisioning runbook and the website security-page updates are intentionally deferred to the **v0.3.7 release doc-sync** — the website documents released reality, and v0.3.7 is unreleased at promotion time. Tracked under umbrella [#156](https://github.com/VirtRigaud/virtrigaud/issues/156).
 
 **Author**: William Rizzo ([@wrkode](https://github.com/wrkode))
 
 **Related issues**:
-- [#147](https://github.com/projectbeskar/virtrigaud/issues/147) — wire mTLS through `Resolver.buildTLSConfig`
-- [#148](https://github.com/projectbeskar/virtrigaud/issues/148) — provider gRPC servers don't enable `Auth.RequireTLS` / `BearerTokenAuth`
+- [#147](https://github.com/VirtRigaud/virtrigaud/issues/147) — wire mTLS through `Resolver.buildTLSConfig`
+- [#148](https://github.com/VirtRigaud/virtrigaud/issues/148) — provider gRPC servers don't enable `Auth.RequireTLS` / `BearerTokenAuth`
 
 **Companion ADRs**: [ADR-0001](./0001-transport-grpc-and-capi-integration.md) (chose gRPC), [ADR-0002](./0002-build-path-consolidation.md) (`certwatcher` already in canonical manager).
 
@@ -162,7 +162,7 @@ Plan B if a deployment categorically cannot use mTLS yet: the per-Provider `tls.
 
 ### PR-1: Implement `Resolver.buildTLSConfig` + wire `ProviderController` + loud-failure Condition (v0.3.7)
 
-**Status**: ✅ **Landed** in [#157](https://github.com/projectbeskar/virtrigaud/pull/157). The loud-failure Condition shipped as `TLSConfigured=False, Reason=TLSBlockMissing` on the Provider; the manager-side client gained a `PrebuiltConfig *tls.Config` field so the resolver hands over an in-memory config built from the Secret bytes (no scratch files).
+**Status**: ✅ **Landed** in [#157](https://github.com/VirtRigaud/virtrigaud/pull/157). The loud-failure Condition shipped as `TLSConfigured=False, Reason=TLSBlockMissing` on the Provider; the manager-side client gained a `PrebuiltConfig *tls.Config` field so the resolver hands over an in-memory config built from the Secret bytes (no scratch files).
 
 **Goal**: the manager actually reads the existing CRD field, dials providers over TLS when configured, and surfaces the `TLSNotConfigured` Condition when the operator hasn't decided.
 
@@ -181,7 +181,7 @@ Plan B if a deployment categorically cannot use mTLS yet: the per-Provider `tls.
 
 ### PR-2: Wire `Auth.RequireTLS` + implement `validateTLSPeer` on all four in-tree providers (v0.3.7)
 
-**Status**: ✅ **Landed** in [#158](https://github.com/projectbeskar/virtrigaud/pull/158). `validateTLSPeer` requires `VerifiedChains` (not raw `PeerCertificates`); returns `Unauthenticated` for a missing/unverified cert and `PermissionDenied` for a non-matching SAN. The four mains consume `sdk/provider/server.ResolveTLSAndAuth` (env-var contract per the as-shipped table above). The libvirt provider was migrated off raw `grpc.NewServer()` onto the SDK server; `provider_virsh.go` was untouched.
+**Status**: ✅ **Landed** in [#158](https://github.com/VirtRigaud/virtrigaud/pull/158). `validateTLSPeer` requires `VerifiedChains` (not raw `PeerCertificates`); returns `Unauthenticated` for a missing/unverified cert and `PermissionDenied` for a non-matching SAN. The four mains consume `sdk/provider/server.ResolveTLSAndAuth` (env-var contract per the as-shipped table above). The libvirt provider was migrated off raw `grpc.NewServer()` onto the SDK server; `provider_virsh.go` was untouched.
 
 **Goal**: the provider gRPC server refuses unauthenticated callers when TLS is configured. Closes #148.
 
@@ -199,7 +199,7 @@ Plan B if a deployment categorically cannot use mTLS yet: the per-Provider `tls.
 
 ### PR-3: Implement `AutoReload` hot-reload + global escape-hatch flag + ship chart `tls.secretName` (v0.3.7)
 
-**Status**: ✅ **Landed** in [#159](https://github.com/projectbeskar/virtrigaud/pull/159), with two deviations from this heading: (a) the `--insecure-no-tls-providers` global flag was **not** built — per-Provider `tls.enabled=false` is the only escape hatch (see as-shipped table); (b) #159 also fixed a latent PR-1↔PR-2 integration bug where a `tls.enabled=false` Provider crash-looped (controller now sets `VIRTRIGAUD_PROVIDER_INSECURE=true` on the plaintext path, reachable only after `evaluateTLSPosture` confirms an explicit opt-out — never for a nil block). `AutoReload` hot-reloads the leaf cert only; CA-bundle rotation needs a restart.
+**Status**: ✅ **Landed** in [#159](https://github.com/VirtRigaud/virtrigaud/pull/159), with two deviations from this heading: (a) the `--insecure-no-tls-providers` global flag was **not** built — per-Provider `tls.enabled=false` is the only escape hatch (see as-shipped table); (b) #159 also fixed a latent PR-1↔PR-2 integration bug where a `tls.enabled=false` Provider crash-looped (controller now sets `VIRTRIGAUD_PROVIDER_INSECURE=true` on the plaintext path, reachable only after `evaluateTLSPosture` confirms an explicit opt-out — never for a nil block). `AutoReload` hot-reloads the leaf cert only; CA-bundle rotation needs a restart.
 
 **Goal**: cert rotation is transparent. Operators have a documented, named global escape hatch. The Helm chart's TLS surface is finalized — operator-provided Secret only, **no cert-manager scaffolding** (decision #1).
 
@@ -354,8 +354,8 @@ ADR-0003 stands on ADR-0001 (transport is gRPC) and ADR-0002 (manager already ha
 
 ## References
 
-- Issue [#147](https://github.com/projectbeskar/virtrigaud/issues/147) — wire mTLS through Resolver.buildTLSConfig
-- Issue [#148](https://github.com/projectbeskar/virtrigaud/issues/148) — provider gRPC servers don't enable Auth.RequireTLS / BearerTokenAuth
+- Issue [#147](https://github.com/VirtRigaud/virtrigaud/issues/147) — wire mTLS through Resolver.buildTLSConfig
+- Issue [#148](https://github.com/VirtRigaud/virtrigaud/issues/148) — provider gRPC servers don't enable Auth.RequireTLS / BearerTokenAuth
 - Website doc disclosing the gap: `projectbeskar/virtrigaud-website#10` → `src/providers/security/mtls.md`
 - File: `internal/runtime/remote/resolver.go:142-161` — the short-circuit
 - File: `internal/transport/grpc/client.go:94-108, 951-991` — the existing TLS plumbing

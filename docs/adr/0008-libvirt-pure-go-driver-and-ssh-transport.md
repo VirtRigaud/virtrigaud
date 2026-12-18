@@ -28,7 +28,7 @@ Three things make this ADR unusual and they should be read before the decisions:
 2. **The migration path does not move.** Live migration **stays on `virsh
    migrate` in v1** (D4). This is counter-intuitive for a "get off virsh" ADR and
    is the single most important decision here; it is argued at length.
-3. **A contributor is already building this.** [#291](https://github.com/projectbeskar/virtrigaud/pull/291)
+3. **A contributor is already building this.** [#291](https://github.com/VirtRigaud/virtrigaud/pull/291)
    by [@jing2uo](https://github.com/jing2uo) (Komh) implements the same thesis
    with the **cgo** binding, live-validated at **45 VMs**. This ADR **reconciles**
    with that PR rather than superseding it (D9).
@@ -55,16 +55,16 @@ deliberate breaking change to SSH password auth (D8).
 - [ADR-0007](./0007-clustered-orchestrator-provider.md) — the clustered
   orchestrator provider. **This ADR's PR 2–4 are P1 prerequisites for it**; ADR-0007
   has been amended to say so.
-- [#255](https://github.com/projectbeskar/virtrigaud/issues/255) /
-  [#256](https://github.com/projectbeskar/virtrigaud/issues/256) — the persistent
+- [#255](https://github.com/VirtRigaud/virtrigaud/issues/255) /
+  [#256](https://github.com/VirtRigaud/virtrigaud/issues/256) — the persistent
   libvirt connection, named as the "strategic fix" in the `virsh.go:45` comment.
-- [#257](https://github.com/projectbeskar/virtrigaud/issues/257) — go-libvirt
+- [#257](https://github.com/VirtRigaud/virtrigaud/issues/257) — go-libvirt
   adoption; `internal/providers/libvirt/domainxml.go:55-57` was already written
   anticipating it.
-- [#288](https://github.com/projectbeskar/virtrigaud/issues/288) — the fork
+- [#288](https://github.com/VirtRigaud/virtrigaud/issues/288) — the fork
   exhaustion that produced the exec semaphore. **A latent instance still exists**
   (see Context).
-- [#291](https://github.com/projectbeskar/virtrigaud/pull/291) — the contributor
+- [#291](https://github.com/VirtRigaud/virtrigaud/pull/291) — the contributor
   PR this ADR reconciles with; review at
   `fieldTesting/pr-291-native-transport-review.md`.
 
@@ -277,7 +277,7 @@ tree** — a real, not rhetorical, supply-chain argument.
 
 ### Fact 9 — a running contributor PR
 
-[#291](https://github.com/projectbeskar/virtrigaud/pull/291) (@jing2uo / Komh),
+[#291](https://github.com/VirtRigaud/virtrigaud/pull/291) (@jing2uo / Komh),
 +1374/−2, *"native control-plane transport over libvirt SDK — Describe first"*,
 implements this exact thesis with the **cgo** binding and was **live-validated at
 45 VMs: 865 sub-second `Describe` calls against a prior 30-second storm.** The

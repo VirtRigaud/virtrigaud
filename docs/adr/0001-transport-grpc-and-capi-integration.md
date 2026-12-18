@@ -99,7 +99,7 @@ The gRPC layer is two levels below CAPI. **It is not in the CAPI provider's path
 
 ### Neutral
 
-- mTLS posture between manager and providers is not yet default-on (issues [#147](https://github.com/projectbeskar/virtrigaud/issues/147), [#148](https://github.com/projectbeskar/virtrigaud/issues/148)). gRPC makes mTLS easy when we decide to enforce it; this ADR doesn't change that.
+- mTLS posture between manager and providers is not yet default-on (issues [#147](https://github.com/VirtRigaud/virtrigaud/issues/147), [#148](https://github.com/VirtRigaud/virtrigaud/issues/148)). gRPC makes mTLS easy when we decide to enforce it; this ADR doesn't change that.
 
 ## Follow-ups
 
@@ -119,9 +119,9 @@ The gRPC layer is two levels below CAPI. **It is not in the CAPI provider's path
 
 ## References
 
-- Related PR: [#83](https://github.com/projectbeskar/virtrigaud/issues/83) (metrics-registry fix)
-- Related PR: [#112](https://github.com/projectbeskar/virtrigaud/issues/112) (G6 CircuitBreaker per Provider CR)
-- Security issues: [#147](https://github.com/projectbeskar/virtrigaud/issues/147) mTLS, [#148](https://github.com/projectbeskar/virtrigaud/issues/148) provider auth
+- Related PR: [#83](https://github.com/VirtRigaud/virtrigaud/issues/83) (metrics-registry fix)
+- Related PR: [#112](https://github.com/VirtRigaud/virtrigaud/issues/112) (G6 CircuitBreaker per Provider CR)
+- Security issues: [#147](https://github.com/VirtRigaud/virtrigaud/issues/147) mTLS, [#148](https://github.com/VirtRigaud/virtrigaud/issues/148) provider auth
 - Code touchpoints:
   - `proto/provider/v1/provider.proto`
   - `internal/transport/grpc/`

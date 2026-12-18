@@ -688,8 +688,38 @@ verify-project-metadata: ## Check MAINTAINERS.md, EMERITUS.md and CODEOWNERS for
 verify-workflows: ## Lint the GitHub Actions workflows with actionlint
 	@go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) -shellcheck= -pyflakes=
 
+.PHONY: test-project-scripts
+test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files, CI summary)
+	@./hack/check-dco_test.sh
+	@./hack/verify-release-artifacts_test.sh
+	@./hack/ci-summary_test.sh
+
 .PHONY: verify-project
-verify-project: verify-doc-links verify-project-metadata verify-workflows ## Run the project documentation, metadata and workflow checks
+verify-project: verify-doc-links verify-project-metadata verify-workflows test-project-scripts ## Run the project documentation, metadata and workflow checks and their tests
+
+# Third-party attribution shipped with the release artefacts
+# (hack/third-party-notices, docs/licensing.md).
+THIRD_PARTY_DIR ?= dist/third-party
+
+.PHONY: generate-notices
+generate-notices: ## Write THIRD_PARTY_NOTICES and third-party-components.json per release component to THIRD_PARTY_DIR
+	go run ./hack/third-party-notices generate -o $(THIRD_PARTY_DIR) -aggregate release
+
+.PHONY: verify-notices
+verify-notices: ## Check that every distributed module is reviewed and attributed, and that generation is reproducible
+	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
+	go run ./hack/third-party-notices generate -o "$$tmp/a" -aggregate release && \
+	go run ./hack/third-party-notices generate -o "$$tmp/b" -aggregate release && \
+	diff -r "$$tmp/a" "$$tmp/b" && echo "Attribution generated twice with identical output." && \
+	go run ./hack/third-party-notices classify -go-licenses "$$(./hack/check-licenses.sh tool)"
+
+.PHONY: update-notices-review
+update-notices-review: ## Rewrite hack/third-party-notices/licenses.json from the licence classifier; review the diff
+	go run ./hack/third-party-notices classify -update -go-licenses "$$(./hack/check-licenses.sh tool)"
+
+.PHONY: verify-release-artifacts
+verify-release-artifacts: ## Rehearse the release files locally (build, attribution, checksums, test signing); publishes nothing
+	@./hack/release-rehearsal.sh $(RELEASE_REHEARSAL_DIR)
 
 .PHONY: third-party-licenses
 third-party-licenses: ## Print a CSV of every Go dependency and its licence, for third-party attribution

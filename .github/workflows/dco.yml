@@ -3,8 +3,11 @@ name: DCO
 
 # Checks that every commit of a pull request carries a Developer Certificate
 # of Origin sign-off that matches its author (hack/check-dco.sh). Runs on
-# pull_request, not pull_request_target: the pull request's code runs with a
-# read-only token and no secrets.
+# pull_request, not pull_request_target: nothing here has a write token or
+# secrets. The check script is taken from the base commit (or, where the base
+# branch has none, from the default branch), so a pull request
+# cannot change the check that judges it; changes to the script are covered
+# by its own tests (make test-project-scripts).
 
 "on":
   pull_request:
@@ -36,4 +39,18 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DCO_BASE_HINT: origin/${{ github.base_ref }}
-        run: ./hack/check-dco.sh "${BASE_SHA}" "${HEAD_SHA}"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # Dependabot signs off with an address other than its author
+          # address. Its commits are exempt only in pull requests that
+          # Dependabot opened itself, and only under its exact identity.
+          DCO_EXEMPT_AUTHORS: >-
+            ${{ github.event.pull_request.user.login == 'dependabot[bot]'
+                && 'dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>'
+                || '' }}
+        run: |
+          script="${RUNNER_TEMP}/check-dco.sh"
+          # Older release branches predate the script; use the default
+          # branch's copy for them, never the pull request's.
+          git show "${BASE_SHA}:hack/check-dco.sh" > "${script}" 2>/dev/null \
+            || git show "origin/${DEFAULT_BRANCH}:hack/check-dco.sh" > "${script}"
+          bash "${script}" "${BASE_SHA}" "${HEAD_SHA}"

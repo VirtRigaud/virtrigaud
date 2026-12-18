@@ -74,7 +74,7 @@ responsible for:
 - releases, as described in [RELEASING.md](RELEASING.md);
 - handling security reports, as described in [SECURITY.md](SECURITY.md);
 - enforcing the Code of Conduct;
-- administering the project's repositories, registries and other accounts.
+- deciding who holds the administrative roles described below.
 
 ### Emeritus maintainers
 
@@ -83,22 +83,72 @@ inactivity, is listed in [EMERITUS.md](EMERITUS.md). Emeritus maintainers
 have no maintainer responsibilities or permissions. Their earlier work stays
 attributed to them in the Git history, the changelog and the ADRs.
 
+### Administrative roles
+
+Technical maintainership and administrative access are separate. The project
+has the following administrative roles:
+
+| Role | What it covers |
+|------|----------------|
+| Organisation owner | Owner role in the VirtRigaud GitHub organisation: membership, organisation settings, repository creation and transfer |
+| Repository administrator | Admin permission on a repository: settings, rulesets, secrets, integrations |
+| Release authority | Pushing release tags, which starts the release workflow, as described in [RELEASING.md](RELEASING.md) |
+| Domain administration | The `virtrigaud.io` domain registration and DNS |
+| Security advisory access | Access to private vulnerability reports and draft advisories, as described in [SECURITY.md](SECURITY.md) |
+
+Holding an administrative role does not make a person a maintainer and gives
+no vote in the decisions described in this document. Administrative roles
+are held by maintainers wherever possible. Release authority is held only by
+maintainers. When the project needs a non-maintainer to hold another
+administrative role, for example to keep a second organisation owner
+for account recovery, the maintainers decide by majority, record the
+decision in a public pull request or issue without listing credentials, and
+the person acts on the maintainers' instructions except as described under
+[Succession](#succession).
+
 ## Decision-making
 
-Decisions are approved by **a majority of the eligible maintainers**: more
-than half of the active maintainers, not counting any maintainer the decision
-is about. With one maintainer that is one approval; with two it is both; with
-three it is two. When a vote does not reach a majority, the proposal is not
-adopted and the current state stays in place, so a vote cannot deadlock the
-project.
+Decisions are approved by **a majority of the eligible maintainers**. The
+eligible maintainers are the active maintainers listed in
+[MAINTAINERS.md](MAINTAINERS.md), not counting a maintainer the decision is
+about and not counting a maintainer who has recused themselves (see
+[Conflicts of interest](#conflicts-of-interest)). A majority is more than half
+of the eligible maintainers, counted against all of them and not only those
+who vote: a maintainer who does not vote counts as not approving.
+
+| Eligible maintainers | Approvals needed |
+|----------------------|------------------|
+| 1 | 1 |
+| 2 | 2 |
+| 3 | 2 |
+| 4 | 3 |
+
+For example, with three active maintainers, a decision to remove one of them
+has two eligible maintainers and needs both. A nominee is not yet a
+maintainer and is never counted.
+
+When a vote does not reach a majority, the proposal is not adopted and the
+current state stays in place, so a vote cannot deadlock the project. Votes
+are cast on the pull request or issue concerned, or, for matters that must
+stay private, recorded by the maintainers and summarised publicly once
+privacy no longer requires it.
+
+If no maintainer is eligible, the decision cannot be made under this
+document. That happens, for example, when the only active maintainer is the
+subject of a proposed removal. The current state stays in place, the
+limitation is stated on the issue or pull request where that is possible,
+and the matter can be decided once there is an eligible maintainer. This does
+not prevent a maintainer from stepping down, and it does not prevent the
+appointment of maintainers by the organisation owners or the emergency
+actions described under [Succession](#succession).
 
 | Decision | How it is made |
 |----------|----------------|
 | Routine changes: bug fixes, features within the current design, tests, documentation, dependency updates | A pull request reviewed and merged by a maintainer. |
 | Significant architectural changes | An ADR in [`docs/adr/`](docs/adr/), proposed in a pull request with status **Proposed**, discussed in the open, and accepted by a maintainer majority. |
 | Incompatible changes to the Kubernetes API, the provider gRPC contract, the SDK or the Helm chart | As for architectural changes, plus the deprecation and upgrade rules in [docs/compatibility.md](docs/compatibility.md). |
-| Appointing or removing a maintainer | A maintainer majority, as described below. |
-| Changes to this document | A pull request that changes this file, open for public comment, and approved by a maintainer majority. |
+| Appointing or removing a maintainer | A maintainer majority, as described below. Appointments are open for public comment for 14 calendar days. |
+| Changes to this document | A pull request that changes this file, open for public comment for 14 calendar days, and approved by a maintainer majority. |
 | Security emergencies | Any maintainer may act at once, as described below. |
 
 ### Changes made while the project has one maintainer
@@ -151,7 +201,9 @@ maintainers look for:
 3. The nomination is opened as a public pull request that adds the nominee to
    [MAINTAINERS.md](MAINTAINERS.md) (or as a reviewer), with a short summary
    of their contributions.
-4. The appointment is approved by a maintainer majority.
+4. The pull request stays open for public comment for at least 14 calendar
+   days. Comments are answered before a decision. The appointment is then
+   approved by a maintainer majority.
 5. After the merge, the new maintainer is given the repository permissions
    the role needs, and is introduced to the release, security and
    administrative procedures.
@@ -160,19 +212,38 @@ Reviewers are appointed the same way.
 
 ### Stepping down
 
-A maintainer may step down at any time by opening a pull request that moves
-their entry from [MAINTAINERS.md](MAINTAINERS.md) to
-[EMERITUS.md](EMERITUS.md). They are asked, where they can, to hand over open
-work, release duties and any credentials or administrative access they hold.
+A maintainer may step down at any time by telling the other maintainers, in
+an issue, a pull request or privately. Stepping down takes effect when they
+give notice, or on a later handover date agreed with the other maintainers.
+A pull request then moves their entry from [MAINTAINERS.md](MAINTAINERS.md)
+to [EMERITUS.md](EMERITUS.md). They are asked, where they can, to hand over
+open work, release duties and any credentials or administrative access they
+hold.
 
 ### Inactivity
 
-A maintainer who has not taken part in reviews, issues, releases or other
-project work for an extended period may be asked by another maintainer
-whether they wish to continue. If they do not wish to continue, or do not
-respond within a reasonable time, a maintainer majority may move them to
-emeritus status. Moving a maintainer to emeritus status for inactivity is not
-a judgement of their work.
+A maintainer is inactive when they have taken no part in reviews, issues,
+pull requests, releases, security handling or other project work for 12
+consecutive months. An absence the maintainer announced to the other
+maintainers beforehand, such as leave, does not count towards the 12 months.
+
+Inactivity never removes a maintainer automatically:
+
+1. Another maintainer notifies the inactive maintainer, in a public issue
+   and, where possible, privately as well, and asks whether they wish to
+   continue.
+2. The maintainer has 30 calendar days from the notification to respond.
+3. If they confirm they wish to continue, they stay active. If they wish to
+   step down, or do not respond within the 30 days, a maintainer majority,
+   not counting the maintainer concerned, may move them to emeritus status.
+   The decision is recorded in the pull request that moves their entry.
+
+Moving a maintainer to emeritus status for inactivity is not a judgement of
+their work. An emeritus maintainer may return through the normal appointment
+process, as described under [Reinstatement](#reinstatement).
+
+The inactivity procedure is for active maintainership. It does not delay
+the emergency actions described under [Succession](#succession).
 
 ### Removal
 
@@ -202,8 +273,9 @@ When a maintainer leaves active status, the remaining maintainers:
 
 ## Succession
 
-VirtRigaud currently depends on a single maintainer. To keep the project able
-to continue if that maintainer becomes unavailable:
+VirtRigaud currently depends on a single maintainer, who also holds the
+administrative roles. To keep the project able to continue if that maintainer
+becomes unavailable:
 
 - the release, security and contribution procedures are documented in this
   repository rather than held by one person;
@@ -213,9 +285,22 @@ to continue if that maintainer becomes unavailable:
 - the maintainers keep a private record of the project's administrative
   accounts and who holds access to them.
 
-If no active maintainer is able to act, the owners of the VirtRigaud GitHub
+No active maintainer is able to act when every active maintainer has been
+notified in a public issue, and privately where possible, and none has
+responded within 30 calendar days, or when every active maintainer has said
+they cannot act. In that case the owners of the VirtRigaud GitHub
 organisation may appoint maintainers using the criteria and the public
-nomination process above.
+nomination process above, including its 14-day comment period. Organisation
+ownership does not by itself make a person a maintainer, and an owner who is
+not a maintainer does not take technical decisions for the project.
+
+Independently of any maintainer decision, a person who holds an
+administrative role may act at once to protect the project's accounts and
+users: for example to revoke a compromised credential, to remove access from
+an account that is no longer controlled by its holder, or to restore access
+to the project's own accounts. They record what they did and why in a public
+issue once that is safe, without credentials. Such actions do not appoint or
+remove maintainers.
 
 ## Release authority
 
@@ -249,12 +334,19 @@ Code of Conduct matters are handled under the
 A maintainer discloses any interest that could affect their judgement on a
 decision, such as an employer's or a customer's interest in its outcome, and
 does not vote on decisions about themselves. Where other maintainers are able
-to decide, a maintainer with a conflict of interest recuses themselves. While
-the project has one maintainer, recusal is not possible; the maintainer
-discloses the interest on the issue or pull request instead.
+to decide, a maintainer with a conflict of interest recuses themselves and is
+not counted as eligible for that decision.
+
+While the project has one maintainer, recusal for a conflict of interest
+would leave no eligible maintainer, so that maintainer decides and discloses
+the interest on the issue or pull request instead. A decision about the
+maintainer themselves is different: they are never eligible for it, and the
+rule for decisions with no eligible maintainer applies (see
+[Decision-making](#decision-making)).
 
 ## Changes to this document
 
 This document is changed by pull request. The pull request stays open for
-public comment before it is merged and needs approval by a maintainer
-majority.
+public comment for at least 14 calendar days before it is merged and needs
+approval by a maintainer majority. Corrections that change no rule, such as
+fixing a link or a typo, need no comment period.

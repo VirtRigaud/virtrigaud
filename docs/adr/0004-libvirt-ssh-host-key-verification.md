@@ -5,7 +5,7 @@
 **Accepted (2026-05-27)** — maintainer sign-off received; targeted at v0.3.7.
 
 **Implementation**: code-complete on `v0.3.7/149-libvirt-ssh-hostkey`. The single
-PR closes [#149](https://github.com/projectbeskar/virtrigaud/issues/149), lands the
+PR closes [#149](https://github.com/VirtRigaud/virtrigaud/issues/149), lands the
 fix + tests + CHANGELOG, and promotes this document to `docs/adr/0004-...`. The
 operator-facing runbook and website security-page updates are intentionally
 deferred to the **v0.3.7 release doc-sync** (the website documents released reality,
@@ -14,7 +14,7 @@ and v0.3.7 is unreleased at promotion time), mirroring ADR-0003.
 **Author**: William Rizzo ([@wrkode](https://github.com/wrkode))
 
 **Related issues**:
-- [#149](https://github.com/projectbeskar/virtrigaud/issues/149) — libvirt SSH skips host-key verification (`no_verify=1`)
+- [#149](https://github.com/VirtRigaud/virtrigaud/issues/149) — libvirt SSH skips host-key verification (`no_verify=1`)
 - `I1` (PROJECT_CONTEXT, no GitHub issue) — libvirt SSH connectivity to `192.0.2.10` on `hypervisor-1.example.internal` fails with `kex_exchange_identification: Connection closed by remote host`. **Related but distinct** — I1 is the cluster-specific data-plane symptom; #149 is the codebase-level host-key-verification fix. Their interaction is covered in "Interaction with I1" below.
 
 **Companion ADRs**: [ADR-0001](./0001-transport-grpc-and-capi-integration.md) (gRPC transport), [ADR-0003](./0003-mtls-and-provider-grpc-auth.md) (mTLS + provider gRPC auth). ADR-0004 is the **provider→hypervisor** transport-trust sibling of ADR-0003's **manager→provider** transport-trust decision; it deliberately reuses ADR-0003's patterns (secure-by-default + named escape hatch, trust material co-located in the provider's existing Secret, loud-failure-on-missing-material).

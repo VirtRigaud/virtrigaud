@@ -329,7 +329,7 @@ run's duration for operations still in flight; an interrupt stops it.
 vrtg-provider init <name> [--type generic|vsphere|libvirt|proxmox|firecracker|qemu] [--remote] [--output <dir>] [--virtrigaud-path <checkout>] [--force]
 vrtg-provider generate [--proto-only] [--clean]    # run inside the project
 vrtg-provider verify [--skip-build] [--skip-tests] [--skip-conformance]
-vrtg-provider publish --image <repo> --repo <url> --maintainer <email> [--name <n>] [--tag <t>] [--catalog <file>] [--dry-run] [--skip-verify]
+vrtg-provider publish --image <repo> --repo <url> --maintainer <email-or-url> [--name <n>] [--tag <t>] [--catalog <file>] [--dry-run] [--skip-verify]
 vrtg-provider version
 ```
 

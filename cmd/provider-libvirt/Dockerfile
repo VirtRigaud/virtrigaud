@@ -52,6 +52,18 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build \
     -ldflags "-X github.com/projectbeskar/virtrigaud/internal/version.Version=${VERSION} -X github.com/projectbeskar/virtrigaud/internal/version.GitSHA=${GIT_SHA}" \
     -a -o provider-libvirt cmd/provider-libvirt/main.go
 
+# Third-party attribution for this image: the licence, NOTICE and patent
+# files of every Go module compiled into the binary, the Go standard
+# library's licence and VirtRigaud's own licence (docs/licensing.md). The
+# platform is read from the binary, and the binary is checked against the
+# result, so the build fails if a compiled-in module is not attributed. The
+# go command's own GOOS/GOARCH/CGO_ENABLED are unset so that the generator
+# runs on the build host.
+COPY LICENSE LICENSE
+COPY hack/third-party-notices/ hack/third-party-notices/
+RUN env -u GOOS -u GOARCH -u CGO_ENABLED go run ./hack/third-party-notices generate \
+      -component provider-libvirt -binary provider-libvirt -o /out/licenses
+
 # Runtime stage.
 #
 # ADR-0008 PR 3: SSH to the hypervisor host is now an in-process
@@ -108,6 +120,7 @@ WORKDIR /
 
 # Copy the binary from builder stage
 COPY --from=builder /workspace/provider-libvirt /usr/local/bin/provider-libvirt
+COPY --from=builder /out/licenses/provider-libvirt/ /usr/share/licenses/virtrigaud/
 
 # Run as the app user (UID 65532)
 USER app

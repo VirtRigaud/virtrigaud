@@ -16,6 +16,7 @@
 - [ ] Documentation and examples are updated for user-visible changes.
 - [ ] A `CHANGELOG.md` entry is added for user-visible changes.
 - [ ] Generated files are current (`make generate gen-crds`, `make proto`).
+- [ ] I have reviewed and tested any generated material in this change; see [Assisted contributions](../CONTRIBUTING.md#assisted-contributions).
 - [ ] Every commit is signed off (`git commit -s`); see [CONTRIBUTING.md](../CONTRIBUTING.md#developer-certificate-of-origin).
 
 ## Compatibility

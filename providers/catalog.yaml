@@ -43,7 +43,7 @@ providers:
       report_url: ""
       badge_url: "https://img.shields.io/badge/conformance-not%20run-lightgrey"
       last_tested: ""
-    maintainer: "virtrigaud@projectbeskar.com"
+    maintainer: "https://github.com/VirtRigaud/virtrigaud/blob/main/MAINTAINERS.md"
     license: "Apache-2.0"
     maturity: "stable"
     tags:
@@ -73,7 +73,7 @@ providers:
       report_url: ""
       badge_url: "https://img.shields.io/badge/conformance-not%20run-lightgrey"
       last_tested: ""
-    maintainer: "virtrigaud@projectbeskar.com"
+    maintainer: "https://github.com/VirtRigaud/virtrigaud/blob/main/MAINTAINERS.md"
     license: "Apache-2.0"
     maturity: "beta"
     tags:
@@ -106,7 +106,7 @@ providers:
       report_url: ""
       badge_url: "https://img.shields.io/badge/conformance-not%20run-lightgrey"
       last_tested: ""
-    maintainer: "virtrigaud@projectbeskar.com"
+    maintainer: "https://github.com/VirtRigaud/virtrigaud/blob/main/MAINTAINERS.md"
     license: "Apache-2.0"
     maturity: "beta"
     tags:
@@ -136,7 +136,7 @@ providers:
       report_url: ""
       badge_url: "https://img.shields.io/badge/conformance-not%20run-lightgrey"
       last_tested: ""
-    maintainer: "virtrigaud@projectbeskar.com"
+    maintainer: "https://github.com/VirtRigaud/virtrigaud/blob/main/MAINTAINERS.md"
     license: "Apache-2.0"
     maturity: "beta"
     tags:

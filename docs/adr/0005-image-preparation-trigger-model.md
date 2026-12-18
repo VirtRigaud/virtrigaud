@@ -4,7 +4,7 @@
 
 **Accepted (2026-06-08)** — design settled by staff-architect before implementation;
 this document records the decision that PR-5 of the image-prepare epic
-([#154](https://github.com/projectbeskar/virtrigaud/issues/154)) implements. There
+([#154](https://github.com/VirtRigaud/virtrigaud/issues/154)) implements. There
 are no open questions: the trade-offs below were resolved up front.
 
 **Implementation**: code-complete on `feat/imageprepare-controller-154`. PR-5 wires the
@@ -12,7 +12,7 @@ are no open questions: the trade-offs below were resolved up front.
 applying a `VMImage` + a `VirtualMachine` that references it drives an image prepare
 end-to-end through CRs. No proto change, no CRD **spec** change.
 
-**Follow-up delivered (PR-6 / [#214](https://github.com/projectbeskar/virtrigaud/issues/214))**:
+**Follow-up delivered (PR-6 / [#214](https://github.com/VirtRigaud/virtrigaud/issues/214))**:
 the "Make `Create` consume the prepared template" item under *Out of scope* below is now
 **done**. `ImagePrepare` returns the prepared location (`prepared_image_id`/
 `prepared_image_path`) — a wire-compatible, non-breaking proto change (the `task` ref stays
@@ -46,10 +46,10 @@ amends decisions 2 and 6.
 **Author**: William Rizzo ([@wrkode](https://github.com/wrkode))
 
 **Related issues**:
-- [#154](https://github.com/projectbeskar/virtrigaud/issues/154) — image preparation (the epic). PR-1…PR-4 added the proto RPC + per-provider implementations + the `contracts.ImagePreparer` capability + the manager-side gRPC `Client.PrepareImage`. PR-5 (this ADR) is the controller wiring.
-- [#176](https://github.com/projectbeskar/virtrigaud/issues/176) — capability negotiation. Supplies `Provider.status.reportedCapabilities.supportsImageImport`, which the trigger consults as the advertised capability flag.
-- [#189](https://github.com/projectbeskar/virtrigaud/issues/189) — the clone/bind status race. A two-actor status write race on `virtualmachines/status` produced an orphaned clone. This ADR avoids the same class of bug on `vmimages/status` by keeping a single writer.
-- [#152](https://github.com/projectbeskar/virtrigaud/issues/152) — least-privilege RBAC. The new `vmimages/status` grant is scoped to get;update;patch on the VirtualMachine reconciler (the writer) only.
+- [#154](https://github.com/VirtRigaud/virtrigaud/issues/154) — image preparation (the epic). PR-1…PR-4 added the proto RPC + per-provider implementations + the `contracts.ImagePreparer` capability + the manager-side gRPC `Client.PrepareImage`. PR-5 (this ADR) is the controller wiring.
+- [#176](https://github.com/VirtRigaud/virtrigaud/issues/176) — capability negotiation. Supplies `Provider.status.reportedCapabilities.supportsImageImport`, which the trigger consults as the advertised capability flag.
+- [#189](https://github.com/VirtRigaud/virtrigaud/issues/189) — the clone/bind status race. A two-actor status write race on `virtualmachines/status` produced an orphaned clone. This ADR avoids the same class of bug on `vmimages/status` by keeping a single writer.
+- [#152](https://github.com/VirtRigaud/virtrigaud/issues/152) — least-privilege RBAC. The new `vmimages/status` grant is scoped to get;update;patch on the VirtualMachine reconciler (the writer) only.
 
 **Companion ADRs**: [ADR-0001](./0001-transport-grpc-and-capi-integration.md)
 establishes gRPC as the manager↔provider transport that `Client.PrepareImage` rides.

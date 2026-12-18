@@ -366,6 +366,13 @@ jobs:
       - name: Check dependency licences
         run: make verify-licenses
 
+      # Every module compiled into a release artefact is in the licence
+      # review record, has a licence file and is attributed; generation is
+      # reproducible (hack/third-party-notices, docs/licensing.md). Images
+      # are not built here: their contents are checked at release time.
+      - name: Check third-party attribution
+        run: make verify-notices
+
   generate:
     name: Verify Generated Files
     runs-on: ubuntu-22.04
@@ -988,47 +995,28 @@ jobs:
           git diff --exit-code config/crd/ || (echo "❌ CRDs are out of sync" && exit 1)
 
   ci:
+    # The one check to require in branch rules for this workflow: it passes
+    # only when every job below succeeded, or was skipped by its own `if:`
+    # (MAY_SKIP). It runs even when a job failed or the run was cancelled, so
+    # a cancelled run reports a failure rather than a skipped (passing) check.
+    # hack/ci-summary_test.sh fails if a job of this workflow is missing from
+    # `needs` (the image publishing jobs, which run on pushes to main only,
+    # are left out on purpose).
     name: CI Summary
     runs-on: ubuntu-22.04
-    needs: [test, test-dev, lint, security, govulncheck, generate, build, build-tools, build-images-pr, helm, conformance, integration, catalog-validation, api-conversion-tests, proto-breaking]
+    needs: [test, test-dev, libvirt-integration, lint, security, govulncheck, project-metadata, licenses, generate, build, build-tools, build-images-pr, helm, conformance, integration, catalog-validation, proto-breaking, api-conversion-tests]
     if: always()
     steps:
-      - name: Check CI Results
-        run: |
-          echo "CI Summary:"
-          echo "- Test: ${{ needs.test.result }}"
-          echo "- Test (development build): ${{ needs.test-dev.result }}"
-          echo "- Lint: ${{ needs.lint.result }}"
-          echo "- Security: ${{ needs.security.result }}"
-          echo "- Govulncheck: ${{ needs.govulncheck.result }}"
-          echo "- Generate: ${{ needs.generate.result }}"
-          echo "- Build: ${{ needs.build.result }}"
-          echo "- Build Tools: ${{ needs.build-tools.result }}"
-          echo "- Build Images (PR): ${{ needs.build-images-pr.result }}"
-          echo "- Helm: ${{ needs.helm.result }}"
-          echo "- Conformance: ${{ needs.conformance.result }}"
-          echo "- Integration: ${{ needs.integration.result }}"
-          echo "- Catalog Validation: ${{ needs.catalog-validation.result }}"
-          echo "- API Conversion Tests: ${{ needs.api-conversion-tests.result }}"
-          echo "- Proto Breaking Changes: ${{ needs.proto-breaking.result }}"
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
-          # Fail if any required job failed
-          if [[ "${{ needs.test.result }}" != "success" ]] || \
-             [[ "${{ needs.test-dev.result }}" != "success" ]] || \
-             [[ "${{ needs.lint.result }}" != "success" ]] || \
-             [[ "${{ needs.security.result }}" != "success" ]] || \
-             [[ "${{ needs.govulncheck.result }}" != "success" ]] || \
-             [[ "${{ needs.generate.result }}" != "success" ]] || \
-             [[ "${{ needs.build.result }}" != "success" ]] || \
-             [[ "${{ needs.build-tools.result }}" != "success" ]] || \
-             ([[ "${{ needs.build-images-pr.result }}" != "success" ]] && [[ "${{ needs.build-images-pr.result }}" != "skipped" ]]) || \
-             [[ "${{ needs.helm.result }}" != "success" ]] || \
-             [[ "${{ needs.conformance.result }}" != "success" ]] || \
-             ([[ "${{ needs.catalog-validation.result }}" != "success" ]] && [[ "${{ needs.catalog-validation.result }}" != "skipped" ]]) || \
-             ([[ "${{ needs.api-conversion-tests.result }}" != "success" ]] && [[ "${{ needs.api-conversion-tests.result }}" != "skipped" ]]) || \
-             ([[ "${{ needs.proto-breaking.result }}" != "success" ]] && [[ "${{ needs.proto-breaking.result }}" != "skipped" ]]); then
-            echo "❌ CI failed"
-            exit 1
-          fi
-
-          echo "✅ CI passed"
+      - name: Check CI results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # Skipped by their own conditions: build-images-pr and proto-breaking
+          # on pushes, catalog-validation and api-conversion-tests unless a
+          # push changes their files.
+          MAY_SKIP: build-images-pr proto-breaking catalog-validation api-conversion-tests
+        run: ./hack/ci-summary.sh

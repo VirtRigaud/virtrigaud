@@ -9,6 +9,10 @@ record of who currently holds maintainer responsibilities for this repository.
 |------|--------|-------------------------|
 | William Rizzo | [@wrkode](https://github.com/wrkode) | All areas: Kubernetes API and CRDs, controllers, providers, the provider gRPC contract and SDK, the Helm chart, CI and release engineering, security response, documentation |
 
+The [administrative roles](GOVERNANCE.md#administrative-roles) of the
+VirtRigaud GitHub organisation and this repository are held by the maintainer
+above. They give no maintainer status of their own.
+
 ## Reviewers
 
 The project has no appointed reviewers at present. Anyone is welcome to review
