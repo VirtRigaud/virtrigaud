@@ -122,10 +122,12 @@ who vote: a maintainer who does not vote counts as not approving.
 | 2 | 2 |
 | 3 | 2 |
 | 4 | 3 |
+| 5 | 3 |
+| 6 | 4 |
 
-For example, with three active maintainers, a decision to remove one of them
-has two eligible maintainers and needs both. A nominee is not yet a
-maintainer and is never counted.
+A nominee is not yet a maintainer and is never counted. A contested removal
+of a maintainer needs more than a majority, as described under
+[Removal](#removal).
 
 When a vote does not reach a majority, the proposal is not adopted and the
 current state stays in place, so a vote cannot deadlock the project. Votes
@@ -139,15 +141,17 @@ subject of a proposed removal. The current state stays in place, the
 limitation is stated on the issue or pull request where that is possible,
 and the matter can be decided once there is an eligible maintainer. This does
 not prevent a maintainer from stepping down, and it does not prevent the
-appointment of maintainers by the organisation owners or the emergency
-actions described under [Succession](#succession).
+appointment of maintainers by the organisation owners, the emergency
+actions described under [Succession](#succession) or a
+[temporary protective action](#temporary-protective-action).
 
 | Decision | How it is made |
 |----------|----------------|
 | Routine changes: bug fixes, features within the current design, tests, documentation, dependency updates | A pull request reviewed and merged by a maintainer. |
 | Significant architectural changes | An ADR in [`docs/adr/`](docs/adr/), proposed in a pull request with status **Proposed**, discussed in the open, and accepted by a maintainer majority. |
 | Incompatible changes to the Kubernetes API, the provider gRPC contract, the SDK or the Helm chart | As for architectural changes, plus the deprecation and upgrade rules in [docs/compatibility.md](docs/compatibility.md). |
-| Appointing or removing a maintainer | A maintainer majority, as described below. Appointments are open for public comment for 14 calendar days. |
+| Appointing a maintainer | A maintainer majority, as described below. Appointments are open for public comment for 14 calendar days. |
+| Removing a maintainer who contests it | The higher threshold and, where required, the independent review described under [Removal](#removal). |
 | Changes to this document | A pull request that changes this file, open for public comment for 14 calendar days, and approved by a maintainer majority. |
 | Security emergencies | Any maintainer may act at once, as described below. |
 
@@ -250,10 +254,79 @@ the emergency actions described under [Succession](#succession).
 A maintainer may be removed for a serious or repeated breach of the Code of
 Conduct or of this document, or for acting against the interests of the
 project or its users. Removal is proposed privately to the other maintainers,
-the maintainer concerned is given the opportunity to respond, and the
-decision needs a maintainer majority, excluding the maintainer concerned. A
-removed maintainer is not listed in [EMERITUS.md](EMERITUS.md) unless the
-maintainers decide otherwise.
+with the reasons and the evidence, and the maintainer concerned is given at
+least 14 calendar days to respond. A removed maintainer is not listed in
+[EMERITUS.md](EMERITUS.md) unless the maintainers decide otherwise.
+
+If the maintainer concerned agrees to leave, they step down as described
+under [Stepping down](#stepping-down). Moving an inactive maintainer to
+emeritus status follows [Inactivity](#inactivity). Everything else is a
+**contested removal**, which is permanent and needs more than a majority.
+The maintainer concerned never takes part in the vote, and recused
+maintainers are not counted (see [Decision-making](#decision-making)):
+
+| Eligible maintainers | What a contested removal needs |
+|----------------------|--------------------------------|
+| 0 | It cannot be decided through the ordinary process. |
+| 1 | The approval of that maintainer and an independent review that agrees the grounds are established. One maintainer cannot complete it alone. |
+| 2 | The approval of both. |
+| 3 or more | The approval of at least two thirds of the eligible maintainers, rounded up: 2 of 3, 3 of 4, 4 of 5, 4 of 6. |
+
+As elsewhere, a maintainer who does not vote counts as not approving.
+
+#### Independent review
+
+An independent review is a written assessment, by one or more reviewers, of
+whether the grounds for the removal are established. A reviewer:
+
+- is not, and has not been in the previous 12 months, a maintainer or
+  reviewer of VirtRigaud;
+- is not a party to the matter, has no conflict of interest in it (see
+  [Conflicts of interest](#conflicts-of-interest)), and is not employed by the
+  same organisation as the maintainer concerned or the maintainer proposing
+  the removal;
+- has experience of maintaining or governing an open-source project; and
+- is accepted in writing by both the maintainer proposing the removal and the
+  maintainer concerned. Each may decline a proposed reviewer once without
+  giving reasons and further times with reasons.
+
+The project has no standing reviewer. A reviewer is found for each case by
+the maintainers concerned, and the reviewer has no authority in the project
+beyond the assessment. The reviewer receives the proposal, the evidence and
+the response of the maintainer concerned, and may ask either for more. A
+summary of the outcome is published, without private details, once privacy
+allows.
+
+If no reviewer has been accepted by both within 30 calendar days of the
+proposal, or the reviewer does not agree that the grounds are established,
+the contested removal cannot be completed through the ordinary process and
+the maintainer stays. The limitation is stated publicly where that is
+possible.
+
+#### Temporary protective action
+
+Removal is permanent. Protecting the project while a matter is open is not
+removal. When a maintainer's access poses an immediate risk to users, to the
+project's code or accounts, or to members of the community (for example a
+compromised account, malicious changes, or harassment), another maintainer,
+or a holder of an administrative role as described under
+[Succession](#succession), may suspend that maintainer's repository,
+release, registry and security advisory access at once. A protective action:
+
+- does not change the maintainer's status in [MAINTAINERS.md](MAINTAINERS.md)
+  or their vote in other decisions;
+- is told to the maintainer concerned with its reasons, except where that
+  would itself create the risk (for example while their account is
+  compromised);
+- lasts at most 30 calendar days, and can be renewed once, for at most 30
+  more, only while a removal proposal about the same matter is open;
+- ends as soon as the risk has ended, for example when the maintainer has
+  secured their account again; and
+- is recorded publicly once that is safe, without credentials or private
+  details.
+
+When the protective action ends and no removal has been completed, the
+maintainer's access is restored.
 
 ### Reinstatement
 
