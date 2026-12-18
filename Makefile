@@ -693,11 +693,12 @@ verify-chart-licenses: ## Check that every Helm chart carries the repository LIC
 	@./hack/verify-chart-licenses.sh
 
 .PHONY: test-project-scripts
-test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files, CI summary, chart licences)
+test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files, CI summary, chart licences, image inspection)
 	@./hack/check-dco_test.sh
 	@./hack/verify-release-artifacts_test.sh
 	@./hack/ci-summary_test.sh
 	@./hack/verify-chart-licenses_test.sh
+	@./hack/inspect-image_test.sh
 
 .PHONY: verify-project
 verify-project: verify-doc-links verify-project-metadata verify-workflows verify-chart-licenses test-project-scripts ## Run the project documentation, metadata and workflow checks and their tests
