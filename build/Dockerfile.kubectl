@@ -1,14 +1,43 @@
 # Dockerfile for VirtRigaud kubectl utility image
 # This image is used by Helm hooks to apply CRDs during installation/upgrade
-FROM alpine:3.24
 
-# Install kubectl from official Kubernetes release
+# KUBECTL_VERSION and KUBERNETES_SRC_SHA256 change together: the second is the
+# SHA-256 of https://dl.k8s.io/v${KUBECTL_VERSION}/kubernetes-src.tar.gz (the
+# published kubernetes-src.tar.gz.sha256 next to it), the Kubernetes source
+# release the kubectl binary below is built from. Declared before the first
+# FROM so that both stages use the same values.
+#
 # v1.35.10 is the latest patch of a supported Kubernetes minor. The image only
 # runs `kubectl apply --server-side` for the chart's CRD hook (server-side apply
 # is stable since Kubernetes 1.22). Re-scan before every release: a
 # kubectl release bundles the Go toolchain and modules it was built with, so a
 # newer patch release is what picks up fixes in them.
 ARG KUBECTL_VERSION=1.35.10
+ARG KUBERNETES_SRC_SHA256=3049a97c6be1aed0cefe5db304d6a6ff1a440c95bcd031a7a9b6976049f40730
+
+# Licence material for kubectl: the Kubernetes LICENSE and its LICENSES/ tree
+# (LICENSES/vendor/<module>/LICENSE for every vendored dependency, plus the
+# NOTICE files kept there), taken from the pinned source release. Only those
+# paths are extracted; the build fails if the archive does not match the pinned
+# checksum or the extracted material is missing.
+FROM alpine:3.24 AS kubernetes-licenses
+ARG KUBECTL_VERSION
+ARG KUBERNETES_SRC_SHA256
+WORKDIR /src
+RUN apk add --no-cache curl ca-certificates && \
+    curl --retry 5 --retry-delay 3 --retry-connrefused -f -L -o kubernetes-src.tar.gz "https://dl.k8s.io/v${KUBECTL_VERSION}/kubernetes-src.tar.gz" && \
+    echo "${KUBERNETES_SRC_SHA256}  kubernetes-src.tar.gz" | sha256sum -c && \
+    mkdir -p /out/kubernetes && \
+    tar -xzf kubernetes-src.tar.gz -C /out/kubernetes LICENSE LICENSES && \
+    rm kubernetes-src.tar.gz && \
+    test -s /out/kubernetes/LICENSE && \
+    test -d /out/kubernetes/LICENSES/vendor && \
+    test "$(find /out/kubernetes/LICENSES/vendor -type f -name LICENSE | wc -l)" -gt 0 && \
+    chmod -R a+rX,go-w /out/kubernetes
+
+FROM alpine:3.24
+
+ARG KUBECTL_VERSION
 # TARGETARCH is auto-populated by BuildKit/buildx per target platform (amd64,
 # arm64) and matches the k8s release URL convention (linux/<arch>). Hardcoding
 # amd64 here made the arm64 image install an amd64 binary, which then failed the
@@ -24,6 +53,12 @@ RUN apk add --no-cache curl ca-certificates bash && \
     apk del curl && \
     rm -rf /var/cache/apk/*
 
+# kubectl's licence material (stage above) and VirtRigaud's own licence, in
+# the place the other VirtRigaud images keep theirs. The Alpine packages of the
+# base image record their licence identifiers in /lib/apk/db/installed.
+COPY --from=kubernetes-licenses /out/kubernetes/ /usr/share/licenses/kubernetes/
+COPY LICENSE /usr/share/licenses/virtrigaud/LICENSE
+
 # Create non-root user for running kubectl
 RUN addgroup -g 65532 nonroot && \
     adduser -u 65532 -G nonroot -s /bin/sh -D nonroot
@@ -35,4 +70,3 @@ RUN kubectl version --client
 
 ENTRYPOINT ["/usr/local/bin/kubectl"]
 CMD ["version", "--client"]
-
