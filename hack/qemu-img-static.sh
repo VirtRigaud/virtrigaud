@@ -45,6 +45,9 @@
 # Dockerfile or goreleaser config calls this script, and
 # internal/devgate/launcher_release_test.go fails if one does.
 set -euo pipefail
+# Command substitutions ($(fetch ...), $(unpack ...)) keep errexit, so a
+# failed or mismatched download stops the stage at once.
+shopt -s inherit_errexit
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
