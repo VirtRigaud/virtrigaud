@@ -205,7 +205,8 @@ func newStoreHostWith(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName
 		session: rid16(), epoch: opstore.Epoch{Counter: 101, Holder: bytes.Repeat([]byte{1}, 16)}, vmUID: vmUID,
 		binding: bytes.Clone(binding), ownerNS: ownerNS, ownerName: ownerName, now: now}
 	s, err := opstore.Open(ctx, opstore.Options{Journal: journal.Options{Dir: journaltest.FastTempDir(t), FS: journaltest.NewMemFS(),
-		OpenTimeout: time.Second}, Executor: h.exec, Fencing: true})
+		OpenTimeout: time.Second}, Executor: h.exec, Fencing: true,
+		InspectAttempts: 2, InspectBackoff: 10 * time.Millisecond, InspectBudget: 5 * time.Second})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 	require.NoError(t, s.EstablishContinuity(ctx))
