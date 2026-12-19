@@ -5439,7 +5439,7 @@ mode `all`) the result of every call of the golden table.
 **Building.** There is no musl package requirement:
 
 ```bash
-make launcher-toolchain   # musl 1.2.6 from musl.libc.org, SHA-256 pinned, built into bin/musl-1.2.6
+make launcher-toolchain   # musl 1.2.6 from musl.libc.org or a mirror, SHA-256 pinned, built into bin/musl-1.2.6
 make build-launcher       # bin/vrtg-launcher and bin/vrtg-launcher-selftest
 make verify-launcher      # both static, no test build or mutation in the launcher, a second build
                           # from a copy of the sources elsewhere is byte-identical

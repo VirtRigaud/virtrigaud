@@ -29,9 +29,14 @@
 # Nothing is installed on the host and nothing outside the repository is
 # written: the tools, the libraries and the artefact live under bin/
 # (gitignored). QEMU_IMG_DL, when set, names a directory of already
-# downloaded tarballs; each is checked against the same pins.
+# downloaded tarballs; each is checked against the same pins (one that does
+# not match is discarded and downloaded again). PINNED_SOURCES_DIR, when
+# set, is where the verified tarballs are kept and reused (CI caches it).
+# Every download goes through hack/fetch-pinned.sh, which keeps only content
+# that matches the pin.
 #
-# Reproducibility and caching (a local concern; CI builds from scratch):
+# Reproducibility and caching (a local concern; CI builds from scratch,
+# from cached verified source tarballs):
 # each stage is skipped when its stamp is current. A stamp is the digest of
 # the pins, the toolchain path, the stage's own code and the previous
 # stage's stamp; it does not re-hash the stage's outputs, so a hand-edited
@@ -45,6 +50,9 @@
 # Dockerfile or goreleaser config calls this script, and
 # internal/devgate/launcher_release_test.go fails if one does.
 set -euo pipefail
+# Command substitutions ($(fetch ...), $(unpack ...)) keep errexit, so a
+# failed or mismatched download stops the stage at once.
+shopt -s inherit_errexit
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
@@ -65,6 +73,26 @@ PINS=(
 	"glib|2.82.5|https://download.gnome.org/sources/glib/2.82/glib-2.82.5.tar.xz|05c2031f9bdf6b5aba7a06ca84f0b4aced28b19bf1b50c6ab25cc675277cbc3f"
 	"qemu|${QEMU_VERSION}|https://download.qemu.org/qemu-${QEMU_VERSION}.tar.xz|e0517349b50ca73ebec2fa85b06050d5c463ca65c738833bd8fc1f15f180be51"
 )
+
+# mirrors <name>: further URLs of a pinned tarball, one per line, tried in
+# order when its own URL fails and checked against the same pin. The tarballs
+# on github.com have none.
+mirrors() {
+	case "$1" in
+	zlib)
+		echo "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz"
+		echo "https://sources.openwrt.org/zlib-1.3.1.tar.gz"
+		;;
+	glib)
+		echo "https://sources.buildroot.net/libglib2/glib-2.82.5.tar.xz"
+		echo "https://ftp.gnome.org/pub/gnome/sources/glib/2.82/glib-2.82.5.tar.xz"
+		;;
+	qemu)
+		echo "https://sources.buildroot.net/qemu/qemu-${QEMU_VERSION}.tar.xz"
+		echo "https://sources.openwrt.org/qemu-${QEMU_VERSION}.tar.xz"
+		;;
+	esac
+}
 
 WORK="${REPO_ROOT}/bin/qemu-img-build"
 OUT="${REPO_ROOT}/bin/qemu-img/${QEMU_VERSION}"
@@ -94,20 +122,21 @@ pin() {
 
 # fetch <name>: the verified tarball's path.
 fetch() {
-	local name="$1" url sum f got
+	local name="$1" url sum f got alt
 	url="$(pin "${name}" 2)"
 	sum="$(pin "${name}" 3)"
-	mkdir -p "${WORK}/dl"
-	f="${WORK}/dl/${name}-$(pin "${name}" 1)-$(basename "${url}")"
-	if [ ! -s "${f}" ]; then
-		if [ -n "${QEMU_IMG_DL:-}" ] && [ -s "${QEMU_IMG_DL}/$(basename "${url}")" ]; then
-			cp "${QEMU_IMG_DL}/$(basename "${url}")" "${f}.part"
-		else
-			log "downloading ${url}" >&2
-			curl -fsSL --retry 5 --retry-delay 5 --max-time 1800 -o "${f}.part" "${url}"
-		fi
+	local dl="${PINNED_SOURCES_DIR:-${WORK}/dl}"
+	mkdir -p "${dl}"
+	f="${dl}/${name}-$(pin "${name}" 1)-$(basename "${url}")"
+	if [ ! -s "${f}" ] && [ -n "${QEMU_IMG_DL:-}" ] && [ -s "${QEMU_IMG_DL}/$(basename "${url}")" ]; then
+		cp "${QEMU_IMG_DL}/$(basename "${url}")" "${f}.part"
 		mv "${f}.part" "${f}"
 	fi
+	# Downloads (or re-downloads a file that does not match) and keeps only
+	# content that matches the pin; the check below repeats it.
+	alt="$(mirrors "${name}")"
+	# shellcheck disable=SC2086 # one word per mirror URL
+	"${REPO_ROOT}/hack/fetch-pinned.sh" "${url}" "${sum}" "${f}" ${alt} >&2
 	got="$(sha256sum "${f}" | cut -d' ' -f1)"
 	if [ "${got}" != "${sum}" ]; then
 		rm -f "${f}"

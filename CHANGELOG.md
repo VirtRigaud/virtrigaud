@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-18 22:00] - Development builds: verified, bounded downloads of the pinned launcher and qemu-img sources, cached in CI
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/fetch-pinned.sh` (and `_test.sh`): downloads a file and keeps it only if its SHA-256 is the pinned one; a mismatch is discarded and retried, never accepted; attempts and connection time are bounded; an existing file is reused only if it matches. Mirror URLs are tried when the first host fails, against the same pin.
+
+### Changed
+- `hack/launcher-toolchain.sh`, `hack/qemu-img-static.sh`: downloads go through `hack/fetch-pinned.sh`, with mirrors for musl, zlib, GLib and QEMU; `PINNED_SOURCES_DIR` keeps the verified tarballs for reuse. The pins, the checks after download, the static ELF and mode checks are unchanged.
+- `.github/workflows/ci.yml` (Test (development build)): caches the verified pinned sources keyed on the scripts that hold the pins, and saves them as soon as all are verified.
+
+### Fixed
+- `hack/qemu-img-static.sh`: a refused download now stops the stage at once (`inherit_errexit`).
+
+### Why
+Main CI failed twice on upstream downloads: musl.libc.org could not be reached (run 49922054230), and zlib.net returned content that did not match its pin (run 49945869310).
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-17 08:50] - Third-party attribution in releases, signed release checksums, scoped release permissions, governance periods
 **Author:** @wrkode (William Rizzo)
 
