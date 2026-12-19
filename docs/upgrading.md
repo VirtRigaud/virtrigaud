@@ -6,7 +6,8 @@ This guide covers upgrading a VirtRigaud installation from **v0.3.11** (2026-06-
 below before you upgrade, then follow "Required upgrade order". If you are on a v0.4.0
 release candidate, see [Upgrading from a v0.4.0 release candidate](#upgrading-from-a-v040-release-candidate).
 For v0.4.1, see [Upgrading from v0.4.0 to v0.4.1](#upgrading-from-v040-to-v041); for v0.4.2, see
-[Upgrading from v0.4.1 to v0.4.2](#upgrading-from-v041-to-v042).
+[Upgrading from v0.4.1 to v0.4.2](#upgrading-from-v041-to-v042); for v0.4.3, see
+[Upgrading from v0.4.2 to v0.4.3](#upgrading-from-v042-to-v043).
 
 Each change below links to the in-tree page that documents it in full — this guide
 is the index and the sequencing, not a duplicate of that detail.
@@ -53,6 +54,102 @@ patches:
     - name: vvirtualmachine.kb.io
       failurePolicy: Fail
 ```
+
+## Upgrading from v0.4.2 to v0.4.3
+
+v0.4.3 is a maintenance release of v0.4.2 (see the
+[v0.4.3 release notes](release-notes/v0.4.3.md)). It changes no CRD, no gRPC
+message, no manager flag and no RBAC rule. It carries security updates (Go
+1.26.12, `golang.org/x/net` v0.64.0, OpenTelemetry v1.47.0), two bug fixes,
+and the move of the project to a new GitHub organisation, which changes the
+default image namespace and the Helm repository URL.
+
+The roll order is unchanged: **CRDs, then the manager, then the providers**.
+The CRDs are identical to v0.4.2's, so the chart's CRD hook applies no change.
+**Roll the provider images too**: every binary is rebuilt with the new Go
+toolchain and `golang.org/x/net`, and the providers carry the `TaskStatus`
+fix. Helm does not change a Provider's image: set `spec.runtime.image` on
+each `Provider`.
+
+### Repository, Helm repository and image namespace
+
+The repository moved to `github.com/VirtRigaud/virtrigaud`. GitHub redirects
+links to the previous location.
+
+- **Helm repository:** the chart is published at
+  `https://virtrigaud.github.io/virtrigaud`. The previous URL,
+  `https://projectbeskar.github.io/virtrigaud`, keeps working but serves
+  charts up to 0.4.2 only and receives no new chart. Replace the repository
+  entry, then upgrade:
+
+  ```bash
+  helm repo remove virtrigaud
+  helm repo add virtrigaud https://virtrigaud.github.io/virtrigaud
+  helm repo update
+  helm upgrade virtrigaud virtrigaud/virtrigaud --version 0.4.3 \
+    -n virtrigaud-system --reset-then-reuse-values
+  ```
+
+  Point Argo CD `repoURL`, Flux `HelmRepository.spec.url` and any mirror at
+  the new URL as well.
+- **Images:** v0.4.3 is published only under
+  `ghcr.io/virtrigaud/virtrigaud/{manager,provider-libvirt,provider-vsphere,provider-proxmox,kubectl}`.
+  The images up to v0.4.2 stay under `ghcr.io/projectbeskar/virtrigaud/` and
+  are not removed: an install pinned to that namespace keeps working on
+  v0.4.2, and a rollback to v0.4.2 keeps working. There is no v0.4.3 image
+  under the previous namespace, so upgrading to v0.4.3 means using the new
+  one.
+- **A `helm upgrade` with the chart's defaults moves the install to the new
+  namespace**, in the same step as the tag moves from `v0.4.2` to `v0.4.3`.
+  The chart's notes print the images in use after the upgrade. If your nodes
+  may pull only from an allow-listed registry path, admission policies match
+  image names, or you mirror images, add `ghcr.io/virtrigaud/virtrigaud/`
+  before upgrading.
+- **Image repositories you set yourself are kept** by
+  `--reset-then-reuse-values` (and by `--reuse-values`). If you pinned
+  `manager.image.repository`, `providers.*.image.repository` or
+  `crdUpgrade.image.repository` to the `projectbeskar` namespace, change them
+  to the `virtrigaud/virtrigaud/...` repositories when you move to v0.4.3, or
+  the upgrade asks for a v0.4.3 image that does not exist. Check them with
+  `helm get values <release> -n <namespace>`.
+- **Providers created from `Provider` resources:** set `spec.runtime.image`
+  to `ghcr.io/virtrigaud/virtrigaud/provider-<type>:v0.4.3`.
+- **Image signature policies:** v0.4.3 images are signed keyless by the
+  release workflow of the new repository, whose certificate identity is
+  `https://github.com/VirtRigaud/virtrigaud/.github/workflows/release.yml@refs/tags/v0.4.3`
+  (issuer `https://token.actions.githubusercontent.com`; the organisation is
+  spelled as GitHub reports it, `VirtRigaud`). A policy that pins the signer
+  identity must accept it, for example with
+  `--certificate-identity-regexp '(?i)^https://github\.com/(projectbeskar|virtrigaud)/virtrigaud/\.github/workflows/release\.yml@refs/tags/v'`
+  while both old and new images run. SLSA provenance verification uses
+  `--source-uri github.com/VirtRigaud/virtrigaud` (the casing must match the certificate; confirm it on the release's provenance). Update such policies
+  (sigstore policy-controller, Kyverno `verifyImages`, scripts) **before**
+  the upgrade, or the new images are refused at admission.
+- **Go modules:** unchanged. The module paths stay
+  `github.com/projectbeskar/virtrigaud`, `.../sdk` and `.../proto`
+  ([Go modules](go-modules.md#module-paths-and-the-repository-location)).
+
+### Behaviour changes
+
+- **A `Delete` answered with a task keeps the finalizer until the task
+  completes.** The bundled vSphere, libvirt and Proxmox providers delete
+  synchronously, so nothing changes for them. With a provider that answers
+  `Delete` with a task reference (the mock provider, or a provider built on
+  the SDK), the `VirtualMachine` is removed only once the provider reports
+  the task done; see
+  [A delete that returns a task](vm-status-phase.md#a-delete-that-returns-a-task).
+- **`TaskStatus` without a task reference is refused** with
+  `InvalidArgument` by every bundled provider, instead of a nil dereference
+  (Proxmox, mock) or an answer of done (single-host libvirt). The manager
+  never sends such a request.
+
+### Rolling back to v0.4.2
+
+`helm rollback` to the v0.4.2 revision is supported: the CRDs and the chart
+flags are the same, and the v0.4.2 images remain under
+`ghcr.io/projectbeskar/virtrigaud/`. After a rollback, a VM whose delete is
+waiting on a provider task is released as v0.4.2 did (finalizer removed
+without waiting), and the security updates are undone.
 
 ## Upgrading from v0.4.1 to v0.4.2
 
