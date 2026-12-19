@@ -19,6 +19,7 @@ package server_test
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,8 +62,20 @@ func (e *opsEnv) reenrol() []byte {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if err := e.store.Reenrol(ctx(e.t), opstore.Enrolment{ID: rec.EnrolmentID, ProviderUID: rec.ProviderUID,
-		HostID: trusttest.HostName, InstallID: rec.InstallID, StartEpoch: startEpoch + 1}); err != nil {
+	// An operation's outcome is committed before its runner is released, so a
+	// test that has just seen one end may still find the runner active. Reenrol
+	// then refuses without changing anything; it is asked again.
+	next := opstore.Enrolment{ID: rec.EnrolmentID, ProviderUID: rec.ProviderUID,
+		HostID: trusttest.HostName, InstallID: rec.InstallID, StartEpoch: startEpoch + 1}
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.Now().Add(10 * time.Second)
+	err = e.store.Reenrol(ctx(e.t), next)
+	for errors.Is(err, opstore.ErrRunning) && time.Now().Before(deadline) {
+		<-tick.C
+		err = e.store.Reenrol(ctx(e.t), next)
+	}
+	if err != nil {
 		e.t.Fatal(err)
 	}
 	e.creds.Store(&server.Credentials{Identity: id, Trust: cur.Trust})

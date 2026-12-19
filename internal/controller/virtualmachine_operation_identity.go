@@ -402,7 +402,8 @@ type identityStatusWrite struct {
 	setID        bool
 	id           string
 	// resources, when set, replaces status.currentResources (a Reconfigure
-	// that Succeeded records its size in the write that makes it Terminal).
+	// or a Create that Succeeded records its size in the write that makes it
+	// Terminal).
 	resources *infravirtrigaudiov1beta1.VirtualMachineResources
 }
 
@@ -1383,7 +1384,7 @@ func (r *VirtualMachineReconciler) markSentWith(ctx context.Context, vm *infravi
 }
 
 // closeAttempt writes the attempt a Terminal with outcome (and, for a
-// successful Create, the VM's id and confirmed placement in the same write),
+// successful Create, the VM's id, confirmed placement and size in the same write),
 // then deletes its intent Secret.
 func (r *VirtualMachineReconciler) closeAttempt(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt, outcome infravirtrigaudiov1beta1.OperationAttemptOutcome,
@@ -1401,6 +1402,11 @@ func (r *VirtualMachineReconciler) closeAttempt(ctx context.Context, vm *infravi
 		promotePendingHost(promoted, a.HostID)
 		w.setPlacement, w.placement = true, promoted.Status.Placement
 		w.setID, w.id = true, answerID
+		// The size is recorded in the same write too: a VM with an id and no
+		// recorded size is taken for one not tracked yet (needsReconfigure),
+		// so a restart, or a failed write, in between would lose every later
+		// resize.
+		w.resources = r.createdResources(ctx, vm, ia)
 	}
 	if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindReconfigure && outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded {
 		// The size is recorded in the same write as Terminal, so a restart
@@ -1535,13 +1541,14 @@ func (r *VirtualMachineReconciler) ensureRedacted(ctx context.Context, provider 
 			"(\"A blocked redaction\"), and the next reconcile redacts", a.Kind, a.Attempt, why))
 }
 
-// afterCreateSucceeded records what follows a successful Create once its id
-// and placement are written: the Create's outcome, the applied size, the
-// Bound condition. The VM is described next.
+// afterCreateSucceeded records what follows a successful Create once its id,
+// placement and size are written (closeAttempt): the Create's outcome and the
+// Bound condition. The size is recorded here only if it could not be computed
+// then. The VM is described next.
 func (r *VirtualMachineReconciler) afterCreateSucceeded(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt) ctrl.Result {
 	setCreateOutcome(vm, false)
-	if ia.vmClass != nil {
+	if ia.vmClass != nil && vm.Status.CurrentResources == nil {
 		r.updateCurrentResources(vm, ia.vmClass)
 	}
 	r.updateStatus(ctx, vm)

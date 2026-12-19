@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 07:00] - A created VM's size is recorded with the Create's Terminal marker; four flaky tests fixed
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_operation_identity.go`, `virtualmachine_operation_identity_kinds.go` (development builds only: Providers that require operation identity): a Create that Succeeded records `status.currentResources` in the same write as its Terminal marker, id and placement. The size came in a later write; a manager that stopped, or whose write failed, in between left the VM with an id and no size, and every later CPU or memory change of it was ignored. The size recorded is the one the Create's stored request asked for, not the class's when the Create ends.
+- `virtualmachine_operation_identity_kinds_envtest_test.go` ("Reconfigure, after the send"): failed because of the defect above.
+- `virtualmachine_placement_capacity_envtest_test.go`: counted Create calls, although a Create is sent again to its pending host when the VM is read before its id reaches the cache. It now checks that only the VMs that fit were created, each on one host.
+- `virtualmachine_network_auth_envtest_test.go`: expected the refusal reason at once, although it is written by the reconcile after the one that supersedes the attempt. It now waits for it, and still checks that nothing is sent from the moment the attempt is superseded.
+- `internal/agent/server/reenrolment_test.go`: re-enrolled the store as soon as an operation's outcome was recorded, which is before its runner is released; the helper now asks again while a runner is active.
+
+### Added
+- `virtualmachine_operation_create_size_test.go`: the size survives a stop right after the Terminal write and a resize asked for next is sent; the size is the requested one.
+
+### Why
+The specs failed intermittently in CI (runs 49828425705, 49817064370 and 49828892303, and the agent test on pull request #680) and blocked unrelated pull requests. One of the failures was a lost resize.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-18 22:00] - Development builds: verified, bounded downloads of the pinned launcher and qemu-img sources, cached in CI
 **Author:** @wrkode (William Rizzo)
 

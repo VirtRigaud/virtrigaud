@@ -252,6 +252,55 @@ func requestedResourcesOf(p *contracts.PreparedOperation) (int32, int64, error) 
 	return requestedResources(req)
 }
 
+// createdResources is the size to record for the Create attempt this reconcile
+// drove to success: the size its stored request asked for, which is what the
+// host created, whatever the class or the spec says by now. When the request
+// carries none, it is the VM's effective size from its class; nil when neither
+// is known.
+func (r *VirtualMachineReconciler) createdResources(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ia identityAttempt) *infravirtrigaudiov1beta1.VirtualMachineResources {
+	if ia.result != nil {
+		cpu, mem, err := createdResourcesOf(ia.result.prepared)
+		if err == nil {
+			return &infravirtrigaudiov1beta1.VirtualMachineResources{CPU: &cpu, MemoryMiB: &mem}
+		}
+		log.FromContext(ctx).Info("The Create request's size cannot be read; the VM's class is used", "error", err.Error())
+	}
+	if ia.vmClass == nil {
+		return nil
+	}
+	cpu, mem32, err := effectiveResources(vm, ia.vmClass)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "Cannot compute the size of the created VM; status.currentResources is left as it is")
+		return nil
+	}
+	mem := int64(mem32)
+	return &infravirtrigaudiov1beta1.VirtualMachineResources{CPU: &cpu, MemoryMiB: &mem}
+}
+
+// createdResourcesOf is the CPU and memory the prepared Create p asks for.
+func createdResourcesOf(p *contracts.PreparedOperation) (int32, int64, error) {
+	if p == nil || p.Kind != contracts.OperationKindCreate {
+		return 0, 0, errNoRequestedResources
+	}
+	m, err := decodePrepared(p)
+	if err != nil {
+		return 0, 0, err
+	}
+	req, ok := m.(*providerv1.CreateRequest)
+	if !ok || req.GetClassJson() == "" {
+		return 0, 0, errNoRequestedResources
+	}
+	var class contracts.VMClass
+	if err := json.Unmarshal([]byte(req.GetClassJson()), &class); err != nil {
+		return 0, 0, fmt.Errorf("decode the class of the Create request: %w", err)
+	}
+	if class.CPU <= 0 || class.MemoryMiB <= 0 {
+		return 0, 0, errNoRequestedResources
+	}
+	return class.CPU, int64(class.MemoryMiB), nil
+}
+
 // gateDriveStep maps the step of the in-flight attempt a that the gate drove:
 // a success records what follows the attempt's kind; anything else is
 // returned as it is.

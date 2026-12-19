@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -43,10 +44,35 @@ import (
 type envtestVMProvider struct {
 	stubProvider
 	creates atomic.Int32
+
+	hostsMu sync.Mutex
+	hosts   map[string]map[string]bool // owner UID -> hosts its Creates named
+}
+
+// createdHosts is, per VM (owner UID), the number of distinct hosts its
+// Creates named.
+func (p *envtestVMProvider) createdHosts() map[string]int {
+	p.hostsMu.Lock()
+	defer p.hostsMu.Unlock()
+	out := make(map[string]int, len(p.hosts))
+	for uid, hosts := range p.hosts {
+		out[uid] = len(hosts)
+	}
+	return out
 }
 
 func (p *envtestVMProvider) Create(_ context.Context, req contracts.CreateRequest) (contracts.CreateResponse, error) {
 	p.creates.Add(1)
+	p.hostsMu.Lock()
+	defer p.hostsMu.Unlock()
+	if p.hosts == nil {
+		p.hosts = map[string]map[string]bool{}
+	}
+	uid := req.Owner.UID
+	if p.hosts[uid] == nil {
+		p.hosts[uid] = map[string]bool{}
+	}
+	p.hosts[uid][req.TargetHostID] = true
 	return contracts.CreateResponse{ID: req.Name}, nil
 }
 
