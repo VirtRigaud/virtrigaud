@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 11:15] - Recovery and cleanup metrics, shutdown unit ordering, sharded controller tests in CI, a vcts flake (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/obs/metrics/fencing_recovery.go`, `internal/fencing/recovery_controller.go`: `virtrigaud_fencing_recovery_action_outcomes_total{provider,action,outcome}` (every FencingRecoveryRequest that reaches a final phase, once, when the phase becomes final; `outcome` is `Completed`, `Failed`, `Expired` or `Rejected`; it covers `operation_reinspect`, `operation_release`, `claim_release` and every other action), `virtrigaud_fencing_placement_delete_total{provider,outcome}` and the scrape-time gauge `virtrigaud_fencing_recovery_requests{provider,action,phase}` (final requests are kept by design, so the final-phase series show growth). Labels are bounded: no request name, op_id, VM, uid or host. Residue visibility is the existing `virtrigaud_host_residue_items`. The agent still has no metrics endpoint.
+- `internal/agent/systemd/shutdownwatch.go`, `internal/agent/server/operation.go`, `internal/agent/server/server.go`, `internal/agent/daemon/daemon.go`, `cmd/vrtg-agent/run.go`: once systemd reports the host shutting down (the test `shutdown-vms` uses, read at most once a second; a state that cannot be read counts as not shutting down), the agent refuses an op_id its store has no trace of with `UNATTESTED` and the cause `host_shutting_down` (not definite, nothing recorded or performed), and does not resume a held operation (it resumes after the next boot).
+- `hack/shard-tests.py`, `hack/test-shard-weights.txt`, `hack/test-dev.sh` (a failing or empty `shard-tests.py args` fails the shard), `.github/workflows/ci.yml`, `CONTRIBUTING.md`: the controller package of the development-build tests runs as four parallel CI jobs (`test-dev-controller`) and the rest as one (`test-dev`, `TEST_DEV_SCOPE=rest`). Ordinary Go tests are dealt to shards by a checksum of their name; the one Ginkgo suite (nine tenths of the time) is dealt by source file, weighted by measured seconds. Every shard job first runs `hack/shard-tests.py check`, which asks `go test -list` and a Ginkgo dry run with each shard's arguments and fails unless every test and spec runs in exactly one shard. The job `CI Summary` needs the new job. Pinned actions, permissions and the pinned-source downloads of `test-dev` are unchanged.
+- `internal/agent/hostsup/server/scope_props_linux.go`, `internal/agent/hostsup/server/scope_linux_test.go`, `hack/verify-systemd-units.sh`: the VM scope is also `After=network.target` and `vrtg-helper-net.service`, so a VM killed with the scope after the graceful stop failed cannot run on after the network is down or its TAP filters' helper is gone. The agent logs a failed reading of systemd's state (once a minute at most) as the guard being off; docs carry a lab check for `systemctl` under `ProtectProc=invisible`.
+- `internal/obs/metrics/fencing_recovery_test.go`, `internal/fencing/recovery_metrics_test.go`, `internal/agent/systemd/shutdownwatch_test.go`, `internal/agent/server/operation_test.go`, `internal/conformance/timeout_test.go`: tests for the above.
+
+### Changed
+- `packaging/systemd/vrtg-agent.service`, `packaging/systemd/vrtg-vm-shutdown.service`, `packaging/systemd/vrtg-agent-boot-start.service`, `packaging/systemd/vrtg-helper-net.service`, `hack/verify-systemd-units.sh`, `cmd/vrtg-agent/units_test.go`, `docs/per-host-agent-development.md`: shutdown order. The agent is `After=vrtg-vm-shutdown.service`, so it stops first and takes on nothing while VMs are stopped; the shutdown unit is `After=` `local-fs.target`, `remote-fs.target` and `network.target`, and every helper is `Before=` it, so VMs stop before the helpers, the network and the storage; the network helper is `After=network.target`; the boot-start unit is `After=` the shutdown unit and the helper sockets. The verifier checks each ordering and that no unit sets `DefaultDependencies=no`. The documented "open question" and the stale "no VMM implementation" limitation are replaced by the Shutdown order section.
+- `docs/clustered-observability.md`: the three metrics.
+
+### Fixed
+- `internal/conformance/steps.go`: a step cancelled by an interrupted run reports `interrupted after ... in step X` whatever call it was in; before, a create whose request was in flight failed with the raw `context canceled`, so the vcts spec "an interrupted run still cleans up" failed at random.
+
+### Why
+The recovery paths added recently had no metrics; a host shutdown let the agent accept an operation while its VMs were being stopped; and the controller tests took 27 of the 45 minutes of one CI job.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 12:00] - Regulated recovery profile: dual approval with verified approver signatures, at the manager and at the host (development builds only)
 **Author:** @wrkode (William Rizzo)
 

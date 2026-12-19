@@ -197,7 +197,7 @@ func TestEnsureScopeCreates(t *testing.T) {
 		}
 		if p.Name == propAfter {
 			after, _ := p.Value.Strings()
-			for _, u := range []string{"remote-fs.target", "systemd-sysext.service", "srv-vrtg-default.mount"} {
+			for _, u := range []string{"remote-fs.target", "network.target", "vrtg-helper-net.service", "systemd-sysext.service", "srv-vrtg-default.mount"} {
 				if !slices.Contains(after, u) {
 					t.Errorf("After lacks %s: %v", u, after)
 				}

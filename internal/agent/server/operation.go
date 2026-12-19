@@ -244,6 +244,15 @@ func (s *Server) operate(ctx context.Context, method string, req any) (any, erro
 			audit("refused", opstore.AuditExpectKnownUnknown)
 			return nil, admissionRefusal(opstore.RefusalExpectKnownUnknown)
 		}
+		// A host that is shutting down takes on nothing new: the VMs are
+		// being stopped, and an operation accepted now could start one again.
+		// Nothing is recorded, but the refusal is not definite either (the
+		// manager asks again, once the host is back).
+		if s.opts.ShuttingDown != nil && s.opts.ShuttingDown(ctx) {
+			audit("refused", opstore.ReasonUnattested)
+			return nil, refusalWith(codes.Unavailable, opstore.ReasonUnattested,
+				"the host refuses operations: "+CauseHostShuttingDown, map[string]string{MetadataCause: CauseHostShuttingDown})
+		}
 		// Definite refusals are made only for an op_id the store has no
 		// trace of; a known op_id is answered from its record by the store.
 		if err := s.checkNew(verified, seen.Host, audit); err != nil {
@@ -294,9 +303,11 @@ func (s *Server) operate(ctx context.Context, method string, req any) (any, erro
 	case opstore.OutcomeAccepted:
 		s.opts.Operations.Start(ref, verified.RequestBytes)
 	case opstore.OutcomeKnown:
-		if d.Op.State == opstore.StateAccepted || d.Op.State == opstore.StateExecuting {
+		if (d.Op.State == opstore.StateAccepted || d.Op.State == opstore.StateExecuting) &&
+			(s.opts.ShuttingDown == nil || !s.opts.ShuttingDown(ctx)) {
 			// A run that ended early (a store error) is resumed; a live
-			// run makes this a no-op.
+			// run makes this a no-op. Not while the host shuts down: the
+			// run resumes after the next boot.
 			s.opts.Operations.Start(ref, verified.RequestBytes)
 		}
 	default:

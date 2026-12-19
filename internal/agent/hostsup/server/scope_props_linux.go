@@ -60,6 +60,8 @@ const (
 	valueActive           = "active"
 	valueDeviceClosed     = "closed"
 	unitRemoteFS          = "remote-fs.target"
+	unitNetwork           = "network.target"
+	unitHelperNet         = "vrtg-helper-net.service"
 	unitSysext            = "systemd-sysext.service"
 	unitVMShutdown        = "vrtg-vm-shutdown.service"
 	scopeStartMode        = "fail"
@@ -107,7 +109,11 @@ type scopeProp struct {
 // PIDFDs are not read back (systemd does not expose them): the scope's
 // cgroup.procs is checked instead.
 func mandatoryProps(mountUnits []string) []scopeProp {
-	after := append([]string{unitRemoteFS, unitSysext}, mountUnits...)
+	// The scope also stops after the network and the net helper: a VM that
+	// ignored the graceful stop is killed with the scope, and must not be able to
+	// run on after the network is down or the helper that keeps its TAP filters
+	// is gone.
+	after := append([]string{unitRemoteFS, unitNetwork, unitHelperNet, unitSysext}, mountUnits...)
 	props := []scopeProp{
 		{propSlice, sysdbus.InterfaceScope, ruleEqual, sysdbus.StringValue(layout.SliceUnit)},
 		{propDelegate, sysdbus.InterfaceScope, ruleEqual, sysdbus.BoolValue(true)},

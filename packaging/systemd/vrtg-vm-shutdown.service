@@ -7,9 +7,9 @@
 # power-off or kexec job queued; stopping this unit for maintenance stops no
 # VM. It never wants, requires or binds to the agent's unit, so starting it
 # never starts an agent an operator stopped for maintenance (After= alone
-# would only order the two units, never pull the agent in). Whether it must be
-# ordered against the agent's unit is decided when the agent runs real VMs; it
-# is not ordered against it today.
+# would only order the two units, never pull the agent in). The order is the
+# other way round: vrtg-agent.service is After= this unit, so the agent is
+# stopped first (see "Shutdown order" in docs/per-host-agent-development.md).
 #
 # With the cloudhypervisor executor the stop action asks no host helper
 # (they serve the agent's unit only), so it needs none of their sockets: it
@@ -21,13 +21,6 @@
 # unit's (the scope is Before= this unit). A VM it had to stop that way is
 # not failed for its NICs' forwarding: it has no network backend, and the
 # TAPs go with the host.
-#
-# Open: this unit is not ordered against vrtg-agent.service, so at shutdown
-# the two stop concurrently, and an agent still running can start a VM
-# (a power-on in flight) after this unit's stop action read the VMs. The
-# worst case is that such a VM is not stopped gracefully: the VM scope's
-# stop SIGKILLs it. Whether to order the agent's stop before this unit's is
-# not decided yet.
 #
 # Its stop action runs as the agent's user: vrtg-agent-setup.service, which
 # it wants and starts after, creates that user first (on a host where the
@@ -41,11 +34,21 @@
 # sees vrtg-agent-setup.service failed, logs a warning that it is skipping,
 # stops nothing and exits 0. That check is in the action, not a Condition*=
 # or ExecCondition=: a skipped upheld unit is started again and again.
+# Shutdown order. Stopping is the reverse of starting, so this unit's stop
+# action runs after the agent stopped (vrtg-agent.service is ordered after
+# this unit, so no new operation can start a VM meanwhile), and before the
+# host helpers (they are ordered Before= this unit: the VMs' TAP devices, VMM
+# processes and storage bindings are still served while the VMs are stopped),
+# before the network (network.target) and before the file systems are
+# unmounted (local-fs.target, remote-fs.target). It is a normal system unit
+# (DefaultDependencies=yes keeps Conflicts=shutdown.target and
+# Before=shutdown.target), so shutdown stops it; nothing starts it again
+# there, because multi-user.target, which upholds it, is stopped first.
 [Unit]
 Description=VirtRigaud: stop the per-host agent's VMs at host shutdown (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
 Wants=vrtg-agent-setup.service
-After=local-fs.target dbus.service vrtg-agent-setup.service
+After=local-fs.target remote-fs.target network.target dbus.service vrtg-agent-setup.service
 # Never start-limited: StartLimitIntervalSec=0 turns the start limit off
 # (leaving the key out would fall back to the manager's default, typically
 # 5 starts in 10 seconds). Every stop, start, restart, try-restart and

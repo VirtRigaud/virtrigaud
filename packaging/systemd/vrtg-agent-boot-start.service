@@ -50,7 +50,8 @@
 Description=VirtRigaud: start the per-host agent once per boot (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
 Wants=vrtg-agent-setup.service
-After=vrtg-agent-setup.service
+After=vrtg-agent-setup.service vrtg-vm-shutdown.service
+After=vrtg-helper-scope.socket vrtg-helper-vmm.socket vrtg-helper-fs.socket vrtg-helper-net.socket
 # Never start-limited: StartLimitIntervalSec=0 turns the start limit off
 # (leaving the key out would fall back to the manager's default limit).
 # Every start counts towards a start limit, successful ones included: the

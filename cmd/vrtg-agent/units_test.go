@@ -307,13 +307,27 @@ func TestShutdownUnitProperties(t *testing.T) {
 			}
 		}
 	}
-	// And the agent's unit does not pull the shutdown unit in either.
+	// And the agent's unit does not pull the shutdown unit in either. It is
+	// ordered After= it (an ordering never starts a unit), so that at a host
+	// shutdown the agent stops first, before the VMs are stopped.
 	a := parseUnit(t, "vrtg-agent.service")
 	for section, keys := range a {
 		for _, k := range dependencyKeys {
+			if section == "Unit" && k == "After" {
+				continue
+			}
 			if slices.ContainsFunc(keys[k], func(v string) bool { return strings.Contains(v, "vrtg-vm-shutdown") }) {
 				t.Errorf("agent unit [%s] %s refers to the shutdown unit", section, k)
 			}
+		}
+	}
+	if !slices.Contains(a.unitNames("Unit", "After"), "vrtg-vm-shutdown.service") {
+		t.Error("the agent's unit is not ordered After=vrtg-vm-shutdown.service: at a host shutdown it would not stop before the VMs")
+	}
+	// The shutdown unit stops before the file systems and the network go away.
+	for _, want := range []string{"local-fs.target", "remote-fs.target", "network.target"} {
+		if !slices.Contains(u.unitNames("Unit", "After"), want) {
+			t.Errorf("the shutdown unit is not ordered After=%s", want)
 		}
 	}
 }

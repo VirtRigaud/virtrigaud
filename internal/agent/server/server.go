@@ -236,6 +236,10 @@ const (
 	// host certificate names; new operations are refused until the host is
 	// enrolled again.
 	CauseEnrolmentMismatch = "enrolment_mismatch"
+	// CauseHostShuttingDown: the host is shutting down; an op_id the store has
+	// no trace of is refused (UNATTESTED, never definite) and nothing is
+	// recorded or performed. The manager asks again once the host is back.
+	CauseHostShuttingDown = "host_shutting_down"
 	// CauseNetworkNotRealisable: a GRANT_MISMATCH refusal of a Create,
 	// power-on or reboot whose network authorisation this agent cannot
 	// realise exactly (checkNetworkAuthorization). Unlike the UNATTESTED
@@ -284,6 +288,11 @@ type Options struct {
 	// Log receives one line per refused call and per answer that could not
 	// be signed; never request bytes.
 	Log logr.Logger
+	// ShuttingDown reports whether the host is shutting down. While it does,
+	// a new operation is refused (CauseHostShuttingDown) and an operation
+	// the store already holds is answered from its record without being
+	// resumed (it resumes after the next boot). Nil means never.
+	ShuttingDown func(ctx context.Context) bool
 	// LogProviderRefusals logs, rate-limited, each Provider client
 	// certificate refused after the TLS handshake (development builds).
 	LogProviderRefusals bool
