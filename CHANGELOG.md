@@ -27,6 +27,21 @@ The specs failed intermittently in CI (runs 49828425705, 49817064370 and 4982889
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-18 21:30] - Governance: contested removal of a maintainer needs more than a majority
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `GOVERNANCE.md`: a removal the maintainer concerned contests is permanent and needs, of the eligible maintainers (the subject and recused maintainers not counted): with none, it cannot be decided through the ordinary process; with one, that maintainer's approval and an independent review that agrees the grounds are established; with two, both; with three or more, two thirds rounded up. Defines independent review (no standing reviewer; a reviewer accepted by both sides for each case; without one within 30 days the removal cannot be completed). Separates temporary protective action (access suspended for at most 30 days, renewable once while a removal is open, status unchanged) from removal. The ordinary majority table now runs to six maintainers.
+
+### Why
+With two maintainers, the majority rule let one maintainer permanently remove the other alone.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-18 22:00] - Development builds: verified, bounded downloads of the pinned launcher and qemu-img sources, cached in CI
 **Author:** @wrkode (William Rizzo)
 
