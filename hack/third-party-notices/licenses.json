@@ -28,6 +28,9 @@
     "github.com/cespare/xxhash/v2": [
       "MIT"
     ],
+    "github.com/cloudflare/roughtime": [
+      "Apache-2.0"
+    ],
     "github.com/davecgh/go-spew": [
       "ISC"
     ],

@@ -239,6 +239,8 @@ func TestHostFencing_FieldNumbersPinned(t *testing.T) {
 		{"midpoint", 3, protoreflect.MessageKind, timestampMessageName, false},
 		{"radius_ms", 4, protoreflect.Uint32Kind, "", false},
 		{"signature", 5, protoreflect.BytesKind, "", false},
+		{"roughtime_reply", 6, protoreflect.BytesKind, "", false},
+		{"roughtime_protocol", 7, protoreflect.StringKind, "", false},
 	}, true)
 	checkFields(t, (&EALApproval{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"approval_uid", 1, protoreflect.StringKind, "", false},

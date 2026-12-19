@@ -174,6 +174,16 @@ const (
 	// target (action, Provider, host, VM, binding, whenRunning, notAfter),
 	// not only its uid and spec digest.
 	guardApproverTarget mutationGuard = "verify-approver-target"
+	// guardTimeProofRadius: a time proof's radius (and a Roughtime reply's
+	// signed radius) is at most MaxTimeProofRadius.
+	guardTimeProofRadius mutationGuard = "verify-time-proof-radius"
+	// guardTimeProofRoughtimeBinding: a Roughtime proof's reply verifies for
+	// the nonce bound to the host's own challenge, not the nonce the reply
+	// names.
+	guardTimeProofRoughtimeBinding mutationGuard = "verify-time-proof-roughtime-binding"
+	// guardTimeProofRoughtimeFields: a Roughtime proof's midpoint and radius
+	// are the ones its reply signs.
+	guardTimeProofRoughtimeFields mutationGuard = "verify-time-proof-roughtime-fields"
 )
 
 // mutationGuards lists every verifier mutation guard.
@@ -190,5 +200,6 @@ func mutationGuards() []mutationGuard {
 		guardAdminRecordBinding, guardAdminPlacementShape, guardAdminPlacementSession, guardAdminPlacementRecordPaired,
 		guardAdminPlacementRecord, guardApproverCertProfile, guardApproverSignature, guardApproverIdentityBinding, guardApproverDistinct,
 		guardApproverCount, guardAdminRegulatedApprovals, guardApproverNotAfter,
-		guardApproverTarget}
+		guardApproverTarget,
+		guardTimeProofRadius, guardTimeProofRoughtimeBinding, guardTimeProofRoughtimeFields}
 }
