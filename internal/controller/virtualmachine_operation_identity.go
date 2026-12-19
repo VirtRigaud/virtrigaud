@@ -362,10 +362,14 @@ func failedDirtyMessage(a *infravirtrigaudiov1beta1.OperationAttempt) string {
 // createDirtyDeleteNow reports whether a, the attempt in flight that a
 // deletion's reconcile just drove, is now a Create that ended FailedDirty
 // with a reason whose VM its host admits a Delete of (not_performed, or an
-// approved operation_release): that Delete is sent at once, not after the
-// FailedDirty hold's re-check interval. Every other FailedDirty keeps its
-// hold interval.
+// approved operation_release), or a Delete that an approved
+// operation_release ended (deleteReleasedNow): the Delete is sent (again) at
+// once, not after the FailedDirty hold's re-check interval. Every other
+// FailedDirty keeps its hold interval.
 func createDirtyDeleteNow(vm *infravirtrigaudiov1beta1.VirtualMachine, a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	if a != nil && a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete {
+		return deleteReleasedNow(vm, a)
+	}
 	if a == nil || a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindCreate {
 		return false
 	}
@@ -375,6 +379,18 @@ func createDirtyDeleteNow(vm *infravirtrigaudiov1beta1.VirtualMachine, a *infrav
 	}
 	return c.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty &&
 		(c.OutcomeReason == operationOutcomeNotPerformed || c.OutcomeReason == outcomeOperationRelease)
+}
+
+// deleteReleasedNow reports whether a, the attempt in flight that a
+// deletion's reconcile just drove, is now a Delete that an approved
+// operation_release ended at its host (FailedDirty, releasedDelete): a new
+// Delete attempt follows at once, not after the hold's re-check interval.
+func deleteReleasedNow(vm *infravirtrigaudiov1beta1.VirtualMachine, a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	d := findAttempt(vm, contracts.OperationKindDelete)
+	if d == nil || d.OpID != a.OpID || d.Phase != infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal {
+		return false
+	}
+	return releasedDelete(d, contracts.OperationKindDelete)
 }
 
 // retryBackoffCondition is the Ready reason and message of a VM whose latest
