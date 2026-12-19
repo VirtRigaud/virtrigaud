@@ -314,10 +314,11 @@ func ReasonOf(err error) string {
 
 // IsSpaceRefusal reports whether err is a storage step refusal for want of
 // space on the pool (reason INSUFFICIENT_SPACE, from the binding's own check
-// or qualified from the image cache): the effect did not happen, and the
-// host has no room for it now.
+// or qualified from the image cache) that is definite: the effect did not
+// happen, and the host has no room for it now. An in-doubt error that
+// carries the reason is not one.
 func IsSpaceRefusal(err error) bool {
-	return strings.HasPrefix(ReasonOf(err), ReasonInsufficientSpace)
+	return errors.Is(err, executor.ErrNotPerformed) && strings.HasPrefix(ReasonOf(err), ReasonInsufficientSpace)
 }
 
 func notPerformed(reason string, cause error) *Error {

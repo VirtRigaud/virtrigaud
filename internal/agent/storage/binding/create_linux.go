@@ -463,6 +463,10 @@ func (c *createRun) acquire(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return notPerformed(ReasonDeadline, nil)
 		}
+		var ce *cache.Error
+		if errors.As(err, &ce) && ce.Need > c.spaceNeed {
+			c.spaceNeed = ce.Need
+		}
 		if r, sub := cache.ReasonOf(err); r != "" {
 			reason := string(r)
 			if sub != "" {

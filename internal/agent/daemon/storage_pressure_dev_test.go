@@ -94,3 +94,71 @@ func TestEvictForSpacePass(t *testing.T) {
 	evictForSpace(ctx, f, []spaceRequest{{"a", 1}}, logr.Discard())
 	assert.Empty(t, f.evicted, "an ended context runs nothing")
 }
+
+// The wiring of maintain's two arms: a refusal wakes the loop and its pool is
+// evicted at once; a refusal made again within the period is deferred, and
+// the retry timer (armed by runPressure) runs it when the period ends,
+// without another refusal. A pool that is not ready is not evicted.
+func TestMaintainPressureDeferredThenRearmed(t *testing.T) {
+	const every = 150 * time.Millisecond
+	p := newSpacePressure(every)
+	f := &syncEvicter{calls: make(chan spaceRequest, 8)}
+	retry := time.NewTimer(time.Hour)
+	retry.Stop()
+	defer retry.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := func(pool string) bool { return pool != "down" }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-p.wake:
+				runPressure(ctx, logr.Discard(), p, ready, f, retry)
+			case <-retry.C:
+				runPressure(ctx, logr.Discard(), p, ready, f, retry)
+			}
+		}
+	}()
+	defer func() { cancel(); <-done }()
+	next := func() (spaceRequest, bool) {
+		select {
+		case r := <-f.calls:
+			return r, true
+		case <-time.After(5 * time.Second):
+			return spaceRequest{}, false
+		}
+	}
+
+	start := time.Now()
+	p.note("default", 10)
+	r, ok := next()
+	require.True(t, ok, "the refusal is evicted for at once")
+	assert.Equal(t, spaceRequest{pool: "default", need: 10}, r)
+	assert.Less(t, time.Since(start), every, "no wait for the period")
+
+	p.note("default", 20)
+	p.note("down", 5)
+	r, ok = next()
+	require.True(t, ok, "the deferred request is run by the retry timer")
+	assert.Equal(t, spaceRequest{pool: "default", need: 20}, r)
+	assert.GreaterOrEqual(t, time.Since(start), every, "not before the period ended")
+	select {
+	case r := <-f.calls:
+		t.Fatalf("unexpected eviction of %v: a pool that is not ready is skipped", r)
+	case <-time.After(2 * every):
+	}
+}
+
+// syncEvicter reports each eviction on a channel.
+type syncEvicter struct{ calls chan spaceRequest }
+
+func (f *syncEvicter) EvictForSpace(_ context.Context, pool string, need uint64) (int, error) {
+	f.calls <- spaceRequest{pool: pool, need: need}
+	return 0, nil
+}
+
+func (f *syncEvicter) CollectTrash(context.Context, string) (int, error) { return 0, nil }

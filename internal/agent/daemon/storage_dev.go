@@ -815,18 +815,11 @@ func (s *agentStorage) maintain(ctx context.Context) {
 // refused for want of space ask for (at most once per period each), and
 // arms retry for a pool asked for again before its period ended.
 func (s *agentStorage) evictUnderPressure(ctx context.Context, log logr.Logger, retry *time.Timer) {
-	now := time.Now()
-	reqs := s.pressure.due(now)
-	var ready []spaceRequest
-	for _, r := range reqs {
-		if st, ok := s.pools.PoolStatus(r.pool); ok && st.Ready {
-			ready = append(ready, r)
-		}
+	ready := func(name string) bool {
+		st, ok := s.pools.PoolStatus(name)
+		return ok && st.Ready
 	}
-	evictForSpace(ctx, s.cache, ready, log)
-	if wait := s.pressure.deferred(time.Now()); wait > 0 {
-		retry.Reset(wait)
-	}
+	runPressure(ctx, log, s.pressure, ready, s.cache, retry)
 	s.kickReport()
 }
 

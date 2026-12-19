@@ -284,6 +284,22 @@ func TestInsufficientSpaceIsACapacityRefusal(t *testing.T) {
 	}
 }
 
+// An in-doubt storage error that carries the INSUFFICIENT_SPACE reason is not
+// a refusal: the effect may exist, so it is never relabelled not performed
+// with the capacity reason.
+func TestInsufficientSpaceInDoubtStaysInDoubt(t *testing.T) {
+	x := newHx(t)
+	x.stor.mu.Lock()
+	x.stor.prepareErr = &binding.Error{Reason: binding.ReasonInsufficientSpace}
+	x.stor.mu.Unlock()
+	op := executor.Operation{OpID: rid(), VMUID: "vm-a", BindingID: rid(), Kind: kCreate, Attempt: 1, Payload: payload(t, smallClass)}
+	err := x.exec.Run(context.Background(), op, executor.Step{Name: ch.StepPrepareStorage})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, executor.ErrNotPerformed)
+	assert.NotErrorIs(t, err, executor.ErrNoCapacity)
+	assert.False(t, binding.IsSpaceRefusal(err))
+}
+
 type assertErr string
 
 func (e assertErr) Error() string { return string(e) }

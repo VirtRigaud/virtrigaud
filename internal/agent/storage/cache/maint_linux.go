@@ -424,6 +424,13 @@ func (c *Cache) EvictForSpace(ctx context.Context, pool string, need uint64) (in
 	if err != nil {
 		return 0, fail(ReasonStorageNotReady, "")
 	}
+	// The space a create needs is judged as its refusal judged it: the free
+	// space less the running downloads' reservations (Available).
+	held := uint64(0)
+	if avail, aerr := c.Available(pool); aerr == nil {
+		held = sat(free, avail)
+	}
+	need = min(need, total)
 	var quota uint64
 	if err := c.o.Journal.View(ctx, func(tx *journal.Tx) error {
 		rec, ok, err := storage.GetPool(tx, pool)
@@ -454,9 +461,25 @@ func (c *Cache) EvictForSpace(ctx context.Context, pool string, need uint64) (in
 		}
 	}
 	sort.SliceStable(live, func(i, j int) bool { return live[i].rec.GetLastUsedUnix() < live[j].rec.GetLastUsedUnix() })
+	if need > 0 && sat(free, held) < need {
+		// Evicting past the normal bound only helps when every idle entry
+		// together could reach need; otherwise it would only evict other
+		// tenants' idle images without letting the refused create in.
+		var evictable uint64
+		for _, e := range live {
+			if pin, perr := c.pinned(ctx, pool, e.name, e.digest); perr == nil && !pin {
+				evictable += e.rec.GetRawSize()
+			}
+		}
+		if sat(free, held)+evictable < need {
+			c.o.Log.Info("the idle cache entries cannot make the space a refused create needed; evicting only to the normal bound",
+				"pool", pool, "need", need, "free", sat(free, held), "evictable", evictable)
+			need = 0
+		}
+	}
 	n := 0
 	for _, e := range live {
-		if size <= quota && free >= low && free >= need {
+		if size <= quota && free >= low && sat(free, held) >= need {
 			break
 		}
 		ok, err := c.evictOne(ctx, root, pool, e)

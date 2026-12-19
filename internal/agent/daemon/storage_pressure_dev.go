@@ -138,3 +138,19 @@ func evictForSpace(ctx context.Context, c spaceEvicter, reqs []spaceRequest, log
 		log.Info("a create was refused for want of space; the cache was evicted", "pool", r.pool, "evicted", n, "need", r.need)
 	}
 }
+
+// runPressure hands out the pools whose eviction is due, runs the pass for
+// those that are ready, and arms retry for a pool asked for again within its
+// period, so that the request is not lost until the next refusal.
+func runPressure(ctx context.Context, log logr.Logger, p *spacePressure, ready func(pool string) bool, ev spaceEvicter, retry *time.Timer) {
+	var due []spaceRequest
+	for _, r := range p.due(time.Now()) {
+		if ready(r.pool) {
+			due = append(due, r)
+		}
+	}
+	evictForSpace(ctx, ev, due, log)
+	if wait := p.deferred(time.Now()); wait > 0 {
+		retry.Reset(wait)
+	}
+}
