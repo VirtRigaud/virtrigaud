@@ -19,6 +19,7 @@ package fencing
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ import (
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/authtime"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 )
 
@@ -147,6 +149,15 @@ type ResetTimeSource interface {
 	KeyDigest() []byte
 }
 
+// IndependentTimeSource is a ResetTimeSource that declares its independence
+// domain: who operates it and its clock (authtime.Source.Operator). Two
+// sources of one domain are one authority, whatever their names and keys.
+type IndependentTimeSource interface {
+	ResetTimeSource
+	// IndependenceDomain names the source's operator (never empty).
+	IndependenceDomain() string
+}
+
 // ResetTarget is what a host reported for its clock-floor reset.
 type ResetTarget struct {
 	// HostID is the host identity the host's records name.
@@ -251,6 +262,20 @@ type ResetExecutor struct {
 	// or a compromise of that one source sets every reset floor, with no
 	// second reading to disagree with it.
 	AllowSingleTimeSource bool
+	// TimeQuorum, when set, is how many of TimeSources must answer and
+	// agree: a source that does not answer (or answers outside its bounds)
+	// is left out of the reset, and its name and key are not in the reset
+	// record. A source that answers and disagrees still fails the reset.
+	// Zero: every source must answer.
+	TimeQuorum int
+	// Clock, when set, is the authenticated time clock the TimeSources are
+	// Roughtime sources of: every reset floor is read from one fresh sample
+	// of it, and the reset record carries that sample's evidence.
+	Clock *authtime.Clock
+	// IssuerCertificate, when set, is the reset issuer's certificate: no
+	// reset floor is taken unless it is valid over the whole authenticated
+	// interval of the reading.
+	IssuerCertificate *x509.Certificate
 	// Window is the batch window (default DefaultResetWindow).
 	Window time.Duration
 	// Tolerance is the time tolerance (default DefaultResetTimeTolerance).
@@ -337,10 +362,18 @@ func (e *ResetExecutor) check() error {
 		return errors.New("clock-floor reset executor: a restore executor, a host reset source, a reset record reader and a " +
 			"time source are required")
 	}
-	names, keys := map[string]bool{}, map[string]bool{}
+	names, keys, domains := map[string]bool{}, map[string]bool{}, map[string]string{}
 	for _, s := range e.TimeSources {
 		if s == nil {
 			return errors.New("clock-floor reset executor: a time source is nil")
+		}
+		if d, ok := s.(IndependentTimeSource); ok {
+			dom := strings.ToLower(strings.TrimSpace(d.IndependenceDomain()))
+			if other, seen := domains[dom]; (dom == "" || seen) && !mutationOff(guardResetSourceDomains) {
+				return fmt.Errorf("clock-floor reset executor: time sources %s and %s share the independence domain %q: services "+
+					"of one operator are not independent sources", other, s.Name(), d.IndependenceDomain())
+			}
+			domains[dom] = s.Name()
 		}
 		names[s.Name()] = true
 		k := s.KeyDigest()
@@ -359,6 +392,10 @@ func (e *ResetExecutor) check() error {
 	if len(names) < MinResetTimeSources && !e.AllowSingleTimeSource && !mutationOff(guardResetTwoSources) {
 		return fmt.Errorf("clock-floor reset executor: %d time source configured, at least %d independent sources are required "+
 			"(a single source is accepted only in development and test installs)", len(names), MinResetTimeSources)
+	}
+	if q := e.TimeQuorum; q != 0 && (q > len(e.TimeSources) || (q < MinResetTimeSources && !e.AllowSingleTimeSource) || q < 1) {
+		return fmt.Errorf("clock-floor reset executor: a time quorum of %d of %d sources (at least %d)", q, len(e.TimeSources),
+			MinResetTimeSources)
 	}
 	return e.Restore.check()
 }
@@ -541,23 +578,45 @@ type custodySources struct {
 	// keys are the SHA-256 digests (hex) of their public keys, in the order
 	// of names.
 	keys []string
+	// evidence is the time evidence of those sources, in query order (with
+	// a Clock only).
+	evidence []ResetTimeEvidence
+	// quorum, tolerance and maxAge are the clock settings the evidence was
+	// accepted under.
+	quorum            int
+	tolerance, maxAge time.Duration
 }
 
 // authenticatedFloor reads every time source and returns the reset floor:
 // the earliest lower bound (midpoint - radius) of the readings, which must
 // each be precise to MaxRadius and agree pairwise within their radii and
-// the tolerance; and the sources (custodySources).
+// the tolerance; and the sources (custodySources). With a TimeQuorum, a
+// source that cannot be read is left out, and at least the quorum must be
+// read. With an IssuerCertificate, it must be valid from the earliest lower
+// bound to the latest upper bound of the readings.
 func (e *ResetExecutor) authenticatedFloor(ctx context.Context) (time.Time, custodySources, error) {
-	var floor time.Time
+	var floor, upper time.Time
 	var names []string
 	var reads []TimeReading
+	var unread []error
+	var sample *authtime.Sample
+	if e.Clock != nil {
+		var err error
+		if sample, err = e.Clock.Fresh(ctx); err != nil {
+			return time.Time{}, custodySources{}, fmt.Errorf("read the authenticated time: %w", err)
+		}
+	}
 	digests := map[string][]byte{}
 	for _, s := range e.TimeSources {
 		name := s.Name()
 		if !validSourceName(name) {
 			return time.Time{}, custodySources{}, fmt.Errorf("the time source name %q is not a lower-case name", name)
 		}
-		rd, err := s.ReadTime(ctx)
+		rd, err := e.readSource(ctx, s, sample)
+		if err != nil && e.TimeQuorum > 0 {
+			unread = append(unread, fmt.Errorf("read the authenticated time from %s: %w", name, err))
+			continue
+		}
 		if err != nil {
 			return time.Time{}, custodySources{}, fmt.Errorf("read the authenticated time from %s: %w", name, err)
 		}
@@ -578,12 +637,27 @@ func (e *ResetExecutor) authenticatedFloor(ctx context.Context) (time.Time, cust
 		if floor.IsZero() || lo.Before(floor) {
 			floor = lo
 		}
+		if hi := rd.Midpoint.Add(rd.Radius); hi.After(upper) {
+			upper = hi
+		}
 		names = append(names, name)
 		reads = append(reads, rd)
 		digests[name] = s.KeyDigest()
 	}
-	if len(reads) == 0 {
+	if len(reads) == 0 && len(unread) == 0 {
 		return time.Time{}, custodySources{}, errors.New("no authenticated time source is configured")
+	}
+	if e.TimeQuorum > 0 && (len(reads) < e.TimeQuorum || len(reads) == 0) && !mutationOff(guardResetTimeQuorum) {
+		return time.Time{}, custodySources{}, errors.Join(append([]error{fmt.Errorf("%d of the %d authenticated time sources "+
+			"required were read", len(reads), e.TimeQuorum)}, unread...)...)
+	}
+	if len(reads) == 0 {
+		return time.Time{}, custodySources{}, errors.Join(unread...)
+	}
+	if c := e.IssuerCertificate; c != nil && !mutationOff(guardResetIssuerValidity) {
+		if err := (authtime.Interval{Lower: floor, Upper: upper}).CheckValidity(c.NotBefore, c.NotAfter); err != nil {
+			return time.Time{}, custodySources{}, fmt.Errorf("the reset issuer's certificate: %w", err)
+		}
 	}
 	sorted := slices.Clone(names)
 	slices.Sort(sorted)
@@ -591,7 +665,40 @@ func (e *ResetExecutor) authenticatedFloor(ctx context.Context) (time.Time, cust
 	for _, n := range sorted {
 		keys = append(keys, hex.EncodeToString(digests[n]))
 	}
-	return floor.UTC(), custodySources{names: strings.Join(sorted, ","), keys: keys}, nil
+	src := custodySources{names: strings.Join(sorted, ","), keys: keys}
+	if sample != nil {
+		cfg := e.Clock.Config()
+		src.quorum, src.tolerance, src.maxAge = cfg.ResetQuorum, time.Duration(cfg.Tolerance), time.Duration(cfg.MaxEvidenceAge)
+		if !slices.Equal(sampleSources(sample), sorted) {
+			return time.Time{}, custodySources{}, fmt.Errorf("the sources read (%s) are not the sources of the authenticated "+
+				"time sample (%s)", src.names, strings.Join(sampleSources(sample), ","))
+		}
+		src.evidence = resetEvidenceOf(sample.Evidence, time.Duration(e.Clock.Config().MaxRoundTrip))
+	}
+	return floor.UTC(), src, nil
+}
+
+// readSource reads time source s: from sample when there is one (a source
+// it has no reading of did not answer within bounds), from s otherwise.
+func (e *ResetExecutor) readSource(ctx context.Context, s ResetTimeSource, sample *authtime.Sample) (TimeReading, error) {
+	if sample == nil {
+		return s.ReadTime(ctx)
+	}
+	i, ok := e.Clock.SampleInterval(sample, s.Name())
+	if !ok {
+		return TimeReading{}, fmt.Errorf("time source %s did not answer within bounds in the authenticated time sample", s.Name())
+	}
+	return TimeReading{Midpoint: i.Midpoint().UTC(), Radius: i.Radius()}, nil
+}
+
+// sampleSources are the sorted names of the sources sample has evidence of.
+func sampleSources(sample *authtime.Sample) []string {
+	out := make([]string, 0, len(sample.Evidence))
+	for _, ev := range sample.Evidence {
+		out = append(out, ev.Source)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // validSourceName reports whether n is a time source name a reset record

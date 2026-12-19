@@ -1313,6 +1313,16 @@ without renumbering anything above.
 
 - Additive on the wire: new messages, enums, one new field per mutating request and
   four new capability fields. Nothing existing is renamed, renumbered or retyped.
+- Authenticated time (development builds, see
+  [authenticated-time.md](authenticated-time.md)) is additive in the same way:
+  `TimeProof.roughtime_reply` (field 6) carries a Roughtime reply the host verifies
+  under its pinned key, and `ClockFloorReset.time_evidence` (field 8, message
+  `TimeEvidence`) archives the signed replies a reset floor was read from. The agent
+  API version is not raised. An agent built before these fields refuses a message
+  that carries them as an unknown field, so in a mixed fleet it fails closed: it
+  stays in clock probation until it is upgraded (a Roughtime proof never ends it), and
+  it refuses a RESET grant whose record carries time evidence. Upgrade the agents
+  before configuring Roughtime sources to let hosts leave probation and be reset.
 - The signed host answer messages, their fourteen request and response fields and the
   per-host agent service are additive in the same way; the answer messages are in
   their own file from the start, so the breaking-change check never sees them move.

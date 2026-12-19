@@ -210,7 +210,24 @@ message TimeProof {
   // "virtrigaud.time-proof.v1" and one zero byte, then source's length
   // (1 byte) and source, the nonce, midpoint as Unix nanoseconds (8 bytes,
   // big-endian, two's complement) and radius_ms (4 bytes, big-endian).
+  // Empty when roughtime_reply is set.
   bytes signature = 5;
+  // roughtime_reply, when set, is the reply of a Roughtime server (IETF
+  // framing, draft-08 or draft-11, or Google-Roughtime; at most 2048 bytes)
+  // whose long-term key the host pins for source, and signature is empty.
+  // The request's nonce is the Roughtime chain nonce of no previous reply
+  // and a blind of SHA-512 over the 29 ASCII bytes
+  // "virtrigaud.roughtime-proof.v1" and one zero byte, source's length (1
+  // byte) and source, and nonce (its first 32 bytes in the IETF framing,
+  // all 64 in Google-Roughtime). midpoint is the reply's signed midpoint
+  // and radius_ms its signed radius rounded up to a whole millisecond. The
+  // host verifies the reply itself; the manager that relays it cannot
+  // alter it.
+  bytes roughtime_reply = 6;
+  // roughtime_protocol is the protocol roughtime_reply is in, "ietf" or
+  // "google" (the source's configured protocol); required with
+  // roughtime_reply. The host verifies the reply in this protocol only.
+  string roughtime_protocol = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -428,6 +445,53 @@ message ClockFloorReset {
   // sources from the reset by key as well as by name: a pin whose key
   // digest is one of these is not independent, whatever its name. Additive.
   repeated bytes custody_source_key_digests = 7;
+  // time_evidence is the verifiable evidence of the authenticated time the
+  // reset floor was taken from, when it was taken from Roughtime sources:
+  // one entry per custody source, in the order the sources were queried
+  // (each request's nonce chained to the previous entry's reply), at most
+  // 16. Empty for a reset read from development key-file sources. An
+  // auditor holding the sources' keys verifies every entry offline.
+  // Additive.
+  repeated TimeEvidence time_evidence = 8;
+  // time_quorum is the quorum of reset sources the floor was read under
+  // (at least 2); set with time_evidence. Additive.
+  uint32 time_quorum = 9;
+  // time_tolerance_ms is the tolerance two readings were allowed to miss
+  // each other by; set with time_evidence. Additive.
+  uint32 time_tolerance_ms = 10;
+  // max_evidence_age_ms is the longest the sample was reused before the
+  // floor was taken; set with time_evidence. Additive.
+  uint32 max_evidence_age_ms = 11;
+}
+
+// TimeEvidence is one Roughtime exchange of a clock-floor reset's
+// authenticated time: the signed reply, how its request's nonce was built,
+// and the bounds it was accepted under.
+message TimeEvidence {
+  // source names the custody source (one of custody_source).
+  string source = 1;
+  // protocol is "ietf" (draft-11 or draft-08 framing) or "google"
+  // (Google-Roughtime).
+  string protocol = 2;
+  // key_digest is the SHA-256 digest of public_key: the custody source key
+  // digest of source.
+  bytes key_digest = 3;
+  // public_key is the source's long-term Ed25519 public key (32 bytes).
+  bytes public_key = 4;
+  // blind is the request's blinding value (32 bytes for "ietf", 64 for
+  // "google").
+  bytes blind = 5;
+  // nonce is the request's nonce: the Roughtime chain nonce of the previous
+  // entry's reply (none for the first entry) and blind.
+  bytes nonce = 6;
+  // reply is the server's reply as received (at most 2048 bytes).
+  bytes reply = 7;
+  // round_trip_ms is the measured round trip, rounded up to a millisecond.
+  uint32 round_trip_ms = 8;
+  // max_round_trip_ms is the bound the round trip was accepted under.
+  uint32 max_round_trip_ms = 9;
+  // operator is the source's declared operator (independence domain).
+  string operator = 10;
 }
 
 // AuthorityRestore is the payload of an EAL_RECORD_KIND_CEREMONY record that

@@ -44,6 +44,7 @@ require (
 
 require (
 	github.com/blang/semver/v4 v4.0.0
+	github.com/cloudflare/roughtime v0.0.0-20260428204837-75645289794c
 	github.com/godbus/dbus/v5 v5.2.4
 	go.etcd.io/bbolt v1.5.0
 	golang.org/x/net v0.65.0
@@ -95,6 +96,7 @@ require (
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/klauspost/crc32 v1.3.0 // indirect
+	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/minio/crc64nvme v1.1.1 // indirect
 	github.com/minio/md5-simd v1.1.2 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect

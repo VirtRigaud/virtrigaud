@@ -441,7 +441,7 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 		e.clearFailure(g, m, failureDelivery)
 		return true, "", nil
 	}
-	floor, src, err := e.authenticatedFloor(ctx)
+	floor, src, err := e.authenticatedFloorAfterLog(ctx, w)
 	if err != nil {
 		if n := e.noteFailure(g, m, failureTime); n < MaxResetTimeAttempts || mutationOff(guardResetTimeGivesUp) {
 			return false, "", fmt.Errorf("%w (attempt %d of %d before the request is left out)", err, n, MaxResetTimeAttempts)
@@ -463,9 +463,13 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 	if reason := e.checkTarget(target, params.ObservedFloor.Time, floor); reason != "" {
 		return false, reason, nil
 	}
+	if err := e.requireResetEvidence(src); err != nil {
+		return false, "", err
+	}
 	rec := LogRecord{Kind: LogRecordClockFloorReset, HostID: target.HostID, EnrolmentID: target.EnrolmentID,
 		Reset: &ClockFloorReset{ChallengeNonce: hex.EncodeToString(target.ChallengeNonce), PreconditionFloor: target.ClockFloor.UTC(),
 			ResetFloor: floor, GenerationFloor: g - 1, CustodySource: src.names, CustodySourceKeyDigests: src.keys,
+			TimeEvidence: src.evidence, TimeQuorum: src.quorum, TimeTolerance: src.tolerance, MaxEvidenceAge: src.maxAge,
 			IssuerCertDigest: certDigest, Request: *c}}
 	written, err := x.Authority.AppendClockFloorReset(ctx, p.UID, g, rec)
 	if err != nil {

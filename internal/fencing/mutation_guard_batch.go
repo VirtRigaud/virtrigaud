@@ -117,6 +117,31 @@ const (
 	// guardResetFlagsKeys: the manager's reset and proof time sources have
 	// distinct keys.
 	guardResetFlagsKeys mutationGuard = "fencing-reset-flags-keys"
+	// guardResetSourceDomains: a reset executor's time sources that declare
+	// an independence domain declare distinct ones.
+	guardResetSourceDomains mutationGuard = "fencing-reset-source-domains"
+	// guardResetTimeQuorum: with a time quorum, at least that many time
+	// sources are read.
+	guardResetTimeQuorum mutationGuard = "fencing-reset-time-quorum"
+	// guardResetIssuerValidity: the reset issuer's certificate is valid over
+	// the whole authenticated interval of the reading.
+	guardResetIssuerValidity mutationGuard = "fencing-reset-issuer-validity"
+	// guardResetEvidenceVerified: a reset record's time evidence verifies
+	// (VerifyResetTimeEvidence) whenever the record is built or read.
+	guardResetEvidenceVerified mutationGuard = "fencing-reset-evidence-verified"
+	// guardResetEvidenceFloor: a reset record's reset floor is supported by
+	// its time evidence.
+	guardResetEvidenceFloor mutationGuard = "fencing-reset-evidence-floor"
+	// guardResetEvidenceRequired: a reset read through the authenticated
+	// time clock carries the evidence of every custody source.
+	guardResetEvidenceRequired mutationGuard = "fencing-reset-evidence-required"
+	// guardResetEvidenceAgreement: a reset record's time evidence meets its
+	// archived quorum and its entries are independent and agree within its
+	// archived tolerance.
+	guardResetEvidenceAgreement mutationGuard = "fencing-reset-evidence-agreement"
+	// guardResetFloorFromLog: before a reset floor is read, the clock's floor
+	// is raised to the latest reset floor recorded in the logs.
+	guardResetFloorFromLog mutationGuard = "fencing-reset-floor-from-log"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -128,5 +153,7 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
 		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources, guardResetRecordRead,
 		guardResetRecordAgain, guardResetAppliedDigest, guardResetSourceKeys,
-		guardResetRecordKeys, guardResetFlagsKeys}
+		guardResetRecordKeys, guardResetFlagsKeys, guardResetSourceDomains, guardResetTimeQuorum, guardResetIssuerValidity,
+		guardResetEvidenceVerified, guardResetEvidenceFloor, guardResetEvidenceRequired, guardResetEvidenceAgreement,
+		guardResetFloorFromLog}
 }

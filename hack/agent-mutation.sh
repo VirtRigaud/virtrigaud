@@ -56,6 +56,11 @@
 # its own too; each must make a lease gate or owner-filtered listing test
 # fail.
 #
+# The authenticated time client (internal/authtime/mutation_guard.go: the
+# Roughtime source configuration, reply bounds, quorum, independence,
+# persisted floor, offline bound and evidence checks) has guards of its own
+# too; each must make a test of ./internal/authtime fail.
+#
 # MUTATION_GUARDS, when set, limits a run to the guards it names
 # (space-separated, agent or manager); the default is every guard.
 set -euo pipefail
@@ -161,6 +166,15 @@ run_provider_tests() {
 	go test -count=1 -tags "${DEV_TAGS}" -run "${PROVIDER_RUN}" "${PROVIDER_PKG}"
 }
 
+# The authenticated time client's guards and the tests that cover them.
+AUTHTIME_PKG="./internal/authtime"
+AUTHTIME_SKIP='^TestMutationGuardsListed$'
+
+# run_authtime_tests runs the authenticated time client's tests.
+run_authtime_tests() {
+	go test -count=1 -tags "${TAGS}" -skip "${AUTHTIME_SKIP}" "${AUTHTIME_PKG}"
+}
+
 # selected reports whether guard $1 is in MUTATION_GUARDS (or that is unset).
 selected() {
 	[ -z "${MUTATION_GUARDS:-}" ] && return 0
@@ -217,6 +231,11 @@ if [ -z "${provider_guards}" ]; then
 	echo "agent-mutation: no Provider guards found" >&2
 	exit 1
 fi
+authtime_guards="$(guard_names mutationGuard internal/authtime/mutation_guard.go)"
+if [ -z "${authtime_guards}" ]; then
+	echo "agent-mutation: no authenticated time guards found" >&2
+	exit 1
+fi
 if [ -z "${KUBEBUILDER_ASSETS:-}" ]; then
 	echo "agent-mutation: KUBEBUILDER_ASSETS is not set; the fencing guards' tests need envtest" >&2
 	exit 1
@@ -259,6 +278,11 @@ fi
 
 if ! VIRTRIGAUD_MUTATION="" run_provider_tests >/dev/null; then
 	echo "agent-mutation: the Provider tests fail with no guard off" >&2
+	exit 1
+fi
+
+if ! VIRTRIGAUD_MUTATION="" run_authtime_tests >/dev/null; then
+	echo "agent-mutation: the authenticated time tests fail with no guard off" >&2
 	exit 1
 fi
 
@@ -312,6 +336,16 @@ for g in ${hostidentity_guards}; do
 		survivors+=("${g}")
 	else
 		echo "killed    ${g} (host answer verifier)"
+	fi
+done
+for g in ${authtime_guards}; do
+	selected "${g}" || continue
+	total=$((total + 1))
+	if VIRTRIGAUD_MUTATION="${g}" run_authtime_tests >/dev/null 2>&1; then
+		echo "SURVIVED  ${g} (authenticated time)"
+		survivors+=("${g}")
+	else
+		echo "killed    ${g} (authenticated time)"
 	fi
 done
 for g in ${guards}; do
