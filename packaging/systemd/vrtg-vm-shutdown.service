@@ -7,9 +7,9 @@
 # power-off or kexec job queued; stopping this unit for maintenance stops no
 # VM. It never wants, requires or binds to the agent's unit, so starting it
 # never starts an agent an operator stopped for maintenance (After= alone
-# would only order the two units, never pull the agent in). Whether it must be
-# ordered against the agent's unit is decided when the agent runs real VMs; it
-# is not ordered against it today.
+# would only order the two units, never pull the agent in). The order is the
+# other way round: vrtg-agent.service is After= this unit, so the agent is
+# stopped first (see "Shutdown order" in docs/per-host-agent-development.md).
 #
 # With the cloudhypervisor executor the stop action asks no host helper
 # (they serve the agent's unit only), so it needs none of their sockets: it
@@ -21,13 +21,6 @@
 # unit's (the scope is Before= this unit). A VM it had to stop that way is
 # not failed for its NICs' forwarding: it has no network backend, and the
 # TAPs go with the host.
-#
-# Open: this unit is not ordered against vrtg-agent.service, so at shutdown
-# the two stop concurrently, and an agent still running can start a VM
-# (a power-on in flight) after this unit's stop action read the VMs. The
-# worst case is that such a VM is not stopped gracefully: the VM scope's
-# stop SIGKILLs it. Whether to order the agent's stop before this unit's is
-# not decided yet.
 #
 # Its stop action runs as the agent's user: vrtg-agent-setup.service, which
 # it wants and starts after, creates that user first (on a host where the

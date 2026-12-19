@@ -80,7 +80,18 @@ controller)
   fi
   echo "test-dev: every test and spec of ${CONTROLLER_PKG} is in exactly one of ${shard#*/} shards"
   hack/shard-tests.py check "${CONTROLLER_PKG}" "${shard#*/}" -tags "${TAG}"
-  mapfile -t shard_args < <(hack/shard-tests.py args "${CONTROLLER_PKG}" "${shard}" -tags "${TAG}")
+  # Captured with $(...), not read from a process substitution: a failure of
+  # the script must fail the shard, and an empty argument list would run the
+  # whole package.
+  args_out="$(hack/shard-tests.py args "${CONTROLLER_PKG}" "${shard}" -tags "${TAG}")" || {
+    echo "test-dev: hack/shard-tests.py args failed" >&2
+    exit 1
+  }
+  mapfile -t shard_args <<<"${args_out}"
+  if [[ "${#shard_args[@]}" -lt 1 || -z "${shard_args[0]}" ]]; then
+    echo "test-dev: hack/shard-tests.py printed no arguments for shard ${shard}" >&2
+    exit 1
+  fi
   echo "test-dev: go test ${CONTROLLER_PKG} shard ${shard} (development build, race detector)"
   go test "${TEST_FLAGS[@]}" "${CONTROLLER_PKG}" "${shard_args[@]}"
   ;;

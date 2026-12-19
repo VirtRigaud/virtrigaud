@@ -268,6 +268,16 @@ for f in "${UNIT_DIR}"/vrtg-agent.service "${UNIT_DIR}"/vrtg-agent-signer.servic
 		problem "$(basename "${f}"): DefaultDependencies=no: it would not be stopped by shutdown.target, nor ordered before it"
 	fi
 done
+# The VM scope is a transient unit the scope helper starts (not a file here):
+# it must stop after the network and the net helper, so that a VM killed with
+# the scope cannot outlive its TAP filters. The Go test of the scope's
+# properties checks the same values; this keeps the two from drifting.
+scope_props="${REPO_ROOT}/internal/agent/hostsup/server/scope_props_linux.go"
+for want in 'unitNetwork *= "network.target"' 'unitHelperNet *= "vrtg-helper-net.service"' 'append\(\[\]string\{unitRemoteFS, unitNetwork, unitHelperNet,'; do
+	if ! grep -qE "${want}" "${scope_props}"; then
+		problem "scope_props_linux.go: the VM scope is not ordered After= the network and the net helper (${want})"
+	fi
+done
 if [ "${fail}" -ne 0 ]; then
 	exit 1
 fi

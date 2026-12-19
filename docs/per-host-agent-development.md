@@ -6379,7 +6379,20 @@ is still answered from its record, but an accepted one is not resumed during
 the shutdown (it resumes after the next boot). The reading is cached for one
 second; a state systemd cannot answer counts as "not shutting down", so a
 broken `systemctl` never blocks the agent's operations (the stop action of
-the shutdown unit, which fails closed, is unaffected).
+the shutdown unit, which fails closed, is unaffected). The agent logs the
+first failed reading, and then at most one a minute, as an error ("the agent's
+refusal of new operations at a host shutdown is off"); the guard is off while
+it cannot read systemd. Lab check: under the agent unit (`ProtectProc=invisible`)
+confirm that `systemctl is-system-running` and `systemctl list-jobs` work as
+the agent's user (from a shell in the
+unit's namespace), or look for the error line in the agent's journal at start
+and during a reboot.
+
+The VM scope is also ordered `After=` `network.target` and
+`vrtg-helper-net.service`, so a VM that ignored the graceful stop and is killed
+with the scope cannot run on after the network is down or the helper that
+keeps its TAP filters is gone; `hack/verify-systemd-units.sh` and the scope's
+property test check it.
 
 `vrtg-agent-setup.service`: a `oneshot` unit (`RemainAfterExit=yes`, no
 default dependencies) that runs `systemd-sysusers virtrigaud-agent.conf`, an

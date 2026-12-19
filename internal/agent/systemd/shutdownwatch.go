@@ -38,11 +38,22 @@ type ShutdownWatch struct {
 	ttl time.Duration
 	now func() time.Time
 
+	// log, when set, receives a failed reading, at most once per logEvery.
+	log     func(error)
+	lastLog time.Time
+
 	mu      sync.Mutex
 	at      time.Time
 	checked bool
 	down    bool
 }
+
+// logEvery is the least time between two logged failed readings.
+const logEvery = time.Minute
+
+// OnReadError sets the function that is told why systemd could not be read
+// (the guard is off meanwhile), at most once a minute. Set it before use.
+func (w *ShutdownWatch) OnReadError(f func(error)) { w.log = f }
 
 // NewShutdownWatch returns a ShutdownWatch that reads m at most once per ttl.
 func NewShutdownWatch(m Manager, ttl time.Duration) *ShutdownWatch {
@@ -65,6 +76,12 @@ func (w *ShutdownWatch) ShuttingDown(ctx context.Context) bool {
 	down, err := ShutdownInProgress(rctx, w.m)
 	w.at, w.checked = w.now(), true
 	if err != nil {
+		// The guard is off while systemd cannot be read: say so once per
+		// logEvery, never per operation.
+		if w.log != nil && (w.lastLog.IsZero() || w.at.Sub(w.lastLog) >= logEvery) {
+			w.lastLog = w.at
+			w.log(err)
+		}
 		return false
 	}
 	w.down = down

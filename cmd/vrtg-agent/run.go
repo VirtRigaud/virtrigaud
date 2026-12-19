@@ -74,9 +74,13 @@ func runCommand(args []string, log logr.Logger, stderr io.Writer) int {
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer signal.Stop(signals)
+	watch := systemd.NewShutdownWatch(systemd.Systemctl{}, shutdownReadEvery)
+	watch.OnReadError(func(err error) {
+		log.Error(err, "cannot read systemd's state: the agent's refusal of new operations at a host shutdown is off until it can")
+	})
 	err = daemon.Run(context.Background(), daemon.Options{
 		Config: cfg, Executor: exec, DevEnrolment: dev, Notifier: systemd.NewNotifier(), HeldFDs: held,
-		ShuttingDown: systemd.NewShutdownWatch(systemd.Systemctl{}, shutdownReadEvery).ShuttingDown,
+		ShuttingDown: watch.ShuttingDown,
 		Log:          log, Version: version.Version,
 	}, signals)
 	if err != nil {

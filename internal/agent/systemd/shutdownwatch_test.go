@@ -79,3 +79,18 @@ func TestShutdownWatch(t *testing.T) {
 		assert.True(t, w.ShuttingDown(ctx), "read again after the ttl, and found down")
 	})
 }
+
+// TestShutdownWatchLogsAnUnreadableState: a failed reading is reported, but
+// at most once a minute, never once per operation.
+func TestShutdownWatchLogsAnUnreadableState(t *testing.T) {
+	m := &scriptedManager{}
+	m.state.Store("running")
+	m.err.Store(true)
+	w := systemd.NewShutdownWatch(m, 0)
+	var logged atomic.Int32
+	w.OnReadError(func(error) { logged.Add(1) })
+	for i := 0; i < 5; i++ {
+		assert.False(t, w.ShuttingDown(context.Background()))
+	}
+	assert.EqualValues(t, 1, logged.Load())
+}
