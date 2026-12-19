@@ -574,6 +574,9 @@ func (e *Executor) checkRecordedAuthorization(ctx context.Context, op executor.O
 	if err != nil {
 		return err
 	}
+	if err := e.checkRecordedNICsAuthorized(&rec); err != nil {
+		return err
+	}
 	auth := &providerv1.NetworkAuthorization{Version: 1}
 	for i, n := range rec.NICs {
 		if n.Authorized == nil {

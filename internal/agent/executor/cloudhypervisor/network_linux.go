@@ -654,6 +654,24 @@ func (e *Executor) checkCreatedNICs(ctx context.Context, vm string, rec *vmRecor
 	return nil
 }
 
+// checkRecordedNICsAuthorized refuses, not performed, a boot or respawn of a
+// VM with a NIC recorded without a network authorisation when this executor
+// requires one. It does not depend on the step carrying its request, so a
+// step resumed after an agent restart (the request is held in memory only)
+// is refused as well. A VM with no NICs is unaffected.
+func (e *Executor) checkRecordedNICsAuthorized(rec *vmRecord) error {
+	if !e.requiresNetworkAuth() || guard.Off(guard.CHNetRequireAuthRecorded) {
+		return nil
+	}
+	for i, n := range rec.NICs {
+		if n.Authorized == nil {
+			return fmt.Errorf("%w: %w: NIC %d was realised without a network authorisation, which this host requires; "+
+				"stop or recreate the VM", executor.ErrNotPerformed, errRequest, i)
+		}
+	}
+	return nil
+}
+
 // errNICNotRecorded refuses a boot that would start a VM without a NIC it
 // asks for.
 var errNICNotRecorded = errors.New("cloudhypervisor: a NIC the VM asks for is being released, not recorded or not held by its VMM")
@@ -666,6 +684,9 @@ var errNICNotRecorded = errors.New("cloudhypervisor: a NIC the VM asks for is be
 // and the VM's record keeps what is left of its NICs for the Delete (or the
 // network reconcile) to release.
 func (e *Executor) checkBootNICs(op executor.Operation, rec *vmRecord) error {
+	if err := e.checkRecordedNICsAuthorized(rec); err != nil {
+		return err
+	}
 	if guard.Off(guard.CHBootRefusesMissingNIC) {
 		return nil
 	}

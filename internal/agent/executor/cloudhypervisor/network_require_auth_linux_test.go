@@ -19,11 +19,14 @@ limitations under the License.
 package cloudhypervisor_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
+	ch "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -91,4 +94,71 @@ func TestRequireNetworkAuthorization(t *testing.T) {
 			require.Equal(t, opstore.StateCompleted, r.State, "reason %s", r.Reason)
 		})
 	}
+}
+
+// A step run without its request (resumed after an agent restart: the request
+// is held in memory only) never starts or respawns a VM with a NIC recorded
+// without an authorisation once the executor requires one, whatever the kind:
+// a power-on or reboot through the whole run, and a boot step of a Create or
+// power-on on its own. The refusal is not performed: no VMM is spawned and no
+// TAP is raised. With the authorisation recorded, or no NICs, the resumed
+// step is unchanged.
+func TestRequireNetworkAuthorizationResumedSteps(t *testing.T) {
+	t.Run("power-on with a nil payload", func(t *testing.T) {
+		x, n := newNetHx(t)
+		vm, b := "vm-a", rid()
+		require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"dev"}]`, nil)).State)
+		require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+		x.exec.SetRequireNetworkAuthorization(true)
+		spawns, attempts, _, _ := x.vmm.counts()
+		r := x.run(vm, b, kPowerOn, nil)
+		assert.Equal(t, opstore.ReasonNotPerformed, r.Reason)
+		assert.False(t, n.tap(vm).up)
+		s2, a2, _, _ := x.vmm.counts()
+		assert.Equal(t, spawns, s2)
+		assert.Equal(t, attempts, a2)
+	})
+	t.Run("reboot with a nil payload", func(t *testing.T) {
+		x, _ := newNetHx(t)
+		vm, b := "vm-a", rid()
+		require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"dev"}]`, nil)).State)
+		x.exec.SetRequireNetworkAuthorization(true)
+		r := x.run(vm, b, kReboot, nil)
+		assert.Equal(t, opstore.ReasonNotPerformed, r.Reason)
+	})
+	for name, kind := range map[string]providerv1.OperationKind{"power-on": kPowerOn, "Create": kCreate} {
+		t.Run("boot step of a resumed "+name, func(t *testing.T) {
+			x, n := newNetHx(t)
+			vm, b := "vm-a", rid()
+			require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"dev"}]`, nil)).State)
+			require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+			x.exec.SetRequireNetworkAuthorization(true)
+			op := executor.Operation{OpID: rid(), VMUID: vm, BindingID: b, Kind: kind}
+			spawns, attempts, _, _ := x.vmm.counts()
+			err := x.exec.Run(context.Background(), op, executor.Step{Name: ch.StepBoot})
+			require.ErrorIs(t, err, executor.ErrNotPerformed)
+			assert.False(t, n.tap(vm).up)
+			s2, a2, _, _ := x.vmm.counts()
+			assert.Equal(t, spawns, s2, "no VMM was spawned")
+			assert.Equal(t, attempts, a2, "no spawn was attempted")
+			// Not required: the same resumed step starts it.
+			x.exec.SetRequireNetworkAuthorization(false)
+			require.NoError(t, x.exec.Run(context.Background(), op, executor.Step{Name: ch.StepBoot}))
+		})
+	}
+	t.Run("recorded authorisation and no NICs are unchanged", func(t *testing.T) {
+		x, _ := newNetHx(t)
+		x.exec.SetRequireNetworkAuthorization(true)
+		vm, b := "vm-a", rid()
+		require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, devAuth("eth0"))).State)
+		require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+		r := x.run(vm, b, kPowerOn, nil)
+		assert.Equal(t, opstore.StateCompleted, r.State, "reason %s", r.Reason)
+		x2, _ := newNetHx(t)
+		x2.exec.SetRequireNetworkAuthorization(true)
+		vm2, b2 := "vm-b", rid()
+		require.Equal(t, opstore.StateCompleted, x2.run(vm2, b2, kCreate, authPayload(t, ``, nil)).State)
+		require.Equal(t, opstore.StateCompleted, x2.run(vm2, b2, kPowerOff, nil).State)
+		assert.Equal(t, opstore.StateCompleted, x2.run(vm2, b2, kPowerOn, nil).State)
+	})
 }

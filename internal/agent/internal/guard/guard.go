@@ -2019,6 +2019,10 @@ const (
 	CHNetRequireAuthCreate Name = "ch-net-require-auth-create"
 	// CHNetRequireAuthPower: an executor told to require network authorisations refuses a power-on or reboot of a VM that has NICs when the request carries none.
 	CHNetRequireAuthPower Name = "ch-net-require-auth-power"
+	// CHNetRequireAuthRecorded: an executor told to require network authorisations never starts or respawns a VM with a NIC recorded without an authorisation, whether or not its step carries the request (a resumed power-on, reboot or Create boot included).
+	CHNetRequireAuthRecorded Name = "ch-net-require-auth-recorded"
+	// AdmitRequireAuthPower: an agent configured to require network authorisations refuses, at admission, a power-on or reboot without an authorisation when the VM has NICs on this host.
+	AdmitRequireAuthPower Name = "admit-require-auth-power"
 	// ConfigNetworkAuthDefaultRequired: an agent configuration that does not choose requires network authorisations (the legacy unauthorised path is only ever explicit).
 	ConfigNetworkAuthDefaultRequired Name = "config-network-auth-default-required"
 	// CHNetZeroNICAuthExact: the executor accepts a network authorisation of no NICs for a Create with no networks, and refuses one that names NICs.
@@ -2488,7 +2492,7 @@ func All() []Name {
 		CHNetBridgeOncePerPhysnet, CHNetOneGateway,
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
-		NetReportVLANHelperAllowed, AdmitAccessVLANReported, AdmitZeroNICsNoNetworks, CHNetZeroNICAuthExact, AdmitRequireNetworkAuth, CHNetRequireAuthCreate, CHNetRequireAuthPower, ConfigNetworkAuthDefaultRequired, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
+		NetReportVLANHelperAllowed, AdmitAccessVLANReported, AdmitZeroNICsNoNetworks, CHNetZeroNICAuthExact, AdmitRequireNetworkAuth, CHNetRequireAuthCreate, CHNetRequireAuthPower, CHNetRequireAuthRecorded, AdmitRequireAuthPower, ConfigNetworkAuthDefaultRequired, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
 		HelperAuditListOwnBudget, HelperNetTapListBound, HelperNetTapListLinkBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal,
 		CHNetVLANFilteringNow, CHNetNICStateVLANReported, NetReportAllowsFollowHelper, NetReportRefreshBeforeRepair,
 		CHTempSweepOnlyTemps,
