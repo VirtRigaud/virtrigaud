@@ -157,6 +157,10 @@ type storeHost struct {
 	// deliverOverride, when set, answers a delivery instead of the store
 	// (true) after it was counted.
 	deliverOverride func(o PlacementDeleteOrder) (PlacementDeleteDelivery, bool)
+	// verifyRecord, when set, judges every delivered record as a host
+	// running the regulated profile does: a non-empty refusal reason is
+	// answered REFUSED and nothing is admitted.
+	verifyRecord func(*providerv1.EALRecord) string
 	// opOverride, when set, edits one operation answer and is cleared.
 	opOverride func(*PlacementOperationAnswer)
 	// editOp, editVM and editRes edit every answer.
@@ -427,6 +431,11 @@ func (h *storeHost) DeliverPlacementDelete(ctx context.Context, o PlacementDelet
 	require.NoError(h.t, proto.Unmarshal(sb.GetBody(), m))
 	pd := m.GetHostAction().GetPlacementDelete()
 	require.NotNil(h.t, pd)
+	if h.verifyRecord != nil {
+		if r := h.verifyRecord(m); r != "" {
+			return PlacementDeleteDelivery{Outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, Reason: r}, nil
+		}
+	}
 	require.Equal(h.t, o.OpID, pd.GetOpId(), "the order names the record's op_id")
 	require.Equal(h.t, o.VMUID, pd.GetVmUid())
 	require.Equal(h.t, o.BindingID, pd.GetBindingId())

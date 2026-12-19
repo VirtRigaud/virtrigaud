@@ -302,6 +302,14 @@ func main() {
 		devOnly+"How many non-final fencing recovery requests per namespace are evaluated past the requester's authorisation "+
 			"(the oldest first; the others wait with reason TooManyRequests). 0: the default, 16; at most 1024. Needs --"+
 			fencing.DevFencingAuthorityFlagName+".")
+	var devRecoveryProfile, devRecoveryRevocations string
+	flag.StringVar(&devRecoveryProfile, fencing.DevRecoveryProfileFlagName, string(fencing.RecoveryProfileStandard),
+		devOnly+"The fencing recovery profile: standard (one approver) or regulated (two approvers for actions that advance the "+
+			"authority generation, operation_release and placement_delete, and a verified approver signature on every approval). "+
+			"Needs --"+fencing.DevFencingAuthorityFlagName+" when not standard.")
+	flag.StringVar(&devRecoveryRevocations, fencing.DevRecoveryApproverRevocationsFlagName, "",
+		devOnly+"File of revoked approver certificates or keys (SHA-256 hex, one per line), read on every evaluation; "+
+			"required with --"+fencing.DevRecoveryProfileFlagName+"=regulated. An unreadable file counts no approval.")
 	var authorityLogFlags fencing.LogFlags
 	authorityLogFlags.Register(flag.CommandLine, devOnly)
 	var resetFlags fencing.ResetFlags
@@ -509,6 +517,11 @@ func main() {
 	}
 	if err := fencing.CheckRecoveryMaxPending(devFencingAuthority, devRecoveryMaxPending); err != nil {
 		setupLog.Error(err, "invalid fencing authority flags")
+		os.Exit(1)
+	}
+	if err := fencing.CheckRecoveryProfile(devFencingAuthority, devRecoveryProfile, devRecoveryRevocations,
+		grantCustody != nil); err != nil {
+		setupLog.Error(err, "invalid fencing recovery profile")
 		os.Exit(1)
 	}
 	if err := fencing.CheckCeremonyGroup(devFencingAuthority, devCeremonyGroup); err != nil {
@@ -905,8 +918,14 @@ func main() {
 		// Operation actions on a gone VirtualMachine name the held
 		// operation from the host's signed answers.
 		setGoneVMOperations(hostActions, placementDeletes, mgr.GetAPIReader())
+		approvers, err := newApproverVerifier(fencing.RecoveryProfile(devRecoveryProfile), devOperationSigner, devRecoveryRevocations)
+		if err != nil {
+			setupLog.Error(err, "unable to set up the regulated recovery profile")
+			os.Exit(1)
+		}
+		profile := recoveryProfile{profile: fencing.RecoveryProfile(devRecoveryProfile), approvers: approvers}
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
-			devRecoveryMaxPending, executor, resetExecutor, hostActions, claimReleases, placementDeletes,
+			devRecoveryMaxPending, profile, executor, resetExecutor, hostActions, claimReleases, placementDeletes,
 			placementDeleteExec); err != nil {
 			setupLog.Error(err, "unable to set up fencing recovery requests")
 			os.Exit(1)

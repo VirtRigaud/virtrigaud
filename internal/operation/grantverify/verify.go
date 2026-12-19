@@ -105,6 +105,14 @@ type VerifierConfig struct {
 	// grant whose chain carries a key one of them names, current or not, is
 	// refused, since a reset issuer signs RESET grants only (VerifyReset).
 	ResetPins []ClockPin
+	// RegulatedRecoveryApprovals is set on a host that runs the regulated
+	// recovery profile (development builds): an administrative action that
+	// RegulatedRecordApprovers names (a placement delete) is admitted only
+	// when its host action record's approver list proves that many distinct
+	// approvers besides the requester, each by an approver certificate a
+	// pinned anchor signed and a signature over the request's uid and spec
+	// digest (CheckRecordApprovals).
+	RegulatedRecoveryApprovals bool
 }
 
 // Verifier verifies operation grants for one installation, Provider, host and
@@ -120,6 +128,7 @@ type Verifier struct {
 	clock         Clock
 	version       uint32
 	resetKeys     [][]byte
+	regulated     bool
 }
 
 // Verified is a call that passed every rule.
@@ -172,6 +181,7 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 		minGeneration: cfg.MinAuthorityGeneration,
 		maxSkew:       cfg.MaxClockSkew,
 		clock:         cfg.Clock,
+		regulated:     cfg.RegulatedRecoveryApprovals,
 	}
 	if v.minGeneration == 0 {
 		v.minGeneration = 1

@@ -525,13 +525,43 @@ func setGoneVMOperations(hostActions *fencing.HostActionExecutor, evaluator *fen
 	hostActions.GoneVM = &fencing.GoneVMOperations{Reader: reader, Prover: host}
 }
 
+// recoveryProfile is the recovery profile the manager runs and, in the
+// regulated profile, its approver signature verifier.
+type recoveryProfile struct {
+	profile   fencing.RecoveryProfile
+	approvers *fencing.ApproverVerifier
+}
+
+// newApproverVerifier builds the regulated profile's approver signature
+// verifier: approver certificates must be signed directly by signer's grant
+// anchor (the one hosts pin) and name its trust domain; the revocation list
+// is read from revocations on every evaluation. nil in the standard profile.
+// A signer that names no anchor or trust domain is an error: the manager
+// does not start (no warn-and-proceed).
+func newApproverVerifier(profile fencing.RecoveryProfile, signer any, revocations string) (*fencing.ApproverVerifier, error) {
+	if profile != fencing.RecoveryProfileRegulated {
+		return nil, nil
+	}
+	v := &fencing.ApproverVerifier{Revocations: fencing.FileApproverRevocations{Path: revocations}}
+	if a, ok := signer.(anchorSource); ok && a.Anchor() != nil {
+		v.Anchors = []*x509.Certificate{a.Anchor()}
+	}
+	if td, ok := signer.(trustDomainSource); ok {
+		v.TrustDomain = td.TrustDomain()
+	}
+	if len(v.Anchors) == 0 || v.TrustDomain == "" {
+		return nil, errors.New("the regulated recovery profile needs a signer that names its grant anchor and trust domain")
+	}
+	return v, nil
+}
+
 // setupRecoveryRequests registers the fencing recovery request reconciler
 // (development builds with the fencing authority) when the recovery request
 // CRDs are served, with the restore executor when there is one. Without
 // the CRDs it logs and registers nothing: no request can exist, so none is
 // acted on.
 func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority *fencing.Authority, installID []byte,
-	maxPending int, executor *fencing.RestoreExecutor, reset *fencing.ResetExecutor, hostActions *fencing.HostActionExecutor,
+	maxPending int, profile recoveryProfile, executor *fencing.RestoreExecutor, reset *fencing.ResetExecutor, hostActions *fencing.HostActionExecutor,
 	claimReleases *fencing.ClaimReleaseExecutor, placementDeletes *fencing.PlacementDeleteEvaluator,
 	placementDeleteExec *fencing.PlacementDeleteExecutor) error {
 	gk := schema.GroupKind{Group: infrav1alpha1.GroupVersion.Group, Kind: "FencingRecoveryRequest"}
@@ -552,7 +582,8 @@ func setupRecoveryRequests(mgr ctrl.Manager, restConfig *rest.Config, authority 
 		SAR:       cs.AuthorizationV1().SubjectAccessReviews(),
 		Log:       authority,
 		InstallID: installID,
-		Profile:   fencing.RecoveryProfileStandard,
+		Profile:   profile.profile,
+		Approvers: profile.approvers,
 		Recorder:  mgr.GetEventRecorderFor("fencing-recovery-controller"),
 		Restore:   executor,
 		Reset:     reset,

@@ -90,7 +90,8 @@ func fullInheritedOperation() *InheritedOperation {
 }
 
 func fullEALApproval(b byte) *EALApproval {
-	return &EALApproval{ApprovalUid: "approval-uid", ApprovalDigest: fill(b, 32), IdentityDigest: fill(b+1, 32)}
+	return &EALApproval{ApprovalUid: "approval-uid", ApprovalDigest: fill(b, 32), IdentityDigest: fill(b+1, 32),
+		ApproverCertificate: fill(b+2, 64), ApproverSignature: fill(b+3, 70)}
 }
 
 func fullEALCheckpoint() *EALCheckpoint {
@@ -243,6 +244,8 @@ func TestHostFencing_FieldNumbersPinned(t *testing.T) {
 		{"approval_uid", 1, protoreflect.StringKind, "", false},
 		{"approval_digest", 2, protoreflect.BytesKind, "", false},
 		{"identity_digest", 3, protoreflect.BytesKind, "", false},
+		{"approver_certificate", 4, protoreflect.BytesKind, "", false},
+		{"approver_signature", 5, protoreflect.BytesKind, "", false},
 	}, true)
 	checkFields(t, (&GenerationAdvance{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"generation", 1, protoreflect.Uint64Kind, "", false},

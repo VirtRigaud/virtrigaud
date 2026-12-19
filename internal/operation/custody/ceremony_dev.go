@@ -179,3 +179,51 @@ func newSerial() (*big.Int, error) {
 	}
 	return n, nil
 }
+
+// MaxApproverValidity is the longest validity IssueApprover gives an
+// approver certificate (the verifiers' cap).
+const MaxApproverValidity = grantverify.MaxApproverCertLifetime
+
+// IssueApprover draws an approver key and certifies it under the anchor
+// (cert, key) for [notBefore, notAfter] (at most MaxApproverValidity) as
+// the approver of the regulated recovery profile whose identity digest is
+// identityDigest (32 bytes) in installID's trustDomain: a leaf with a
+// digital-signature-only ECDSA P-256 key whose one URI subject alternative
+// name is grantverify.ApproverURI. It returns the DER certificate and the
+// key, which is software-backed: development and functional qualification
+// only.
+func IssueApprover(anchorCert *x509.Certificate, anchorKey crypto.Signer, trustDomain string, installID, identityDigest []byte,
+	notBefore, notAfter time.Time) ([]byte, *ecdsa.PrivateKey, error) {
+	if anchorCert == nil || anchorKey == nil {
+		return nil, nil, errors.New("issue an approver: no anchor")
+	}
+	if !notAfter.After(notBefore) || notAfter.Sub(notBefore) > MaxApproverValidity {
+		return nil, nil, fmt.Errorf("issue an approver: the validity is not positive and at most %s", MaxApproverValidity)
+	}
+	name, err := grantverify.ApproverURI(trustDomain, installID, identityDigest)
+	if err != nil {
+		return nil, nil, fmt.Errorf("issue an approver: %w", err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("issue an approver: draw the key: %w", err)
+	}
+	serial, err := newSerial()
+	if err != nil {
+		return nil, nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{Organization: []string{"VirtRigaud recovery approvers"}, CommonName: "virtrigaud-approver"},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		URIs:                  []*url.URL{name},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, anchorCert, &key.PublicKey, anchorKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("issue an approver: certify the key: %w", err)
+	}
+	return der, key, nil
+}

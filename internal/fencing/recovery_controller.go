@@ -17,6 +17,7 @@ limitations under the License.
 package fencing
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -143,6 +144,10 @@ type RecoveryReconciler struct {
 	InstallID []byte
 	// Profile selects the approval count (default standard).
 	Profile RecoveryProfile
+	// Approvers verifies the regulated profile's approver signatures
+	// (unused in the standard profile). In the regulated profile without
+	// it, no approval counts.
+	Approvers *ApproverVerifier
 	// Recorder, when set, records phase changes as Events.
 	Recorder eventrecord.EventRecorder
 	// Now reads the clock (tests replace it; default time.Now).
@@ -369,6 +374,12 @@ type RecoveryEvaluation struct {
 	// Counted are the approvals (decision approve) counted towards the
 	// request, in evaluation order.
 	Counted []infrav1alpha1.FencingRecoveryApproval
+	// regulated is set when the evaluation ran the regulated profile: every
+	// counted approval's approver signature was verified, and the consumed
+	// record carries each one's certificate and signature.
+	regulated bool
+	// required is how many approvals the evaluation required.
+	required int
 	// skipStatus asks Reconcile to write nothing (a test stopped the
 	// restore executor where a crash would).
 	skipStatus bool
@@ -414,6 +425,10 @@ type evaluation struct {
 	digest    string
 	counted   []infrav1alpha1.FencingRecoveryApproval
 	transient error
+	// approvers verifies approver signatures (regulated profile only).
+	approvers *approverState
+	// required is how many approvals the request needs.
+	required int
 }
 
 // finish sets the phase and the Approved condition and returns the
@@ -428,6 +443,7 @@ func (e *evaluation) finish(phase infrav1alpha1.FencingRecoveryPhase, reason, ms
 	out := RecoveryEvaluation{Status: e.status, SpecDigest: e.digest, Transient: e.transient}
 	if phase == infrav1alpha1.PhaseApproved {
 		out.Counted = e.counted
+		out.regulated, out.required = e.approvers != nil, e.required
 	}
 	if phase.Terminal() || e.transient != nil {
 		return out
@@ -578,6 +594,9 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 		}
 	}
 
+	if r.Profile == RecoveryProfileRegulated {
+		e.approvers = r.approverStateOf(ctx)
+	}
 	approved, rejected, err := r.approvals(ctx, e, digest, effective, providers)
 	if err != nil {
 		e.transient = err
@@ -592,6 +611,10 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 		// bind the request: its approver list names at least one.
 		need = 1
 	}
+	// The regulated evidence check always needs the action's full count,
+	// also for a resumed ceremony (whose phase needs one approval still
+	// binding the request): its rebuilt consumed record never carries fewer.
+	e.required = RequiredApprovers(r.Profile, fr.Spec.Action)
 	if approved >= need || mutationOff(guardRecoveryApprovalCount) {
 		return e.finish(infrav1alpha1.PhaseApproved, ReasonApproved, fmt.Sprintf("%d of %d approvals", approved, need))
 	}
@@ -689,7 +712,7 @@ func (r *RecoveryReconciler) approvals(ctx context.Context, e *evaluation, diges
 	approved, rejected := 0, ""
 	for i := range items {
 		a := &items[i]
-		reason, err := r.approvalProblem(ctx, e, a, digest, effective, providers, counted)
+		reason, key, err := r.approvalProblem(ctx, e, a, digest, effective, providers, counted)
 		if err != nil {
 			return 0, "", err
 		}
@@ -700,6 +723,9 @@ func (r *RecoveryReconciler) approvals(ctx context.Context, e *evaluation, diges
 			continue
 		}
 		counted = append(counted, a.Spec.Approver)
+		if key != "" {
+			e.approvers.keys[key] = true
+		}
 		if a.Spec.Decision == infrav1alpha1.DecisionReject {
 			if rejected == "" {
 				rejected = a.Name
@@ -719,8 +745,28 @@ func approvedTooLate(e *evaluation, a *infrav1alpha1.FencingRecoveryApproval) bo
 	return ok && a.CreationTimestamp.After(cutoff)
 }
 
-// approvalProblem says why approval a does not count (empty: it counts).
+// approvalProblem says why approval a does not count (empty: it counts),
+// and, for an approval whose approver signature was verified (regulated
+// profile), the digest of the key that signed it.
 func (r *RecoveryReconciler) approvalProblem(ctx context.Context, e *evaluation, a *infrav1alpha1.FencingRecoveryApproval,
+	digest string, effective time.Time, providers []coveredProvider, counted []infrav1alpha1.RecoveryIdentity) (string, string, error) {
+	reason, err := r.approvalPolicyProblem(ctx, e, a, digest, effective, providers, counted)
+	if reason != "" || err != nil {
+		return reason, "", err
+	}
+	if r.Profile != RecoveryProfileRegulated || a.Spec.Decision != infrav1alpha1.DecisionApprove ||
+		mutationOff(guardRegulatedApproverSignature) {
+		// A rejection only ever stops a request: an authorised approver's
+		// rejection counts without a signature.
+		return "", "", nil
+	}
+	reason, key := e.approverProblem(a, digest)
+	return reason, key, nil
+}
+
+// approvalPolicyProblem says why approval a does not count by the
+// standard rules (empty: it counts by them).
+func (r *RecoveryReconciler) approvalPolicyProblem(ctx context.Context, e *evaluation, a *infrav1alpha1.FencingRecoveryApproval,
 	digest string, effective time.Time, providers []coveredProvider, counted []infrav1alpha1.RecoveryIdentity) (string, error) {
 	switch {
 	case a.DeletionTimestamp != nil && !mutationOff(guardRecoveryApprovalNotDeleting):
@@ -737,8 +783,6 @@ func (r *RecoveryReconciler) approvalProblem(ctx context.Context, e *evaluation,
 		return "a system identity may not approve", nil
 	case slices.Contains(a.Spec.Approver.Groups, SystemMastersGroup) && !mutationOff(guardRecoveryNoSystemIdentity):
 		return "a member of system:masters may not approve", nil
-	case r.Profile == RecoveryProfileRegulated:
-		return "approver signatures are not verified yet; no approval counts in the regulated profile", nil
 	}
 	if !mutationOff(guardRecoveryApproverDistinct) {
 		for _, c := range counted {
@@ -787,6 +831,17 @@ func ConsumedRecord(installID []byte, fr *infrav1alpha1.FencingRecoveryRequest, 
 	if recomputed != digest && !mutationOff(guardConsumedRecordFresh) {
 		return ConsumedRequest{}, errors.New("the evaluation is of another spec")
 	}
+	if ev.regulated && !mutationOff(guardConsumedRegulatedEvidence) {
+		if len(counted) < ev.required {
+			return ConsumedRequest{}, fmt.Errorf("the regulated profile needs %d approvals, the evaluation counted %d", ev.required,
+				len(counted))
+		}
+		for _, a := range counted {
+			if s := a.Spec.ApproverSignature; s == nil || len(s.Certificate) == 0 || len(s.Signature) == 0 {
+				return ConsumedRequest{}, errors.New("a counted approval carries no approver signature in the regulated profile")
+			}
+		}
+	}
 	c := ConsumedRequest{RequestUID: string(fr.UID), SpecDigest: recomputed, Approvals: []LogApproval{{
 		ApprovalUID: string(fr.UID), ApprovalDigest: recomputed,
 		IdentityDigest: IdentityDigest(installID, fr.Spec.Requester.Username, fr.Spec.Requester.UID),
@@ -796,8 +851,12 @@ func ConsumedRecord(installID []byte, fr *infrav1alpha1.FencingRecoveryRequest, 
 		if err != nil {
 			return ConsumedRequest{}, err
 		}
-		c.Approvals = append(c.Approvals, LogApproval{ApprovalUID: string(a.UID), ApprovalDigest: d,
-			IdentityDigest: IdentityDigest(installID, a.Spec.Approver.Username, a.Spec.Approver.UID)})
+		la := LogApproval{ApprovalUID: string(a.UID), ApprovalDigest: d,
+			IdentityDigest: IdentityDigest(installID, a.Spec.Approver.Username, a.Spec.Approver.UID)}
+		if s := a.Spec.ApproverSignature; ev.regulated && s != nil {
+			la.ApproverCertificate, la.ApproverSignature = bytes.Clone(s.Certificate), bytes.Clone(s.Signature)
+		}
+		c.Approvals = append(c.Approvals, la)
 	}
 	if err := checkConsumed(c); err != nil {
 		return ConsumedRequest{}, err

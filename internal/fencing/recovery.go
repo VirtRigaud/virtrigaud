@@ -137,8 +137,9 @@ const (
 	// RecoveryProfileStandard: one approver besides the requester.
 	RecoveryProfileStandard RecoveryProfile = "standard"
 	// RecoveryProfileRegulated: two approvers besides the requester for an
-	// action that advances the authority generation, each with a verified
-	// approver signature (not implemented yet: no approval counts).
+	// action that advances the authority generation, operation_release and
+	// placement_delete, and a verified approver signature on every counted
+	// approval (RecoveryReconciler.Approvers).
 	RecoveryProfileRegulated RecoveryProfile = "regulated"
 )
 

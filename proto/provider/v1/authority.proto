@@ -289,6 +289,27 @@ message EALApproval {
   // install_id, then the approver's user name and user uid, each preceded
   // by its length in bytes as a 4-byte big-endian number.
   bytes identity_digest = 3;
+  // approver_certificate is, in the regulated recovery profile, the DER
+  // approver certificate of an approval (never of the requester's entry): a
+  // leaf signed directly by a pinned grant anchor, with an ECDSA P-256 key,
+  // that names in its one URI subject alternative name
+  // spiffe://<trust domain>/virtrigaud/approver/<install>/<identity digest>
+  // (lower-case hexadecimal) the identity_digest above. Unset otherwise.
+  // Additive.
+  bytes approver_certificate = 4;
+  // approver_signature is, with approver_certificate, the approver's low-S
+  // ASN.1 ECDSA P-256 signature, by the certificate's key, over the SHA-256
+  // of the approval statement: the ASCII bytes
+  // "virtrigaud.io/fencing-recovery-approver-signature/v2" and one zero
+  // byte, the 16-byte install_id, the request uid, the request's 32-byte
+  // spec digest, the 32-byte identity_digest, the request's action, target
+  // Provider uid, one host (empty unless it names exactly one), VM uid and
+  // binding id (empty unless its parameters name them), one byte 1 when a
+  // running VM may be stopped (else 0), notAfter in Unix seconds as an
+  // 8-byte big-endian number, and the ASCII decision "approve"; each
+  // variable-length field is preceded by its length in bytes as a 4-byte
+  // big-endian number. Unset otherwise. Additive.
+  bytes approver_signature = 5;
 }
 
 // GenerationAdvance is the payload of an EAL_RECORD_KIND_GENERATION_ADVANCE
@@ -795,6 +816,18 @@ message HostActionPlacementDelete {
   // operation held the placement. Additive.
   bytes released_op_id = 14;
   bytes released_answer_digest = 15;
+  // approvals are, on a per-host record written by a manager running the
+  // regulated recovery profile, the approved request's approver list as its
+  // request_consumed record names it: the requester first, then each
+  // counted approval with its approver certificate and signature. A host
+  // that runs the regulated profile admits the Delete only when they prove
+  // two distinct approvers besides the requester. Unset otherwise.
+  // Additive.
+  repeated EALApproval approvals = 16;
+  // request_not_after is, with approvals, the approved request's notAfter
+  // in Unix seconds, which the approvers' signatures cover; a regulated host
+  // refuses the Delete at or after it. 0 otherwise. Additive.
+  int64 request_not_after = 17;
 }
 
 // HostActionClaimRelease records one claim release: the Orphaned network
