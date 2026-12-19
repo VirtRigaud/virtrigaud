@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/clustered-observability.md`: the three metrics.
 
 ### Fixed
-- `internal/conformance/steps.go`: a step cancelled by an interrupted run reports `interrupted after ... in step X` whatever call it was in; before, a create whose request was in flight failed with the raw `context canceled`, so the vcts spec "an interrupted run still cleans up" failed at random (bug-019).
+- `internal/conformance/steps.go`: a step cancelled by an interrupted run reports `interrupted after ... in step X` whatever call it was in; before, a create whose request was in flight failed with the raw `context canceled`, so the vcts spec "an interrupted run still cleans up" failed at random.
 
 ### Why
 The recovery paths added recently had no metrics; a host shutdown let the agent accept an operation while its VMs were being stopped; and the controller tests took 27 of the 45 minutes of one CI job.
