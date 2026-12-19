@@ -324,11 +324,21 @@ func (s *Store) recoverOp(ctx context.Context, rec *pb.OpRecord) (still bool, er
 		}
 		f := StepFacts{Once: st.GetOnce(), Irreversible: st.GetIrreversible(), Intent: st.GetIntent(), Done: st.GetDone(), Witness: w}
 		if f.NeedsInspection() {
-			ev, perr := s.exec.Inspect(ctx, op, stepOf(st))
+			var ev executor.Evidence
+			perr := s.probeWithRetry(ctx, func(c context.Context) error {
+				var err error
+				ev, err = s.exec.Inspect(c, op, stepOf(st))
+				return err
+			})
 			f.Evidence, f.ProbeFailed = ev, perr != nil
 		}
 		if f.NeedsGoal() {
-			reached, perr := s.exec.Goal(ctx, op, stepOf(st))
+			var reached bool
+			perr := s.probeWithRetry(ctx, func(c context.Context) error {
+				var err error
+				reached, err = s.exec.Goal(c, op, stepOf(st))
+				return err
+			})
 			f.GoalReached, f.ProbeFailed = reached, perr != nil
 		}
 		switch Classify(f) {

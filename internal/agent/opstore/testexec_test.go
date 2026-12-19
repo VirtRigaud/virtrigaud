@@ -61,9 +61,14 @@ type testExec struct {
 	present map[string]bool // effect exists (launch-identity view)
 	fail    map[string]error
 	probe   error
-	block   chan struct{} // when set, Run waits on it (deadline tests)
-	started chan struct{} // when set, Run sends on it before waiting on block
-	payload map[string][]byte
+	// probeFailures, when positive, makes the next that many probes fail with
+	// probeErr, then the probes answer; probes counts every probe call.
+	probeFailures int
+	probeErr      error
+	probes        int
+	block         chan struct{} // when set, Run waits on it (deadline tests)
+	started       chan struct{} // when set, Run sends on it before waiting on block
+	payload       map[string][]byte
 	// placements are VMs the world holds, by placementKey (Traces).
 	placements map[string]bool
 	// traceHook, when set, is called by Traces before it reads the world.
@@ -184,8 +189,8 @@ func (e *testExec) Run(ctx context.Context, op executor.Operation, st executor.S
 func (e *testExec) Inspect(_ context.Context, op executor.Operation, st executor.Step) (executor.Evidence, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.probe != nil {
-		return executor.EvidenceUnknown, e.probe
+	if err := e.probeFault(); err != nil {
+		return executor.EvidenceUnknown, err
 	}
 	if e.present[effKey(op.OpID, st.Name)] {
 		return executor.EvidencePresent, nil
@@ -196,8 +201,8 @@ func (e *testExec) Inspect(_ context.Context, op executor.Operation, st executor
 func (e *testExec) Goal(_ context.Context, op executor.Operation, st executor.Step) (bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.probe != nil {
-		return false, e.probe
+	if err := e.probeFault(); err != nil {
+		return false, err
 	}
 	return e.present[effKey(op.OpID, st.Name)], nil
 }
@@ -398,3 +403,14 @@ func ref(r opstore.Request) opstore.OpRef {
 }
 
 var errDefinite = fmt.Errorf("refused by the hypervisor: %w", executor.ErrNotPerformed)
+
+// probeFault counts a probe and returns the error it fails with, if any. The
+// caller holds e.mu.
+func (e *testExec) probeFault() error {
+	e.probes++
+	if e.probeFailures > 0 {
+		e.probeFailures--
+		return e.probeErr
+	}
+	return e.probe
+}

@@ -99,6 +99,20 @@ type Options struct {
 	// StepDeadlines bounds each step's run per kind. A missing kind uses
 	// DefaultStepDeadline.
 	StepDeadlines map[providerv1.OperationKind]time.Duration
+	// InspectAttempts, InspectBackoff and InspectBudget bound the retry of
+	// an inspection or goal check that fails to read its evidence (an
+	// error, not an indeterminate answer): at most InspectAttempts tries,
+	// waiting InspectBackoff before the second and doubling after, within
+	// InspectBudget in all. Zero uses DefaultInspectAttempts,
+	// DefaultInspectBackoff and DefaultInspectBudget. Only when they are
+	// spent is the operation recorded OutcomeUnknown{probe_error}.
+	InspectAttempts int
+	// InspectBackoff is the wait before the second attempt (see
+	// InspectAttempts).
+	InspectBackoff time.Duration
+	// InspectBudget is the total time of one probe's attempts (see
+	// InspectAttempts).
+	InspectBudget time.Duration
 	// MaxStoreBytes is the store size above which new operations are
 	// refused. Zero uses DefaultMaxStoreBytes.
 	MaxStoreBytes int64
