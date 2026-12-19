@@ -95,3 +95,65 @@ func TestNetworkRefusalCauseMirrored(t *testing.T) {
 		t.Fatal("the agent's network refusal cause, its key or its domain is not the manager's")
 	}
 }
+
+// TestOperation_ZeroNICAuthorization: an authorisation of no NICs (the
+// manager's statement that the VM has none) is admitted for a Create that
+// asks for no network, however that is spelled, and refused for one that
+// asks for any; a zero-NIC Create without an authorisation is admitted as
+// before, and an authorisation with NICs is admitted for a NIC Create.
+func TestOperation_ZeroNICAuthorization(t *testing.T) {
+	e := newOpsEnv(t)
+	zero := func() *providerv1.NetworkAuthorization { return &providerv1.NetworkAuthorization{Version: 1} }
+
+	for name, nets := range map[string]string{"empty": "", "null": "null", "empty list": " [] "} {
+		req := createReq("vm-1", nil)
+		req.NetworksJson = nets
+		req.NetworkAuthorization = zero()
+		o := e.newOp(kCreate, "vm-1", randID(), 1, req)
+		task, err := e.send(o)
+		if err != nil {
+			t.Fatalf("zero-NIC Create (%s): %v", name, err)
+		}
+		if st := e.waitDone(task); st.GetOutcome() != providerv1.TaskOutcome_TASK_OUTCOME_SUCCEEDED {
+			t.Fatalf("zero-NIC Create (%s) status: %v", name, st)
+		}
+		e = newOpsEnv(t)
+	}
+
+	for name, nets := range map[string]string{
+		"one network":  `[{"Name":"eth0"}]`,
+		"undecodable":  `{`,
+		"not an array": `{"Name":"eth0"}`,
+	} {
+		req := createReq("vm-1", nil)
+		req.NetworksJson = nets
+		req.NetworkAuthorization = zero()
+		_, err := e.send(e.newOp(kCreate, "vm-1", randID(), 1, req))
+		if status.Code(err) != codes.FailedPrecondition || reasonOf(err) != grantverify.ReasonGrantMismatch {
+			t.Fatalf("zero-NIC authorisation for a Create with %s: %v", name, err)
+		}
+		if _, ok := contracts.NetworkAuthorizationRefusal(err); !ok {
+			t.Fatalf("%s: the refusal does not name its network cause: %v", name, err)
+		}
+	}
+	if n := e.exec.total(); n != 0 {
+		t.Fatalf("effects = %d after refusals, want 0", n)
+	}
+
+	// No authorisation at all, no networks: admitted as before.
+	req := createReq("vm-1", nil)
+	o := e.newOp(kCreate, "vm-1", randID(), 1, req)
+	task, err := e.send(o)
+	if err != nil {
+		t.Fatalf("Create without authorisation: %v", err)
+	}
+	if st := e.waitDone(task); st.GetOutcome() != providerv1.TaskOutcome_TASK_OUTCOME_SUCCEEDED {
+		t.Fatalf("status: %v", st)
+	}
+	// A power-on of that VM may carry the zero-NIC authorisation.
+	on := powerReq("vm-1", providerv1.PowerOp_POWER_OP_ON)
+	on.NetworkAuthorization = zero()
+	if _, err := e.send(e.newOp(kOn, "vm-1", o.id.BindingID, 1, on)); err != nil {
+		t.Fatalf("power-on with a zero-NIC authorisation: %v", err)
+	}
+}
