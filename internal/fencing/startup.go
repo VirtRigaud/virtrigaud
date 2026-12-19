@@ -58,16 +58,22 @@ const (
 )
 
 // CheckRecoveryProfile refuses a recovery profile other than the standard
-// one without fencing, an unknown profile, the regulated profile without an
-// approver revocation list file, and a revocation list with the standard
-// profile (it would never be read).
-func CheckRecoveryProfile(enabled bool, profile, revocations string) error {
+// one without fencing, an unknown profile, the regulated profile without the
+// custody signer (custodySigner false: the development signer holds the
+// anchor key in the manager, which could then issue approver certificates
+// and satisfy the dual approval itself) or without an approver revocation
+// list file, and a revocation list with the standard profile (it would never
+// be read).
+func CheckRecoveryProfile(enabled bool, profile, revocations string, custodySigner bool) error {
 	switch {
 	case profile != string(RecoveryProfileStandard) && profile != string(RecoveryProfileRegulated):
 		return fmt.Errorf("--%s %q is neither %q nor %q", DevRecoveryProfileFlagName, profile, RecoveryProfileStandard,
 			RecoveryProfileRegulated)
 	case profile != string(RecoveryProfileStandard) && !enabled:
 		return fmt.Errorf("--%s needs --%s", DevRecoveryProfileFlagName, DevFencingAuthorityFlagName)
+	case profile == string(RecoveryProfileRegulated) && !custodySigner && !mutationOff(guardRegulatedNeedsCustody):
+		return fmt.Errorf("--%s=%s needs the custody signer: the development signer holds the anchor key in the manager, "+
+			"which could issue approver certificates itself", DevRecoveryProfileFlagName, RecoveryProfileRegulated)
 	case profile == string(RecoveryProfileRegulated) && revocations == "":
 		return fmt.Errorf("--%s=%s needs --%s (an empty file revokes nothing)", DevRecoveryProfileFlagName,
 			RecoveryProfileRegulated, DevRecoveryApproverRevocationsFlagName)

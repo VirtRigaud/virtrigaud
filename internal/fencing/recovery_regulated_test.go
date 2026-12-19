@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/hex"
 	"errors"
 	"math/big"
@@ -153,20 +154,36 @@ func (p *approverPKI) issue(u testUser) approverCred {
 	return p.issueFor(u, nil, time.Now().Add(-time.Minute), time.Now().Add(24*time.Hour))
 }
 
-// signOver signs an approval of the request with uid and spec digest by c.
-func (p *approverPKI) signOver(c approverCred, uid, digest string) func(*infrav1alpha1.FencingRecoveryApproval) {
+// signs signs an approval of req (its uid, spec and target) by c.
+func (p *approverPKI) signs(c approverCred, req *infrav1alpha1.FencingRecoveryRequest) func(*infrav1alpha1.FencingRecoveryApproval) {
 	return func(a *infrav1alpha1.FencingRecoveryApproval) {
-		s, err := SignApproval(c.key, c.der, testInstallID, uid, digest)
+		s, err := SignApproval(c.key, c.der, testInstallID, req)
 		require.NoError(p.t, err)
 		a.Spec.ApproverSignature = s
 	}
 }
 
-// signs signs an approval of req (its uid and current spec digest) by c.
-func (p *approverPKI) signs(c approverCred, req *infrav1alpha1.FencingRecoveryRequest) func(*infrav1alpha1.FencingRecoveryApproval) {
-	digest, err := SpecDigest(req.Spec)
-	require.NoError(p.t, err)
-	return p.signOver(c, string(req.UID), digest)
+// malleated is der with its anchor signature's s replaced by n-s: another
+// DER encoding of the same signed certificate, which still verifies.
+func malleated(t *testing.T, der []byte) []byte {
+	t.Helper()
+	var c struct {
+		TBS asn1.RawValue
+		Alg asn1.RawValue
+		Sig asn1.BitString
+	}
+	_, err := asn1.Unmarshal(der, &c)
+	require.NoError(t, err)
+	var sig struct{ R, S *big.Int }
+	_, err = asn1.Unmarshal(c.Sig.Bytes, &sig)
+	require.NoError(t, err)
+	sig.S = new(big.Int).Sub(elliptic.P256().Params().N, sig.S)
+	raw, err := asn1.Marshal(sig)
+	require.NoError(t, err)
+	c.Sig = asn1.BitString{Bytes: raw, BitLength: 8 * len(raw)}
+	out, err := asn1.Marshal(c)
+	require.NoError(t, err)
+	return out
 }
 
 // regulated switches the fixture's reconciler to the regulated profile with
@@ -246,9 +263,9 @@ func TestRegulated_TwoSignedApprovers(t *testing.T) {
 		assert.NotEmpty(t, ap.ApproverCertificate)
 		assert.NotEmpty(t, ap.ApproverSignature)
 	}
-	spec, err := hex.DecodeString(c.SpecDigest)
+	subject, err := ApprovalSubjectOf(f.get(req), c.SpecDigest)
 	require.NoError(t, err)
-	assert.Nil(t, grantverify.CheckRecordApprovals(approvalMessages(c.Approvals), 2, string(req.UID), spec, testInstallID, p.pool(),
+	assert.Nil(t, grantverify.CheckRecordApprovals(approvalMessages(c.Approvals), 2, subject, testInstallID, p.pool(),
 		approverTD, time.Now()), "the host accepts the consumed approver list")
 
 	// The record keeps the evidence through the authority log.
@@ -321,9 +338,7 @@ func TestRegulated_SignatureBinding(t *testing.T) {
 	req := f.file(alice, "bound", nil)
 	older := req.DeepCopy()
 	older.Spec.Reason = "an earlier spec of this request"
-	olderDigest, err := SpecDigest(older.Spec)
-	require.NoError(t, err)
-	f.approve(bob, req, infrav1alpha1.DecisionApprove, p.signOver(bobCred, string(req.UID), olderDigest))
+	f.approve(bob, req, infrav1alpha1.DecisionApprove, p.signs(bobCred, older))
 
 	otherReq := f.file(alice, "other", nil)
 	copied := p.signs(carolCred, otherReq)
@@ -367,11 +382,22 @@ func TestRegulated_ExpiredAndRevoked(t *testing.T) {
 	f.approve(carol, revoked, infrav1alpha1.DecisionApprove, p.signs(carolCred, revoked))
 	requirePhase(t, f.eval(revoked), infrav1alpha1.PhaseApproved, ReasonApproved)
 
-	certDigest := sha256.Sum256(bobCred.der)
-	p.rev.revoke(hex.EncodeToString(certDigest[:]))
+	bobCert, err := x509.ParseCertificate(bobCred.der)
+	require.NoError(t, err)
+	tbs := sha256.Sum256(bobCert.RawTBSCertificate)
+	p.rev.revoke(hex.EncodeToString(tbs[:]))
 	st = f.eval(revoked)
 	requirePhase(t, st, infrav1alpha1.PhasePending, ReasonAwaitingApprovals)
 	assert.Contains(t, approvalReason(t, st, bob), "revoked")
+
+	// Another DER encoding of the revoked certificate is revoked too.
+	again := approverCred{der: malleated(t, bobCred.der), key: bobCred.key}
+	require.NotEqual(t, bobCred.der, again.der)
+	againCert, err := x509.ParseCertificate(again.der)
+	require.NoError(t, err)
+	require.NoError(t, againCert.CheckSignatureFrom(p.anchor), "the malleated certificate still verifies")
+	f.approve(bob, revoked, infrav1alpha1.DecisionApprove, p.signs(again, revoked))
+	assert.Contains(t, approvalReason(t, f.eval(revoked), bob), "revoked")
 
 	carolCert, err := x509.ParseCertificate(carolCred.der)
 	require.NoError(t, err)
@@ -470,8 +496,14 @@ func TestRegulated_RecordApproverListShape(t *testing.T) {
 // is refused (grant_invalid) and nothing is admitted.
 func regulatedHost(h *storeHost, p *approverPKI) {
 	h.verifyRecord = func(m *providerv1.EALRecord) string {
-		if r := grantverify.CheckRecordApprovals(m.GetHostAction().GetPlacementDelete().GetApprovals(), 2, m.GetRequestUid(),
-			m.GetSpecDigest(), testInstallID, p.pool(), approverTD, time.Now()); r != nil {
+		pd := m.GetHostAction().GetPlacementDelete()
+		s := grantverify.ApprovalSubject{RequestUID: m.GetRequestUid(), SpecDigest: m.GetSpecDigest(), Action: m.GetHostAction().GetAction(),
+			ProviderUID: m.GetProviderUid(), Host: m.GetHostId(), VMUID: pd.GetVmUid(), BindingID: pd.GetBindingId(),
+			AllowRunning: pd.GetAllowRunning(), NotAfter: pd.GetRequestNotAfter()}
+		if !time.Now().Before(time.Unix(s.NotAfter, 0)) {
+			return "grant_invalid"
+		}
+		if r := grantverify.CheckRecordApprovals(pd.GetApprovals(), 2, s, testInstallID, p.pool(), approverTD, time.Now()); r != nil {
 			return "grant_invalid"
 		}
 		return ""

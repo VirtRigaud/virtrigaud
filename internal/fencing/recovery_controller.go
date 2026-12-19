@@ -611,7 +611,10 @@ func (r *RecoveryReconciler) evaluateWith(ctx context.Context, fr *infrav1alpha1
 		// bind the request: its approver list names at least one.
 		need = 1
 	}
-	e.required = need
+	// The regulated evidence check always needs the action's full count,
+	// also for a resumed ceremony (whose phase needs one approval still
+	// binding the request): its rebuilt consumed record never carries fewer.
+	e.required = RequiredApprovers(r.Profile, fr.Spec.Action)
 	if approved >= need || mutationOff(guardRecoveryApprovalCount) {
 		return e.finish(infrav1alpha1.PhaseApproved, ReasonApproved, fmt.Sprintf("%d of %d approvals", approved, need))
 	}

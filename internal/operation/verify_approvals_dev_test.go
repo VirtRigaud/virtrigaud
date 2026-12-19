@@ -105,10 +105,21 @@ func approverCertWith(t testing.TB, anchor *x509.Certificate, anchorKey *ecdsa.P
 	return approver{der: der, key: key, id: id}
 }
 
-// approverSig signs the approval statement of (uid, spec) for a's identity.
-func approverSig(t testing.TB, a approver, install []byte, uid string, spec []byte) []byte {
+// approvedNotAfter is the notAfter of the approved request of the tests.
+var approvedNotAfter = testEpoch.Add(time.Hour).Unix()
+
+// approvedSubject is what the approvers of the test placement delete sign:
+// the request and the target the grant and record name.
+func approvedSubject() grantverify.ApprovalSubject {
+	return grantverify.ApprovalSubject{RequestUID: adminRequestID, SpecDigest: adminSpec, Action: grantverify.AdminActionPlacementDelete,
+		ProviderUID: testProviderUID, Host: testHostID, VMUID: placementVM, BindingID: placementBinding, AllowRunning: true,
+		NotAfter: approvedNotAfter}
+}
+
+// approverSig signs the approval statement of s for a's identity.
+func approverSig(t testing.TB, a approver, install []byte, s grantverify.ApprovalSubject) []byte {
 	t.Helper()
-	d := sha256.Sum256(grantverify.ApproverStatement(install, uid, spec, a.id))
+	d := sha256.Sum256(grantverify.ApproverStatement(install, s, a.id))
 	raw, err := ecdsa.SignASN1(rand.Reader, a.key, d[:])
 	require.NoError(t, err)
 	sig, err := grantverify.NormalizeLowS(raw, elliptic.P256())
@@ -125,12 +136,13 @@ func approvedRecord(t testing.TB, pki *testPKI, edit func([]*providerv1.EALAppro
 	for i, a := range as {
 		list = append(list, &providerv1.EALApproval{ApprovalUid: "approval-" + string(rune('a'+i)), ApprovalDigest: bytesOf(byte(0x40+i), 32),
 			IdentityDigest: a.id, ApproverCertificate: a.der,
-			ApproverSignature: approverSig(t, a, pki.installID, m.GetRequestUid(), m.GetSpecDigest())})
+			ApproverSignature: approverSig(t, a, pki.installID, approvedSubject())})
 	}
 	if edit != nil {
 		edit(list)
 	}
 	m.GetHostAction().GetPlacementDelete().Approvals = list
+	m.GetHostAction().GetPlacementDelete().RequestNotAfter = approvedNotAfter
 	return m
 }
 
@@ -161,6 +173,64 @@ func TestRegulatedHost_TwoApproversAdmitted(t *testing.T) {
 	assert.Zero(t, grantverify.RegulatedRecordApprovers(grantverify.AdminActionJumpApproval))
 }
 
+// TestRegulatedHost_TargetBinding: the approvals of a request, replayed on
+// a grant and record naming another VM, binding, host or whenRunning, or a
+// record that claims another notAfter, are refused; so is a placement delete
+// whose approved request's notAfter has passed at the host's clock (guards
+// verify-approver-target, verify-approver-not-after).
+func TestRegulatedHost_TargetBinding(t *testing.T) {
+	pki := ceremonyPKI(t)
+	v := regulatedVerifier(t, pki)
+	a, b := approverCert(t, pki, approverAID), approverCert(t, pki, approverBID)
+	for name, tc := range map[string]struct {
+		record func(*providerv1.EALRecord)
+		grant  func(*providerv1.GrantBody)
+		sign   func(*grantverify.ApprovalSubject)
+	}{
+		"another VM": {
+			record: func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().VmUid = "vm-other" },
+			grant:  func(g *providerv1.GrantBody) { g.VmUid = "vm-other" }},
+		"another binding": {
+			record: func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().BindingId = bytesOf(0x5b, 16) },
+			grant:  func(g *providerv1.GrantBody) { g.BindingId = bytesOf(0x5b, 16) }},
+		"another host": {
+			sign: func(s *grantverify.ApprovalSubject) { s.Host = "host-b" }},
+		"another Provider": {
+			sign: func(s *grantverify.ApprovalSubject) { s.ProviderUID = "provider-uid-2" }},
+		"another action": {
+			sign: func(s *grantverify.ApprovalSubject) { s.Action = grantverify.AdminActionOperationRelease }},
+		"a running VM not allowed": {
+			sign: func(s *grantverify.ApprovalSubject) { s.AllowRunning = false }},
+		"another notAfter in the record": {
+			record: func(m *providerv1.EALRecord) {
+				m.GetHostAction().GetPlacementDelete().RequestNotAfter = approvedNotAfter + 3600
+			}},
+		"no notAfter": {
+			record: func(m *providerv1.EALRecord) { m.GetHostAction().GetPlacementDelete().RequestNotAfter = 0 }},
+		"notAfter passed": {
+			record: func(m *providerv1.EALRecord) {
+				m.GetHostAction().GetPlacementDelete().RequestNotAfter = testEpoch.Unix()
+			},
+			sign: func(s *grantverify.ApprovalSubject) { s.NotAfter = testEpoch.Unix() }},
+	} {
+		m := approvedRecord(t, pki, func(l []*providerv1.EALApproval) {
+			if tc.sign == nil {
+				return
+			}
+			s := approvedSubject()
+			tc.sign(&s)
+			l[1].ApproverSignature = approverSig(t, a, pki.installID, s)
+			l[2].ApproverSignature = approverSig(t, b, pki.installID, s)
+		}, a, b)
+		if tc.record != nil {
+			tc.record(m)
+		}
+		_, err := v.VerifyAuthority(adminMethod, placementCall(t, pki, seal(t, pki, m), tc.grant), nil)
+		require.Error(t, err, name)
+		assert.Equal(t, grantverify.RuleAdminApprovals, ruleOf(t, err), name)
+	}
+}
+
 // TestRegulatedHost_RecordRefusals: every way the approver list fails to
 // prove two distinct signed approvers is refused with the approvals rule.
 func TestRegulatedHost_RecordRefusals(t *testing.T) {
@@ -177,13 +247,17 @@ func TestRegulatedHost_RecordRefusals(t *testing.T) {
 			approverCertWith(t, pki.anchor, pki.anchorKey, pki.installID, approverBID, a.key, testEpoch.Add(-time.Hour),
 				testEpoch.Add(time.Hour), false)),
 		"a signature over another spec": approvedRecord(t, pki, func(l []*providerv1.EALApproval) {
-			l[2].ApproverSignature = approverSig(t, b, pki.installID, adminRequestID, bytesOf(0x77, 32))
+			s := approvedSubject()
+			s.SpecDigest = bytesOf(0x77, 32)
+			l[2].ApproverSignature = approverSig(t, b, pki.installID, s)
 		}, a, b),
 		"a signature over another request": approvedRecord(t, pki, func(l []*providerv1.EALApproval) {
-			l[2].ApproverSignature = approverSig(t, b, pki.installID, "another-request", adminSpec)
+			s := approvedSubject()
+			s.RequestUID = "another-request"
+			l[2].ApproverSignature = approverSig(t, b, pki.installID, s)
 		}, a, b),
 		"a signature by another key": approvedRecord(t, pki, func(l []*providerv1.EALApproval) {
-			l[2].ApproverSignature = approverSig(t, approver{key: a.key, id: b.id}, pki.installID, adminRequestID, adminSpec)
+			l[2].ApproverSignature = approverSig(t, approver{key: a.key, id: b.id}, pki.installID, approvedSubject())
 		}, a, b),
 		"no signature": approvedRecord(t, pki, func(l []*providerv1.EALApproval) { l[2].ApproverSignature = nil }, a, b),
 		"a certificate for another identity than the entry": approvedRecord(t, pki, func(l []*providerv1.EALApproval) {

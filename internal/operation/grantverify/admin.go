@@ -502,6 +502,14 @@ func (v *Verifier) checkRegulatedApprovals(req *providerv1.AdminRequest, b *prov
 	if err := proto.Unmarshal(req.GetAuthorityRecord().GetBody(), m); err != nil {
 		return mismatch(RuleAdminRecord, "the host action record's body does not decode")
 	}
-	return CheckRecordApprovals(m.GetHostAction().GetPlacementDelete().GetApprovals(), need, b.GetRequestUid(), b.GetSpecDigest(),
-		b.GetInstallId(), v.anchors, trustDomain, now)
+	pd := m.GetHostAction().GetPlacementDelete()
+	// The approved target, from the grant the host acts on and its record
+	// (which checkAdminRecord paired with it), never from the approver list.
+	s := ApprovalSubject{RequestUID: b.GetRequestUid(), SpecDigest: b.GetSpecDigest(), Action: b.GetAction(),
+		ProviderUID: b.GetProviderUid(), Host: b.GetHostId(), VMUID: b.GetVmUid(), BindingID: b.GetBindingId(),
+		AllowRunning: pd.GetAllowRunning(), NotAfter: pd.GetRequestNotAfter()}
+	if (s.NotAfter == 0 || !now.Before(time.Unix(s.NotAfter, 0))) && !mutationOff(guardApproverNotAfter) {
+		return unauthenticated(RuleAdminApprovals, "the approved request's notAfter is unset or has passed")
+	}
+	return CheckRecordApprovals(pd.GetApprovals(), need, s, b.GetInstallId(), v.anchors, trustDomain, now)
 }

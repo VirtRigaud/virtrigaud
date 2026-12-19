@@ -273,7 +273,7 @@ func runSignApproval(ctx context.Context, c client.Reader, so approverOptions, o
 	if req.Status.SpecDigest != "" && req.Status.SpecDigest != digest {
 		return fmt.Errorf("%w: the request's status.specDigest is not the digest of the spec you read; do not approve it", errApprover)
 	}
-	sig, err := fencing.SignApproval(key, cert.Raw, install, string(req.UID), digest)
+	sig, err := fencing.SignApproval(key, cert.Raw, install, req)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errApprover, err)
 	}

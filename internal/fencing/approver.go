@@ -51,8 +51,9 @@ import (
 // ApproverRevocations reads the revoked approver credentials.
 type ApproverRevocations interface {
 	// Revoked returns the revoked credentials: SHA-256 digests (lower-case
-	// hex) of approver certificates (their DER) or of their public keys
-	// (SubjectPublicKeyInfo). An error means the list could not be read;
+	// hex) of approver certificates' signed content (RawTBSCertificate, not
+	// the DER, which an anchor's signature does not make unique) or of their
+	// public keys (SubjectPublicKeyInfo). An error means the list could not be read;
 	// no approval counts then.
 	Revoked(ctx context.Context) (map[string]bool, error)
 }
@@ -138,19 +139,23 @@ func approverProblemOf(st *approverState, installID []byte, fr *infrav1alpha1.Fe
 		return "the approver certificate does not verify: " + err.Error(), ""
 	}
 	keyDigest := hex.EncodeToString(cred.KeyDigest)
-	if (st.revoked[hex.EncodeToString(certDigest[:])] || st.revoked[keyDigest]) && !mutationOff(guardApproverRevoked) {
+	// Revocation names the certificate by its signed content
+	// (RawTBSCertificate), never by its DER: an anchor signature (r, s)
+	// verifies as (r, n-s) too, so one certificate has two DER encodings.
+	tbs := sha256.Sum256(cred.Certificate.RawTBSCertificate)
+	if (st.revoked[hex.EncodeToString(tbs[:])] || st.revoked[keyDigest]) && !mutationOff(guardApproverRevoked) {
 		return "the approver certificate or its key is revoked", ""
 	}
 	id := IdentityDigest(installID, a.Spec.Approver.Username, a.Spec.Approver.UID)
 	if hex.EncodeToString(cred.IdentityDigest) != id && !mutationOff(guardApproverCertIdentity) {
 		return "the approver certificate is not for the approval's sealed identity", ""
 	}
-	spec, err := hex.DecodeString(digest)
+	subject, err := ApprovalSubjectOf(fr, digest)
 	if err != nil {
-		return "the request's spec digest is not hexadecimal", ""
+		return "the request's approval subject cannot be built: " + err.Error(), ""
 	}
-	if err := grantverify.VerifyApproverSignature(cred, sig.Signature, installID, string(fr.UID), spec); err != nil {
-		return "the approver signature does not verify over this request's uid and spec digest", ""
+	if err := grantverify.VerifyApproverSignature(cred, sig.Signature, installID, subject); err != nil {
+		return "the approver signature does not verify over this request's uid, spec digest and target", ""
 	}
 	if st.keys[keyDigest] && !mutationOff(guardApproverKeyDistinct) {
 		return "the approver key has already approved this request", ""
@@ -194,14 +199,47 @@ func (c *ApproverChecker) Check(fr *infrav1alpha1.FencingRecoveryRequest, a *inf
 	return reason
 }
 
-// SignApproval returns the approver signature of an approval of the request
-// with uid requestUID and spec digest specDigest (hex, the request's
-// status.specDigest, which the approver should recompute with SpecDigest
-// from the spec they read), by key, certified by certDER for the approver's
-// identity in installID. The signature is in low-S form. It is the
+// ApprovalSubjectOf is what an approval of fr, whose spec digest is digest
+// (hex), signs: the request's uid and spec digest and its target as the
+// spec names it (the action, the Provider uid, the one host when it names
+// exactly one, the VM uid and binding of a placement_delete or of an
+// operation action that names them, whenRunning: Stop, and notAfter in
+// Unix seconds). A host compares the same fields with the grant it acts on.
+func ApprovalSubjectOf(fr *infrav1alpha1.FencingRecoveryRequest, digest string) (grantverify.ApprovalSubject, error) {
+	spec, err := hex.DecodeString(digest)
+	if err != nil || len(spec) != sha256.Size {
+		return grantverify.ApprovalSubject{}, errors.New("the spec digest is not 64 hexadecimal characters")
+	}
+	s := grantverify.ApprovalSubject{RequestUID: string(fr.UID), SpecDigest: spec, Action: string(fr.Spec.Action),
+		ProviderUID: fr.Spec.ProviderUID, NotAfter: fr.Spec.NotAfter.Unix()}
+	if len(fr.Spec.Hosts) == 1 {
+		s.Host = fr.Spec.Hosts[0]
+	}
+	vm, binding := "", ""
+	if p := fr.Spec.Parameters; p != nil {
+		switch {
+		case p.PlacementDelete != nil:
+			vm, binding, s.AllowRunning = p.PlacementDelete.VM.UID, p.PlacementDelete.BindingID, p.PlacementDelete.Stop()
+		case p.Operation != nil:
+			vm, binding = p.Operation.VM.UID, p.Operation.BindingID
+		}
+	}
+	s.VMUID = vm
+	if binding != "" {
+		if s.BindingID, err = hex.DecodeString(binding); err != nil {
+			return grantverify.ApprovalSubject{}, errors.New("the binding is not hexadecimal")
+		}
+	}
+	return s, nil
+}
+
+// SignApproval returns the approver signature of an approval of fr, by key,
+// certified by certDER for the approver's identity in installID, over fr's
+// uid, the spec digest of the spec given (which the approver read) and its
+// target (ApprovalSubjectOf). The signature is in low-S form. It is the
 // development and test tool's half of the regulated profile; the key is
 // software-backed.
-func SignApproval(key *ecdsa.PrivateKey, certDER, installID []byte, requestUID, specDigest string) (*infrav1alpha1.RecoveryApproverSignature, error) {
+func SignApproval(key *ecdsa.PrivateKey, certDER, installID []byte, fr *infrav1alpha1.FencingRecoveryRequest) (*infrav1alpha1.RecoveryApproverSignature, error) {
 	if key == nil || key.Curve != elliptic.P256() {
 		return nil, errors.New("sign an approval: the key is not ECDSA P-256")
 	}
@@ -221,11 +259,18 @@ func SignApproval(key *ecdsa.PrivateKey, certDER, installID []byte, requestUID, 
 	if err != nil || len(id) != sha256.Size {
 		return nil, errors.New("sign an approval: the certificate names no identity digest")
 	}
-	spec, err := hex.DecodeString(specDigest)
-	if err != nil || len(spec) != sha256.Size {
-		return nil, errors.New("sign an approval: the spec digest is not 64 hexadecimal characters")
+	if fr == nil || fr.UID == "" {
+		return nil, errors.New("sign an approval: no request uid")
 	}
-	d := sha256.Sum256(grantverify.ApproverStatement(installID, requestUID, spec, id))
+	digest, err := SpecDigest(fr.Spec)
+	if err != nil {
+		return nil, fmt.Errorf("sign an approval: %w", err)
+	}
+	subject, err := ApprovalSubjectOf(fr, digest)
+	if err != nil {
+		return nil, fmt.Errorf("sign an approval: %w", err)
+	}
+	d := sha256.Sum256(grantverify.ApproverStatement(installID, subject, id))
 	raw, err := ecdsa.SignASN1(rand.Reader, key, d[:])
 	if err != nil {
 		return nil, fmt.Errorf("sign an approval: %w", err)
@@ -241,7 +286,8 @@ func SignApproval(key *ecdsa.PrivateKey, certDER, installID []byte, requestUID, 
 // FileApproverRevocations reads the revocation list from a file (for
 // example a mounted ConfigMap) on every call: one SHA-256 digest (64
 // lower-case hexadecimal characters) per line, of an approver certificate's
-// DER or of its public key; blank lines and lines starting with '#' are
+// to-be-signed content (RawTBSCertificate) or of its public key
+// (SubjectPublicKeyInfo); blank lines and lines starting with '#' are
 // ignored. A file that cannot be read, or a line that is not a digest, is
 // an error (no approval counts then).
 type FileApproverRevocations struct {

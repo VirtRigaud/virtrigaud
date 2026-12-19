@@ -519,7 +519,8 @@ func main() {
 		setupLog.Error(err, "invalid fencing authority flags")
 		os.Exit(1)
 	}
-	if err := fencing.CheckRecoveryProfile(devFencingAuthority, devRecoveryProfile, devRecoveryRevocations); err != nil {
+	if err := fencing.CheckRecoveryProfile(devFencingAuthority, devRecoveryProfile, devRecoveryRevocations,
+		grantCustody != nil); err != nil {
 		setupLog.Error(err, "invalid fencing recovery profile")
 		os.Exit(1)
 	}
@@ -917,8 +918,12 @@ func main() {
 		// Operation actions on a gone VirtualMachine name the held
 		// operation from the host's signed answers.
 		setGoneVMOperations(hostActions, placementDeletes, mgr.GetAPIReader())
-		profile := recoveryProfile{profile: fencing.RecoveryProfile(devRecoveryProfile),
-			approvers: newApproverVerifier(fencing.RecoveryProfile(devRecoveryProfile), devOperationSigner, devRecoveryRevocations)}
+		approvers, err := newApproverVerifier(fencing.RecoveryProfile(devRecoveryProfile), devOperationSigner, devRecoveryRevocations)
+		if err != nil {
+			setupLog.Error(err, "unable to set up the regulated recovery profile")
+			os.Exit(1)
+		}
+		profile := recoveryProfile{profile: fencing.RecoveryProfile(devRecoveryProfile), approvers: approvers}
 		if err := setupRecoveryRequests(mgr, restConfig, authority, devOperationSigner.InstallID(),
 			devRecoveryMaxPending, profile, executor, resetExecutor, hostActions, claimReleases, placementDeletes,
 			placementDeleteExec); err != nil {

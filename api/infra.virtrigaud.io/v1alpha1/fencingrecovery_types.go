@@ -808,16 +808,18 @@ type RecoveryApproverSignature struct {
 	KeyID string `json:"keyID"`
 	// Signature is the low-S ASN.1 ECDSA P-256 signature, by Certificate's
 	// key, over the SHA-256 of the approval statement (the install id, the
-	// request uid, the request's spec digest, the approver's identity digest
+	// request uid, the request's spec digest, the approver's identity
+	// digest, the request's target as a host can compare it with a grant,
 	// and the decision approve; see docs/fencing-recovery-requests.md).
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	Signature []byte `json:"signature"`
 	// Certificate is the DER approver certificate: an ECDSA P-256 leaf
 	// signed directly by a grant anchor, naming the approver's identity
-	// digest in its one URI subject alternative name. The regulated profile
-	// counts no signature without it.
-	// +kubebuilder:validation:MaxLength=4096
+	// digest in its one URI subject alternative name, of at most 4096
+	// bytes (the bound is on its base64 form: 5464 characters). The
+	// regulated profile counts no signature without it.
+	// +kubebuilder:validation:MaxLength=5464
 	// +optional
 	Certificate []byte `json:"certificate,omitempty"`
 }

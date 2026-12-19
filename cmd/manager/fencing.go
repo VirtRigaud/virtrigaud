@@ -536,11 +536,11 @@ type recoveryProfile struct {
 // verifier: approver certificates must be signed directly by signer's grant
 // anchor (the one hosts pin) and name its trust domain; the revocation list
 // is read from revocations on every evaluation. nil in the standard profile.
-// A signer that names no anchor or trust domain leaves the verifier without
-// them, and no approval counts (fail closed).
-func newApproverVerifier(profile fencing.RecoveryProfile, signer any, revocations string) *fencing.ApproverVerifier {
+// A signer that names no anchor or trust domain is an error: the manager
+// does not start (no warn-and-proceed).
+func newApproverVerifier(profile fencing.RecoveryProfile, signer any, revocations string) (*fencing.ApproverVerifier, error) {
 	if profile != fencing.RecoveryProfileRegulated {
-		return nil
+		return nil, nil
 	}
 	v := &fencing.ApproverVerifier{Revocations: fencing.FileApproverRevocations{Path: revocations}}
 	if a, ok := signer.(anchorSource); ok && a.Anchor() != nil {
@@ -550,10 +550,9 @@ func newApproverVerifier(profile fencing.RecoveryProfile, signer any, revocation
 		v.TrustDomain = td.TrustDomain()
 	}
 	if len(v.Anchors) == 0 || v.TrustDomain == "" {
-		setupLog.Info("WARNING: the regulated recovery profile has no grant anchor or trust domain to verify approver " +
-			"certificates with; no approval counts")
+		return nil, errors.New("the regulated recovery profile needs a signer that names its grant anchor and trust domain")
 	}
-	return v
+	return v, nil
 }
 
 // setupRecoveryRequests registers the fencing recovery request reconciler

@@ -167,6 +167,13 @@ const (
 	// guardAdminRegulatedApprovals: a regulated host checks the approver
 	// list of a placement delete's host action record at all.
 	guardAdminRegulatedApprovals mutationGuard = "verify-admin-regulated-approvals"
+	// guardApproverNotAfter: a regulated host refuses a placement delete
+	// whose approved request's notAfter has passed at its clock.
+	guardApproverNotAfter mutationGuard = "verify-approver-not-after"
+	// guardApproverTarget: the approval statement covers the request's
+	// target (action, Provider, host, VM, binding, whenRunning, notAfter),
+	// not only its uid and spec digest.
+	guardApproverTarget mutationGuard = "verify-approver-target"
 )
 
 // mutationGuards lists every verifier mutation guard.
@@ -182,5 +189,6 @@ func mutationGuards() []mutationGuard {
 		guardAdminFields, guardAdminPrecondition, guardAdminRecordPaired, guardAdminRecordDigest, guardAdminRecordKind,
 		guardAdminRecordBinding, guardAdminPlacementShape, guardAdminPlacementSession, guardAdminPlacementRecordPaired,
 		guardAdminPlacementRecord, guardApproverCertProfile, guardApproverSignature, guardApproverIdentityBinding, guardApproverDistinct,
-		guardApproverCount, guardAdminRegulatedApprovals}
+		guardApproverCount, guardAdminRegulatedApprovals, guardApproverNotAfter,
+		guardApproverTarget}
 }

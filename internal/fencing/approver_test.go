@@ -28,19 +28,22 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 )
 
-// The recovery profile flags: regulated needs fencing and a revocation
-// list; a revocation list needs the regulated profile; nothing else is a
+// The recovery profile flags: regulated needs fencing, the custody signer
+// (guard fencing-regulated-needs-custody) and a revocation list; a revocation list needs the regulated profile; nothing else is a
 // profile.
 func TestCheckRecoveryProfile(t *testing.T) {
-	assert.NoError(t, CheckRecoveryProfile(false, "standard", ""))
-	assert.NoError(t, CheckRecoveryProfile(true, "regulated", "/etc/revoked"))
+	assert.NoError(t, CheckRecoveryProfile(false, "standard", "", false))
+	assert.NoError(t, CheckRecoveryProfile(true, "regulated", "/etc/revoked", true))
 	for name, err := range map[string]error{
-		"unknown":              CheckRecoveryProfile(true, "strict", ""),
-		"without fencing":      CheckRecoveryProfile(false, "regulated", "/etc/revoked"),
-		"without revocations":  CheckRecoveryProfile(true, "regulated", ""),
-		"revocations standard": CheckRecoveryProfile(true, "standard", "/etc/revoked"),
+		"unknown":              CheckRecoveryProfile(true, "strict", "", true),
+		"without fencing":      CheckRecoveryProfile(false, "regulated", "/etc/revoked", true),
+		"development signer":   CheckRecoveryProfile(true, "regulated", "/etc/revoked", false),
+		"without revocations":  CheckRecoveryProfile(true, "regulated", "", true),
+		"revocations standard": CheckRecoveryProfile(true, "standard", "/etc/revoked", true),
 	} {
 		assert.Error(t, err, name)
 	}
@@ -69,20 +72,50 @@ func TestApproverRevocations(t *testing.T) {
 }
 
 // SignApproval refuses a key that is not its certificate's, a certificate
-// that names no approver and a spec digest that is not a SHA-256 digest.
+// that names no approver, a request without a uid and a binding that is not
+// hexadecimal.
 func TestSignApprovalRefusals(t *testing.T) {
 	p := newApproverPKI(t)
 	c := p.issue(bob)
-	_, err := SignApproval(c.key, c.der, testInstallID, "uid", strings.Repeat("0", 64))
+	req := newRequest("ns", "r", infrav1alpha1.RecoveryIdentity{Username: "alice"}, "ch", "puid")
+	req.UID = "uid"
+	_, err := SignApproval(c.key, c.der, testInstallID, req)
 	require.NoError(t, err)
 	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	_, err = SignApproval(other, c.der, testInstallID, "uid", strings.Repeat("0", 64))
+	_, err = SignApproval(other, c.der, testInstallID, req)
 	assert.Error(t, err, "another key")
-	_, err = SignApproval(c.key, c.der, testInstallID, "uid", "00")
-	assert.Error(t, err, "a short digest")
-	_, err = SignApproval(c.key, []byte("not a certificate"), testInstallID, "uid", strings.Repeat("0", 64))
+	_, err = SignApproval(c.key, []byte("not a certificate"), testInstallID, req)
 	assert.Error(t, err, "no certificate")
-	_, err = SignApproval(nil, c.der, testInstallID, "uid", strings.Repeat("0", 64))
+	_, err = SignApproval(nil, c.der, testInstallID, req)
 	assert.Error(t, err, "no key")
+	noUID := req.DeepCopy()
+	noUID.UID = ""
+	_, err = SignApproval(c.key, c.der, testInstallID, noUID)
+	assert.Error(t, err, "no request uid")
+	bad := req.DeepCopy()
+	bad.Spec.Parameters = &infrav1alpha1.RecoveryParameters{PlacementDelete: &infrav1alpha1.PlacementDeleteParameters{BindingID: "zz"}}
+	_, err = SignApproval(c.key, c.der, testInstallID, bad)
+	assert.Error(t, err, "a binding that is not hexadecimal")
+}
+
+// The approval subject names the request's target as the spec does.
+func TestApprovalSubjectOf(t *testing.T) {
+	req := newRequest("ns", "r", infrav1alpha1.RecoveryIdentity{Username: "alice"}, "ch", "puid")
+	req.UID = "uid"
+	req.Spec.Action, req.Spec.Hosts = infrav1alpha1.ActionPlacementDelete, []string{"h1"}
+	req.Spec.Parameters = &infrav1alpha1.RecoveryParameters{PlacementDelete: &infrav1alpha1.PlacementDeleteParameters{
+		VM: infrav1alpha1.RecoveryVMRef{UID: "vm-1"}, BindingID: strings.Repeat("ab", 16),
+		WhenRunning: infrav1alpha1.PlacementWhenRunningStop}}
+	s, err := ApprovalSubjectOf(req, strings.Repeat("0", 64))
+	require.NoError(t, err)
+	assert.Equal(t, "placement_delete", s.Action)
+	assert.Equal(t, "puid", s.ProviderUID)
+	assert.Equal(t, "h1", s.Host)
+	assert.Equal(t, "vm-1", s.VMUID)
+	assert.Len(t, s.BindingID, 16)
+	assert.True(t, s.AllowRunning)
+	assert.Equal(t, req.Spec.NotAfter.Unix(), s.NotAfter)
+	_, err = ApprovalSubjectOf(req, "00")
+	assert.Error(t, err, "a short digest")
 }

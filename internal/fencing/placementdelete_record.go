@@ -99,6 +99,10 @@ type PlacementDeleteRecord struct {
 	// a host running the regulated profile verifies before it admits the
 	// Delete; empty otherwise.
 	Approvals []LogApproval
+	// RequestNotAfter is, with Approvals, the request's notAfter in Unix
+	// seconds (the approvers' signatures cover it; the host refuses the
+	// Delete at or after it); 0 otherwise.
+	RequestNotAfter int64
 }
 
 // check refuses a malformed placement delete record.
@@ -119,6 +123,9 @@ func (d *PlacementDeleteRecord) check() error {
 	case !bytes.Equal(d.EvidenceDigest, PlacementEvidenceDigest(d.PlacementAnswerDigest, d.ResidueAnswerDigest)) &&
 		!mutationOff(guardPlacementRecordEvidenceDigest):
 		return errors.New("an evidence digest that is not the digest of its answers")
+	}
+	if (len(d.Approvals) == 0) != (d.RequestNotAfter == 0) {
+		return errors.New("an approver list without the request's notAfter, or a notAfter without one")
 	}
 	return checkApproverList(d.Approvals)
 }
@@ -233,7 +240,7 @@ func (d *PlacementDeleteRecord) DeepCopy() *PlacementDeleteRecord {
 		PlacementEnrolmentID: bytes.Clone(d.PlacementEnrolmentID), ResidueAnswerDigest: bytes.Clone(d.ResidueAnswerDigest),
 		ResidueEnrolmentID: bytes.Clone(d.ResidueEnrolmentID), DeletedAnswerDigest: bytes.Clone(d.DeletedAnswerDigest),
 		DeletedEnrolmentID: bytes.Clone(d.DeletedEnrolmentID), ReleasedOpID: bytes.Clone(d.ReleasedOpID),
-		ReleasedAnswerDigest: bytes.Clone(d.ReleasedAnswerDigest), Approvals: cloneApprovals(d.Approvals)}
+		ReleasedAnswerDigest: bytes.Clone(d.ReleasedAnswerDigest), Approvals: cloneApprovals(d.Approvals), RequestNotAfter: d.RequestNotAfter}
 }
 
 // Equal reports whether d and o are the same placement delete.
@@ -244,7 +251,8 @@ func (d PlacementDeleteRecord) Equal(o PlacementDeleteRecord) bool {
 		bytes.Equal(d.PlacementEnrolmentID, o.PlacementEnrolmentID) && bytes.Equal(d.ResidueAnswerDigest, o.ResidueAnswerDigest) &&
 		bytes.Equal(d.ResidueEnrolmentID, o.ResidueEnrolmentID) && bytes.Equal(d.DeletedAnswerDigest, o.DeletedAnswerDigest) &&
 		bytes.Equal(d.DeletedEnrolmentID, o.DeletedEnrolmentID) && bytes.Equal(d.ReleasedOpID, o.ReleasedOpID) &&
-		bytes.Equal(d.ReleasedAnswerDigest, o.ReleasedAnswerDigest) && equalApprovals(d.Approvals, o.Approvals)
+		bytes.Equal(d.ReleasedAnswerDigest, o.ReleasedAnswerDigest) && equalApprovals(d.Approvals, o.Approvals) &&
+		d.RequestNotAfter == o.RequestNotAfter
 }
 
 // message is the wire payload of d.
@@ -255,7 +263,8 @@ func (d *PlacementDeleteRecord) message() *providerv1.HostActionPlacementDelete 
 		PlacementEnrolmentId: bytes.Clone(d.PlacementEnrolmentID), ResidueAnswerDigest: bytes.Clone(d.ResidueAnswerDigest),
 		ResidueEnrolmentId: bytes.Clone(d.ResidueEnrolmentID), DeletedAnswerDigest: bytes.Clone(d.DeletedAnswerDigest),
 		DeletedEnrolmentId: bytes.Clone(d.DeletedEnrolmentID), ReleasedOpId: nilIfEmpty(d.ReleasedOpID),
-		ReleasedAnswerDigest: nilIfEmpty(d.ReleasedAnswerDigest), Approvals: approvalMessages(d.Approvals)}
+		ReleasedAnswerDigest: nilIfEmpty(d.ReleasedAnswerDigest), Approvals: approvalMessages(d.Approvals),
+		RequestNotAfter: d.RequestNotAfter}
 }
 
 // placementDeleteRecordOf reads the wire payload m.
@@ -266,7 +275,8 @@ func placementDeleteRecordOf(m *providerv1.HostActionPlacementDelete) *Placement
 		PlacementEnrolmentID: bytes.Clone(m.GetPlacementEnrolmentId()), ResidueAnswerDigest: bytes.Clone(m.GetResidueAnswerDigest()),
 		ResidueEnrolmentID: bytes.Clone(m.GetResidueEnrolmentId()), DeletedAnswerDigest: nilIfEmpty(m.GetDeletedAnswerDigest()),
 		DeletedEnrolmentID: nilIfEmpty(m.GetDeletedEnrolmentId()), ReleasedOpID: nilIfEmpty(m.GetReleasedOpId()),
-		ReleasedAnswerDigest: nilIfEmpty(m.GetReleasedAnswerDigest()), Approvals: approvalsOf(m.GetApprovals())}
+		ReleasedAnswerDigest: nilIfEmpty(m.GetReleasedAnswerDigest()), Approvals: approvalsOf(m.GetApprovals()),
+		RequestNotAfter: m.GetRequestNotAfter()}
 }
 
 // nilIfEmpty is b, or nil when it is empty.

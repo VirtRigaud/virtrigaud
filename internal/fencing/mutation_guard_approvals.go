@@ -40,10 +40,14 @@ const (
 	// regulated profile carries its request's consumed approver list (and
 	// is not recorded without it).
 	guardPlacementRecordApprovals mutationGuard = "fencing-placement-record-approvals"
+	// guardRegulatedNeedsCustody: the regulated profile refuses to start
+	// with the development signer (the anchor key in the manager).
+	guardRegulatedNeedsCustody mutationGuard = "fencing-regulated-needs-custody"
 )
 
 // approvalMutationGuards lists the guards declared in this file.
 func approvalMutationGuards() []mutationGuard {
 	return []mutationGuard{guardRegulatedApproverSignature, guardApproverRevocationsRequired, guardApproverRevoked,
-		guardApproverCertIdentity, guardApproverKeyDistinct, guardConsumedRegulatedEvidence, guardPlacementRecordApprovals}
+		guardApproverCertIdentity, guardApproverKeyDistinct, guardConsumedRegulatedEvidence, guardPlacementRecordApprovals,
+		guardRegulatedNeedsCustody}
 }

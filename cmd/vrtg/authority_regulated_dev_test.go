@@ -56,7 +56,9 @@ func (f *certifyFixture) signedApproval(name, user, uid string, sign bool) {
 		der, key, err := custody.IssueApprover(f.anchor.Cert, f.anchor.Key, testTD, f.install, id, f.now.Add(-time.Minute),
 			f.now.Add(time.Hour))
 		require.NoError(f.t, err)
-		a.Spec.ApproverSignature, err = fencing.SignApproval(key, der, f.install, testReqUID, f.digest)
+		req := &infrav1alpha1.FencingRecoveryRequest{}
+		require.NoError(f.t, f.c.Get(context.Background(), client.ObjectKey{Namespace: tenantNS, Name: "restore"}, req))
+		a.Spec.ApproverSignature, err = fencing.SignApproval(key, der, f.install, req)
 		require.NoError(f.t, err)
 	}
 	require.NoError(f.t, f.c.Create(context.Background(), a))

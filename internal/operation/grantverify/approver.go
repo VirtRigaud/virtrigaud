@@ -36,9 +36,11 @@ import (
 // Approver credentials of the regulated recovery profile (development
 // builds). An approver of a fencing recovery request signs, with a
 // software-backed ECDSA P-256 key, the approval statement of exactly one
-// request: the installation, the request's uid, its spec digest (which covers
-// the action, the target and every parameter, and the request's notAfter),
-// the approver's identity digest and the decision "approve". The key is
+// request: the installation, the request's uid, its spec digest, the
+// approver's identity digest, the decision "approve", and the request's
+// target in fields a host can compare with a grant without the spec (the
+// action, the Provider uid, the one host, the VM uid, the binding, whether a
+// running VM may be stopped, and notAfter; ApprovalSubject). The key is
 // certified for that identity by an approver certificate that a pinned grant
 // anchor signs directly: a leaf, not a CA, whose one URI subject alternative
 // name is
@@ -58,7 +60,7 @@ const (
 	// approverPathPrefix starts the path of every approver name.
 	approverPathPrefix = "/virtrigaud/approver/"
 	// approverStatementDomain starts every approval statement.
-	approverStatementDomain = "virtrigaud.io/fencing-recovery-approver-signature/v1\x00"
+	approverStatementDomain = "virtrigaud.io/fencing-recovery-approver-signature/v2\x00"
 	// ApproverDecisionApprove is the decision an approval statement signs.
 	ApproverDecisionApprove = "approve"
 	// MaxApproverCertLifetime is the longest validity span (notAfter minus
@@ -102,21 +104,68 @@ func ApproverURI(trustDomain string, installID, identityDigest []byte) (*url.URL
 		Path: approverPathPrefix + hex.EncodeToString(installID) + "/" + hex.EncodeToString(identityDigest)}, nil
 }
 
-// ApproverStatement is the approval statement an approver signs (its
-// SHA-256 digest is what the signature covers): the domain separator, the
-// 16-byte install id, the request uid preceded by its length in bytes as a
-// 4-byte big-endian number, the 32-byte spec digest, the 32-byte identity
-// digest and the decision "approve".
-func ApproverStatement(installID []byte, requestUID string, specDigest, identityDigest []byte) []byte {
+// ApprovalSubject is what an approval statement approves: the request (uid
+// and spec digest) and, so that a host which cannot open the spec digest
+// can still compare them with a grant and its record, the request's target.
+// Fields that do not apply to the action are empty.
+type ApprovalSubject struct {
+	// RequestUID and SpecDigest (32 bytes) name the request.
+	RequestUID string
+	SpecDigest []byte
+	// Action is the request's action.
+	Action string
+	// ProviderUID is the target Provider's uid.
+	ProviderUID string
+	// Host is the request's one host, when it names exactly one.
+	Host string
+	// VMUID and BindingID are the VM uid and the 16-byte binding the
+	// action names (placement_delete; an operation action of a gone VM).
+	VMUID     string
+	BindingID []byte
+	// AllowRunning is set when the request lets the host stop a running VM
+	// (placement_delete whenRunning: Stop).
+	AllowRunning bool
+	// NotAfter is the request's notAfter in Unix seconds.
+	NotAfter int64
+}
+
+// ApproverStatement is the approval statement of s an approver with
+// identityDigest signs (its SHA-256 digest is what the signature covers):
+// the domain separator; the 16-byte install id; the request uid; the 32-byte
+// spec digest; the 32-byte identity digest; the action, the Provider uid,
+// the host, the VM uid and the binding; one byte 1 or 0 for AllowRunning;
+// NotAfter as an 8-byte big-endian two's-complement number; and the decision
+// "approve". Every variable-length field is preceded by its length in bytes
+// as a 4-byte big-endian number.
+func ApproverStatement(installID []byte, s ApprovalSubject, identityDigest []byte) []byte {
 	var b bytes.Buffer
+	field := func(p []byte) {
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(p))) // #nosec G115 -- Kubernetes names and uids, bounded far below 2^32
+		b.Write(n[:])
+		b.Write(p)
+	}
 	b.WriteString(approverStatementDomain)
 	b.Write(installID)
-	var n [4]byte
-	binary.BigEndian.PutUint32(n[:], uint32(len(requestUID))) // #nosec G115 -- a Kubernetes uid, bounded far below 2^32
-	b.Write(n[:])
-	b.WriteString(requestUID)
-	b.Write(specDigest)
+	field([]byte(s.RequestUID))
+	b.Write(s.SpecDigest)
 	b.Write(identityDigest)
+	if mutationOff(guardApproverTarget) {
+		b.WriteString(ApproverDecisionApprove)
+		return b.Bytes()
+	}
+	for _, f := range []string{s.Action, s.ProviderUID, s.Host, s.VMUID} {
+		field([]byte(f))
+	}
+	field(s.BindingID)
+	if s.AllowRunning {
+		b.WriteByte(1)
+	} else {
+		b.WriteByte(0)
+	}
+	var t [8]byte
+	binary.BigEndian.PutUint64(t[:], uint64(s.NotAfter)) // #nosec G115 -- a two's-complement encoding of the time
+	b.Write(t[:])
 	b.WriteString(ApproverDecisionApprove)
 	return b.Bytes()
 }
@@ -217,9 +266,9 @@ func parseApproverURI(u *url.URL, trustDomain string, installID []byte) ([]byte,
 }
 
 // VerifyApproverSignature verifies sig, a low-S ASN.1 ECDSA P-256 signature
-// by cred's key, over the SHA-256 of the approval statement of requestUID
-// and specDigest for cred's identity digest in installID.
-func VerifyApproverSignature(cred *ApproverCredential, sig, installID []byte, requestUID string, specDigest []byte) error {
+// by cred's key, over the SHA-256 of the approval statement of s for cred's
+// identity digest in installID.
+func VerifyApproverSignature(cred *ApproverCredential, sig, installID []byte, s ApprovalSubject) error {
 	if cred == nil || len(sig) == 0 || len(sig) > MaxApproverSignatureBytes {
 		return fmt.Errorf("%w: the signature is missing or larger than %d bytes", errApprover, MaxApproverSignatureBytes)
 	}
@@ -230,9 +279,9 @@ func VerifyApproverSignature(cred *ApproverCredential, sig, installID []byte, re
 	if !ok || pub.Curve != elliptic.P256() {
 		return fmt.Errorf("%w: the certificate's key is not ECDSA P-256", errApprover)
 	}
-	d := sha256.Sum256(ApproverStatement(installID, requestUID, specDigest, cred.IdentityDigest))
+	d := sha256.Sum256(ApproverStatement(installID, s, cred.IdentityDigest))
 	if !IsLowS(sig, pub.Curve) || !ecdsa.VerifyASN1(pub, d[:], sig) {
-		return fmt.Errorf("%w: the signature does not verify over this request's uid and spec digest", errApprover)
+		return fmt.Errorf("%w: the signature does not verify over this request and its target", errApprover)
 	}
 	return nil
 }
@@ -243,16 +292,18 @@ func VerifyApproverSignature(cred *ApproverCredential, sig, installID []byte, re
 const RuleAdminApprovals Rule = "admin_approvals"
 
 // CheckRecordApprovals checks, for a host running the regulated recovery
-// profile, the approver list as of a host action record of request
-// requestUID with specDigest: the requester's entry first (the request's
-// own uid and spec digest, a 32-byte identity digest, no certificate or
-// signature), then entries each with an approver certificate that
-// VerifyApproverCertificate accepts at now and whose identity digest is the
-// entry's, and a signature that VerifyApproverSignature accepts; no two
-// entries name one identity digest or one key, and at least need approver
-// entries besides the requester's verify.
-func CheckRecordApprovals(as []*providerv1.EALApproval, need int, requestUID string, specDigest, installID []byte,
+// profile, the approver list as of a host action record of the request and
+// target s: the requester's entry first (the request's own uid and spec
+// digest, a 32-byte identity digest, no certificate or signature), then
+// entries each with an approver certificate that VerifyApproverCertificate
+// accepts at now and whose identity digest is the entry's, and a signature
+// over s that VerifyApproverSignature accepts; no two entries name one
+// identity digest or one key, and at least need approver entries besides
+// the requester's verify. s must be built from the grant and the record the
+// host acts on, never from the approver list.
+func CheckRecordApprovals(as []*providerv1.EALApproval, need int, s ApprovalSubject, installID []byte,
 	anchors *x509.CertPool, trustDomain string, now time.Time) *Refusal {
+	requestUID, specDigest := s.RequestUID, s.SpecDigest
 	if len(as) == 0 || as[0].GetApprovalUid() != requestUID || !bytes.Equal(as[0].GetApprovalDigest(), specDigest) ||
 		len(as[0].GetIdentityDigest()) != identityDigestLen || len(as[0].GetApproverCertificate()) != 0 ||
 		len(as[0].GetApproverSignature()) != 0 {
@@ -272,7 +323,7 @@ func CheckRecordApprovals(as []*providerv1.EALApproval, need int, requestUID str
 		if !bytes.Equal(cred.IdentityDigest, a.GetIdentityDigest()) && !mutationOff(guardApproverIdentityBinding) {
 			return unauthenticated(RuleAdminApprovals, "approval %d's certificate names another identity than the entry", i+1)
 		}
-		if err := VerifyApproverSignature(cred, a.GetApproverSignature(), installID, requestUID, specDigest); err != nil {
+		if err := VerifyApproverSignature(cred, a.GetApproverSignature(), installID, s); err != nil {
 			return unauthenticated(RuleAdminApprovals, "approval %d: %v", i+1, err)
 		}
 		if !mutationOff(guardApproverDistinct) {

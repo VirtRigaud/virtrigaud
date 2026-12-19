@@ -438,7 +438,11 @@ func (x *PlacementDeleteExecutor) record(ctx context.Context, p *placementExecPa
 		return LogRecord{}, ev
 	}
 	a, res := e.answer, e.residue
-	pd := &PlacementDeleteRecord{Approvals: approvals, VMUID: t.vm.UID, BindingID: bytes.Clone(t.bindingID), OpID: op, AllowRunning: t.stop,
+	var notAfter int64
+	if len(approvals) != 0 {
+		notAfter = fr.Spec.NotAfter.Unix()
+	}
+	pd := &PlacementDeleteRecord{Approvals: approvals, RequestNotAfter: notAfter, VMUID: t.vm.UID, BindingID: bytes.Clone(t.bindingID), OpID: op, AllowRunning: t.stop,
 		OwnerNamespace: t.vm.Namespace, OwnerName: t.vm.Name, PlacementAnswerDigest: bytes.Clone(a.AnswerDigest),
 		PlacementEnrolmentID: bytes.Clone(a.EnrolmentID), ResidueAnswerDigest: bytes.Clone(res.AnswerDigest),
 		ResidueEnrolmentID: bytes.Clone(res.EnrolmentID), ReleasedOpID: nilIfEmpty(e.released),
