@@ -79,6 +79,25 @@ func readCredentialFile(path string) string {
 	return strings.TrimSpace(string(data))
 }
 
+// caBundleFromEnv returns the PEM text in PROVIDER_CA_BUNDLE or, when that is
+// unset or empty, PVE_CA_BUNDLE. It returns nil only when neither variable is
+// set. A variable that is set but empty (for example from an empty Secret key)
+// gives an empty bundle, which pveapi.NewClient refuses: the operator asked for
+// a CA, so the system trust store must not be used in its place.
+func caBundleFromEnv() []byte {
+	var bundle []byte
+	for _, key := range []string{"PROVIDER_CA_BUNDLE", "PVE_CA_BUNDLE"} {
+		value, set := os.LookupEnv(key)
+		if value != "" {
+			return []byte(value)
+		}
+		if set {
+			bundle = []byte{}
+		}
+	}
+	return bundle
+}
+
 // New creates a new Proxmox provider
 func New() *Provider {
 	// Get capabilities for Proxmox VE
@@ -146,14 +165,7 @@ func New() *Provider {
 		}
 	}
 
-	// Parse CA bundle
-	caBundle := os.Getenv("PROVIDER_CA_BUNDLE")
-	if caBundle == "" {
-		caBundle = os.Getenv("PVE_CA_BUNDLE")
-	}
-	if caBundle != "" {
-		config.CABundle = []byte(caBundle)
-	}
+	config.CABundle = caBundleFromEnv()
 
 	client, err := pveapi.NewClient(config)
 	if err != nil {
@@ -185,10 +197,12 @@ func New() *Provider {
 func (p *Provider) Validate(ctx context.Context, req *providerv1.ValidateRequest) (*providerv1.ValidateResponse, error) {
 	if p.client == nil {
 		message := "PVE client not configured"
-		// Only this error is known to carry no configured value (an endpoint
-		// URL can); the others are in the provider log.
-		if stderrors.Is(p.clientErr, pveapi.ErrAPITokenRequired) {
-			message += ": " + pveapi.ErrAPITokenRequired.Error()
+		// Only these errors are known to carry no configured value (an
+		// endpoint URL can); the others are in the provider log.
+		for _, known := range []error{pveapi.ErrAPITokenRequired, pveapi.ErrInvalidCABundle} {
+			if stderrors.Is(p.clientErr, known) {
+				message += ": " + known.Error()
+			}
 		}
 		return &providerv1.ValidateResponse{
 			Ok:      false,

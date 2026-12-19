@@ -191,6 +191,7 @@ examples:
           secretKeyRef:
             name: pve-credentials
             key: token_secret
+      # The PEM text of a private CA; replaces the system trust store
       - name: PVE_CA_BUNDLE
         valueFrom:
           secretKeyRef:

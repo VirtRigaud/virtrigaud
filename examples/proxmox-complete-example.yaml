@@ -52,12 +52,21 @@ spec:
   endpoint: https://pve.example.com:8006
   credentialSecretRef:
     name: proxmox-credentials
-  # PVE with a self-signed certificate: the provider reads no CA bundle, so
-  # certificate verification can only be turned off.
+  # PVE with a certificate from a private CA: set PROVIDER_CA_BUNDLE in
+  # runtime.env below. Turning verification off is for a lab only:
   # insecureSkipVerify: true
   runtime:
     mode: Remote
     image: "ghcr.io/virtrigaud/virtrigaud/provider-proxmox:v0.4.2"
+    # The PEM text of the CA that signed the PVE API certificate. It replaces the
+    # system trust store. Needs a provider image newer than v0.4.3 (older ones
+    # ignore it). See docs/proxmox-tls.md.
+    # env:
+    #   - name: PROVIDER_CA_BUNDLE
+    #     valueFrom:
+    #       secretKeyRef:
+    #         name: proxmox-ca
+    #         key: ca.crt
     service:
       port: 9090
       # A Provider with no tls block is not deployed (TLSConfigured=False, reason

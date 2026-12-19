@@ -21,6 +21,9 @@ env:
       secretKeyRef:
         name: proxmox-credentials
         key: token_secret
+  # Optional: the PEM text of the CA that signed the PVE API certificate. It
+  # replaces the system trust store. A key that exists but holds no certificate
+  # is an error. See docs/proxmox-tls.md.
   - name: PVE_CA_BUNDLE
     valueFrom:
       secretKeyRef:
