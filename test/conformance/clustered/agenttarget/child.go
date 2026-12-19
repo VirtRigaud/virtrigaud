@@ -159,6 +159,7 @@ func runChild(path string, stdout, stderr io.Writer) int {
 		Config: cfg, Executor: exec, DevEnrolment: &config.DevEnrolment{StartEpoch: c.StartEpoch}, Notifier: noNotify{},
 		Log: log, Version: "agenttarget", Probe: probe, UID: &ownUID, SignerUID: &ownUID, AllowSignerSameUser: true,
 		Listener: lis, TrustDir: c.TrustDir, TrustFileOwner: &ownUID, StepDeadlines: deadlines,
+		InspectAttempts: 2, InspectBackoff: 10 * time.Millisecond, InspectBudget: 5 * time.Second,
 		Hooks: daemon.Hooks{Started: func(s providerv1.AgentState) { _, _ = fmt.Fprintf(stdout, "%s %s\n", lineStarted, s) },
 			AwaitingAttestation: func() { _, _ = fmt.Fprintf(stdout, "%s\n", lineAwaiting) }},
 	}, signals)

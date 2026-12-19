@@ -347,6 +347,16 @@ type Options struct {
 	// StepDeadlines bounds each operation step's run per kind (test
 	// override); nil uses opstore.DefaultStepDeadline for every kind.
 	StepDeadlines map[providerv1.OperationKind]time.Duration
+	// InspectAttempts, InspectBackoff and InspectBudget replace the bounds
+	// of the retry of a failed inspection (opstore.Options; test
+	// override); zero uses the opstore defaults.
+	InspectAttempts int
+	// InspectBackoff is the wait before the second try (see
+	// InspectAttempts).
+	InspectBackoff time.Duration
+	// InspectBudget is the total time of one probe's tries (see
+	// InspectAttempts).
+	InspectBudget time.Duration
 	// CompactEvery replaces DefaultCompactEvery, the period of the store
 	// compaction (test override).
 	CompactEvery time.Duration
@@ -658,7 +668,7 @@ func (o Options) testOverrides() []string {
 		"Probe": o.Probe != nil, "UID": o.UID != nil, "SignerUID": o.SignerUID != nil, "AllowSignerSameUser": o.AllowSignerSameUser, "TrustDir": o.TrustDir != "", "JournalFS": o.JournalFS != nil,
 		"TrustFileOwner": o.TrustFileOwner != nil, "InventoryRoot": o.InventoryRoot != "", "Listener": o.Listener != nil, "Now": o.Now != nil,
 		"Floor": o.Floor.Wall != nil || o.Floor.Boot != nil || o.Floor.BootID != nil || o.Floor.TimeNS != nil || o.Floor.Raw != nil, "Hooks": o.Hooks.BeforeRecover != nil || o.Hooks.Started != nil || o.Hooks.RenewalStep != nil || o.Hooks.HealConnected != nil || o.Hooks.AwaitingAttestation != nil || o.Hooks.JournalPoint != nil,
-		"StepDeadlines": o.StepDeadlines != nil, "CompactEvery": o.CompactEvery != 0, "MaxStoreBytes": o.MaxStoreBytes != 0,
+		"StepDeadlines": o.StepDeadlines != nil, "InspectRetry": o.InspectAttempts != 0 || o.InspectBackoff != 0 || o.InspectBudget != 0, "CompactEvery": o.CompactEvery != 0, "MaxStoreBytes": o.MaxStoreBytes != 0,
 	} {
 		if on {
 			set = append(set, name)
@@ -836,9 +846,10 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 			}
 			return opened.Journal()
 		}),
-		Audit:         d.auditEvent,
-		StepTrace:     d.stepEvent,
-		StepDeadlines: deadlines,
+		Audit:           d.auditEvent,
+		StepTrace:       d.stepEvent,
+		StepDeadlines:   deadlines,
+		InspectAttempts: d.o.InspectAttempts, InspectBackoff: d.o.InspectBackoff, InspectBudget: d.o.InspectBudget,
 		MaxStoreBytes: d.o.MaxStoreBytes,
 		ReplayAudit:   config.DevBuild,
 		// A development build speaks the host ledger protocol: no accepted

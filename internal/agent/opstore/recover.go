@@ -287,7 +287,7 @@ func (s *Store) Recover(ctx context.Context) ([]OpRef, error) {
 		return nil
 	})
 	for _, rec := range open {
-		still, err := s.recoverOp(ctx, rec)
+		still, err := s.recoverOp(ctx, rec, sameBytes(rec.GetIdentity().GetEnrolmentId(), active))
 		if err != nil {
 			return nil, fmt.Errorf("recover %x: %w", rec.GetIdentity().GetOpId(), err)
 		}
@@ -301,8 +301,9 @@ func (s *Store) Recover(ctx context.Context) ([]OpRef, error) {
 }
 
 // recoverOp classifies and resolves one operation's steps. still is true when
-// the operation remains runnable. The caller holds s.mu.
-func (s *Store) recoverOp(ctx context.Context, rec *pb.OpRecord) (still bool, err error) {
+// the operation remains runnable. active says the operation belongs to the
+// active enrolment. The caller holds s.mu.
+func (s *Store) recoverOp(ctx context.Context, rec *pb.OpRecord, active bool) (still bool, err error) {
 	id := rec.GetIdentity()
 	op := operationOf(id, nil)
 	changed := false
@@ -317,11 +318,27 @@ func (s *Store) recoverOp(ctx context.Context, rec *pb.OpRecord) (still bool, er
 			steps = append(steps, &pb.Step{Name: p.Name, Once: p.Once, Irreversible: p.Irreversible})
 		}
 	}
+	// A witness without its step intent anywhere in the operation damages
+	// the store: it is found before any probe, so that a probe error on an
+	// earlier step (which stops the loop below) cannot hide it.
+	witnesses := make([]bool, len(steps))
 	for i, st := range steps {
 		w, err := s.witnessExists(id, i)
 		if err != nil {
 			return false, err
 		}
+		witnesses[i] = w
+		if w && !st.GetIntent() && !st.GetDone() {
+			rec.Steps = steps
+			if err := s.recoverUnknown(ctx, rec, ReasonInconsistentStore); err != nil {
+				return false, err
+			}
+			s.j.Quarantine(journal.LostInconsistentStore, "witness without its step intent")
+			return false, &journal.LostError{Reason: journal.LostInconsistentStore}
+		}
+	}
+	for i, st := range steps {
+		w := witnesses[i]
 		f := StepFacts{Once: st.GetOnce(), Irreversible: st.GetIrreversible(), Intent: st.GetIntent(), Done: st.GetDone(), Witness: w}
 		if f.NeedsInspection() {
 			ev, perr := s.exec.Inspect(ctx, op, stepOf(st))
@@ -330,6 +347,22 @@ func (s *Store) recoverOp(ctx context.Context, rec *pb.OpRecord) (still bool, er
 		if f.NeedsGoal() {
 			reached, perr := s.exec.Goal(ctx, op, stepOf(st))
 			f.GoalReached, f.ProbeFailed = reached, perr != nil
+		}
+		if err := ctx.Err(); err != nil {
+			// Shutting down: nothing a probe answered now is evidence.
+			return false, err
+		}
+		if f.ProbeFailed {
+			if active {
+				// The evidence could not be read: leave the step in doubt
+				// (its intent and witness stay) and keep the operation
+				// runnable. The runner re-drives it through Execute, which
+				// decides such a step by inspection only, never runs it
+				// again, retries the probe outside the store lock, and
+				// records OutcomeUnknown{probe_error} only when the retries
+				// are spent. The later steps are not looked at.
+				break
+			}
 		}
 		switch Classify(f) {
 		case ActionSkip, ActionRun, ActionReRun, ActionRunOnce:

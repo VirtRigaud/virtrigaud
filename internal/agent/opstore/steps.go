@@ -581,8 +581,12 @@ func (s *Store) resolveByInspection(ctx context.Context, rec *pb.OpRecord, i int
 	evidence := evidenceInspection
 	if st.GetIrreversible() && !st.GetOnce() {
 		var reached bool
-		reached, perr = s.exec.Goal(ctx, op, step)
 		evidence = evidenceGoal
+		perr = s.probeWithRetry(ctx, func(c context.Context) error {
+			var err error
+			reached, err = s.exec.Goal(c, op, step)
+			return err
+		})
 		switch {
 		case perr != nil:
 		case reached:
@@ -591,12 +595,19 @@ func (s *Store) resolveByInspection(ctx context.Context, rec *pb.OpRecord, i int
 			ev = executor.EvidenceAbsent
 		}
 	} else {
-		ev, perr = s.exec.Inspect(ctx, op, step)
+		perr = s.probeWithRetry(ctx, func(c context.Context) error {
+			var err error
+			ev, err = s.exec.Inspect(c, op, step)
+			return err
+		})
 	}
 	st.InspectError = StepErrorText(perr)
 	s.traceStep(StepEvent{Ref: refOf(rec), VMUID: op.VMUID, Kind: op.Kind, Step: step.Name, Index: i, End: true,
 		Inspection: true, Failed: perr != nil, Err: st.GetInspectError(), Evidence: evidenceName(ev, perr)})
 	switch {
+	case perr != nil && ctx.Err() != nil:
+		// Shutting down: the step stays in doubt for recovery to decide.
+		return false, ctx.Err()
 	case perr != nil:
 		return true, s.outcomeUnknown(ctx, rec, ReasonProbeError)
 	case ev == executor.EvidencePresent:
@@ -807,4 +818,69 @@ func terminalWrites(tx *journal.Tx, rec *pb.OpRecord, buf *auditBuf) error {
 // refOf names rec's operation.
 func refOf(rec *pb.OpRecord) OpRef {
 	return OpRef{EnrolmentID: rec.GetIdentity().GetEnrolmentId(), OpID: rec.GetIdentity().GetOpId()}
+}
+
+// Defaults of the probe retry (Options.InspectAttempts, InspectBackoff and
+// InspectBudget).
+const (
+	// DefaultInspectAttempts is a safety cap on the tries of one inspection
+	// or goal check that keeps failing to read its evidence; the budget
+	// normally ends the retries first.
+	DefaultInspectAttempts = 15
+	// DefaultInspectBackoff is the wait before the second attempt; it
+	// doubles for each later one.
+	DefaultInspectBackoff = time.Second
+	// DefaultInspectBudget bounds the time one inspection or goal check may
+	// spend in all its attempts and waits.
+	DefaultInspectBudget = time.Minute
+)
+
+// maxInspectBackoff caps the wait between two attempts of a probe.
+const maxInspectBackoff = 5 * time.Second
+
+// probeWithRetry runs probe, and runs it again with a doubling wait while it
+// returns an error: an error means the evidence could not be read or
+// verified (a host still starting, a transient fault), so nothing is known
+// yet and trying again is safe. A probe that returns without an error is
+// final, whatever evidence it reports: an indeterminate answer is conclusive
+// and is never retried. The attempts, each wait and the total time are
+// bounded (Options.InspectAttempts, InspectBackoff, InspectBudget; with the
+// defaults the waits are 1, 2, 4, 5, 5 ... seconds and the budget of a minute
+// ends the retries); the waits end when ctx does. An answer that arrives
+// after the budget or ctx ended counts as an error. It returns nil, or the last attempt's error:
+// the caller then records OutcomeUnknown{probe_error} and never guesses.
+func (s *Store) probeWithRetry(ctx context.Context, probe func(ctx context.Context) error) error {
+	attempts, backoff, budget := s.opts.InspectAttempts, s.opts.InspectBackoff, s.opts.InspectBudget
+	if attempts <= 0 {
+		attempts = DefaultInspectAttempts
+	}
+	if backoff <= 0 {
+		backoff = DefaultInspectBackoff
+	}
+	if budget <= 0 {
+		budget = DefaultInspectBudget
+	}
+	budgetCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	var err error
+	for attempt := 1; ; attempt++ {
+		err = probe(budgetCtx)
+		if err == nil && budgetCtx.Err() != nil {
+			// The answer came as the budget (or the context) ended: a probe
+			// that did not notice its context ended may have read nothing.
+			// It is an error, never evidence.
+			err = fmt.Errorf("inspection ended with its context: %w", budgetCtx.Err())
+		}
+		if err == nil || ctx.Err() != nil || attempt >= attempts {
+			return err
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-budgetCtx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, maxInspectBackoff)
+	}
 }

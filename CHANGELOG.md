@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 14:00] - Agent: a failed inspection is retried before an operation is recorded OutcomeUnknown (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/opstore/steps.go`: an inspection or goal check of a running operation that fails to read its evidence (a probe error, for example a VM scope check on a host whose service manager is still starting) is now retried: 1 s, then doubling to a 5 s cap, within a one-minute budget, with 15 tries as a safety cap. The waits end when the context does. The operation stays in doubt, holding its VM, while the retries run. Only a probe still failing when they are spent records OutcomeUnknown with reason probe_error (the failing probe's error stays on the step). An answer without an error is conclusive and is never retried, except that an answer that arrives after the budget or the context ended counts as an error. A cancelled context leaves the step in doubt for recovery instead of recording an outcome.
+- `internal/agent/opstore/recover.go`: restart recovery still tries each probe once, so it never holds the store lock for long. A probe error for an operation of the active enrolment leaves its step in doubt (intent and witness kept) and the operation runnable; the run then decides the step by inspection only, with the retry and outside the lock, and never runs the step's effect again. Operations of other enrolments keep OutcomeUnknown with reason probe_error.
+- `internal/agent/opstore/store.go`: `Options.InspectAttempts`, `InspectBackoff` and `InspectBudget` set the bounds.
+- `internal/agent/daemon/daemon.go`: test-only overrides `InspectAttempts`, `InspectBackoff` and `InspectBudget` pass the retry bounds to the store (a release build refuses them like the other overrides); the integration harnesses that script a failing inspection set short bounds.
+- `internal/agent/opstore/probe_retry_test.go`: a transient probe error then success (inspection and goal check), a persistent one (bounded attempts, then probe_error), budget expiry, a probe that ends with its context, restart recovery with a transient error, cancellation of a run and of recovery.
+
+### Why
+One transient probe failure after a host start left a Stop or Delete OutcomeUnknown until a manual recovery request. The evidence could not be read, so the operation must stay in doubt, but only as long as reading it keeps failing.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 18:20] - A full storage pool is not a placement candidate, a space refusal evicts and backs off, and a released Delete is followed at once (development builds only)
 **Author:** @wrkode (William Rizzo)
 
@@ -19,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Why
 A nested-KVM run showed a pool with no free space staying a placement candidate: Creates were refused for space and retried on the same host, the cache was only trimmed hourly, the reason never reached the VM, and a released Delete waited five minutes.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 
 ### Impact
 - [ ] Breaking change
