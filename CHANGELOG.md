@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 12:00] - Regulated recovery profile: dual approval with verified approver signatures, at the manager and at the host (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/approver.go`, `recovery_controller.go`: in the regulated profile an approval counts only with an approver signature over the request's uid and spec digest, by a key certified for the approval's sealed identity by a certificate a grant anchor signs directly, valid now and not revoked; one person and one key count once; unavailable identity evidence (no anchor, trust domain or readable revocation list) counts nothing and the request waits.
+- `internal/fencing/logrecord.go`, `log.go`, `placementdelete_record.go`, `placementdelete_exec.go`, `recovery_log.go`: a regulated `request_consumed` record is written only with the required approvals and carries each certificate and signature; a regulated `placement_delete` record carries the consumed approver list, read back from the authority log.
+- `internal/operation/grantverify/approver.go`, `admin.go`, `verify.go`, `authority.go`: approver certificate and signature verification; a host verifier with `RegulatedRecoveryApprovals` refuses a placement delete whose record does not prove two distinct signed approvers (rule `admin_approvals`).
+- `internal/agent/trust/config.go`, `internal/agent/server/operation.go`: the optional trust file `recovery-profile` (`standard` or `regulated`) selects the host's profile; anything else is refused.
+- `cmd/manager/main.go`, `fencing.go`, `internal/fencing/startup.go`: `--dev-fencing-recovery-profile` and `--dev-fencing-recovery-approver-revocations`.
+- `cmd/vrtg/approver_dev.go`, `authority_dev.go`, `internal/operation/custody/ceremony_dev.go`: `vrtg authority certify-approver` and `sign-approval` (software-backed approver keys); the ceremony's own check verifies approver signatures in the regulated profile.
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/`: `approverSignature.certificate` (additive).
+- `proto/provider/v1/authority.proto`: `EALApproval.approver_certificate`, `approver_signature` and `HostActionPlacementDelete.approvals` (additive).
+- `internal/fencing/mutation_guard_approvals.go`, `internal/operation/grantverify/mutation_guard.go`, `hack/agent-mutation.sh`: 13 mutation guards, each killed by a test.
+- `docs/fencing-recovery-requests.md`, `docs/operation-grants-manager.md`: the regulated profile's identity model, what is signed, where it is enforced, key provisioning for development, and what is not qualified.
+
+### Why
+In the regulated profile no approval counted, so dual-approval actions could never be approved. Approvals are now authenticated and bound to the immutable request, and the execution boundary (the consumption, the authority log record and, for `placement_delete`, the host) proves them. Hardware-backed key custody, an external identity provider and host-side revocation remain unqualified.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 07:00] - A created VM's size is recorded with the Create's Terminal marker; four flaky tests fixed
 **Author:** @wrkode (William Rizzo)
 

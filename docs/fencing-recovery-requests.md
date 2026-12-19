@@ -60,6 +60,7 @@ action stays `Approved` until its `notAfter`, then becomes `Expired`; see
 - [Orphaned network address claims](#orphaned-network-address-claims)
 - [Placements of a gone VirtualMachine](#placements-of-a-gone-virtualmachine)
 - [Restore runbook](#restore-runbook)
+- [The regulated profile's approvals](#the-regulated-profiles-approvals)
 - [Approvers and impersonation](#approvers-and-impersonation)
 - [Status, conditions and reasons](#status-conditions-and-reasons)
 - [What never leaves the manager](#what-never-leaves-the-manager)
@@ -181,8 +182,9 @@ spec's JSON encoding as the manager marshals it, with the requester's groups,
 name first (the API server treats a reorder of those lists as no change, so a
 reorder-only update does not change the digest; approval digests sort the approver's
 groups the same way). The manager publishes it in the
-request's `status.specDigest`. `approverSignature` is reserved for the regulated
-profile and not verified yet.
+request's `status.specDigest`. `approverSignature` is what the regulated profile
+requires on every counted approval, and is ignored in the standard profile; see
+[The regulated profile's approvals](#the-regulated-profiles-approvals).
 
 An example of each is in
 [examples/fencing-recovery-request.yaml](../examples/fencing-recovery-request.yaml).
@@ -289,11 +291,12 @@ request's status. In order, failing closed:
    `Approved`. Otherwise `Pending` (`AwaitingApprovals`).
 
 **Approval count:** one approver besides the requester in the standard profile (the
-only one a manager runs today). The regulated profile needs two for an action that
-advances the authority generation, for `operation_release` (an administrative decision
-about a VM operation whose outcome nobody established) and for `placement_delete` (it
-removes a VM's disks and may stop the VM), and a verified approver signature
-on each, which is not implemented: in that profile no approval counts yet.
+default). The regulated profile (`--dev-fencing-recovery-profile=regulated`) needs two
+for an action that advances the authority generation, for `operation_release` (an
+administrative decision about a VM operation whose outcome nobody established) and for
+`placement_delete` (it removes a VM's disks and may stop the VM), and a verified
+approver signature on every counted approval
+([The regulated profile's approvals](#the-regulated-profiles-approvals)).
 `operation_reinspect` needs one in both profiles: it records only an effect the host
 itself proved, as its own restart recovery would; so does `claim_release`, which releases
 only on the host's own signed proof that the placement is deleted. Every consumed request record
@@ -1332,7 +1335,9 @@ never approves a `Stop`.
 Provider, which only `virtrigaud-fencing-placement-requester` grants (binding
 `virtrigaud-fencing-operation-requester` does not); the approver needs `approve` and is
 someone else. The standard profile needs one approver; the regulated profile needs two,
-as `operation_release` does (in that profile no approval counts yet).
+as `operation_release` does, each with a verified approver signature, and a host running
+the regulated profile checks them itself before it admits the Delete
+([The regulated profile's approvals](#the-regulated-profiles-approvals)).
 
 **What the manager checks.** After the standard evaluation (seal, recovery policy,
 authorisation, consumption, approvals) makes the request `Approved`, every evaluation
@@ -1462,6 +1467,142 @@ asked anything; the recorded owner itself is never shown.
    hosts are attested at the new generation. A host that stays `failed` names its last
    failure. A host that is down completes when it comes back: no new request is needed.
 
+## The regulated profile's approvals
+
+> **Development and functional qualification only.** The regulated profile's approver
+> keys are software-backed. Nothing here makes the regulated profile production
+> qualified; see [What is not qualified](#what-is-not-qualified).
+
+In the regulated profile an approval (decision `approve`) counts only when it carries an
+`approverSignature`: a signature by the approver's own key over exactly one request,
+certified for the approver's Kubernetes identity by the installation's grant anchor.
+The Kubernetes identity (sealed by the admission policy, authorised by a
+`SubjectAccessReview`) and possession of the key are both required. A rejection counts
+without a signature: it can only stop a request.
+
+### Identity model
+
+| Piece | What it is |
+|---|---|
+| Approver key | An ECDSA P-256 key the approver holds (software-backed: a file, or a Kubernetes Secret only the approver can read) |
+| Approver certificate | A leaf (not a CA) signed **directly** by a grant anchor (the anchor every host pins), key usage digital signature only, valid for at most 90 days, carrying exactly one URI subject alternative name `spiffe://<trust domain>/virtrigaud/approver/<install id>/<identity digest>` |
+| Identity digest | The digest the authority log already names people by: SHA-256 over a domain separator, the install id, the user name and the uid (see [Consumed requests](#consumed-requests)). The certificate binds one person's (user name, uid); the manager requires it to be the approval's sealed approver |
+| Revocation list | A file of SHA-256 digests (lower-case hex, one per line, `#` comments) of revoked certificates (their DER) or keys (their SubjectPublicKeyInfo), read on every evaluation (`--dev-fencing-recovery-approver-revocations`, required with the regulated profile; mount it from a ConfigMap) |
+
+Approval authority is separate from request authority: requesting needs only the
+action's verb; approving needs `approve` **and** an approver certificate, which only the
+holder of the anchor key can issue.
+
+### What is signed
+
+The approver signs the SHA-256 of the **approval statement**: the bytes
+`virtrigaud.io/fencing-recovery-approver-signature/v1`, a zero byte, the 16-byte install
+id, the request's uid preceded by its length as a 4-byte big-endian number, the request's
+32-byte spec digest, the approver's 32-byte identity digest and the ASCII word `approve`.
+The signature is ASN.1 DER in low-S form.
+
+The spec digest covers the whole immutable spec: the action, the target Provider (by uid)
+and every additional one, the hosts, every parameter (the VM, binding and op_id ids,
+`whenRunning`) and `notAfter`. So a signature never approves another request (the uid),
+another spec of a request of the same name (a request deleted and filed again has a new
+uid and, with any change, a new digest), another installation, or another person.
+
+```yaml
+spec:
+  approver: {...}                     # kubectl auth whoami -o yaml
+  requestRef: {name: delete-web-1-placement, uid: 9b2d...}
+  specDigest: 5e1f...
+  decision: approve
+  approverSignature:
+    keyID: 4c7a...                    # SHA-256 (hex) of the certificate's DER
+    signature: MEUCIQ...              # base64 in YAML
+    certificate: MIIB...              # the approver certificate, DER, base64 in YAML
+```
+
+### Where it is enforced
+
+1. **Every evaluation, the consumption's included.** The manager verifies each approval's
+   certificate (chained directly to a grant anchor, valid at the manager's clock, not
+   revoked, naming this trust domain and install, for the approval's sealed identity),
+   `keyID` and signature over the request's uid and the spec digest it recomputes from
+   the spec. One person counts once (the standard rule: the same user name or the same
+   non-empty uid), the requester never counts, and one key counts once per request even
+   under two certificates. Each refusal is listed in `status.approvals[].reason`. The
+   status is never trusted: the consumption re-reads the request uncached and evaluates it
+   again under the Provider's lock.
+2. **The consumption.** A regulated `request_consumed` record is written only from an
+   evaluation that counted the required number of approvals, each with its certificate and
+   signature, and it carries them (`EALApproval.approver_certificate` and
+   `approver_signature`). The authority log record is the durable audit evidence: anyone
+   holding the anchor certificate can verify it offline. A consumed request is never
+   counted again (`RequestConsumed`), whatever etcd says.
+3. **At the host, for `placement_delete`.** Its per-host `host_action` record carries the
+   consumed approver list, read back from the `request_consumed` record (never from the
+   request or its status). A host whose trust directory holds the file `recovery-profile`
+   with the word `regulated` admits the Delete only when that list starts with the
+   requester's entry and proves two distinct approvers besides the requester, each with a
+   certificate a pinned anchor signed for the entry's identity digest, valid at the host's
+   clock, and a signature over the grant's request uid and spec digest; otherwise it
+   refuses the grant (`GRANT_UNAUTHENTICATED`, rule `admin_approvals`) and the request
+   ends `Failed` (`HostActionFailed`) with nothing admitted. The file is optional (absent:
+   standard); an unreadable or unknown value stops the agent from loading its trust
+   configuration. A regulated manager whose `request_consumed` record no longer shows the
+   list (a checkpoint came between) ends the request `Failed` with nothing recorded or sent.
+4. **At the ceremony.** `vrtg authority certify-issuer --profile regulated` checks the
+   approver signatures itself, under the custody's anchor, before it certifies an issuer.
+
+**Fail closed.** Unavailable or ambiguous identity evidence counts no approval and keeps
+the request `Pending` (`AwaitingApprovals`; the reason names the cause): no anchor or
+trust domain (an operation signer that names none), no revocation list, or a list that
+cannot be read or does not parse. A manager restart keeps nothing in memory: the next
+evaluation reads the approvals, the revocation list and the authority log afresh.
+
+### Provisioning approver keys for development
+
+The commands are in a development build of `vrtg`. The anchor key is the one the
+[issuer ceremony](fencing-authority-issuer.md) uses; keep it offline.
+
+```console
+# The ceremony principal, once per approver (user name and uid as `kubectl auth whoami` shows them):
+$ vrtg authority certify-approver --anchor-key-file anchor.key --anchor-cert-file anchor.crt \
+    --trust-domain <trust domain> --install-id <install id> --username bob@example.com --uid <uid> \
+    --validity 720h --out-dir ./bob
+# writes ./bob/approver.crt and ./bob/approver.key (0600); hand both to bob only.
+
+# The approver, for each request: prints the spec fields of the approval, with the
+# spec digest recomputed from the spec read (refused when it is not status.specDigest).
+$ vrtg authority sign-approval --request tenant-a/delete-web-1-placement \
+    --cert-file approver.crt --key-file approver.key --install-id <install id>
+```
+
+Revoke a certificate (or a key) by adding its SHA-256 digest to the revocation list:
+`openssl x509 -in approver.crt -outform der | sha256sum`. An approval it signed stops
+counting at the next evaluation; a request already consumed is not undone.
+
+### What is not qualified
+
+These are **unqualified assurance properties**; the regulated profile as built here is
+for development and functional qualification:
+
+- **Key custody.** Approver keys (and the anchor key, in the Secret-minimum custody) are
+  software keys in files or Secrets. Hardware-backed, non-exportable approver keys
+  (smart cards, HSM) are not implemented.
+- **External identity.** Approvers are Kubernetes users, and certificates are issued by
+  the anchor holder against a user name and uid typed in. Binding approvers to an
+  external, regulated identity provider (and proving two people are two humans, not two
+  accounts of one) is not implemented; the anchor holder could issue two certificates to
+  one person.
+- **Revocation at the host.** Hosts check certificate validity but read no revocation
+  list; revocation is enforced by the manager, at every evaluation up to the consumption.
+- **Host-side coverage.** Only `placement_delete` records are verified by the host.
+  `operation_release` grants carry no record the host verifies, and generation-advancing
+  actions are verified by the manager and the ceremony principal; for those the
+  `request_consumed` record is the verifiable evidence.
+- **Clocks.** Certificate validity is judged at the manager's and the host's clocks
+  (the host's never behind its clock floor); authenticated time is not part of this.
+- **Rollback.** A manager or agent from before this change cannot read records that
+  carry approver signatures.
+
 ## Approvers and impersonation
 
 An approval is a Kubernetes identity, sealed by the admission policy and authorised by
@@ -1477,7 +1618,9 @@ five minutes and sets the condition `FencingApproverImpersonable` on each reques
 
 It is a warning only, and incomplete: a webhook or other authorizer outside RBAC is not
 seen. Restrict `impersonate` (and `serviceaccounts/token` `create`) to as few people as
-possible; the regulated profile's approver signatures close this.
+possible. In the regulated profile an impersonated approval still needs the
+impersonated person's approver key, so impersonation alone no longer forges one
+([The regulated profile's approvals](#the-regulated-profiles-approvals)).
 
 ## Status, conditions and reasons
 
@@ -1716,6 +1859,9 @@ Against envtest's API server (`internal/fencing`):
   clock), a probation that starts at enrolment with an initial floor from custody's
   time, and a pin update ceremony (see
   [The reset at the host](#the-reset-at-the-host)). The issuer key rotation ceremony.
-- The regulated profile's anchor-signed approver list and approver signatures.
+- Hardware-backed approver key custody, an external (regulated) identity provider for
+  approvers, a revocation list hosts read, and host-side verification of the approvals of
+  any action besides `placement_delete`
+  ([What is not qualified](#what-is-not-qualified)).
 - A command-line tool that files a request from `kubectl auth whoami` and computes the
   spec digest independently of the manager.
