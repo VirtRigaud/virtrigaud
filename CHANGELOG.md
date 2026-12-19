@@ -39,6 +39,7 @@ In the regulated profile no approval counted, so dual-approval actions could nev
 - `Makefile`, `.github/workflows/ci.yml`: controller-gen 0.17.2 to 0.23.0; the envtest API server is now 1.37 (it follows `k8s.io/api`).
 - `config/crd/bases/`, `charts/virtrigaud/files/dev-crds/`: regenerated. Repeated enums are merged and descriptions of embedded Pod types are refreshed. `Provider.spec.runtime` accepts the fields Kubernetes added to the Pod API: `env[].valueFrom.fileKeyRef`, and `grpc.mode` and `httpGet.protocol` of the probes. No field is removed and no accepted value changes.
 - `cmd/manager/controller_defaults.go`: the manager keeps client-go's work queue. controller-runtime uses its priority queue by default since 0.23; that is a scheduling change and stays off.
+- `.github/workflows/ci.yml`: the gosec step may take 600 seconds (was 300). It takes 210 to 282 seconds on main and needs longer with the larger dependency set. Its rules, exclusions and failure conditions do not change.
 - `.golangci.yml`: three APIs that controller-runtime deprecates and still supports (`Result.Requeue`, `GetEventRecorderFor`, `scheme.Builder`) are excluded from SA1019, each with the reason.
 - `hack/third-party-notices/licenses.json`: licence review of the new set. New modules are MIT, BSD-3-Clause or Apache-2.0.
 - `docs/compatibility.md`, `docs/upgrading.md`, `docs/vm-ownership.md`: tested Kubernetes version, upgrade notes, govmomi version. The minimum Kubernetes version does not change.

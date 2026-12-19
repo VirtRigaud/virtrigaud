@@ -264,7 +264,7 @@ jobs:
 
           # Run gosec with timeout and better error handling
           # Exclude vendor, modules, and problematic dependencies
-          timeout 300s $(go env GOPATH)/bin/gosec \
+          timeout 600s $(go env GOPATH)/bin/gosec \
             -fmt sarif \
             -out gosec.sarif \
             -exclude-dir=internal/providers/libvirt \
