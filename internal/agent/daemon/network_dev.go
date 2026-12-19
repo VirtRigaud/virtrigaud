@@ -62,6 +62,7 @@ var _ claimStateChecker = (*chexec.Executor)(nil)
 type networkExecutor interface {
 	AttachNetworks(b chexec.Network, physnets []chexec.Physnet) error
 	ReconcileNetwork(ctx context.Context) (netlife.Report, error)
+	SetRequireNetworkAuthorization(require bool)
 }
 
 // newNetBackend returns the Linux bridge backend of the storage
@@ -133,6 +134,7 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 	}
 	b.SetBridgeVerifier(ids.verify)
 	s.netIDs = ids
+	nx.SetRequireNetworkAuthorization(s.requireNetworkAuth())
 	if err := nx.AttachNetworks(b, physnets); err != nil {
 		return err
 	}

@@ -58,6 +58,9 @@ func (s *agentStorage) source() server.StorageSource { return nil }
 // netSource is nil: the server answers with no physical networks.
 func (s *agentStorage) netSource() server.NetworkSource { return nil }
 
+// requireNetworkAuth is false: this build runs no VM networking.
+func (s *agentStorage) requireNetworkAuth() bool { return false }
+
 // vmNetSource reports no VM NIC state: this build runs no VM networking.
 func (s *agentStorage) vmNetSource() server.VMNetworkSource { return nil }
 

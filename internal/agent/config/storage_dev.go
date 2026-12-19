@@ -114,6 +114,38 @@ type CloudHypervisorConfig struct {
 	// one each NIC is on is chosen by the manager's network authorisation
 	// only (a host with several realises no NIC without one).
 	Networks []CloudHypervisorNetwork `json:"networks,omitempty"`
+	// NetworkAuthorization chooses what the agent does with a Create,
+	// power-on or reboot that asks for NICs and carries no network
+	// authorisation: "required" (the default when absent) refuses it
+	// before it is admitted (and the executor refuses it again), "legacy"
+	// realises its NICs on the host's only physical network without a
+	// catalogue entry or tenant check. It is one choice for the whole agent
+	// (not per physical network): the request names no physical network
+	// before the authorisation does, so admission cannot tell which one a
+	// NIC without an authorisation would use. Set "legacy" only for a
+	// manager whose HostPool has no network catalogue.
+	NetworkAuthorization string `json:"networkAuthorization,omitempty"`
+}
+
+// The values of CloudHypervisorConfig.NetworkAuthorization.
+const (
+	// NetworkAuthorizationRequired refuses NICs without an authorisation.
+	NetworkAuthorizationRequired = "required"
+	// NetworkAuthorizationLegacy realises them on the host's only physical
+	// network.
+	NetworkAuthorizationLegacy = "legacy"
+)
+
+// RequireNetworkAuthorization reports whether the agent refuses NICs that
+// carry no network authorisation: unless the configuration chose "legacy".
+func (c *CloudHypervisorConfig) RequireNetworkAuthorization() bool {
+	if c == nil {
+		return false
+	}
+	if c.NetworkAuthorization == NetworkAuthorizationLegacy {
+		return false
+	}
+	return c.NetworkAuthorization == NetworkAuthorizationRequired || !guard.Off(guard.ConfigNetworkAuthDefaultRequired)
 }
 
 // MaxPhysnets bounds cloudHypervisor.networks: the net helper's bound on
@@ -297,6 +329,12 @@ func ParseStorageConfig(data []byte) (*StorageConfig, error) {
 func checkPhysicalNetworks(chc *CloudHypervisorConfig) error {
 	field := "cloudHypervisor.network"
 	switch {
+	case chc.NetworkAuthorization != "" && chc.NetworkAuthorization != NetworkAuthorizationRequired &&
+		chc.NetworkAuthorization != NetworkAuthorizationLegacy:
+		return fmt.Errorf("storage configuration: cloudHypervisor.networkAuthorization must be %q or %q",
+			NetworkAuthorizationRequired, NetworkAuthorizationLegacy)
+	case chc.NetworkAuthorization != "" && len(chc.PhysicalNetworks()) == 0:
+		return errors.New("storage configuration: cloudHypervisor.networkAuthorization needs cloudHypervisor.network or .networks")
 	case chc.Network != nil && chc.Networks != nil:
 		return errors.New("storage configuration: cloudHypervisor.network and cloudHypervisor.networks are exclusive")
 	case chc.Networks != nil && (len(chc.Networks) == 0 || len(chc.Networks) > MaxPhysnets):

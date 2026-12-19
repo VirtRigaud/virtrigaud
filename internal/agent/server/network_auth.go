@@ -92,11 +92,19 @@ var errNetworkNotRealisable = errors.New("the request's network authorisation ca
 // checkNetworkAuthorization checks the network authorisation of a decoded
 // request of kind (none: nil) against physnets, the host's physical
 // networks now. Only a Create, power-on or reboot may carry one.
-func checkNetworkAuthorization(kind providerv1.OperationKind, req any, vmUID string, physnets []*providerv1.PhysnetState) error {
+//
+// With require, a Create that asks for NICs and carries no authorisation is
+// refused too (a request without one states nothing, so it is never taken
+// for permission); one that asks for none is admitted as before.
+func checkNetworkAuthorization(kind providerv1.OperationKind, req any, vmUID string, physnets []*providerv1.PhysnetState, require bool) error {
 	r, ok := req.(interface {
 		GetNetworkAuthorization() *providerv1.NetworkAuthorization
 	})
 	if !ok || r.GetNetworkAuthorization() == nil {
+		if cr, isCreate := req.(*providerv1.CreateRequest); isCreate && require && !guard.Off(guard.AdmitRequireNetworkAuth) &&
+			kind == providerv1.OperationKind_OPERATION_KIND_CREATE && !asksNoNICs(cr.GetNetworksJson()) {
+			return refuseAuth("the Create asks for networks and carries no network authorisation, which this host requires")
+		}
 		return nil
 	}
 	switch kind {

@@ -472,6 +472,10 @@ func (e *Executor) checkPowerAuthorization(ctx context.Context, op executor.Oper
 		return err
 	}
 	if auth == nil {
+		if len(rec.NICs) != 0 && e.requiresNetworkAuth() && !guard.Off(guard.CHNetRequireAuthPower) {
+			return fmt.Errorf("%w: %w: the VM has %d NICs and the request carries no network authorisation, which this host requires",
+				executor.ErrNotPerformed, errRequest, len(rec.NICs))
+		}
 		// A VM whose NICs were realised under an authorisation is never
 		// started without one.
 		for i, n := range rec.NICs {

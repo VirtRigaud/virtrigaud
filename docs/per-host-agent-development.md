@@ -3638,6 +3638,39 @@ bridges must be isolated development networks.
    authorisation. See
    [Access VLAN entries on the host](network-catalogue.md#access-vlan-entries-on-the-host).
 
+   **Requiring a network authorisation.** `cloudHypervisor.networkAuthorization`
+   chooses what the agent does with a Create, power-on or reboot that asks for
+   NICs and carries no network authorisation (a manager bug, or an older
+   manager that sends none):
+
+   - `"required"`, the default when the setting is absent: a Create that
+     asks for NICs and carries no authorisation is refused before it is
+     admitted (a definite refusal, nothing recorded, with the network cause
+     the manager already reads, so the VM's `NetworkAuthorized`/Create
+     failure names why it did not start). The executor refuses it again
+     independently, and also refuses a power-on or reboot of a VM that has
+     NICs when the request carries none (the request carries no NIC list, so
+     this check is the executor's, not admission's: it is not performed and
+     has no effect). A Create that asks for no network, and a request with a
+     valid authorisation (a present zero-NIC authorisation included), are
+     unchanged.
+   - `"legacy"`: the earlier behaviour. NICs without an authorisation go on
+     the host's only physical network, skipping the catalogue entry and
+     tenant checks (still refused when the host has several physical
+     networks, or when its only one filters VLANs and has no host access
+     VLAN). Choose it only for a manager whose HostPool has no network
+     catalogue.
+
+   The setting is for the whole agent, not per physical network: admission
+   sees a request before any authorisation names a physical network, so it
+   cannot tell which one an unauthorised NIC would use. It needs a `network`
+   or `networks` section. **Upgrade order:** upgrade the manager first (a
+   HostPool with a network catalogue always sends an authorisation to an
+   agent of API version 8 or later), then the agents. An agent upgraded
+   first refuses NICs from a manager that sends no authorisation (a HostPool
+   with no catalogue); set `"networkAuthorization": "legacy"` on those
+   hosts until the pool has a catalogue.
+
    A host with several physical networks lists them in `networks` instead
    (never both), one to eight, each named once and each on a bridge of its
    own (two physical networks on one bridge would be one wire with two
@@ -3988,7 +4021,7 @@ the stamp alone.
 `helper-net-bridge-configured`, `helper-net-owner-range`,
 `helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
 `ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-max-nics`,
-`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`, `ch-net-one-gateway`, `admit-zero-nics-no-networks`, `ch-net-zero-nic-auth-exact`,
+`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`, `ch-net-one-gateway`, `admit-zero-nics-no-networks`, `ch-net-zero-nic-auth-exact`, `admit-require-network-auth`, `ch-net-require-auth-create`, `ch-net-require-auth-power`, `config-network-auth-default-required`,
 `ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid`,
 `ch-net-deactivate-on-stop`, `helper-net-vlan-allowed`, `helper-net-vlan-enforceable`,

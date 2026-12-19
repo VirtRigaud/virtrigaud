@@ -217,6 +217,25 @@ func (e *Executor) AttachNetworks(b Network, physnets []Physnet) error {
 	return nil
 }
 
+// SetRequireNetworkAuthorization makes the executor refuse, independently of
+// the server's admission, a Create that asks for NICs and a power-on or
+// reboot of a VM that has NICs when the request carries no network
+// authorisation. The zero value (not required) is the legacy behaviour:
+// NICs without an authorisation go on the host's only physical network.
+func (e *Executor) SetRequireNetworkAuthorization(require bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.requireAuth = require
+}
+
+// requiresNetworkAuth reports whether NICs without an authorisation are
+// refused.
+func (e *Executor) requiresNetworkAuth() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.requireAuth
+}
+
 // network returns the backend (nil: none).
 func (e *Executor) network() Network {
 	e.mu.Lock()
@@ -378,6 +397,10 @@ func (e *Executor) nicIntent(op executor.Operation, host bool) ([]nicRecord, err
 	}
 	if len(nets) == 0 {
 		return nil, checkNoAuthorizedNICs(auth)
+	}
+	if auth == nil && e.requiresNetworkAuth() && !guard.Off(guard.CHNetRequireAuthCreate) {
+		return nil, fmt.Errorf("%w: the Create asks for %d NICs and carries no network authorisation, which this host requires",
+			errRequest, len(nets))
 	}
 	if len(nets) > MaxNICs && !guard.Off(guard.CHNetMaxNICs) {
 		return nil, fmt.Errorf("%w: %d networks, at most %d are supported", errRequest, len(nets), MaxNICs)

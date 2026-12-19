@@ -157,3 +157,52 @@ func TestOperation_ZeroNICAuthorization(t *testing.T) {
 		t.Fatalf("power-on with a zero-NIC authorisation: %v", err)
 	}
 }
+
+// TestOperation_RequireNetworkAuthorization: an agent that requires network
+// authorisations refuses, definitely and with a network cause, a Create that
+// asks for NICs and carries none; nothing is run. A zero-NIC Create without
+// an authorisation, and any Create with a valid authorisation, are admitted;
+// an agent not configured to require one admits the unauthorised Create as
+// before (the legacy behaviour).
+func TestOperation_RequireNetworkAuthorization(t *testing.T) {
+	nets := `[{"Name":"eth0"}]`
+	require := func(o *server.Options) { o.RequireNetworkAuthorization = true }
+
+	e := newOpsEnv(t, require)
+	req := createReq("vm-1", nil)
+	req.NetworksJson = nets
+	_, err := e.send(e.newOp(kCreate, "vm-1", randID(), 1, req))
+	if status.Code(err) != codes.FailedPrecondition || reasonOf(err) != grantverify.ReasonGrantMismatch {
+		t.Fatalf("unauthorised Create with NICs: %v", err)
+	}
+	if _, ok := contracts.NetworkAuthorizationRefusal(err); !ok {
+		t.Fatalf("the refusal does not name its network cause: %v", err)
+	}
+	if n := e.exec.total(); n != 0 {
+		t.Fatalf("effects = %d after the refusal, want 0", n)
+	}
+	for name, n := range map[string]string{"empty": "", "null": "null", "empty list": "[]"} {
+		e = newOpsEnv(t, require)
+		zero := createReq("vm-2", nil)
+		zero.NetworksJson = n
+		if _, err := e.send(e.newOp(kCreate, "vm-2", randID(), 1, zero)); err != nil {
+			t.Fatalf("zero-NIC Create without authorisation (%s): %v", name, err)
+		}
+	}
+	// A present authorisation is checked as always, and admitted when valid.
+	e = newOpsEnv(t, require)
+	ok := createReq("vm-3", nil)
+	ok.NetworksJson = nets
+	ok.NetworkAuthorization = noneNICAuth()
+	if _, err := e.send(e.newOp(kCreate, "vm-3", randID(), 1, ok)); err != nil {
+		t.Fatalf("authorised Create: %v", err)
+	}
+
+	// Legacy: not required, so the unauthorised Create is admitted.
+	e = newOpsEnv(t)
+	legacy := createReq("vm-4", nil)
+	legacy.NetworksJson = nets
+	if _, err := e.send(e.newOp(kCreate, "vm-4", randID(), 1, legacy)); err != nil {
+		t.Fatalf("legacy unauthorised Create: %v", err)
+	}
+}
