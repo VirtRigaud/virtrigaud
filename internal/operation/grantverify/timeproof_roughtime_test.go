@@ -53,7 +53,7 @@ func (s *roughtimeServer) reply(t *testing.T, source string, nonce []byte, now t
 		blind = blind[:32]
 	}
 	_, _, req, err := protocol.CreateRequest(s.vers, bytes.NewReader(blind), nil,
-		s.root.Public().(ed25519.PublicKey))
+		pubOf(s.root))
 	require.NoError(t, err)
 	parsed, err := protocol.ParseRequest(req)
 	require.NoError(t, err)
@@ -69,6 +69,12 @@ func (s *roughtimeServer) reply(t *testing.T, source string, nonce []byte, now t
 	return replies[0]
 }
 
+// pubOf is k's public key.
+func pubOf(k ed25519.PrivateKey) ed25519.PublicKey {
+	p, _ := k.Public().(ed25519.PublicKey)
+	return p
+}
+
 // proof is the Roughtime proof of reply, naming midpoint and radius.
 func roughtimeProof(source string, nonce, reply []byte, mid time.Time, radius time.Duration) *providerv1.TimeProof {
 	return &providerv1.TimeProof{Source: source, Nonce: nonce, Midpoint: timestamppb.New(mid),
@@ -80,7 +86,7 @@ func roughtimeProof(source string, nonce, reply []byte, mid time.Time, radius ti
 func TestVerifyTimeProof_Roughtime(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	srv := newRoughtimeServer(t)
-	pins := []ClockPin{{Name: "rt-proof", Key: srv.root.Public().(ed25519.PublicKey), NotAfter: now.Add(time.Hour)}}
+	pins := []ClockPin{{Name: "rt-proof", Key: pubOf(srv.root), NotAfter: now.Add(time.Hour)}}
 	nonce := bytes.Repeat([]byte{0x42}, IDLen)
 	reply := srv.reply(t, "rt-proof", nonce, now)
 
@@ -120,7 +126,7 @@ func TestVerifyTimeProof_Roughtime(t *testing.T) {
 func TestVerifyTimeProof_RoughtimeReplay(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	srv := newRoughtimeServer(t)
-	pins := []ClockPin{{Name: "rt-proof", Key: srv.root.Public().(ed25519.PublicKey), NotAfter: now.Add(time.Hour)}}
+	pins := []ClockPin{{Name: "rt-proof", Key: pubOf(srv.root), NotAfter: now.Add(time.Hour)}}
 	old := bytes.Repeat([]byte{0x01}, IDLen)
 	fresh := bytes.Repeat([]byte{0x02}, IDLen)
 	_, r := VerifyTimeProof(roughtimeProof("rt-proof", fresh, srv.reply(t, "rt-proof", old, now.Add(-time.Hour)), now.Add(-time.Hour),
@@ -133,7 +139,7 @@ func TestVerifyTimeProof_RoughtimeRadius(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	srv := newRoughtimeServer(t)
 	srv.radius = 20 * time.Second
-	pins := []ClockPin{{Name: "rt-proof", Key: srv.root.Public().(ed25519.PublicKey), NotAfter: now.Add(time.Hour)}}
+	pins := []ClockPin{{Name: "rt-proof", Key: pubOf(srv.root), NotAfter: now.Add(time.Hour)}}
 	nonce := bytes.Repeat([]byte{0x42}, IDLen)
 	_, r := VerifyTimeProof(roughtimeProof("rt-proof", nonce, srv.reply(t, "rt-proof", nonce, now), now, 20*time.Second), pins, nonce,
 		now)
@@ -145,7 +151,7 @@ func TestVerifyTimeProof_RoughtimeRadius(t *testing.T) {
 func TestVerifyTimeProof_RoughtimeFields(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	srv := newRoughtimeServer(t)
-	pins := []ClockPin{{Name: "rt-proof", Key: srv.root.Public().(ed25519.PublicKey), NotAfter: now.Add(time.Hour)}}
+	pins := []ClockPin{{Name: "rt-proof", Key: pubOf(srv.root), NotAfter: now.Add(time.Hour)}}
 	nonce := bytes.Repeat([]byte{0x42}, IDLen)
 	_, r := VerifyTimeProof(roughtimeProof("rt-proof", nonce, srv.reply(t, "rt-proof", nonce, now), now.Add(time.Hour), 3*time.Second),
 		pins, nonce, now)
@@ -157,7 +163,7 @@ func TestVerifyTimeProof_RoughtimeDraft08(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	srv := newRoughtimeServer(t)
 	srv.vers = []protocol.Version{protocol.VersionDraft08}
-	pins := []ClockPin{{Name: "rt-proof", Key: srv.root.Public().(ed25519.PublicKey), NotAfter: now.Add(time.Hour)}}
+	pins := []ClockPin{{Name: "rt-proof", Key: pubOf(srv.root), NotAfter: now.Add(time.Hour)}}
 	nonce := bytes.Repeat([]byte{0x42}, IDLen)
 	_, r := VerifyTimeProof(roughtimeProof("rt-proof", nonce, srv.reply(t, "rt-proof", nonce, now), now, 3*time.Second), pins, nonce, now)
 	require.Nil(t, r)
@@ -190,7 +196,7 @@ func TestVerifyTimeProof_GoogleRoughtime(t *testing.T) {
 	srv := newRoughtimeServer(t)
 	srv.vers = []protocol.Version{protocol.VersionGoogle}
 	srv.radius = 1500*time.Millisecond + 300*time.Microsecond
-	pins := []ClockPin{{Name: "rt-proof", Key: srv.root.Public().(ed25519.PublicKey), NotAfter: now.Add(time.Hour)}}
+	pins := []ClockPin{{Name: "rt-proof", Key: pubOf(srv.root), NotAfter: now.Add(time.Hour)}}
 	nonce := bytes.Repeat([]byte{0x42}, IDLen)
 	reply := srv.reply(t, "rt-proof", nonce, now)
 	got, r := VerifyTimeProof(roughtimeProof("rt-proof", nonce, reply, now, srv.radius), pins, nonce, now)

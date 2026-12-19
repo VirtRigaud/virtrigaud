@@ -38,7 +38,7 @@ type FloorStore interface {
 	Store(floor time.Time) error
 }
 
-// ErrCorruptFloor: the persisted floor does not match its checksum. The
+// ErrCorruptFloor reports a persisted floor that does not match its checksum. The
 // clock refuses to start; an operator decides (see the documentation)
 // whether to remove the file.
 var ErrCorruptFloor = errors.New("the persisted authenticated time floor is corrupt")

@@ -73,7 +73,7 @@ var (
 func RoughtimeProofBlind(source string, nonce []byte) []byte {
 	h := sha512.New()
 	h.Write([]byte(RoughtimeProofDomain))
-	h.Write([]byte{byte(len(source))})
+	h.Write([]byte{byte(len(source))}) // #nosec G115 -- a time source name is at most 64 bytes (ValidTimeSourceName)
 	h.Write([]byte(source))
 	h.Write(nonce)
 	return h.Sum(nil)

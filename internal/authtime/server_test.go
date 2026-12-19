@@ -58,7 +58,13 @@ func newTestServer(t *testing.T, peer string, clock func() time.Time) *testServe
 }
 
 // pub is the server's pinned public key.
-func (s *testServer) pub() ed25519.PublicKey { return s.root.Public().(ed25519.PublicKey) }
+func (s *testServer) pub() ed25519.PublicKey { return pubOf(s.root) }
+
+// pubOf is k's public key.
+func pubOf(k ed25519.PrivateKey) ed25519.PublicKey {
+	p, _ := k.Public().(ed25519.PublicKey)
+	return p
+}
 
 // answer builds the reply to one request.
 func (s *testServer) answer(request []byte) ([]byte, error) {

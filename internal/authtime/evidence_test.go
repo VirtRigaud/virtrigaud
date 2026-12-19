@@ -52,8 +52,8 @@ func TestRecordedVectors(t *testing.T) {
 			require.NoError(t, json.Unmarshal(data, &v))
 			seed, err := hex.DecodeString(v.RootKey)
 			require.NoError(t, err)
-			pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
-			other := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+			pub := pubOf(ed25519.NewKeyFromSeed(seed))
+			other := pubOf(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)))
 			require.Equal(t, len(v.Requests), len(v.Replies))
 			for i := range v.Requests {
 				reqBytes, err := hex.DecodeString(v.Requests[i])

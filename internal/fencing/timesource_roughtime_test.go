@@ -103,7 +103,7 @@ func newRTWorld(t *testing.T) *rtWorld {
 	t.Helper()
 	w := &rtWorld{servers: map[string]*rtServer{}, cfg: authtime.Config{ResetQuorum: 2}}
 	for i, n := range []string{"rt-a", "rt-b", "rt-c", "rt-proof"} {
-		_, root, err := ed25519.GenerateKey(rand.Reader)
+		pub, root, err := ed25519.GenerateKey(rand.Reader)
 		require.NoError(t, err)
 		addr := n + ".example.test:2002"
 		w.servers[addr] = &rtServer{root: root, peer: fmt.Sprintf("192.0.2.%d:2002", i+1)}
@@ -112,7 +112,7 @@ func newRTWorld(t *testing.T) *rtWorld {
 			role = authtime.RoleProof
 		}
 		w.cfg.Sources = append(w.cfg.Sources, authtime.Source{Name: n, Address: addr, Operator: "operator of " + n, Role: role,
-			PublicKey: base64.StdEncoding.EncodeToString(root.Public().(ed25519.PublicKey))})
+			PublicKey: base64.StdEncoding.EncodeToString(pub)})
 	}
 	require.NoError(t, w.cfg.Validate())
 	clock, err := authtime.NewClock(&w.cfg, authtime.ClockOptions{Transport: &rtTransport{servers: w.servers}})
