@@ -303,56 +303,19 @@ jobs:
       - name: Tidy Go modules
         run: ./hack/retry.sh go mod tidy
 
+      # Fails on any finding and on a scan that did not finish. The later steps
+      # still run, so the findings reach code scanning.
       - name: Run Gosec Security Scanner (excluding libvirt)
-        run: |
-          ./hack/retry.sh go install github.com/securego/gosec/v2/cmd/gosec@latest
-
-          # Run gosec with timeout and better error handling
-          # Exclude vendor, modules, and problematic dependencies
-          timeout 600s $(go env GOPATH)/bin/gosec \
-            -fmt sarif \
-            -out gosec.sarif \
-            -exclude-dir=internal/providers/libvirt \
-            -exclude-dir=test/integration \
-            -exclude-dir=vendor \
-            -exclude-dir=$(go env GOPATH)/pkg/mod \
-            -exclude=G104,G204,G304 \
-            ./... || {
-
-            echo "🔍 Gosec completed with issues or timeout. Checking results..."
-
-            # Check if SARIF file was created
-            if [ -f gosec.sarif ]; then
-              echo "✅ SARIF file created. Checking for critical issues..."
-
-              # Count critical/high severity issues
-              CRITICAL_COUNT=$(grep -o '"level":"error"' gosec.sarif | wc -l || echo "0")
-              HIGH_COUNT=$(grep -o '"level":"warning"' gosec.sarif | wc -l || echo "0")
-
-              echo "📊 Security scan results:"
-              echo "   - Critical issues: $CRITICAL_COUNT"
-              echo "   - High issues: $HIGH_COUNT"
-
-              # Only fail on critical issues
-              if [ "$CRITICAL_COUNT" -gt 0 ]; then
-                echo "❌ Critical security issues found"
-                exit 1
-              else
-                echo "✅ No critical security issues found"
-                exit 0
-              fi
-            else
-              echo "❌ SARIF file not created - gosec failed to complete"
-              exit 1
-            fi
-          }
+        run: ./hack/run-gosec.sh
 
       - name: Upload SARIF file
+        if: ${{ !cancelled() && hashFiles('gosec.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4
         with:
           sarif_file: gosec.sarif
 
       - name: Run Trivy vulnerability scanner in repo mode
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # 0.36.0
         with:
           scan-type: 'fs'
@@ -361,6 +324,7 @@ jobs:
           output: 'trivy-results.sarif'
 
       - name: Upload Trivy scan results to GitHub Security tab
+        if: ${{ !cancelled() && hashFiles('trivy-results.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4
         with:
           sarif_file: 'trivy-results.sarif'
