@@ -180,6 +180,9 @@ func checkHostAction(rec LogRecord) error {
 		return fmt.Errorf("%w: a placement delete record: %v", errRecordInvalid, h.PlacementDelete.check())
 	case h.PlacementDelete != nil && h.PlacementDelete.hasProof():
 		return fmt.Errorf("%w: a per-host placement delete record names a DELETED proof", errRecordInvalid)
+	case h.PlacementDelete != nil && len(h.PlacementDelete.Approvals) != 0 &&
+		(h.PlacementDelete.Approvals[0].ApprovalUID != h.RequestUID || h.PlacementDelete.Approvals[0].ApprovalDigest != h.SpecDigest):
+		return fmt.Errorf("%w: a placement delete record's approver list is not its request's", errRecordInvalid)
 	case h.PlacementDelete != nil && rec.EnrolmentID != hex.EncodeToString(h.PlacementDelete.PlacementEnrolmentID):
 		return fmt.Errorf("%w: a placement delete record names another enrolment than the one that signed its evidence",
 			errRecordInvalid)

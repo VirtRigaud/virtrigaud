@@ -38,7 +38,8 @@ func fullHostActionPlacementDelete() *HostActionPlacementDelete {
 		OpId: fill(0x0c, 16), AllowRunning: true, OwnerNamespace: "tenant-a", OwnerName: "web-1", EvidenceDigest: fill(0xe1, 32),
 		PlacementAnswerDigest: fill(0xa1, 32), PlacementEnrolmentId: fill(0xa2, 16), ResidueAnswerDigest: fill(0xb1, 32),
 		ResidueEnrolmentId: fill(0xb2, 16), DeletedAnswerDigest: fill(0xc1, 32), DeletedEnrolmentId: fill(0xc2, 16),
-		ReleasedOpId: fill(0xd1, 16), ReleasedAnswerDigest: fill(0xd2, 32)}
+		ReleasedOpId: fill(0xd1, 16), ReleasedAnswerDigest: fill(0xd2, 32), Approvals: []*EALApproval{fullEALApproval(0xd4)},
+		RequestNotAfter: 1767225600}
 }
 
 func TestHostAction_PlacementDeleteRoundTrip(t *testing.T) {
@@ -85,6 +86,8 @@ func TestHostAction_FieldNumbersPinned(t *testing.T) {
 		{"deleted_enrolment_id", 13, protoreflect.BytesKind, "", false},
 		{"released_op_id", 14, protoreflect.BytesKind, "", false},
 		{"released_answer_digest", 15, protoreflect.BytesKind, "", false},
+		{"approvals", 16, protoreflect.MessageKind, ealApprovalMessageName, true},
+		{"request_not_after", 17, protoreflect.Int64Kind, "", false},
 	}, true)
 	if got := string((&HostActionPlacementDelete{}).ProtoReflect().Descriptor().FullName()); got != hostActionPlacementDeleteName {
 		t.Errorf("HostActionPlacementDelete full name = %q", got)

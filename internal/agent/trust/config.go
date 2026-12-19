@@ -39,6 +39,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -68,6 +69,22 @@ const (
 	// URI per line: spiffe://<trust domain>/virtrigaud/provider/<namespace>/<name>.
 	// Blank lines and lines starting with '#' are ignored.
 	FileProviderSANs = "provider-sans"
+	// FileRecoveryProfile, optional, names the fencing recovery profile the
+	// host runs (development builds): "standard" or "regulated", alone on
+	// its line. Absent means standard. In the regulated profile the host
+	// admits a placement delete only when its host action record proves two
+	// distinct approvers besides the requester, each by an approver
+	// certificate a grant anchor signed and a signature over the request.
+	FileRecoveryProfile = "recovery-profile"
+)
+
+// Recovery profiles a trust configuration may name (FileRecoveryProfile).
+const (
+	// RecoveryProfileStandard is the default profile.
+	RecoveryProfileStandard = "standard"
+	// RecoveryProfileRegulated requires the regulated profile's approver
+	// signatures in the host action records the host verifies.
+	RecoveryProfileRegulated = "regulated"
 )
 
 // maxTrustFileBytes bounds every file the package reads.
@@ -121,6 +138,9 @@ type Config struct {
 	GrantAnchors []*x509.Certificate
 	// Providers are the Provider identities the agent serves.
 	Providers []ProviderIdentity
+	// RecoveryProfile is RecoveryProfileStandard or
+	// RecoveryProfileRegulated (FileRecoveryProfile).
+	RecoveryProfile string
 }
 
 // ReadFile reads a file of the trust configuration or the key material: it
@@ -209,6 +229,9 @@ func LoadConfig(dir string, read func(string) ([]byte, error)) (*Config, error) 
 	if cfg.Providers, err = ParseProviderList(b); err != nil {
 		return nil, err
 	}
+	if cfg.RecoveryProfile, err = readRecoveryProfile(dir, read); err != nil {
+		return nil, err
+	}
 	if err := CheckSeparation(cfg.GrantAnchors, cfg.HostCAs); err != nil {
 		return nil, err
 	}
@@ -219,6 +242,26 @@ func LoadConfig(dir string, read func(string) ([]byte, error)) (*Config, error) 
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// readRecoveryProfile reads the optional FileRecoveryProfile in dir: absent
+// is RecoveryProfileStandard; a file that cannot be read (other than absent),
+// or that names anything but one of the two profiles, is refused, so a host
+// never falls back to the standard profile on a file it could not judge.
+func readRecoveryProfile(dir string, read func(string) ([]byte, error)) (string, error) {
+	b, err := read(filepath.Join(dir, FileRecoveryProfile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return RecoveryProfileStandard, nil
+	case err != nil:
+		return "", fmt.Errorf("%w: read %s: %v", ErrConfig, FileRecoveryProfile, err)
+	}
+	switch p := strings.TrimSpace(string(b)); p {
+	case RecoveryProfileStandard, RecoveryProfileRegulated:
+		return p, nil
+	}
+	return "", fmt.Errorf("%w: %s names neither %q nor %q", ErrConfig, FileRecoveryProfile, RecoveryProfileStandard,
+		RecoveryProfileRegulated)
 }
 
 // ParseProviderList parses the Provider identity allow-list (FileProviderSANs).

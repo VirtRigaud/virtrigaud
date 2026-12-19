@@ -459,7 +459,7 @@ func TestRecovery_SealPolicyMissing(t *testing.T) {
 }
 
 // The regulated profile needs two approvers for a generation-advancing
-// action and verified approver signatures, which do not exist yet: no
+// action and verified approver signatures: without an approver verifier no
 // approval counts. Non-advancing actions need one approver in both.
 func TestRecovery_RequiredApprovers(t *testing.T) {
 	assert.Equal(t, 1, RequiredApprovers(RecoveryProfileStandard, infrav1alpha1.ActionAuthorityRestore))
@@ -477,7 +477,7 @@ func TestRecovery_RequiredApprovers(t *testing.T) {
 	f.approve(carol, req, infrav1alpha1.DecisionApprove, nil)
 	st := f.eval(req)
 	requirePhase(t, st, infrav1alpha1.PhasePending, ReasonAwaitingApprovals)
-	assert.Contains(t, st.Approvals[0].Reason, "signatures")
+	assert.Contains(t, st.Approvals[0].Reason, "approver identity evidence is unavailable")
 }
 
 // The impersonation reach check warns when anyone besides system:masters

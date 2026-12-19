@@ -103,17 +103,33 @@ spec:
                 type: object
               approverSignature:
                 description: |-
-                  ApproverSignature is the approver's signature (regulated profile;
-                  not verified yet).
+                  ApproverSignature is the approver's signature, required for an
+                  approval to count in the regulated profile (ignored in the standard
+                  profile).
                 properties:
+                  certificate:
+                    description: |-
+                      Certificate is the DER approver certificate: an ECDSA P-256 leaf
+                      signed directly by a grant anchor, naming the approver's identity
+                      digest in its one URI subject alternative name, of at most 4096
+                      bytes (the bound is on its base64 form: 5464 characters). The
+                      regulated profile counts no signature without it.
+                    format: byte
+                    maxLength: 5464
+                    type: string
                   keyID:
-                    description: KeyID identifies the approver key (lower-case hex).
+                    description: |-
+                      KeyID identifies the approver certificate: the SHA-256 digest
+                      (lower-case hex) of Certificate's DER bytes.
                     pattern: ^[0-9a-f]{16,128}$
                     type: string
                   signature:
                     description: |-
-                      Signature is the signature over the approval's request uid, spec
-                      digest and decision.
+                      Signature is the low-S ASN.1 ECDSA P-256 signature, by Certificate's
+                      key, over the SHA-256 of the approval statement (the install id, the
+                      request uid, the request's spec digest, the approver's identity
+                      digest, the request's target as a host can compare it with a grant,
+                      and the decision approve; see docs/fencing-recovery-requests.md).
                     format: byte
                     maxLength: 1024
                     minLength: 1

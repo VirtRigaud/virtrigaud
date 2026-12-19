@@ -148,6 +148,32 @@ const (
 	// names the grant's op_id, VM uid and binding, carries a 32-byte
 	// evidence digest and nothing of another action.
 	guardAdminPlacementRecord mutationGuard = "verify-admin-placement-record"
+	// guardApproverCertProfile: an approver certificate is a leaf with a
+	// digital-signature-only ECDSA P-256 key, valid now for at most
+	// MaxApproverCertLifetime, signed directly by a pinned anchor.
+	guardApproverCertProfile mutationGuard = "verify-approver-cert-profile"
+	// guardApproverSignature: an approver signature verifies over the
+	// approval statement of the request's uid and spec digest.
+	guardApproverSignature mutationGuard = "verify-approver-signature"
+	// guardApproverIdentityBinding: the approver certificate names the
+	// identity digest the record's entry names.
+	guardApproverIdentityBinding mutationGuard = "verify-approver-identity-binding"
+	// guardApproverDistinct: no two entries of a record's approver list
+	// name one person or one key, and no approver is the requester.
+	guardApproverDistinct mutationGuard = "verify-approver-distinct"
+	// guardApproverCount: a regulated host requires the action's count of
+	// verified approvers.
+	guardApproverCount mutationGuard = "verify-approver-count"
+	// guardAdminRegulatedApprovals: a regulated host checks the approver
+	// list of a placement delete's host action record at all.
+	guardAdminRegulatedApprovals mutationGuard = "verify-admin-regulated-approvals"
+	// guardApproverNotAfter: a regulated host refuses a placement delete
+	// whose approved request's notAfter has passed at its clock.
+	guardApproverNotAfter mutationGuard = "verify-approver-not-after"
+	// guardApproverTarget: the approval statement covers the request's
+	// target (action, Provider, host, VM, binding, whenRunning, notAfter),
+	// not only its uid and spec digest.
+	guardApproverTarget mutationGuard = "verify-approver-target"
 )
 
 // mutationGuards lists every verifier mutation guard.
@@ -162,5 +188,7 @@ func mutationGuards() []mutationGuard {
 		guardResetRecordGenerationFloor, guardResetRecordBinding, guardResetApprovers, guardResetRecordKeyDigests,
 		guardAdminFields, guardAdminPrecondition, guardAdminRecordPaired, guardAdminRecordDigest, guardAdminRecordKind,
 		guardAdminRecordBinding, guardAdminPlacementShape, guardAdminPlacementSession, guardAdminPlacementRecordPaired,
-		guardAdminPlacementRecord}
+		guardAdminPlacementRecord, guardApproverCertProfile, guardApproverSignature, guardApproverIdentityBinding, guardApproverDistinct,
+		guardApproverCount, guardAdminRegulatedApprovals, guardApproverNotAfter,
+		guardApproverTarget}
 }

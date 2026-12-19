@@ -19,7 +19,10 @@ package fencing
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"slices"
 
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -90,6 +93,16 @@ type PlacementDeleteRecord struct {
 	// that recorded it so; both unset otherwise.
 	ReleasedOpID         []byte
 	ReleasedAnswerDigest []byte
+	// Approvals are, on a per-host record written under the regulated
+	// profile, the request's consumed approver list (the requester first,
+	// then each approval with its approver certificate and signature), which
+	// a host running the regulated profile verifies before it admits the
+	// Delete; empty otherwise.
+	Approvals []LogApproval
+	// RequestNotAfter is, with Approvals, the request's notAfter in Unix
+	// seconds (the approvers' signatures cover it; the host refuses the
+	// Delete at or after it); 0 otherwise.
+	RequestNotAfter int64
 }
 
 // check refuses a malformed placement delete record.
@@ -111,7 +124,85 @@ func (d *PlacementDeleteRecord) check() error {
 		!mutationOff(guardPlacementRecordEvidenceDigest):
 		return errors.New("an evidence digest that is not the digest of its answers")
 	}
+	if (len(d.Approvals) == 0) != (d.RequestNotAfter == 0) {
+		return errors.New("an approver list without the request's notAfter, or a notAfter without one")
+	}
+	return checkApproverList(d.Approvals)
+}
+
+// checkApproverList refuses a non-empty approver list that is not the shape
+// of a consumed request's: at least MinRecordApprovers entries, each with an
+// object uid, a 32-byte approval digest and identity digest (pairwise
+// distinct), and approver evidence only on approvals (checkApproverEvidence).
+func checkApproverList(as []LogApproval) error {
+	if len(as) == 0 {
+		return nil
+	}
+	if len(as) < MinRecordApprovers {
+		return fmt.Errorf("an approver list of fewer than %d people", MinRecordApprovers)
+	}
+	seen := map[string]bool{}
+	for i, ap := range as {
+		if ap.ApprovalUID == "" || len(ap.ApprovalUID) > maxRequestUIDLen {
+			return errors.New("an approval without an object uid")
+		}
+		if _, err := decodeDigest("approval digest", ap.ApprovalDigest); err != nil {
+			return err
+		}
+		if _, err := decodeDigest("identity digest", ap.IdentityDigest); err != nil {
+			return err
+		}
+		if seen[ap.IdentityDigest] {
+			return errors.New("an approver list that names one person twice")
+		}
+		seen[ap.IdentityDigest] = true
+		if err := checkApproverEvidence(ap, i == 0); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// approvalMessages is the wire form of an approver list whose digests
+// checkApproverList accepted.
+func approvalMessages(as []LogApproval) []*providerv1.EALApproval {
+	var out []*providerv1.EALApproval
+	for _, ap := range as {
+		ad, _ := hex.DecodeString(ap.ApprovalDigest)
+		id, _ := hex.DecodeString(ap.IdentityDigest)
+		out = append(out, &providerv1.EALApproval{ApprovalUid: ap.ApprovalUID, ApprovalDigest: ad, IdentityDigest: id,
+			ApproverCertificate: nilIfEmpty(ap.ApproverCertificate), ApproverSignature: nilIfEmpty(ap.ApproverSignature)})
+	}
+	return out
+}
+
+// approvalsOf reads an approver list from its wire form.
+func approvalsOf(ms []*providerv1.EALApproval) []LogApproval {
+	var out []LogApproval
+	for _, m := range ms {
+		out = append(out, LogApproval{ApprovalUID: m.GetApprovalUid(), ApprovalDigest: hex.EncodeToString(m.GetApprovalDigest()),
+			IdentityDigest: hex.EncodeToString(m.GetIdentityDigest()), ApproverCertificate: nilIfEmpty(m.GetApproverCertificate()),
+			ApproverSignature: nilIfEmpty(m.GetApproverSignature())})
+	}
+	return out
+}
+
+// cloneApprovals returns a deep copy of as (nil for none).
+func cloneApprovals(as []LogApproval) []LogApproval {
+	var out []LogApproval
+	for _, ap := range as {
+		ap.ApproverCertificate, ap.ApproverSignature = nilIfEmpty(ap.ApproverCertificate), nilIfEmpty(ap.ApproverSignature)
+		out = append(out, ap)
+	}
+	return out
+}
+
+// equalApprovals reports whether a and b are the same approver list.
+func equalApprovals(a, b []LogApproval) bool {
+	return slices.EqualFunc(a, b, func(x, y LogApproval) bool {
+		return x.ApprovalUID == y.ApprovalUID && x.ApprovalDigest == y.ApprovalDigest && x.IdentityDigest == y.IdentityDigest &&
+			bytes.Equal(x.ApproverCertificate, y.ApproverCertificate) && bytes.Equal(x.ApproverSignature, y.ApproverSignature)
+	})
 }
 
 // releasedShape reports whether d names no released operation, or one with
@@ -149,7 +240,7 @@ func (d *PlacementDeleteRecord) DeepCopy() *PlacementDeleteRecord {
 		PlacementEnrolmentID: bytes.Clone(d.PlacementEnrolmentID), ResidueAnswerDigest: bytes.Clone(d.ResidueAnswerDigest),
 		ResidueEnrolmentID: bytes.Clone(d.ResidueEnrolmentID), DeletedAnswerDigest: bytes.Clone(d.DeletedAnswerDigest),
 		DeletedEnrolmentID: bytes.Clone(d.DeletedEnrolmentID), ReleasedOpID: bytes.Clone(d.ReleasedOpID),
-		ReleasedAnswerDigest: bytes.Clone(d.ReleasedAnswerDigest)}
+		ReleasedAnswerDigest: bytes.Clone(d.ReleasedAnswerDigest), Approvals: cloneApprovals(d.Approvals), RequestNotAfter: d.RequestNotAfter}
 }
 
 // Equal reports whether d and o are the same placement delete.
@@ -160,7 +251,8 @@ func (d PlacementDeleteRecord) Equal(o PlacementDeleteRecord) bool {
 		bytes.Equal(d.PlacementEnrolmentID, o.PlacementEnrolmentID) && bytes.Equal(d.ResidueAnswerDigest, o.ResidueAnswerDigest) &&
 		bytes.Equal(d.ResidueEnrolmentID, o.ResidueEnrolmentID) && bytes.Equal(d.DeletedAnswerDigest, o.DeletedAnswerDigest) &&
 		bytes.Equal(d.DeletedEnrolmentID, o.DeletedEnrolmentID) && bytes.Equal(d.ReleasedOpID, o.ReleasedOpID) &&
-		bytes.Equal(d.ReleasedAnswerDigest, o.ReleasedAnswerDigest)
+		bytes.Equal(d.ReleasedAnswerDigest, o.ReleasedAnswerDigest) && equalApprovals(d.Approvals, o.Approvals) &&
+		d.RequestNotAfter == o.RequestNotAfter
 }
 
 // message is the wire payload of d.
@@ -171,7 +263,8 @@ func (d *PlacementDeleteRecord) message() *providerv1.HostActionPlacementDelete 
 		PlacementEnrolmentId: bytes.Clone(d.PlacementEnrolmentID), ResidueAnswerDigest: bytes.Clone(d.ResidueAnswerDigest),
 		ResidueEnrolmentId: bytes.Clone(d.ResidueEnrolmentID), DeletedAnswerDigest: bytes.Clone(d.DeletedAnswerDigest),
 		DeletedEnrolmentId: bytes.Clone(d.DeletedEnrolmentID), ReleasedOpId: nilIfEmpty(d.ReleasedOpID),
-		ReleasedAnswerDigest: nilIfEmpty(d.ReleasedAnswerDigest)}
+		ReleasedAnswerDigest: nilIfEmpty(d.ReleasedAnswerDigest), Approvals: approvalMessages(d.Approvals),
+		RequestNotAfter: d.RequestNotAfter}
 }
 
 // placementDeleteRecordOf reads the wire payload m.
@@ -182,7 +275,8 @@ func placementDeleteRecordOf(m *providerv1.HostActionPlacementDelete) *Placement
 		PlacementEnrolmentID: bytes.Clone(m.GetPlacementEnrolmentId()), ResidueAnswerDigest: bytes.Clone(m.GetResidueAnswerDigest()),
 		ResidueEnrolmentID: bytes.Clone(m.GetResidueEnrolmentId()), DeletedAnswerDigest: nilIfEmpty(m.GetDeletedAnswerDigest()),
 		DeletedEnrolmentID: nilIfEmpty(m.GetDeletedEnrolmentId()), ReleasedOpID: nilIfEmpty(m.GetReleasedOpId()),
-		ReleasedAnswerDigest: nilIfEmpty(m.GetReleasedAnswerDigest())}
+		ReleasedAnswerDigest: nilIfEmpty(m.GetReleasedAnswerDigest()), Approvals: approvalsOf(m.GetApprovals()),
+		RequestNotAfter: m.GetRequestNotAfter()}
 }
 
 // nilIfEmpty is b, or nil when it is empty.

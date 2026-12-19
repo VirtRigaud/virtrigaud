@@ -116,6 +116,12 @@ The placement delete executor (`internal/fencing/placementdelete_exec.go`) sends
   immediately before every send. See
   [Placements of a gone VirtualMachine](fencing-recovery-requests.md#placements-of-a-gone-virtualmachine).
 
+In the regulated recovery profile the record also carries the request's consumed
+approver list (`HostActionPlacementDelete.approvals`), and a host whose trust directory
+names the regulated profile (file `recovery-profile`) refuses the grant unless that list
+proves two distinct approvers with valid approver signatures
+([The regulated profile's approvals](fencing-recovery-requests.md#the-regulated-profiles-approvals)).
+
 ### Operation actions on a gone VirtualMachine
 
 An `operation_reinspect` or `operation_release` grant names one operation's identity

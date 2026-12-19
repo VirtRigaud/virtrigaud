@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 12:00] - Regulated recovery profile: dual approval with verified approver signatures, at the manager and at the host (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/approver.go`, `recovery_controller.go`: in the regulated profile an approval counts only with an approver signature over the request's uid, spec digest and target (action, Provider uid, host, VM uid, binding, whenRunning, notAfter), by a key certified for the approval's sealed identity by a certificate a grant anchor signs directly, valid now and not revoked (by public key or signed certificate content, never by DER); one person and one key count once; an unreadable revocation list counts nothing and the request waits; a resumed ceremony's consumed record needs the full regulated count.
+- `internal/fencing/logrecord.go`, `log.go`, `placementdelete_record.go`, `placementdelete_exec.go`, `recovery_log.go`: a regulated `request_consumed` record is written only with the required approvals and carries each certificate and signature; a regulated `placement_delete` record carries the consumed approver list, read back from the authority log, and the request's notAfter.
+- `internal/operation/grantverify/approver.go`, `admin.go`, `verify.go`, `authority.go`: approver certificate and signature verification; a host verifier with `RegulatedRecoveryApprovals` refuses a placement delete whose record does not prove two distinct approvers signed for the target the grant and record name, or whose request's notAfter has passed at the host's clock (rule `admin_approvals`).
+- `internal/agent/trust/config.go`, `internal/agent/server/operation.go`: the optional trust file `recovery-profile` (`standard` or `regulated`) selects the host's profile; anything else is refused.
+- `cmd/manager/main.go`, `fencing.go`, `internal/fencing/startup.go`: `--dev-fencing-recovery-profile` and `--dev-fencing-recovery-approver-revocations`; the regulated profile refuses to start with the development signer (the anchor key in the manager) or a signer that names no anchor or trust domain.
+- `cmd/vrtg/approver_dev.go`, `authority_dev.go`, `internal/operation/custody/ceremony_dev.go`: `vrtg authority certify-approver` and `sign-approval` (software-backed approver keys); the ceremony's own check verifies approver signatures in the regulated profile.
+- `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`, `charts/virtrigaud/files/dev-crds/`: `approverSignature.certificate` (additive; at most 4096 bytes, 5464 base64 characters).
+- `proto/provider/v1/authority.proto`: `EALApproval.approver_certificate`, `approver_signature`, `HostActionPlacementDelete.approvals` and `request_not_after` (additive).
+- `internal/fencing/mutation_guard_approvals.go`, `internal/operation/grantverify/mutation_guard.go`, `hack/agent-mutation.sh`: 16 mutation guards, each killed by a test.
+- `docs/fencing-recovery-requests.md`, `docs/operation-grants-manager.md`: the regulated profile's identity model, what is signed, where it is enforced, key provisioning for development, and what is not qualified.
+
+### Why
+In the regulated profile no approval counted, so dual-approval actions could never be approved. Approvals are now authenticated and bound to the immutable request and its target, and the execution boundary (the consumption, the authority log record and, for `placement_delete`, the host) proves them. Hardware-backed key custody, an external identity provider, host-side revocation and host-verified `operation_release` approvals (a release blocker for any regulated qualification claim) remain unqualified.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 11:20] - Kubernetes libraries 1.37, controller-runtime 0.25, cel-go 0.29 and the other Go dependencies
 **Author:** @wrkode (William Rizzo)
 
@@ -22,7 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `api/infra.virtrigaud.io/v1beta1/vmimage_types.go`: `spec.source.http.format` is limited to `raw` and `qcow2` by a pattern. controller-gen 0.21 and later drops a field's enum when its type has one, so the regenerated CRD would have admitted every image format.
 - `internal/providers/vsphere/reconfigure.go`: an unset number of cores per socket, which govmomi now reports as nil, is read as one, as vCenter documents.
-
 - `internal/controller/provider_inuse_envtest_test.go`, `provider_capabilities_refresh_envtest_test.go`: the Provider controller gets the uncached reader, as in the manager. Without it the live in-use check read through the cache, which now refuses a paged list.
 
 ### Added

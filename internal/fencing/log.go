@@ -254,6 +254,12 @@ type LogApproval struct {
 	// IdentityDigest is the approver's identity digest (hex,
 	// IdentityDigest).
 	IdentityDigest string
+	// ApproverCertificate and ApproverSignature are, for an approval
+	// counted under the regulated profile, the approver certificate (DER)
+	// and the approver's signature over the request's uid and spec digest;
+	// both unset otherwise (and always for the requester's entry).
+	ApproverCertificate []byte
+	ApproverSignature   []byte
 }
 
 // ConsumedRequest is what a request_consumed record records.
