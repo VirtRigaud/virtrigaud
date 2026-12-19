@@ -131,13 +131,6 @@ func TestVMCloneCustomizationValidator_WarnsNeverRefuses(t *testing.T) {
 	warnings, err = v.ValidateDelete(ctx, cloneWithSecrets())
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
-
-	_, err = v.ValidateCreate(ctx, &VirtualMachine{})
-	assert.Error(t, err)
-	_, err = v.ValidateUpdate(ctx, &VMClone{}, &VirtualMachine{})
-	assert.Error(t, err)
-	_, err = v.ValidateUpdate(ctx, &VirtualMachine{}, &VMClone{})
-	assert.Error(t, err)
 }
 
 // TestCustomizationWarnings_StayWithinTheBudget: even the most fields the CRD

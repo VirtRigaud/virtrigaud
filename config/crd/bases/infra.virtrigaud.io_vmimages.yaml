@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.17.2
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: vmimages.infra.virtrigaud.io
 spec:
   group: infra.virtrigaud.io
@@ -577,24 +577,21 @@ spec:
                         - sha512
                         type: string
                       format:
-                        allOf:
-                        - enum:
-                          - qcow2
-                          - raw
-                          - vmdk
-                          - vhd
-                          - vhdx
-                          - iso
-                          - ova
-                          - ovf
-                        - enum:
-                          - raw
-                          - qcow2
                         description: |-
                           Format is the format of the image at url: raw or qcow2. Acted on by the
                           cloudhypervisor provider only, which reads an unset format as raw. The
                           agent may refuse a format it does not support yet (reason
                           IMAGE_FORMAT_UNSUPPORTED). Not read by the other providers.
+                        enum:
+                        - qcow2
+                        - raw
+                        - vmdk
+                        - vhd
+                        - vhdx
+                        - iso
+                        - ova
+                        - ovf
+                        pattern: ^(raw|qcow2)$
                         type: string
                       headers:
                         additionalProperties:

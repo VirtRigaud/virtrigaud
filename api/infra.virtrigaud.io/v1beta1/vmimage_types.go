@@ -299,12 +299,15 @@ type HTTPImageSource struct {
 	// +kubebuilder:validation:Pattern="^https?://.*"
 	URL string `json:"url"`
 
+	// The narrower set is a Pattern, not an Enum: controller-gen (v0.21 and
+	// later) keeps only ImageFormat's own Enum when a field repeats the marker.
+
 	// Format is the format of the image at url: raw or qcow2. Acted on by the
 	// cloudhypervisor provider only, which reads an unset format as raw. The
 	// agent may refuse a format it does not support yet (reason
 	// IMAGE_FORMAT_UNSUPPORTED). Not read by the other providers.
 	// +optional
-	// +kubebuilder:validation:Enum=raw;qcow2
+	// +kubebuilder:validation:Pattern="^(raw|qcow2)$"
 	Format ImageFormat `json:"format,omitempty"`
 
 	// Headers contains HTTP headers to include in the request. Not acted on:

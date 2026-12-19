@@ -669,6 +669,7 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "8da97394.virtrigaud.io",
+		Controller:             controllerDefaults(),
 		// Secrets are cached in every namespace unless --secret-cache-namespaces
 		// restricts the informer (per-namespace Secret grants); CertificateRequests
 		// are cached in the enrolment namespace only (development builds with

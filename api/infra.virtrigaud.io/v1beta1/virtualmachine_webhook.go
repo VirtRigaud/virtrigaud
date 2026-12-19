@@ -23,11 +23,9 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -94,7 +92,7 @@ type VirtualMachineValidator struct {
 // disk size.
 type VirtualMachineDiskSizeValidator = VirtualMachineValidator
 
-var _ webhook.CustomValidator = &VirtualMachineValidator{}
+var _ admission.Validator[*VirtualMachine] = &VirtualMachineValidator{}
 
 // SetupVirtualMachineWebhooksWithManager registers the VirtualMachine
 // validating webhook and the VMClass disk-size webhook with the disk-size
@@ -122,8 +120,7 @@ func SetupDiskSizeWebhooksWithManager(mgr ctrl.Manager, maxDiskSize *resource.Qu
 // setupVirtualMachineWebhook registers v as the VirtualMachine validating
 // webhook.
 func setupVirtualMachineWebhook(mgr ctrl.Manager, v *VirtualMachineValidator) error {
-	if err := ctrl.NewWebhookManagedBy(mgr).
-		For(&VirtualMachine{}).
+	if err := ctrl.NewWebhookManagedBy(mgr, &VirtualMachine{}).
 		WithValidator(v).
 		Complete(); err != nil {
 		return fmt.Errorf("register the VirtualMachine validating webhook: %w", err)
@@ -134,11 +131,7 @@ func setupVirtualMachineWebhook(mgr ctrl.Manager, v *VirtualMachineValidator) er
 // ValidateCreate refuses a VirtualMachine with a reboot request too far in
 // the future or (with a ceiling) a spec.disks entry above the ceiling, and
 // warns when its Provider does not attach spec.disks.
-func (v *VirtualMachineValidator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
-	vm, ok := obj.(*VirtualMachine)
-	if !ok {
-		return nil, fmt.Errorf("expected a VirtualMachine object but got %T", obj)
-	}
+func (v *VirtualMachineValidator) ValidateCreate(ctx context.Context, vm *VirtualMachine) (admission.Warnings, error) {
 	return v.unattachedDisksWarnings(ctx, vm), v.validate(ctx, nil, vm)
 }
 
@@ -148,15 +141,7 @@ func (v *VirtualMachineValidator) ValidateCreate(ctx context.Context, obj runtim
 // Values it keeps are admitted whatever they are, and an update of a
 // VirtualMachine that is being deleted is always admitted. It warns when the
 // VM's Provider does not attach spec.disks.
-func (v *VirtualMachineValidator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	vm, ok := newObj.(*VirtualMachine)
-	if !ok {
-		return nil, fmt.Errorf("expected a VirtualMachine object but got %T", newObj)
-	}
-	old, ok := oldObj.(*VirtualMachine)
-	if !ok {
-		return nil, fmt.Errorf("expected a VirtualMachine object but got %T", oldObj)
-	}
+func (v *VirtualMachineValidator) ValidateUpdate(ctx context.Context, old, vm *VirtualMachine) (admission.Warnings, error) {
 	// Nothing an update of a VM being deleted sets is acted on (the operator
 	// neither reboots it nor grows its disks), and refusing one could hold
 	// up the finalizer removal that completes the deletion.
@@ -167,7 +152,7 @@ func (v *VirtualMachineValidator) ValidateUpdate(ctx context.Context, oldObj, ne
 }
 
 // ValidateDelete always admits.
-func (v *VirtualMachineValidator) ValidateDelete(_ context.Context, _ runtime.Object) (admission.Warnings, error) {
+func (v *VirtualMachineValidator) ValidateDelete(_ context.Context, _ *VirtualMachine) (admission.Warnings, error) {
 	return nil, nil
 }
 

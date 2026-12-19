@@ -22,9 +22,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -57,14 +55,13 @@ const maxWarnedPaths = 8
 // +kubebuilder:object:generate=false
 type VMCloneCustomizationValidator struct{}
 
-var _ webhook.CustomValidator = &VMCloneCustomizationValidator{}
+var _ admission.Validator[*VMClone] = &VMCloneCustomizationValidator{}
 
 // SetupVMCloneWebhookWithManager registers the VMClone customization
 // validating webhook. Callers register it whenever webhook serving is
 // configured (see cmd/manager/main.go).
 func SetupVMCloneWebhookWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewWebhookManagedBy(mgr).
-		For(&VMClone{}).
+	if err := ctrl.NewWebhookManagedBy(mgr, &VMClone{}).
 		WithValidator(&VMCloneCustomizationValidator{}).
 		Complete(); err != nil {
 		return fmt.Errorf("register the VMClone customization webhook: %w", err)
@@ -74,11 +71,7 @@ func SetupVMCloneWebhookWithManager(mgr ctrl.Manager) error {
 
 // ValidateCreate admits the VMClone, with a warning naming the unused secret
 // fields of its spec.customization.
-func (v *VMCloneCustomizationValidator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	clone, ok := obj.(*VMClone)
-	if !ok {
-		return nil, fmt.Errorf("expected a VMClone object but got %T", obj)
-	}
+func (v *VMCloneCustomizationValidator) ValidateCreate(_ context.Context, clone *VMClone) (admission.Warnings, error) {
 	return customizationWarnings(clone), nil
 }
 
@@ -87,15 +80,7 @@ func (v *VMCloneCustomizationValidator) ValidateCreate(_ context.Context, obj ru
 // spec.customization. An update that leaves it as it was (the manager's
 // finalizer and metadata writes) and an update of a VMClone being deleted get
 // no warning.
-func (v *VMCloneCustomizationValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	clone, ok := newObj.(*VMClone)
-	if !ok {
-		return nil, fmt.Errorf("expected a VMClone object but got %T", newObj)
-	}
-	old, ok := oldObj.(*VMClone)
-	if !ok {
-		return nil, fmt.Errorf("expected a VMClone object but got %T", oldObj)
-	}
+func (v *VMCloneCustomizationValidator) ValidateUpdate(_ context.Context, old, clone *VMClone) (admission.Warnings, error) {
 	if clone.DeletionTimestamp != nil || equality.Semantic.DeepEqual(old.Spec.Customization, clone.Spec.Customization) {
 		return nil, nil
 	}
@@ -103,7 +88,7 @@ func (v *VMCloneCustomizationValidator) ValidateUpdate(_ context.Context, oldObj
 }
 
 // ValidateDelete always admits.
-func (v *VMCloneCustomizationValidator) ValidateDelete(_ context.Context, _ runtime.Object) (admission.Warnings, error) {
+func (v *VMCloneCustomizationValidator) ValidateDelete(_ context.Context, _ *VMClone) (admission.Warnings, error) {
 	return nil, nil
 }
 
