@@ -43,6 +43,13 @@
 # Start-up opens and recovers the operation store before READY=1. A large
 # store on slow storage can take longer than systemd's default start
 # timeout, so the unit sets its own (TimeoutStartSec=).
+# Shutdown order. The agent is ordered after vrtg-vm-shutdown.service, so at
+# a host shutdown or reboot it is stopped first (systemd stops in the reverse
+# of the start order): it takes on no new operation while the VMs are
+# stopped by vrtg-vm-shutdown.service, which in turn stops before the host
+# helpers, the network and the storage. KillMode=process leaves the VMs
+# running when the agent stops. An agent that systemd has not stopped yet
+# refuses new operations itself once systemd reports the shutdown (CauseHostShuttingDown).
 [Unit]
 Description=VirtRigaud per-host agent (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
@@ -50,6 +57,7 @@ Wants=network-online.target vrtg-agent-signer.service
 Wants=vrtg-helper-scope.socket vrtg-helper-vmm.socket vrtg-helper-fs.socket
 Requires=vrtg-agent-setup.service
 After=network-online.target local-fs.target vrtg-agent-setup.service vrtg-agent-signer.service
+After=vrtg-vm-shutdown.service
 After=vrtg-helper-scope.socket vrtg-helper-vmm.socket vrtg-helper-fs.socket
 StartLimitIntervalSec=300
 StartLimitBurst=10

@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -596,6 +597,50 @@ func TestOperation_KnownOpIDBeforeDefiniteRefusals(t *testing.T) {
 	}
 	if e.exec.total() != before {
 		t.Fatal("a conflicting delivery had an effect")
+	}
+}
+
+// TestOperation_HostShuttingDownTakesOnNothingNew: while the host shuts down,
+// an op_id the store has no trace of is refused UNATTESTED with the cause
+// host_shutting_down (never definite), recorded nowhere and performed
+// nowhere; an op_id the store already holds is still answered from its
+// record, and the same op_id is accepted once the host is up again.
+func TestOperation_HostShuttingDownTakesOnNothingNew(t *testing.T) {
+	var down atomic.Bool
+	e := newOpsEnv(t, func(o *server.Options) {
+		o.ShuttingDown = func(context.Context) bool { return down.Load() }
+	})
+	known := e.newOp(kCreate, "vm-1", randID(), 1, createReq("vm-1", nil))
+	task, err := e.send(known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitDone(task)
+	before := e.exec.total()
+
+	down.Store(true)
+	fresh := e.newOp(kCreate, "vm-2", randID(), 1, createReq("vm-2", nil))
+	_, err = e.send(fresh)
+	if status.Code(err) != codes.Unavailable || reasonOf(err) != contracts.UnattestedReason ||
+		causeOf(err) != server.CauseHostShuttingDown {
+		t.Fatalf("got %v (%s, %s), want Unavailable UNATTESTED host_shutting_down", err, reasonOf(err), causeOf(err))
+	}
+	if contracts.IsDefiniteNotPerformedReason(reasonOf(err)) {
+		t.Fatal("a refusal made for a shutdown must not be definite")
+	}
+	if v, err := e.store.AnswerOp(ctx(t), opstore.OpRef{EnrolmentID: fresh.id.EnrolmentID, OpID: fresh.id.OpID}, 0); err != nil || v.Found {
+		t.Fatalf("recorded: %+v %v", v, err)
+	}
+	if _, err := e.send(known); err != nil {
+		t.Fatalf("a known op_id is answered from its record during the shutdown: %v", err)
+	}
+	if n := e.exec.total(); n != before {
+		t.Fatalf("effects = %d, want %d", n, before)
+	}
+
+	down.Store(false)
+	if _, err := e.send(fresh); err != nil {
+		t.Fatalf("the same op_id after the host is up: %v", err)
 	}
 }
 

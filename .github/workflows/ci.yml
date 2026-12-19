@@ -117,7 +117,11 @@ jobs:
       - name: Download dependencies
         run: ./hack/retry.sh go mod download
 
-      - name: Vet and test (development build)
+      # Everything but the controller package (hack/test-dev.sh, scope
+      # `rest`); the controller package runs in the shards of the job below.
+      - name: Vet and test (development build, every package but the controller's)
+        env:
+          TEST_DEV_SCOPE: rest
         run: make test-dev
 
       # The host helper is built and tested without cgo, as it ships: the
@@ -178,6 +182,47 @@ jobs:
 
       - name: Launcher mutation builds
         run: make launcher-mutation
+
+  # The controller package (envtest, race detector) took about 27 of the 45
+  # minutes of the job above, nine tenths of it the one Ginkgo suite. It runs
+  # here in parallel shards (hack/shard-tests.py): the ordinary tests by a
+  # checksum of their name, the Ginkgo specs by source file, weighted by
+  # hack/test-shard-weights.txt. Every shard first proves that the shards run
+  # every test and spec of the package exactly once.
+  test-dev-controller:
+    name: Test (development build, controller shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The controller tests that render the chart skip without helm.
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
+        with:
+          version: 'v3.17.2'
+
+      - name: Download dependencies
+        run: ./hack/retry.sh go mod download
+
+      - name: Test the controller package (development build, shard ${{ matrix.shard }} of 4)
+        env:
+          TEST_DEV_SCOPE: controller
+          TEST_DEV_SHARD: ${{ matrix.shard }}/4
+        run: make test-dev
 
   # ADR-0008 Tier 2: exercise go-libvirt against a REAL libvirtd via the built-in
   # test:///default driver (no KVM, no qemu, no privilege). This is what proves
@@ -1049,7 +1094,7 @@ jobs:
     # are left out on purpose).
     name: CI Summary
     runs-on: ubuntu-22.04
-    needs: [test, test-dev, libvirt-integration, lint, security, govulncheck, project-metadata, licenses, generate, build, build-tools, build-images-pr, helm, conformance, integration, catalog-validation, proto-breaking, api-conversion-tests]
+    needs: [test, test-dev, test-dev-controller, libvirt-integration, lint, security, govulncheck, project-metadata, licenses, generate, build, build-tools, build-images-pr, helm, conformance, integration, catalog-validation, proto-breaking, api-conversion-tests]
     if: always()
     steps:
       - name: Checkout code

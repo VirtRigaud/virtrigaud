@@ -295,6 +295,10 @@ type Options struct {
 	// executor takes its VMs' output pipes; every other one is closed and
 	// dropped from the store.
 	HeldFDs []systemd.NamedFD
+	// ShuttingDown reports whether the host is shutting down; while it does,
+	// the agent takes on no new operation (see server.Options.ShuttingDown).
+	// Nil means never (tests).
+	ShuttingDown func(ctx context.Context) bool
 	// Log is the agent's logger: one structured line per start-up step,
 	// refusal, quarantine and operation event; never request bytes, keys or
 	// secrets.
@@ -951,7 +955,8 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	srv, err := server.New(server.Options{Agent: agent, Credentials: d.creds, Version: d.o.Version,
 		JournalSchemaVersion: schema, Log: d.log.WithName("server"), Operations: ops, Inventory: coll, Freezes: freezes,
 		Renewals: renewals, LogProviderRefusals: config.DevBuild, Authority: authority, Storage: d.stor.source(),
-		Network: d.stor.netSource(), VMNetwork: d.stor.vmNetSource(), Residue: d.stor.residueSource(), Clock: corroborator})
+		Network: d.stor.netSource(), VMNetwork: d.stor.vmNetSource(), Residue: d.stor.residueSource(), Clock: corroborator,
+		ShuttingDown: d.o.ShuttingDown})
 	if err != nil {
 		closeStore()
 		return err

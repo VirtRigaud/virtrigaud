@@ -179,6 +179,13 @@ make test
 # detector (hack/test-dev.sh). Needs helm
 make test-dev
 
+# CI runs the same in parts (hack/test-dev.sh); hack/shard-tests.py splits the
+# controller package so that every test and Ginkgo spec runs in exactly one shard:
+#   TEST_DEV_SCOPE=rest make test-dev                            every package but the controller's
+#   TEST_DEV_SCOPE=controller TEST_DEV_SHARD=2/4 make test-dev   shard 2 of 4 of the controller package
+# To prove the shards cover every controller test and spec exactly once:
+#   hack/shard-tests.py check ./internal/controller 4 -tags virtrigaud_dev
+
 # Integration tests under test/integration/ (no cluster needed)
 make test-integration
 

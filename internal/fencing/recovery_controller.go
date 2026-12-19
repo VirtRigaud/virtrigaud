@@ -43,6 +43,7 @@ import (
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 )
 
 // Recovery request conditions and reasons.
@@ -255,11 +256,46 @@ func (r *RecoveryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return err
 		}
 	}
+	metrics.SetRecoveryRequestsSource(r.requestCounts)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fencingrecoveryrequest").
 		For(&infrav1alpha1.FencingRecoveryRequest{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&infrav1alpha1.FencingRecoveryApproval{}, handler.EnqueueRequestsFromMapFunc(approvalToRequest)).
 		Complete(r)
+}
+
+// recoveryCountTimeout bounds the list a metrics scrape makes of the requests.
+const recoveryCountTimeout = 5 * time.Second
+
+// requestCounts counts the FencingRecoveryRequests by Provider, action and
+// phase, from the manager's cache, for virtrigaud_fencing_recovery_requests.
+// A list that fails yields no series for that scrape.
+func (r *RecoveryReconciler) requestCounts() map[metrics.RecoveryRequestKey]int {
+	ctx, cancel := context.WithTimeout(context.Background(), recoveryCountTimeout)
+	defer cancel()
+	var list infrav1alpha1.FencingRecoveryRequestList
+	if err := r.Client.List(ctx, &list); err != nil {
+		return nil
+	}
+	return countRecoveryRequests(list.Items)
+}
+
+// countRecoveryRequests groups requests by Provider, action and phase.
+func countRecoveryRequests(items []infrav1alpha1.FencingRecoveryRequest) map[metrics.RecoveryRequestKey]int {
+	out := map[metrics.RecoveryRequestKey]int{}
+	for i := range items {
+		fr := &items[i]
+		phase := string(fr.Status.Phase)
+		if phase == "" {
+			phase = "None"
+		}
+		out[metrics.RecoveryRequestKey{
+			Provider: fr.Namespace + "/" + fr.Spec.ProviderRef.Name,
+			Action:   string(fr.Spec.Action),
+			Phase:    phase,
+		}]++
+	}
+	return out
 }
 
 // approvalToRequest maps an approval to the request it names.
@@ -323,6 +359,9 @@ func (r *RecoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, fmt.Errorf("update FencingRecoveryRequest %s status: %w", req.NamespacedName, err)
 		}
 		if old != status.Phase {
+			if status.Phase.Terminal() {
+				metrics.RecordRecoveryOutcome(fr.Namespace+"/"+fr.Spec.ProviderRef.Name, string(fr.Spec.Action), string(status.Phase))
+			}
 			log.Info("fencing recovery request phase changed", "request", req.NamespacedName, "action", fr.Spec.Action,
 				"phase", status.Phase)
 			if r.Recorder != nil {

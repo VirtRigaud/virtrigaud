@@ -128,7 +128,7 @@ func (t *testRun) runStep(ctx context.Context, step TestStep, cleanup bool) Step
 	start := time.Now()
 	result := StepResult{Name: step.Name}
 
-	err := t.execStep(ctx, step, cleanup)
+	err := interruptedStepError(ctx, step.Name, start, t.execStep(ctx, step, cleanup))
 	if err != nil {
 		result.Status = StatusFailed
 		result.Error = err.Error()
@@ -137,6 +137,29 @@ func (t *testRun) runStep(ctx context.Context, step TestStep, cleanup bool) Step
 	}
 	result.Duration = time.Since(start)
 	return result
+}
+
+// interruptedStepPrefix starts the error of a step the run's interruption
+// ended.
+const interruptedStepPrefix = "interrupted after"
+
+// interruptedStepError names the interruption in the error of a step that
+// failed because the run was interrupted (ctx cancelled, not timed out): a
+// wait says so itself, but a step that was cancelled in the middle of a call
+// (a create whose request was in flight) fails with the raw "context canceled"
+// of the client, and which of the two a run reports must not depend on the
+// moment of the interrupt. An error that is not the interruption's (the step
+// failed first) is returned as it is.
+func interruptedStepError(ctx context.Context, step string, start time.Time, err error) error {
+	if err == nil || !errors.Is(ctx.Err(), context.Canceled) ||
+		strings.HasPrefix(err.Error(), interruptedStepPrefix) {
+		return err
+	}
+	// Some client errors carry the cancellation as text only.
+	if !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), context.Canceled.Error()) {
+		return err
+	}
+	return fmt.Errorf("%s %v in step %s: %w", interruptedStepPrefix, time.Since(start).Round(time.Millisecond), step, err)
 }
 
 // execStep substitutes the step's variables and performs it.
