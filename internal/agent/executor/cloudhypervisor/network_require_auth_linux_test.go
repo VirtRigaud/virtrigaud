@@ -162,3 +162,19 @@ func TestRequireNetworkAuthorizationResumedSteps(t *testing.T) {
 		assert.Equal(t, opstore.StateCompleted, x2.run(vm2, b2, kPowerOn, nil).State)
 	})
 }
+
+// UnauthorizedNICVMs counts the VMs with a NIC recorded without an
+// authorisation (the ones requiring authorisations does not stop), and not
+// the authorised ones or those without NICs.
+func TestUnauthorizedNICVMs(t *testing.T) {
+	x, _ := newNetHx(t)
+	n, err := x.exec.UnauthorizedNICVMs()
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-a", rid(), kCreate, authPayload(t, `[{"Name":"dev"}]`, nil)).State)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-b", rid(), kCreate, authPayload(t, `[{"Name":"eth0"}]`, devAuth("eth0"))).State)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-c", rid(), kCreate, authPayload(t, ``, nil)).State)
+	n, err = x.exec.UnauthorizedNICVMs()
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+}

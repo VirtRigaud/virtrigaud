@@ -228,6 +228,24 @@ func (e *Executor) SetRequireNetworkAuthorization(require bool) {
 	e.requireAuth = require
 }
 
+// UnauthorizedNICVMs returns how many VMs of this host have a NIC recorded
+// without a network authorisation: the VMs a requirement for authorisations
+// does not stop (they keep running, their TAPs stay up), which an operator
+// must stop or recreate.
+func (e *Executor) UnauthorizedNICVMs() (int, error) {
+	recs, err := e.rec.all()
+	if err != nil {
+		return 0, fmt.Errorf("cloudhypervisor: list the VM records: %w", err)
+	}
+	count := 0
+	for _, rec := range recs {
+		if slices.ContainsFunc(rec.NICs, func(n nicRecord) bool { return n.Authorized == nil }) {
+			count++
+		}
+	}
+	return count, nil
+}
+
 // requiresNetworkAuth reports whether NICs without an authorisation are
 // refused.
 func (e *Executor) requiresNetworkAuth() bool {
