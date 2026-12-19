@@ -18,6 +18,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/netmac"
+	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -128,6 +130,30 @@ func checkNetworkAuthorization(kind providerv1.OperationKind, req any, vmUID str
 		}
 	}
 	return nil
+}
+
+// checkPowerNICsAuthorized refuses, when this agent requires network
+// authorisations, a power-on or reboot that carries none while the host holds
+// NICs of the VM's placement (the VMNetwork source reads them back). A
+// request carries no NIC list, so admission asks the host; a source that is
+// absent or cannot answer leaves the decision to the executor, which refuses
+// it too (not performed, nothing changes).
+func (s *Server) checkPowerNICsAuthorized(verified *grantverify.Verified, body *providerv1.GrantBody) error {
+	if !s.opts.RequireNetworkAuthorization || s.opts.VMNetwork == nil || guard.Off(guard.AdmitRequireAuthPower) {
+		return nil
+	}
+	if verified.Kind != providerv1.OperationKind_OPERATION_KIND_POWER_ON && verified.Kind != providerv1.OperationKind_OPERATION_KIND_REBOOT {
+		return nil
+	}
+	pr, ok := verified.Request.(*providerv1.PowerRequest)
+	if !ok || pr.GetNetworkAuthorization() != nil {
+		return nil
+	}
+	nics, err := s.opts.VMNetwork.VMNetworkState(context.Background(), body.GetVmUid(), body.GetBindingId())
+	if err != nil || len(nics) == 0 {
+		return nil
+	}
+	return refuseAuth("the VM has %d NICs and the request carries no network authorisation, which this host requires", len(nics))
 }
 
 // refuseAuth is the refusal of a network authorisation for the reason in

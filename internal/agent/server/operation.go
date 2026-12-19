@@ -386,6 +386,11 @@ func (s *Server) checkNew(verified *grantverify.Verified, view opstore.HostView,
 		return refusalWith(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error(),
 			map[string]string{MetadataCause: CauseNetworkNotRealisable})
 	}
+	if err := s.checkPowerNICsAuthorized(verified, body); err != nil {
+		audit("refused", grantverify.ReasonGrantMismatch)
+		return refusalWith(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error(),
+			map[string]string{MetadataCause: CauseNetworkNotRealisable})
+	}
 	if !s.opts.Operations.Supports(verified.Kind) {
 		audit("refused", "unimplemented")
 		return status.Errorf(codes.Unimplemented, "this agent does not perform %s", verified.Kind)
