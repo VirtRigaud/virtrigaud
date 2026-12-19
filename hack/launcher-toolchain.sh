@@ -16,7 +16,10 @@
 #   hack/launcher-toolchain.sh --path   print the musl-gcc path
 #
 # MUSL_TARBALL, when set, names an already downloaded tarball to use instead
-# of downloading; it is checked against the same pin.
+# of downloading; it is checked against the same pin. PINNED_SOURCES_DIR,
+# when set, is where the verified tarball is kept and reused (CI caches it);
+# the download goes through hack/fetch-pinned.sh, which keeps only content
+# that matches the pin.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,6 +28,11 @@ cd "${REPO_ROOT}"
 MUSL_VERSION="1.2.6"
 MUSL_SHA256="d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a"
 MUSL_URL="https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz"
+# Tried in order when MUSL_URL fails; checked against the same pin.
+MUSL_MIRRORS=(
+	"https://sources.buildroot.net/musl/musl-${MUSL_VERSION}.tar.gz"
+	"https://sources.openwrt.org/musl-${MUSL_VERSION}.tar.gz"
+)
 PREFIX="${REPO_ROOT}/bin/musl-${MUSL_VERSION}"
 MUSL_GCC="${PREFIX}/bin/musl-gcc"
 
@@ -50,9 +58,8 @@ trap 'rm -rf "${work}"' EXIT
 
 tarball="${MUSL_TARBALL:-}"
 if [ -z "${tarball}" ]; then
-	tarball="${work}/musl-${MUSL_VERSION}.tar.gz"
-	echo "launcher-toolchain: downloading ${MUSL_URL}"
-	curl -fsSL --retry 5 --retry-delay 5 --max-time 900 -o "${tarball}" "${MUSL_URL}"
+	tarball="${PINNED_SOURCES_DIR:-${work}}/musl-${MUSL_VERSION}.tar.gz"
+	"${REPO_ROOT}/hack/fetch-pinned.sh" "${MUSL_URL}" "${MUSL_SHA256}" "${tarball}" "${MUSL_MIRRORS[@]}"
 fi
 got="$(sha256sum "${tarball}" | cut -d' ' -f1)"
 if [ "${got}" != "${MUSL_SHA256}" ]; then
