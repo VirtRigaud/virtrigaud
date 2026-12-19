@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 12:00] - Network hardening: the net helper watches bridge changes, bridges are identified by interface index, MTU is checked against the entry, an unreadable claim state fails closed (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/server/net_watch_linux.go`, `internal/agent/hostsup/server/server_linux.go`: the net helper subscribes to the kernel's link notifications (link group, and the bridge VLAN group where it exists). A notification that concerns a bridge or a bridge port, a socket overflow, an undecodable message, the helper's start and a reopened socket each make one full look (links and ports' VLANs read once), which sets down every up, stamped TAP of the agent whose bridge no longer enforces its VLANs. Looks are coalesced and at least 50 ms apart, memory is the socket buffer and one datagram, the goroutine ends with the helper's context, a failed look is retried with a backoff. The periodic reconcile stays the backstop. Guards `helper-net-watch-bridge-events`, `-sets-down`, `-start-sync`, `-resync-on-overflow`, `-owned-only`.
+- `internal/agent/daemon/network_identity_dev.go`, `internal/agent/daemon/network_report_dev.go`, `internal/agent/daemon/network_dev.go`, `internal/agent/netlife/linuxbridge/linuxbridge_linux.go`, `internal/agent/netlife/netlife.go`: the agent records each bridge's interface index at attach and compares it at every report and before a TAP is made or re-asserted; another index is `BRIDGE_MISSING` and nothing is enslaved (`netlife.ErrBridgeChanged`). Guards `net-report-bridge-identity`, `net-bridge-identity-attach`.
+- `internal/agent/hostsup/server/net_linux.go`: the helper uses a bridge only when its primary name is the configured one (an alternative name is refused) and records the index it first saw, refusing TAP_ENSURE and set-up on another and setting a TAP up on one down; a TAP is set up only with its bridge's MTU. Guards `helper-net-bridge-name-exact`, `helper-net-bridge-identity`, `helper-net-forwarding-bridge-identity`, `helper-net-up-checks-mtu`.
+- `internal/agent/netlife/netlife.go`, `internal/agent/netlife/plan.go`, `internal/agent/netlife/linuxbridge/linuxbridge_linux.go`, `internal/agent/executor/cloudhypervisor/network_linux.go`: every activation carries the entry MTU (`AllowSet.ExpectMTU`); the backend sets a TAP down again and refuses when it reads back another; the network reconcile flags a running TAP whose MTU is not its entry's, re-asserts it and sets it down when that fails. Guards `net-activate-mtu-checked`, `net-plan-mtu-drift`.
+- `internal/agent/executor/cloudhypervisor/claimstate_linux.go`, `internal/agent/executor/cloudhypervisor/records_linux.go`, `internal/agent/executor/cloudhypervisor/executor_linux.go`, `internal/agent/daemon/residue_dev.go`: every read of the uid claims is a full one and keeps a host-level state, logged when it begins and ends and polled by the residue loop; a Create of a VM with nothing on the host is refused clean at its prepare step while a claim cannot be read. Guard `ch-uid-claims-readable-gate`.
+- `internal/agent/internal/guard/guard.go`: the 14 guards above, registered in `All()`.
+- Tests: `internal/agent/hostsup/server/net_watch_linux_test.go` (fake event source, latency, restart, overflow, identity, name), `internal/agent/daemon/network_identity_internal_dev_test.go`, `internal/agent/netlife/mtu_test.go`, `internal/agent/netlife/linuxbridge/{bridge_identity,mtu}_linux_test.go`, `internal/agent/executor/cloudhypervisor/{claimstate,claimstate_internal,network_config_mtu}_linux_test.go`, `internal/controller/virtualmachine_network_claims_unreadable_test.go`.
+
+### Changed
+- `internal/controller/virtualmachine_network_claims.go`: an address claim that cannot be read when a stored request is checked is the claim store unavailable (VM held, nothing sent), no longer reported as a claim the VM does not hold.
+- `docs/network-catalogue.md`, `docs/per-host-agent-development.md`: the fail-closed latency is now the watch's (about a millisecond on a fake host in tests; the lab measures the real one), with the report period as the backstop; a section on the four checks and on guest-visible MTU, which is verified in the lab from inside the guest.
+
+### Why
+A bridge that stopped filtering VLANs kept merged segments forwarding for up to a report period, a bridge was matched by name alone, an entry's MTU was never read back, and an unreadable claim state made each VM in doubt rather than one host problem.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 11:15] - Recovery and cleanup metrics, shutdown unit ordering, sharded controller tests in CI, a vcts flake (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -4000,6 +4000,56 @@ orphaned TAPs through a fenced operation, and a lab-validated run (the
 nested lab script `test/agent-lab/ch-boot/network.sh` is written but has not
 been run).
 
+#### Network hardening (development builds)
+
+Four checks keep the VM network failing closed when the host changes under
+it:
+
+- **The helper watches the bridges.** The net helper subscribes to the
+  kernel's link notifications and, on a message that concerns a bridge or a
+  bridge port, sets down every up, stamped TAP of the agent whose bridge no
+  longer enforces what `TAP_SET_STATE` checked when it set the TAP up (the
+  bridge filters VLANs with 802.1Q, the TAP is exactly an access port of a
+  VLAN the configuration allows; the MTU is not part of it: a running VM is
+  not cut for a bridge's MTU). See [Bridge stops filtering](network-catalogue.md#access-vlan-entries-on-the-host)
+  for the latency and its bounds. The watch needs no new system call (the
+  helper already opens, binds and reads netlink sockets; the groups are joined
+  with `bind` and `setsockopt`). The agent's periodic reconcile is the
+  backstop and the only thing that sets a TAP up again. A helper restart
+  looks once at start.
+- **A bridge is its interface index, not its name.** The agent records the
+  index of each bridge at attach and compares it at every report and
+  `TAP_ENSURE`; a mismatch is `BRIDGE_MISSING` and nothing is enslaved. The
+  helper compares the name's primary form and its own record of the index.
+  A host or agent restart records the bridge as it is then: a bridge replaced
+  before the first look cannot be told from the right one, so replace a
+  bridge only with the agent and helper stopped, or restart them after.
+- **An unreadable claim state is one host problem.** A uid claim file, or the
+  claims directory, that cannot be read makes the executor log one error line
+  when it begins and one when it ends (the residue collector polls it every
+  ten seconds), and refuses a Create of a VM that has nothing on the host (no
+  record, no leaf, no VMM, all known) at its prepare step, clean, before any
+  claim, leaf, binding, record, TAP or VMM: the manager sends a new attempt
+  after its backoff and the refusals end when the claims can be read. A VM
+  with anything on the host is never refused clean (the unreadable claim may
+  be its own): its step is in doubt and it is held, as before. No new field
+  of the host answer carries this: the residue scan already lists an
+  unparsable claim (`Unrecorded`) and goes stale while the directory cannot be
+  listed. On the manager side, a VM that needs network address claims is held
+  with `ClaimStoreUnavailable` and nothing is sent whenever the claim store
+  cannot be read or written, at every place it is read (acquiring the claims
+  of a Create, and checking the claims of a request sent again or adopted).
+- **The guest's MTU.** The seed's cloud-init network-config gives each NIC the
+  guest MTU of its own authorisation, matched by the NIC's MAC. The agent
+  cannot read inside the guest, so it verifies what it can: the helper sets a
+  TAP up only while its MTU is its bridge's, every activation carries the
+  entry's MTU and the Linux bridge backend sets the TAP down again and
+  refuses when the TAP reads back with another, and the network reconcile
+  flags a running TAP whose MTU is not its entry's, re-asserts it and sets it
+  down when that fails. The guest-visible MTU itself is verified in the lab
+  by a guest-side check (`ip link` in the guest, or the largest frame that
+  passes with the do-not-fragment bit set), not by the agent.
+
 ### Per-binding project quotas and labels (development builds)
 
 A VM can write to its own disks, and with write access it can allocate
