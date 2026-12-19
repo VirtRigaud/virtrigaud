@@ -391,6 +391,9 @@ var _ = Describe("Network catalogue authorisation of Cloud Hypervisor VMs (envte
 		}, "40s", "100ms").Should(Succeed())
 		e.failPower.Store(nil)
 		powerCalls := e.delivered(providerv1.Provider_Power_FullMethodName)
+		// The refusal is reported by the reconcile after the one that
+		// superseded the attempt, in a write of its own.
+		expectNetworkReason(ctx, key, reason)
 		Consistently(func(g Gomega) {
 			g.Expect(e.delivered(providerv1.Provider_Power_FullMethodName)).To(Equal(powerCalls), "nothing is sent")
 			g.Expect(e.target.FinishTasks()).To(Succeed())
