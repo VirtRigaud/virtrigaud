@@ -112,6 +112,7 @@ func startCapabilityRefreshManager(ns string, reader ProviderCapabilityReader) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&ProviderReconciler{
 		Client:                    mgr.GetClient(),
+		APIReader:                 mgr.GetAPIReader(),
 		Scheme:                    mgr.GetScheme(),
 		Recorder:                  mgr.GetEventRecorderFor("provider-controller"),
 		CapabilityReader:          reader,

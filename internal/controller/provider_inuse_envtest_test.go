@@ -66,9 +66,10 @@ func startProviderInUseManager(namespaces ...string) {
 	})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&ProviderReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("provider-controller"),
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorderFor("provider-controller"),
 	}).SetupWithManager(mgr)).To(Succeed())
 	mgrDone := make(chan struct{})
 	go func() {

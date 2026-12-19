@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `api/infra.virtrigaud.io/v1beta1/vmimage_types.go`: `spec.source.http.format` is limited to `raw` and `qcow2` by a pattern. controller-gen 0.21 and later drops a field's enum when its type has one, so the regenerated CRD would have admitted every image format.
 - `internal/providers/vsphere/reconfigure.go`: an unset number of cores per socket, which govmomi now reports as nil, is read as one, as vCenter documents.
 
+- `internal/controller/provider_inuse_envtest_test.go`, `provider_capabilities_refresh_envtest_test.go`: the Provider controller gets the uncached reader, as in the manager. Without it the live in-use check read through the cache, which now refuses a paged list.
+
 ### Added
 - Tests: every validating webhook refuses another kind on create and update; the manager's queue setting; a CPU change of a vSphere VM with unset cores per socket.
 
