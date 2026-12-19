@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -34,7 +35,6 @@ func probeRetryHarness(t *testing.T, kind providerv1.OperationKind, attempts int
 	h.opts = func(o *opstore.Options) {
 		o.StepDeadlines = map[providerv1.OperationKind]time.Duration{kind: 20 * time.Millisecond}
 		o.InspectAttempts = attempts
-		o.InspectBackoff = time.Millisecond
 		o.InspectBudget = 5 * time.Second
 	}
 	h.fresh()
@@ -118,14 +118,14 @@ func TestExecute_ConclusiveProbeIsNotRetried(t *testing.T) {
 func TestExecute_ProbeRetryStopsOnContextCancel(t *testing.T) {
 	h := newHarness(t)
 	h.opts = func(o *opstore.Options) {
-		o.StepDeadlines = map[providerv1.OperationKind]time.Duration{kReconfig: 20 * time.Millisecond}
+		o.StepDeadlines = map[providerv1.OperationKind]time.Duration{kPowerOff: 20 * time.Millisecond}
 		o.InspectBackoff = time.Minute
 		o.InspectBudget = time.Hour
 	}
 	h.fresh()
 	b := rid()
 	h.do(h.req("vm", b, kCreate, 1))
-	r := h.req("vm", b, kReconfig, 1)
+	r := h.req("vm", b, kPowerOff, 1)
 	h.mustAccept(r)
 	h.exec.block = make(chan struct{})
 	h.exec.probe = errors.New("VM scope not verified")
@@ -139,7 +139,127 @@ func TestExecute_ProbeRetryStopsOnContextCancel(t *testing.T) {
 	if time.Since(start) > 10*time.Second {
 		t.Fatal("cancel did not end the retry wait")
 	}
-	if v, _ := h.lookup(r); v.State == opstore.StateOutcomeUnknown {
-		t.Fatalf("cancelled operation recorded %v{%s}", v.State, v.Reason)
+	v, _ := h.lookup(r)
+	if v.State != opstore.StateExecuting {
+		t.Fatalf("cancelled operation recorded %v{%s}, want Executing", v.State, v.Reason)
+	}
+	if !v.Irrev {
+		t.Fatal("the step's intent was not kept")
+	}
+}
+
+// An irreversible step is decided by its goal check, which is retried too.
+func TestExecute_TransientGoalErrorIsRetried(t *testing.T) {
+	h := probeRetryHarness(t, kPowerOff, 5)
+	b := rid()
+	h.do(h.req("vm", b, kCreate, 1))
+	r := h.req("vm", b, kPowerOff, 1)
+	h.mustAccept(r)
+	h.exec.block = make(chan struct{})
+	h.exec.probeFailures, h.exec.probeErr = 2, errors.New("VM scope not verified")
+	v := h.run(r)
+	if v.State != opstore.StateFailedDirty || v.Reason != opstore.ReasonStepDeadline {
+		t.Fatalf("state %v{%s}", v.State, v.Reason)
+	}
+	if h.exec.probes != 3 {
+		t.Fatalf("%d probes, want 3", h.exec.probes)
+	}
+}
+
+// The budget, not the attempt cap, ends the retries of a probe that keeps
+// failing.
+func TestExecute_ProbeRetryBudgetExpiry(t *testing.T) {
+	h := newHarness(t)
+	h.opts = func(o *opstore.Options) {
+		o.StepDeadlines = map[providerv1.OperationKind]time.Duration{kReconfig: 20 * time.Millisecond}
+		o.InspectAttempts = 100000
+		o.InspectBackoff = 10 * time.Millisecond
+		o.InspectBudget = 150 * time.Millisecond
+	}
+	h.fresh()
+	b := rid()
+	h.do(h.req("vm", b, kCreate, 1))
+	r := h.req("vm", b, kReconfig, 1)
+	h.mustAccept(r)
+	h.exec.block = make(chan struct{})
+	h.exec.probe = errors.New("VM scope not verified")
+	v := h.run(r)
+	if v.State != opstore.StateOutcomeUnknown || v.Reason != opstore.ReasonProbeError {
+		t.Fatalf("state %v{%s}", v.State, v.Reason)
+	}
+	if h.exec.probes < 2 || h.exec.probes >= 100000 {
+		t.Fatalf("%d probes", h.exec.probes)
+	}
+}
+
+// A probe that notices its context ended but returns no error is not
+// evidence: the budget's end makes it a probe error.
+func TestExecute_ProbeThatEndsWithItsContextIsAnError(t *testing.T) {
+	h := newHarness(t)
+	h.opts = func(o *opstore.Options) {
+		o.StepDeadlines = map[providerv1.OperationKind]time.Duration{kReconfig: 20 * time.Millisecond}
+		o.InspectAttempts = 2
+		o.InspectBudget = 100 * time.Millisecond
+	}
+	h.fresh()
+	b := rid()
+	h.do(h.req("vm", b, kCreate, 1))
+	r := h.req("vm", b, kReconfig, 1)
+	h.mustAccept(r)
+	h.exec.block = make(chan struct{})
+	h.exec.probeHang = 1
+	v := h.run(r)
+	if v.State != opstore.StateOutcomeUnknown || v.Reason != opstore.ReasonProbeError {
+		t.Fatalf("state %v{%s}, want OutcomeUnknown{probe_error} and not a clean failure", v.State, v.Reason)
+	}
+}
+
+// Restart recovery probes once; a transient error leaves the step in doubt
+// and the run's retry decides it.
+func TestRecover_TransientProbeErrorIsLeftToTheRun(t *testing.T) {
+	h := newHarness(t)
+	h.fresh()
+	r := h.req("vm", rid(), kCreate, 1)
+	h.mustAccept(r)
+	h.crash = &journaltest.Crasher{Point: opstore.PointAfterEffect, N: 2}
+	_, _ = h.s.Execute(context.Background(), ref(r), nil)
+	// One failure for recovery's single probe, one for the run's first try.
+	h.exec.probeFailures, h.exec.probeErr = 2, errors.New("VM scope not verified")
+	refs := h.restart()
+	if len(refs) != 1 {
+		t.Fatalf("%d runnable operations, want 1", len(refs))
+	}
+	v, _ := h.lookup(r)
+	if v.State != opstore.StateCompleted {
+		t.Fatalf("op %v{%s}", v.State, v.Reason)
+	}
+}
+
+// Cancelling Recover returns the error and records nothing about the
+// operation in doubt.
+func TestRecover_CancelLeavesTheOperationInDoubt(t *testing.T) {
+	h := newHarness(t)
+	h.fresh()
+	r := h.req("vm", rid(), kCreate, 1)
+	h.mustAccept(r)
+	h.crash = &journaltest.Crasher{Point: opstore.PointAfterEffect, N: 2}
+	_, _ = h.s.Execute(context.Background(), ref(r), nil)
+	_ = h.s.Close()
+	h.mem.Crash()
+	h.crash = nil
+	h.exec.probeHang = 2
+	s := h.open()
+	if err := s.EstablishContinuity(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if _, err := s.Recover(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("recover: %v, want context canceled", err)
+	}
+	h.exec.probeHang = 0
+	v, _ := h.lookup(r)
+	if v.State == opstore.StateOutcomeUnknown {
+		t.Fatalf("op recorded %v{%s}", v.State, v.Reason)
 	}
 }

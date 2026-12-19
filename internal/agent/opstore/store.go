@@ -100,10 +100,12 @@ type Options struct {
 	// DefaultStepDeadline.
 	StepDeadlines map[providerv1.OperationKind]time.Duration
 	// InspectAttempts, InspectBackoff and InspectBudget bound the retry of
-	// an inspection or goal check that fails to read its evidence (an
-	// error, not an indeterminate answer): at most InspectAttempts tries,
-	// waiting InspectBackoff before the second and doubling after, within
-	// InspectBudget in all. Zero uses DefaultInspectAttempts,
+	// an inspection or goal check of a running operation that fails to read
+	// its evidence (an error, not an indeterminate answer): waiting
+	// InspectBackoff before the second try, doubling after (up to five
+	// seconds), within InspectBudget in all, and at most InspectAttempts
+	// tries as a safety cap. Restart recovery tries each probe once and
+	// leaves a failed one to the retry of the run. Zero uses DefaultInspectAttempts,
 	// DefaultInspectBackoff and DefaultInspectBudget. Only when they are
 	// spent is the operation recorded OutcomeUnknown{probe_error}.
 	InspectAttempts int

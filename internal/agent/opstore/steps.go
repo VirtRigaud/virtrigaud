@@ -823,15 +823,16 @@ func refOf(rec *pb.OpRecord) OpRef {
 // Defaults of the probe retry (Options.InspectAttempts, InspectBackoff and
 // InspectBudget).
 const (
-	// DefaultInspectAttempts is the most times one inspection or goal check
-	// is tried when it keeps failing to read its evidence.
-	DefaultInspectAttempts = 5
+	// DefaultInspectAttempts is a safety cap on the tries of one inspection
+	// or goal check that keeps failing to read its evidence; the budget
+	// normally ends the retries first.
+	DefaultInspectAttempts = 15
 	// DefaultInspectBackoff is the wait before the second attempt; it
 	// doubles for each later one.
-	DefaultInspectBackoff = 500 * time.Millisecond
+	DefaultInspectBackoff = time.Second
 	// DefaultInspectBudget bounds the time one inspection or goal check may
 	// spend in all its attempts and waits.
-	DefaultInspectBudget = 20 * time.Second
+	DefaultInspectBudget = time.Minute
 )
 
 // maxInspectBackoff caps the wait between two attempts of a probe.
@@ -843,8 +844,10 @@ const maxInspectBackoff = 5 * time.Second
 // yet and trying again is safe. A probe that returns without an error is
 // final, whatever evidence it reports: an indeterminate answer is conclusive
 // and is never retried. The attempts, each wait and the total time are
-// bounded (Options.InspectAttempts, InspectBackoff, InspectBudget); the
-// waits end when ctx does. It returns nil, or the last attempt's error:
+// bounded (Options.InspectAttempts, InspectBackoff, InspectBudget; with the
+// defaults the waits are 1, 2, 4, 5, 5 ... seconds and the budget of a minute
+// ends the retries); the waits end when ctx does. An answer that arrives
+// after the budget or ctx ended counts as an error. It returns nil, or the last attempt's error:
 // the caller then records OutcomeUnknown{probe_error} and never guesses.
 func (s *Store) probeWithRetry(ctx context.Context, probe func(ctx context.Context) error) error {
 	attempts, backoff, budget := s.opts.InspectAttempts, s.opts.InspectBackoff, s.opts.InspectBudget
@@ -861,7 +864,14 @@ func (s *Store) probeWithRetry(ctx context.Context, probe func(ctx context.Conte
 	defer cancel()
 	var err error
 	for attempt := 1; ; attempt++ {
-		if err = probe(budgetCtx); err == nil || ctx.Err() != nil || attempt >= attempts {
+		err = probe(budgetCtx)
+		if err == nil && budgetCtx.Err() != nil {
+			// The answer came as the budget (or the context) ended: a probe
+			// that did not notice its context ended may have read nothing.
+			// It is an error, never evidence.
+			err = fmt.Errorf("inspection ended with its context: %w", budgetCtx.Err())
+		}
+		if err == nil || ctx.Err() != nil || attempt >= attempts {
 			return err
 		}
 		timer := time.NewTimer(backoff)

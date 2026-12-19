@@ -66,9 +66,13 @@ type testExec struct {
 	probeFailures int
 	probeErr      error
 	probes        int
-	block         chan struct{} // when set, Run waits on it (deadline tests)
-	started       chan struct{} // when set, Run sends on it before waiting on block
-	payload       map[string][]byte
+	// probeHang, when 1, makes a probe wait for its context to end and then
+	// answer without an error (a faulty executor); when 2, return the
+	// context's error.
+	probeHang int
+	block     chan struct{} // when set, Run waits on it (deadline tests)
+	started   chan struct{} // when set, Run sends on it before waiting on block
+	payload   map[string][]byte
 	// placements are VMs the world holds, by placementKey (Traces).
 	placements map[string]bool
 	// traceHook, when set, is called by Traces before it reads the world.
@@ -186,7 +190,10 @@ func (e *testExec) Run(ctx context.Context, op executor.Operation, st executor.S
 	return nil
 }
 
-func (e *testExec) Inspect(_ context.Context, op executor.Operation, st executor.Step) (executor.Evidence, error) {
+func (e *testExec) Inspect(ctx context.Context, op executor.Operation, st executor.Step) (executor.Evidence, error) {
+	if hung, err := e.hang(ctx); hung {
+		return executor.EvidenceAbsent, err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := e.probeFault(); err != nil {
@@ -198,7 +205,10 @@ func (e *testExec) Inspect(_ context.Context, op executor.Operation, st executor
 	return executor.EvidenceAbsent, nil
 }
 
-func (e *testExec) Goal(_ context.Context, op executor.Operation, st executor.Step) (bool, error) {
+func (e *testExec) Goal(ctx context.Context, op executor.Operation, st executor.Step) (bool, error) {
+	if hung, err := e.hang(ctx); hung {
+		return false, err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := e.probeFault(); err != nil {
@@ -267,6 +277,10 @@ func (h *harness) options() opstore.Options {
 			Hooks: journal.Hooks{Crash: func(p journal.Point) bool { return h.crash.At(p) }}},
 		Executor:    h.exec,
 		ReplayAudit: true,
+		// Short retry waits keep the tests fast; tests that need other
+		// bounds set them in h.opts.
+		InspectAttempts: 4,
+		InspectBackoff:  time.Millisecond,
 		Audit: func(ev opstore.AuditEvent) {
 			h.auditMu.Lock()
 			h.audit = append(h.audit, ev)
@@ -413,4 +427,24 @@ func (e *testExec) probeFault() error {
 		return e.probeErr
 	}
 	return e.probe
+}
+
+// hang waits for ctx to end when probeHang is set and reports the error the
+// probe answers with.
+func (e *testExec) hang(ctx context.Context) (bool, error) {
+	e.mu.Lock()
+	mode := e.probeHang
+	e.probes++
+	e.mu.Unlock()
+	if mode == 0 {
+		e.mu.Lock()
+		e.probes--
+		e.mu.Unlock()
+		return false, nil
+	}
+	<-ctx.Done()
+	if mode == 2 {
+		return true, ctx.Err()
+	}
+	return true, nil
 }
