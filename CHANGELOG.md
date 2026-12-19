@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 14:00] - A VM with no NICs can be created on a pool with a network catalogue (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/server/network_auth.go`: a Create whose network authorisation is present, version 1 and names no NICs is admitted, but only when the same signed request's networks list is empty (empty, `null` or `[]`). It is refused as not realisable when the Create asks for any network or the list does not decode. An absent authorisation states nothing and is handled as before; one with more than ten NICs, or any other invalid content, is still refused.
+- `internal/agent/executor/cloudhypervisor/network_auth_linux.go`: the executor accepts an authorisation of no NICs for a Create with no networks and still refuses one that names NICs the request does not ask for. A power-on or reboot of a NIC-less VM may carry the zero-NIC authorisation; one naming NICs the VM lacks is not performed.
+- `internal/controller/virtualmachine_network_auth.go`: documents that, in catalogue mode, a VM with no NICs is sent a present zero-NIC authorisation, distinct from the absent one of legacy mode (no wire change: the version field keeps the message non-empty on the wire).
+- `internal/agent/internal/guard/guard.go`, `docs/per-host-agent-development.md`: mutation guards `admit-zero-nics-no-networks` and `ch-net-zero-nic-auth-exact`, each killed by a test.
+
+### Why
+A VM without NICs on a HostPool with a network catalogue was sent an empty authorisation, which the agent refused as "0 NICs", so its Create was retried forever. A NIC-less VM is a legitimate request; the authorisation now states positively that the Create has none, bound to the signed request that carries the networks list, so a stripped or mismatched authorisation is never taken for "no networking needed".
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 11:00] - Authenticated time: Roughtime sources for the clock-floor reset and clock probation (development builds only)
 **Author:** @wrkode (William Rizzo)
 

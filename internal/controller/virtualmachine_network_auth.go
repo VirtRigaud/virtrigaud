@@ -405,7 +405,10 @@ func (r *VirtualMachineReconciler) persistNetworkRecord(ctx context.Context, vm 
 }
 
 // networkAuthorizationFor is the wire authorisation of g's decision, nil in
-// legacy mode. The MAC is left empty: the agent derives it from the VM.
+// legacy mode. In catalogue mode a VM with no NICs gets a present version 1
+// authorisation that names none: the signed statement that the Create has no
+// NICs, which the agent accepts only against an empty networks list. Nil
+// states nothing. The MAC is left empty: the agent derives it from the VM.
 func networkAuthorizationFor(g networkGate) *providerv1.NetworkAuthorization {
 	if !g.applies || !g.decision.Catalogue || !g.decision.Authorized() {
 		return nil

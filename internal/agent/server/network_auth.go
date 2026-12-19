@@ -18,12 +18,14 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
@@ -47,7 +49,9 @@ import (
 // mode's capabilities (the net helper filters TAPs: antispoof-mac for
 // MAC_ONLY, all three for STRICT).
 // It refuses:
-//   - a version other than 1, more than maxAuthorizedNICs NICs, an unnamed
+//   - a version other than 1, more than maxAuthorizedNICs NICs, an authorisation
+//     of no NICs (which states the VM has no network) for a Create that asks
+//     for networks, an unnamed
 //     NIC, a name used twice;
 //   - an access VLAN that the NIC's physical network does not report now
 //     (ready, filtering VLANs, the VLAN listed: the agent's configuration
@@ -101,7 +105,39 @@ func checkNetworkAuthorization(kind providerv1.OperationKind, req any, vmUID str
 	default:
 		return fmt.Errorf("%w: a %s carries no network authorisation", errNetworkNotRealisable, kind)
 	}
-	return checkAuthorization(r.GetNetworkAuthorization(), vmUID, physnets)
+	a := r.GetNetworkAuthorization()
+	if err := checkAuthorization(a, vmUID, physnets); err != nil {
+		return err
+	}
+	// A present authorisation with no NICs states that this realisation has
+	// none (an absent one states nothing). It is valid only against a Create
+	// that asks for no network: the Create's own NIC list is in the same
+	// signed request, so a Create that asks for NICs is never admitted
+	// under it.
+	if len(a.GetNics()) == 0 && kind == providerv1.OperationKind_OPERATION_KIND_CREATE && !guard.Off(guard.AdmitZeroNICsNoNetworks) {
+		if cr, ok := req.(*providerv1.CreateRequest); !ok || !asksNoNICs(cr.GetNetworksJson()) {
+			return refuseAuth("an authorisation of no NICs for a Create that asks for networks")
+		}
+	}
+	return nil
+}
+
+// refuseAuth is the refusal of a network authorisation for the reason in
+// format.
+func refuseAuth(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", errNetworkNotRealisable, fmt.Sprintf(format, args...))
+}
+
+// asksNoNICs reports whether a Create's networks_json asks for no NIC: empty,
+// null or an empty JSON array. Anything else (including what does not
+// decode) is taken to ask for NICs.
+func asksNoNICs(networksJSON string) bool {
+	raw := strings.TrimSpace(networksJSON)
+	if raw == "" || raw == "null" {
+		return true
+	}
+	var nets []json.RawMessage
+	return json.Unmarshal([]byte(raw), &nets) == nil && len(nets) == 0
 }
 
 // antiSpoofCapabilities are the capabilities a physical network must report
@@ -158,13 +194,13 @@ func vlanReportedOn(physnets []*providerv1.PhysnetState, physnet string, vlan ui
 }
 
 func checkAuthorization(a *providerv1.NetworkAuthorization, vmUID string, physnets []*providerv1.PhysnetState) error {
-	bad := func(format string, args ...any) error {
-		return fmt.Errorf("%w: %s", errNetworkNotRealisable, fmt.Sprintf(format, args...))
-	}
+	bad := refuseAuth
 	if a.GetVersion() != networkAuthorizationVersion {
 		return bad("version %d is not supported", a.GetVersion())
 	}
-	if n := len(a.GetNics()); n == 0 || n > maxAuthorizedNICs {
+	// No NICs is a valid statement (the VM has no network); whether it fits
+	// the request is checked by checkNetworkAuthorization.
+	if n := len(a.GetNics()); n > maxAuthorizedNICs {
 		return bad("%d NICs", n)
 	}
 	names := map[string]bool{}

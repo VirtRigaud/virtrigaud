@@ -2011,6 +2011,10 @@ const (
 	NetReportVLANFiltering Name = "net-report-vlan-filtering"
 	// AdmitAccessVLANReported: the agent admits a network authorisation naming an access VLAN only when the NIC's physical network is reported ready, filtering VLANs and listing that VLAN now.
 	AdmitAccessVLANReported Name = "admit-access-vlan-reported"
+	// AdmitZeroNICsNoNetworks: the agent admits a network authorisation of no NICs for a Create only when the Create's own networks list is empty.
+	AdmitZeroNICsNoNetworks Name = "admit-zero-nics-no-networks"
+	// CHNetZeroNICAuthExact: the executor accepts a network authorisation of no NICs for a Create with no networks, and refuses one that names NICs.
+	CHNetZeroNICAuthExact Name = "ch-net-zero-nic-auth-exact"
 	// HelperNetSegmentRefusalSetsDown: a TAP_ENSURE refused for its segment (a VLAN no longer allowed, a VLAN on a bridge that does not filter VLANs with 802.1Q, no VLAN on one that does) sets the existing up TAP down.
 	HelperNetSegmentRefusalSetsDown Name = "helper-net-segment-refusal-sets-down"
 
@@ -2476,7 +2480,7 @@ func All() []Name {
 		CHNetBridgeOncePerPhysnet, CHNetOneGateway,
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
-		NetReportVLANHelperAllowed, AdmitAccessVLANReported, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
+		NetReportVLANHelperAllowed, AdmitAccessVLANReported, AdmitZeroNICsNoNetworks, CHNetZeroNICAuthExact, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
 		HelperAuditListOwnBudget, HelperNetTapListBound, HelperNetTapListLinkBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal,
 		CHNetVLANFilteringNow, CHNetNICStateVLANReported, NetReportAllowsFollowHelper, NetReportRefreshBeforeRepair,
 		CHTempSweepOnlyTemps,

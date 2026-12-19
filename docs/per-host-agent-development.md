@@ -3971,7 +3971,7 @@ the stamp alone.
 `helper-net-bridge-configured`, `helper-net-owner-range`,
 `helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
 `ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-max-nics`,
-`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`, `ch-net-one-gateway`,
+`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`, `ch-net-one-gateway`, `admit-zero-nics-no-networks`, `ch-net-zero-nic-auth-exact`,
 `ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid`,
 `ch-net-deactivate-on-stop`, `helper-net-vlan-allowed`, `helper-net-vlan-enforceable`,

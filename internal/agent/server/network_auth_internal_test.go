@@ -115,6 +115,11 @@ func TestCheckAuthorization(t *testing.T) {
 	if err := checkAuthorization(authOf(noneNIC("eth0")), testVMUID, nil); err != nil {
 		t.Fatalf("untagged NONE: %v", err)
 	}
+	// No NIC is a valid statement (the VM has none); it is matched against
+	// the request by checkNetworkAuthorization.
+	if err := checkAuthorization(authOf(), testVMUID, nil); err != nil {
+		t.Fatalf("no NIC: %v", err)
+	}
 	eleven := authOf()
 	for i := 0; i < 11; i++ {
 		eleven.Nics = append(eleven.Nics, noneNIC(string(rune('a'+i))))
@@ -122,7 +127,6 @@ func TestCheckAuthorization(t *testing.T) {
 	for name, a := range map[string]*providerv1.NetworkAuthorization{
 		"version 0":        {Nics: []*providerv1.NICAuthorization{noneNIC("eth0")}},
 		"version 2":        {Version: 2, Nics: []*providerv1.NICAuthorization{noneNIC("eth0")}},
-		"no NIC":           authOf(),
 		"eleven NICs":      eleven,
 		"duplicate name":   authOf(noneNIC("eth0"), noneNIC("eth0")),
 		"no name":          edit(func(n *providerv1.NICAuthorization) { n.Name = "" }),
