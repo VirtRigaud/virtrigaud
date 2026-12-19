@@ -3646,14 +3646,15 @@ bridges must be isolated development networks.
    - `"required"`, the default when the setting is absent: a Create that
      asks for NICs and carries no authorisation is refused before it is
      admitted (a definite refusal, nothing recorded, with the network cause
-     the manager already reads, so the VM's `NetworkAuthorized`/Create
-     failure names why it did not start). The executor refuses it again
-     independently, and also refuses a power-on or reboot of a VM that has
-     NICs when the request carries none (the request carries no NIC list, so
-     this check is the executor's, not admission's: it is not performed and
-     has no effect). A Create that asks for no network, and a request with a
-     valid authorisation (a present zero-NIC authorisation included), are
-     unchanged.
+     the manager already reads, so the VM's Create failure names why it did
+     not start). A power-on or reboot that carries none is refused the same
+     way at admission when the host holds NICs of the VM's placement. The
+     executor refuses all three again independently, and also a power-on,
+     reboot or boot step run without its request (resumed after an agent
+     restart) of a VM that has a NIC recorded without an authorisation: that
+     operation is reported not performed and nothing changes. A Create that
+     asks for no network, and a request with a valid authorisation (a present
+     zero-NIC authorisation included), are unchanged.
    - `"legacy"`: the earlier behaviour. NICs without an authorisation go on
      the host's only physical network, skipping the catalogue entry and
      tenant checks (still refused when the host has several physical
@@ -3664,12 +3665,20 @@ bridges must be isolated development networks.
    The setting is for the whole agent, not per physical network: admission
    sees a request before any authorisation names a physical network, so it
    cannot tell which one an unauthorised NIC would use. It needs a `network`
-   or `networks` section. **Upgrade order:** upgrade the manager first (a
-   HostPool with a network catalogue always sends an authorisation to an
-   agent of API version 8 or later), then the agents. An agent upgraded
-   first refuses NICs from a manager that sends no authorisation (a HostPool
-   with no catalogue); set `"networkAuthorization": "legacy"` on those
-   hosts until the pool has a catalogue.
+   or `networks` section.
+
+   **Upgrade order and limits.** Only a development-build manager sends
+   authorisations: catalogue mode is off in a release build, so a release
+   manager never sends one, and an agent that requires one refuses every NIC
+   from it. Upgrade the manager first (a HostPool with a network catalogue
+   always sends an authorisation to an agent of API version 8 or later, a
+   present zero-NIC one included), then the agents. Hosts of a HostPool with
+   no catalogue need `"networkAuthorization": "legacy"` before or with the
+   agent upgrade. Turning `required` on does not stop VMs that already run
+   with a NIC realised without an authorisation: adoption and the network
+   reconcile keep their TAPs up, and the VM's next power-on or reboot is
+   refused. The agent logs a warning at start with the number of such VMs;
+   stop or recreate them under a catalogue entry.
 
    A host with several physical networks lists them in `networks` instead
    (never both), one to eight, each named once and each on a bridge of its
@@ -4021,7 +4030,7 @@ the stamp alone.
 `helper-net-bridge-configured`, `helper-net-owner-range`,
 `helper-net-stamp-required`, `helper-net-tun-only`, `helper-net-tap-shape`, `helper-net-open-rechecked`, `helper-net-no-ipv6-first`,
 `ch-net-tenant-fields-refused`, `ch-net-request-strict`, `ch-net-max-nics`,
-`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`, `ch-net-one-gateway`, `admit-zero-nics-no-networks`, `ch-net-zero-nic-auth-exact`, `admit-require-network-auth`, `ch-net-require-auth-create`, `ch-net-require-auth-power`, `config-network-auth-default-required`,
+`ch-net-unauthorized-one-physnet`, `ch-net-physnet-per-nic`, `ch-net-bridge-once-per-physnet`, `ch-net-one-gateway`, `admit-zero-nics-no-networks`, `ch-net-zero-nic-auth-exact`, `admit-require-network-auth`, `admit-require-auth-power`, `ch-net-require-auth-create`, `ch-net-require-auth-power`, `ch-net-require-auth-recorded`, `config-network-auth-default-required`,
 `ch-net-add-net-verified`,
 `ch-net-launch-releases`, `ch-net-relaunch-releases-earlier`, `ch-net-release-before-uid`,
 `ch-net-deactivate-on-stop`, `helper-net-vlan-allowed`, `helper-net-vlan-enforceable`,
