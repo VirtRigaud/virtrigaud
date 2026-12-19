@@ -318,11 +318,27 @@ func (s *Store) recoverOp(ctx context.Context, rec *pb.OpRecord, active bool) (s
 			steps = append(steps, &pb.Step{Name: p.Name, Once: p.Once, Irreversible: p.Irreversible})
 		}
 	}
+	// A witness without its step intent anywhere in the operation damages
+	// the store: it is found before any probe, so that a probe error on an
+	// earlier step (which stops the loop below) cannot hide it.
+	witnesses := make([]bool, len(steps))
 	for i, st := range steps {
 		w, err := s.witnessExists(id, i)
 		if err != nil {
 			return false, err
 		}
+		witnesses[i] = w
+		if w && !st.GetIntent() && !st.GetDone() {
+			rec.Steps = steps
+			if err := s.recoverUnknown(ctx, rec, ReasonInconsistentStore); err != nil {
+				return false, err
+			}
+			s.j.Quarantine(journal.LostInconsistentStore, "witness without its step intent")
+			return false, &journal.LostError{Reason: journal.LostInconsistentStore}
+		}
+	}
+	for i, st := range steps {
+		w := witnesses[i]
 		f := StepFacts{Once: st.GetOnce(), Irreversible: st.GetIrreversible(), Intent: st.GetIntent(), Done: st.GetDone(), Witness: w}
 		if f.NeedsInspection() {
 			ev, perr := s.exec.Inspect(ctx, op, stepOf(st))
