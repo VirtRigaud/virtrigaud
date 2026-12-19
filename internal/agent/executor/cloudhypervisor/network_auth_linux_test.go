@@ -295,4 +295,18 @@ func TestNetworkAuthorizedNoNICs(t *testing.T) {
 		assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
 		assert.Nil(t, n.tap(vm))
 	})
+
+	t.Run("power-on of a VM with a NIC under a zero-NIC authorisation", func(t *testing.T) {
+		x, n := newNetHx(t)
+		x.exec.SetPhysnetState(devPhysnet)
+		vm, b := "vm-a", rid()
+		require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, authPayload(t, `[{"Name":"eth0"}]`, devAuth("eth0"))).State)
+		require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+		before := *n.tap(vm)
+		v := x.run(vm, b, kPowerOn, powerPayload(t, providerv1.PowerOp_POWER_OP_ON, &providerv1.NetworkAuthorization{Version: 1}))
+		assert.Equal(t, opstore.ReasonNotPerformed, v.Reason)
+		require.NotNil(t, n.tap(vm), "the VM's NIC is kept")
+		assert.Equal(t, before, *n.tap(vm), "the NIC record is unchanged and the TAP stays down")
+		assert.False(t, n.tap(vm).up)
+	})
 }

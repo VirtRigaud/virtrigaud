@@ -100,7 +100,11 @@ func (e *Executor) currentPhysnet(name string) *providerv1.PhysnetState {
 // checkNoAuthorizedNICs refuses an authorisation of NICs for a Create that
 // asks for none. An authorisation that names no NICs is the manager's
 // statement that the VM has none, and is accepted; an absent one is too (the
-// request asks for no network, so there is nothing to authorise).
+// request asks for no network, so there is nothing to authorise). It is not
+// the only gate on the NIC count: for a Create that does ask for networks,
+// checkAuthorizedNICs requires the authorisation to name exactly as many NICs
+// (a zero-NIC authorisation is refused there), and a power-on or reboot is
+// checked against the NICs recorded on the VM.
 func checkNoAuthorizedNICs(auth *providerv1.NetworkAuthorization) error {
 	if len(auth.GetNics()) != 0 || (auth != nil && guard.Off(guard.CHNetZeroNICAuthExact)) {
 		return fmt.Errorf("%w: a network authorisation names NICs the request does not ask for", errRequest)
