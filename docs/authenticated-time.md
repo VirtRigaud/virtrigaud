@@ -151,9 +151,14 @@ Unknown fields are refused.
 The host side is unchanged: each source's name and key go into the host's `time-pins`
 file (see [Per-host agent (development)](per-host-agent-development.md)). A host pins
 the reset sources and the proof sources. Probation ends only on a proof from a pinned
-source that is not one of the reset's custody sources. Agents built before Roughtime
-proofs refuse them (an unknown field), so their probation does not end until they are
-upgraded.
+source that is not one of the reset's custody sources.
+
+**Mixed fleets.** The agent API version is not raised for authenticated time. An agent
+built before it refuses a Roughtime time proof and a reset record that carries time
+evidence as unknown fields: it stays in clock probation, and cannot be reset, until it
+is upgraded. That is fail closed. Upgrade the agents before configuring Roughtime
+sources (see
+[operation-grants-wire-shape.md](operation-grants-wire-shape.md#compatibility)).
 
 ## Trust model
 
@@ -200,9 +205,27 @@ upgraded.
   of the authenticated interval (from the earliest lower bound to the latest upper
   bound of the readings). A window that holds for only part of the interval is
   refused, since true time may lie on the other side of it.
-- **Evidence.** Every verified exchange is kept as `authtime.Evidence`: the protocol,
-  the blind, the previous reply, the nonce and the signed reply. `authtime.VerifyEvidence`
-  and `authtime.VerifyChain` verify it again offline, with nothing but the public keys.
+- **Evidence in the authority log.** A reset read from Roughtime sources archives its
+  evidence in the clock-floor reset record itself (`ClockFloorReset.time_evidence`),
+  which the authority log keeps with object-lock retention. There is one entry per
+  custody source, in query order, at most 16. Each entry holds the source and its
+  declared operator, the protocol, the public key and its digest (which must be the
+  record's custody key digest for that source), the blind, the nonce (chained to the
+  previous entry's reply), the signed reply (at most 2048 bytes), the measured round
+  trip and its bound. The manager refuses to record a reset read through the
+  authenticated time clock without the evidence of every custody source. Every record
+  with evidence is verified when it is built and whenever it is read back; a record
+  whose evidence does not verify is refused.
+- **Offline re-verification.** `fencing.VerifyResetTimeEvidence(reset, keys)` verifies
+  a reset record's evidence from the record alone. It checks one entry per custody
+  source, the key digests, the Roughtime chain and every reply's signatures and Merkle
+  path (`authtime.VerifyChain`), each round trip within its bound, and that the reset
+  floor is supported by the signed times: not below the earliest signed lower bound
+  by more than one second, nor above the earliest upper bound by more than five
+  minutes. An auditor passes `keys`, their own copy of the sources' public keys, so
+  that the keys embedded in the record are also checked against an independent copy.
+  For a single exchange, `authtime.VerifyEvidence` and `authtime.ReplyTime` do the
+  same.
 
 ## Independence
 
@@ -270,6 +293,5 @@ Not qualified, and not provided:
 - the development key-file time sources (`--dev-fencing-reset-time-source`,
   `--dev-fencing-time-proof-source`), which remain stand-ins and are never evidence;
 - the reset custody itself, which is still a development key file on the manager;
-- archival of the evidence in the authority log: the evidence is verifiable and
-  serialisable, but reset records carry the sources' names and key digests, not the
-  replies.
+- the time proofs that end probation: the host verifies them, but they are not
+  archived in the authority log.
