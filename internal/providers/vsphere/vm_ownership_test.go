@@ -67,13 +67,12 @@ func wireOwner(o contracts.ObjectIdentity) *providerv1.ObjectIdentity {
 }
 
 // vcenterCloneSemantics wraps the vim25 round-tripper so the simulator honours
-// CloneVM_Task's ExtraConfig the way vCenter does. vcsim (govmomi v0.52.0,
-// simulator/virtual_machine.go CloneVMTask) copies spec.config into a VALUE
-// copy of the new VM's config (`if dst, src := config, req.Spec.Config; ...`),
-// so it silently ignores spec.config.extraConfig, and it does not copy the
-// source VM's ExtraConfig to the clone either. vCenter does both: the clone
-// starts with the source's ExtraConfig and spec.config.extraConfig is applied
-// on top (a key set to "" is removed) as part of the same task.
+// CloneVM_Task's ExtraConfig the way vCenter does. vcsim (govmomi v0.56.2,
+// simulator/virtual_machine.go CloneVMTask) gives the new VM
+// spec.config.extraConfig, but does not copy the source VM's ExtraConfig to
+// the clone. vCenter does both: the clone starts with the source's ExtraConfig
+// and spec.config.extraConfig is applied on top (a key set to "" is removed)
+// as part of the same task.
 //
 // After a successful CloneVM_Task this fixture reconfigures the new VM with the
 // source's virtrigaud.* ExtraConfig followed by the spec's ExtraConfig, before
@@ -686,7 +685,7 @@ func TestCreate_OwnershipOverTheWire(t *testing.T) {
 	assert.True(t, contracts.IsInvalidSpec(err), "got %v", err)
 }
 
-// simTaskSerializer makes the govmomi v0.52.0 simulator safe for concurrent
+// simTaskSerializer makes the govmomi simulator safe for concurrent
 // ImagePrepare tests. The simulator runs each task on its own goroutine, and
 // VirtualMachine.Destroy_Task (UnregisterVM -> RemoveReference on
 // Datastore.Vm, under the VM lock) races with

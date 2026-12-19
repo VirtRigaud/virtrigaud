@@ -167,7 +167,7 @@ var _ = Describe("Cross-namespace VMClone target (envtest)", func() {
 			Scheme:                 k8sClient.Scheme(),
 			Metrics:                metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress: "0",
-			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		cp := &clonerProvider{cloneResp: contracts.CloneResponse{TargetVmID: tgt.Name + ".web"}}

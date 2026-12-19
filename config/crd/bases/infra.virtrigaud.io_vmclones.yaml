@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.17.2
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: vmclones.infra.virtrigaud.io
 spec:
   group: infra.virtrigaud.io
@@ -678,15 +678,6 @@ spec:
                       but not acted on in this release. The default is not enforced.
                     type: string
                   type:
-                    allOf:
-                    - enum:
-                      - FullClone
-                      - LinkedClone
-                      - InstantClone
-                    - enum:
-                      - FullClone
-                      - LinkedClone
-                      - InstantClone
                     default: FullClone
                     description: |-
                       Type specifies the clone type. FullClone (the default) copies the
@@ -698,6 +689,10 @@ spec:
                       LinkedCloneCrossNamespace when the target is in another namespace).
                       InstantClone is accepted but not acted on in this release: a full clone
                       is made. status.actualCloneType reports what was made.
+                    enum:
+                    - FullClone
+                    - LinkedClone
+                    - InstantClone
                     type: string
                 type: object
               source:

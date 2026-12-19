@@ -114,7 +114,7 @@ var _ = Describe("Clustered scheduling against committed capacity (envtest)", fu
 			Scheme:                 k8sClient.Scheme(),
 			Metrics:                metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress: "0",
-			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		provider := &envtestVMProvider{}
@@ -247,7 +247,7 @@ var _ = Describe("Placement-Provider field index registration (envtest)", func()
 			Scheme:                 k8sClient.Scheme(),
 			Metrics:                metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress: "0",
-			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect((&HostReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr)).To(Succeed())

@@ -22,10 +22,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -52,15 +50,14 @@ import (
 type HostPoolValidator struct{}
 
 // Compile-time assertion that HostPoolValidator satisfies the
-// controller-runtime CustomValidator contract.
-var _ webhook.CustomValidator = &HostPoolValidator{}
+// controller-runtime Validator contract.
+var _ admission.Validator[*HostPool] = &HostPoolValidator{}
 
 // SetupHostPoolWebhookWithManager registers the HostPool validating webhook.
 // Callers register it whenever webhook serving is configured (see
 // cmd/manager/main.go).
 func SetupHostPoolWebhookWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewWebhookManagedBy(mgr).
-		For(&HostPool{}).
+	if err := ctrl.NewWebhookManagedBy(mgr, &HostPool{}).
 		WithValidator(&HostPoolValidator{}).
 		Complete(); err != nil {
 		return fmt.Errorf("register the HostPool webhook: %w", err)
@@ -69,31 +66,19 @@ func SetupHostPoolWebhookWithManager(mgr ctrl.Manager) error {
 }
 
 // ValidateCreate checks every catalogue entry of the new HostPool.
-func (v *HostPoolValidator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	pool, ok := obj.(*HostPool)
-	if !ok {
-		return nil, fmt.Errorf("expected a HostPool object but got %T", obj)
-	}
+func (v *HostPoolValidator) ValidateCreate(_ context.Context, pool *HostPool) (admission.Warnings, error) {
 	return nil, hostPoolInvalid(pool, ValidateHostPoolNetworks(nil, pool.Spec.Networks))
 }
 
 // ValidateUpdate checks the catalogue entries the update adds or changes, and
 // refuses a change to an existing entry's physicalNetwork, segmentation, mtu
 // or antiSpoof. An update that leaves spec.networks as it was is admitted.
-func (v *HostPoolValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	pool, ok := newObj.(*HostPool)
-	if !ok {
-		return nil, fmt.Errorf("expected a HostPool object but got %T", newObj)
-	}
-	old, ok := oldObj.(*HostPool)
-	if !ok {
-		return nil, fmt.Errorf("expected a HostPool object but got %T", oldObj)
-	}
+func (v *HostPoolValidator) ValidateUpdate(_ context.Context, old, pool *HostPool) (admission.Warnings, error) {
 	return nil, hostPoolInvalid(pool, ValidateHostPoolNetworks(old.Spec.Networks, pool.Spec.Networks))
 }
 
 // ValidateDelete always admits.
-func (v *HostPoolValidator) ValidateDelete(_ context.Context, _ runtime.Object) (admission.Warnings, error) {
+func (v *HostPoolValidator) ValidateDelete(_ context.Context, _ *HostPool) (admission.Warnings, error) {
 	return nil, nil
 }
 

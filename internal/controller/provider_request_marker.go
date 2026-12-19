@@ -241,7 +241,7 @@ func operationOutcomeManagers(obj metav1.Object) []string {
 	field := `"f:` + operationOutcomeAnnotation + `"`
 	var out []string
 	for _, mf := range obj.GetManagedFields() {
-		if mf.FieldsV1 != nil && strings.Contains(string(mf.FieldsV1.Raw), field) {
+		if mf.FieldsV1 != nil && strings.Contains(mf.FieldsV1.GetRawString(), field) {
 			out = append(out, mf.Manager+"/"+string(mf.Operation))
 		}
 	}

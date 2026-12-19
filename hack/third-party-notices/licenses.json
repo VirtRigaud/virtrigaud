@@ -13,16 +13,13 @@
     "github.com/antlr4-go/antlr/v4": [
       "BSD-3-Clause"
     ],
-    "github.com/asaskevich/govalidator": [
-      "MIT"
-    ],
     "github.com/beorn7/perks": [
       "MIT"
     ],
     "github.com/blang/semver/v4": [
       "MIT"
     ],
-    "github.com/cenkalti/backoff/v5": [
+    "github.com/cenkalti/backoff/v7": [
       "MIT"
     ],
     "github.com/cespare/xxhash/v2": [
@@ -55,9 +52,6 @@
     ],
     "github.com/fxamacker/cbor/v2": [
       "MIT"
-    ],
-    "github.com/go-ini/ini": [
-      "Apache-2.0"
     ],
     "github.com/go-logr/logr": [
       "Apache-2.0"
@@ -110,26 +104,11 @@
     "github.com/go-openapi/swag/yamlutils": [
       "Apache-2.0"
     ],
-    "github.com/gogo/protobuf": [
-      "BSD-3-Clause"
-    ],
-    "github.com/golang/protobuf": [
-      "BSD-3-Clause"
-    ],
-    "github.com/google/btree": [
-      "Apache-2.0"
-    ],
     "github.com/google/cel-go": [
       "Apache-2.0",
       "BSD-3-Clause"
     ],
     "github.com/google/gnostic-models": [
-      "Apache-2.0"
-    ],
-    "github.com/google/go-cmp": [
-      "BSD-3-Clause"
-    ],
-    "github.com/google/gofuzz": [
       "Apache-2.0"
     ],
     "github.com/google/uuid": [
@@ -176,8 +155,8 @@
     "github.com/philhofer/fwd": [
       "MIT"
     ],
-    "github.com/pkg/errors": [
-      "BSD-2-Clause"
+    "github.com/pmezard/go-difflib": [
+      "BSD-3-Clause"
     ],
     "github.com/prometheus/client_golang": [
       "Apache-2.0",
@@ -200,9 +179,6 @@
     ],
     "github.com/spf13/pflag": [
       "BSD-3-Clause"
-    ],
-    "github.com/stoewer/go-strcase": [
-      "MIT"
     ],
     "github.com/tinylib/msgp": [
       "MIT"
@@ -261,6 +237,9 @@
     "go.uber.org/zap": [
       "MIT"
     ],
+    "go.yaml.in/yaml/v2": [
+      "Apache-2.0"
+    ],
     "go.yaml.in/yaml/v3": [
       "MIT"
     ],
@@ -312,6 +291,9 @@
     "gopkg.in/inf.v0": [
       "BSD-3-Clause"
     ],
+    "gopkg.in/ini.v1": [
+      "Apache-2.0"
+    ],
     "gopkg.in/yaml.v2": [
       "Apache-2.0"
     ],
@@ -343,7 +325,11 @@
     ],
     "k8s.io/kube-openapi": [
       "Apache-2.0",
-      "BSD-3-Clause"
+      "BSD-3-Clause",
+      "MIT"
+    ],
+    "k8s.io/streaming": [
+      "Apache-2.0"
     ],
     "k8s.io/utils": [
       "Apache-2.0",
@@ -362,7 +348,10 @@
       "Apache-2.0",
       "BSD-3-Clause"
     ],
-    "sigs.k8s.io/structured-merge-diff/v4": [
+    "sigs.k8s.io/randfill": [
+      "Apache-2.0"
+    ],
+    "sigs.k8s.io/structured-merge-diff/v6": [
       "Apache-2.0"
     ],
     "sigs.k8s.io/yaml": [

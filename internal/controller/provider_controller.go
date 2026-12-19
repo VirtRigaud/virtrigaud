@@ -182,7 +182,8 @@ type ProviderReconciler struct {
 	// cache (the manager's GetAPIReader): right before the in-use finalizer of
 	// a Provider being deleted is removed, what still uses it is counted again
 	// through it (ADR-0010), so a use the cache has not seen yet holds the
-	// Provider. Optional: nil uses the client.
+	// Provider. A manager must set it: nil uses the client, and a cached client
+	// refuses the paged List, so a Provider in deletion would never be released.
 	APIReader client.Reader
 
 	// CapabilityReader reads the running provider's capabilities for

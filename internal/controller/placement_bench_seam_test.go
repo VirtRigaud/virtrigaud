@@ -46,7 +46,7 @@ import (
 //     placement-provider field index registered exactly as controller-runtime's
 //     informer cache registers them (indexByField: a namespaced key and an
 //     "__all_namespaces" key per value);
-//   - Get and List repeat controller-runtime v0.20.4 CacheReader.Get/List
+//   - Get and List repeat controller-runtime v0.25.3 CacheReader.Get/List
 //     (pkg/cache/internal/cache_reader.go) — GetByKey and DeepCopy for Get;
 //     ByIndex, the UnsafeDisableDeepCopy branch and apimeta.SetList for List —
 //     because that package is internal and cannot be imported.

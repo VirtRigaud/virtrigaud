@@ -94,7 +94,7 @@ var _ = Describe("Manager Secret access with the namespaced grant (envtest)", fu
 			Scheme:                 k8sClient.Scheme(),
 			Metrics:                metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress: "0",
-			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 			Cache:                  cache.Options{ByObject: SecretCacheByObject([]string{provNS})},
 		})
 		Expect(err).NotTo(HaveOccurred())

@@ -987,7 +987,7 @@ func TestIdentityPrepare_OVFSuppliedImageStampIsStripped(t *testing.T) {
 // --- DuplicateName and convergence (D6) -------------------------------------------------
 
 // TestVcsimImportVAppAllowsDuplicateNames pins the simulator behaviour the
-// ADR-0009 D6 tests work around: vcsim (govmomi v0.52.0) does NOT model
+// ADR-0009 D6 tests work around: vcsim (govmomi v0.56.2) does NOT model
 // vCenter's per-folder name uniqueness for ResourcePool.ImportVApp (its
 // createVM task never checks the folder), so a second same-named import
 // succeeds. If this starts failing, vcsim models DuplicateName and the

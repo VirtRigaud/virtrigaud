@@ -27,6 +27,18 @@ These changes are on `main` after v0.4.3.
 | **vSphere adds the virtual TPM to a VM that also has a network.** Earlier releases dropped the device without an error when the VM's `VMClass` sets `securityProfile.tpmEnabled: true` and the VM has a network attachment that names a network. | vSphere VMs created from such a `VMClass`. | Check that vCenter can add a virtual TPM: it needs a key provider. If vCenter refuses the device, the VM create now fails instead of making a VM without it. Existing VMs are not changed: one created without its virtual TPM keeps running without it until you add the device in vCenter or re-create the VM. |
 | **The Proxmox provider refuses to work without an API token.** The manager and provider logs say that a token is required, and the Provider's VMs are `Ready=False` with reason `ProviderError`. Username and password login never worked: the provider read the two values but sent unauthenticated requests. | Proxmox Providers whose credentials Secret has `username` and `password` but not both `token_id` and `token_secret`. | Create an API token in Proxmox VE, put `token_id` (`user@realm!tokenid`) and `token_secret` in the Secret, and remove `username` and `password`. The `ssh_*` keys are separate and unchanged. |
 
+## After v0.4.3: Kubernetes client libraries
+
+The manager on `main` after v0.4.3 is built with the Kubernetes 1.37 client libraries (v0.4.3: 1.32).
+The minimum Kubernetes version does not change
+([compatibility matrix](compatibility.md#compatibility-matrix)).
+
+| Change | Who is affected | Action |
+|---|---|---|
+| **The CRDs are regenerated.** They accept the same objects as before. `Provider.spec.runtime` also accepts fields that newer Kubernetes versions added to the Pod API (`env[].valueFrom.fileKeyRef`, and the probe fields `grpc.mode` and `httpGet.protocol`). | Everyone. | Apply the CRDs with the upgrade, as usual. Use a new field only if your cluster supports it. |
+| **The refusal of a `VMImage` `spec.source.http.format` other than `raw` or `qcow2` reads differently**: it can name a pattern instead of the supported values. The same values are refused. | Tooling that matches the text of that error. | Match the field name, not the text. |
+| **The manager fills its caches with streaming lists** (a watch that starts with the existing objects) where the API server offers them, and with ordinary lists where it does not. It needs no new permission. | Nobody, unless a proxy in front of the API server does not pass watches through. | None. To go back to ordinary lists, set the environment variable `KUBE_FEATURE_WatchListClient=false` on the manager. |
+
 ## After v0.4.2: VirtualMachine admission webhook
 
 This change is on `main` after v0.4.2 (see

@@ -22,10 +22,8 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -61,12 +59,11 @@ type VMClassDiskSizeValidator struct {
 	MaxDiskSize *resource.Quantity
 }
 
-var _ webhook.CustomValidator = &VMClassDiskSizeValidator{}
+var _ admission.Validator[*VMClass] = &VMClassDiskSizeValidator{}
 
 // setupVMClassWebhook registers v as the VMClass disk-size webhook.
 func setupVMClassWebhook(mgr ctrl.Manager, v *VMClassDiskSizeValidator) error {
-	if err := ctrl.NewWebhookManagedBy(mgr).
-		For(&VMClass{}).
+	if err := ctrl.NewWebhookManagedBy(mgr, &VMClass{}).
 		WithValidator(v).
 		Complete(); err != nil {
 		return fmt.Errorf("register the VMClass disk-size webhook: %w", err)
@@ -82,31 +79,19 @@ func diskSizeLimitDetail(limit resource.Quantity) string {
 
 // ValidateCreate refuses a VMClass whose spec.diskDefaults.size is above the
 // ceiling.
-func (v *VMClassDiskSizeValidator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	class, ok := obj.(*VMClass)
-	if !ok {
-		return nil, fmt.Errorf("expected a VMClass object but got %T", obj)
-	}
+func (v *VMClassDiskSizeValidator) ValidateCreate(_ context.Context, class *VMClass) (admission.Warnings, error) {
 	return nil, v.validate(nil, class)
 }
 
 // ValidateUpdate refuses a VMClass update that sets spec.diskDefaults.size
 // above the ceiling and above what it was. A class already above it that keeps
 // (or lowers) its size is admitted.
-func (v *VMClassDiskSizeValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	class, ok := newObj.(*VMClass)
-	if !ok {
-		return nil, fmt.Errorf("expected a VMClass object but got %T", newObj)
-	}
-	old, ok := oldObj.(*VMClass)
-	if !ok {
-		return nil, fmt.Errorf("expected a VMClass object but got %T", oldObj)
-	}
+func (v *VMClassDiskSizeValidator) ValidateUpdate(_ context.Context, old, class *VMClass) (admission.Warnings, error) {
 	return nil, v.validate(old, class)
 }
 
 // ValidateDelete always admits.
-func (v *VMClassDiskSizeValidator) ValidateDelete(_ context.Context, _ runtime.Object) (admission.Warnings, error) {
+func (v *VMClassDiskSizeValidator) ValidateDelete(_ context.Context, _ *VMClass) (admission.Warnings, error) {
 	return nil, nil
 }
 

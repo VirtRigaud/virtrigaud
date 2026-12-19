@@ -110,7 +110,7 @@ func TestClientRateLimits_ReachTheRESTClients(t *testing.T) {
 		{Group: "infra.virtrigaud.io", Version: "v1beta1", Kind: "VirtualMachine"},
 		{Group: "infra.virtrigaud.io", Version: "v1beta1", Kind: "Host"},
 	} {
-		rc, err := apiutil.RESTClientForGVK(gvk, false, cfg, codecs, httpClient)
+		rc, err := apiutil.RESTClientForGVK(gvk, false, false, cfg, codecs, httpClient)
 		require.NoError(t, err, gvk.Kind)
 		rl := rc.GetRateLimiter()
 		require.NotNil(t, rl, gvk.Kind)

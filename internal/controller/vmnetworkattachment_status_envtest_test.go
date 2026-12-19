@@ -44,7 +44,7 @@ func startAttachmentManager(ctx context.Context) (reconciles *atomic.Int64) {
 	mgrCtx, cancel := context.WithCancel(ctx)
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: k8sClient.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
-		Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+		Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 	})
 	Expect(err).NotTo(HaveOccurred())
 	reconciles = &atomic.Int64{}

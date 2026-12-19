@@ -443,7 +443,7 @@ If it found one, it returned that VM's managed object ID (MOID) as the new
 - **MOID-shaped names resolved as references.** govmomi's `find.Finder`
   resolves an argument such as `vm-1234` as a managed object reference before
   it tries it as a name (`object.ReferenceFromString` in `find/finder.go`,
-  govmomi v0.52.0). So a `VirtualMachine` named `vm-1234` bound to the VM with
+  govmomi v0.56.2). So a `VirtualMachine` named `vm-1234` bound to the VM with
   MOID `vm-1234`, in any datacenter. MOIDs are sequential, so they are easy to
   guess.
 

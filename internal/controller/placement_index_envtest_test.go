@@ -110,7 +110,7 @@ var _ = Describe("Placement index read directly from the informer (envtest)", fu
 
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: k8sClient.Scheme(),
 			Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
-			Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation}})
+			Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)}})
 		Expect(err).NotTo(HaveOccurred())
 		r := &VirtualMachineReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			RemoteResolver: &atomicResolver{provider: &rejectingImageProvider{}, namespace: ns.Name}}

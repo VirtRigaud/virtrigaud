@@ -225,9 +225,6 @@ func TestVirtualMachineValidator(t *testing.T) {
 	if _, err := v.ValidateDelete(ctx, vmWithDisks(map[string]int32{"a": 500}, "a")); err != nil {
 		t.Fatalf("delete is always admitted: %v", err)
 	}
-	if _, err := v.ValidateCreate(ctx, &VMClass{}); err == nil {
-		t.Fatal("a wrong type is an error")
-	}
 	// A repeated disk name is matched by occurrence: the second "a" cannot
 	// borrow the first one's larger size, and keeping both is admitted.
 	dup := func(sizes ...int32) *VirtualMachine {

@@ -30,3 +30,18 @@ linters:
         - (*os.File).Close
         - (github.com/projectbeskar/virtrigaud/internal/storage.Storage).Close
         - os.Remove
+  exclusions:
+    rules:
+      # Deprecated by controller-runtime 0.21 to 0.24, still supported, and kept
+      # on purpose: each replacement changes behaviour or the public API, so it
+      # is a change of its own, not part of a library upgrade.
+      # Result.Requeue is a rate-limited requeue; RequeueAfter is a fixed delay.
+      - linters: [staticcheck]
+        text: 'SA1019: .*\.Requeue is deprecated'
+      # GetEventRecorder writes events.k8s.io/v1 Events: new RBAC rules and a
+      # different Event shape.
+      - linters: [staticcheck]
+        text: 'SA1019: .*\.GetEventRecorderFor is deprecated'
+      # SchemeBuilder is an exported variable of the API packages.
+      - linters: [staticcheck]
+        text: 'SA1019: scheme\.Builder is deprecated'

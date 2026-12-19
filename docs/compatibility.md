@@ -130,7 +130,7 @@ The table records what has been tested and how. The evidence levels are:
 
 | Area | Version or variant | Evidence |
 |------|--------------------|----------|
-| Kubernetes | 1.32 (envtest API server, from the `k8s.io/api` version) | CI |
+| Kubernetes | 1.37 (envtest API server, from the `k8s.io/api` version) | CI |
 | Kubernetes | 1.31 (kind, chart CRD installation test) | CI |
 | Kubernetes | 1.34 | Lab (v0.4.0, v0.4.1, v0.4.2) |
 | Kubernetes | 1.30 and later | Needed for the chart's `ValidatingAdmissionPolicy` resources; on older clusters they are not installed |

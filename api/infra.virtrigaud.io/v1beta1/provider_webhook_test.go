@@ -277,25 +277,6 @@ func TestProviderCustomValidator_Message(t *testing.T) {
 	}
 }
 
-// TestProviderCustomValidator_WrongType ensures a non-Provider object yields a
-// plain (non-Invalid) error rather than panicking or misreporting a field error.
-func TestProviderCustomValidator_WrongType(t *testing.T) {
-	v := &ProviderCustomValidator{}
-	ctx := context.Background()
-
-	if _, err := v.ValidateCreate(ctx, &ProviderList{}); err == nil {
-		t.Error("expected ValidateCreate to error on a non-Provider object")
-	} else if apierrors.IsInvalid(err) {
-		t.Errorf("wrong-type error should not be an Invalid field error, got %v", err)
-	}
-
-	if _, err := v.ValidateUpdate(ctx, &ProviderList{}, &ProviderList{}); err == nil {
-		t.Error("expected ValidateUpdate to error on a non-Provider object")
-	} else if apierrors.IsInvalid(err) {
-		t.Errorf("wrong-type error should not be an Invalid field error, got %v", err)
-	}
-}
-
 // TestProviderCustomValidator_TmpSizeLimitAnnotation pins the validation of
 // ProviderTmpSizeLimitAnnotation: a positive quantity or "none" is admitted, a
 // bad value is refused on create and when set or changed on update, and an
