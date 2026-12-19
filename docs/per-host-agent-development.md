@@ -1987,6 +1987,23 @@ The condition and the mirror are
 removed when the Host is no longer polled for signed answers, as
 `AgentStorePressure` is.
 
+A default pool that is full is handled apart from readiness. While the
+report is current (`StorageReady` `True`, `observedAt` within the maximum host
+inventory age) and the default pool's `freeBytes` is at or below the 1 GiB
+the agent leaves free, the host is rejected for new VMs as `insufficient
+storage for the VM's disk` (`default storage pool is full`); `StorageReady`
+stays `True`, so running VMs, their power operations and their deletes are
+unaffected, and the host is a candidate again once space is freed. A Create
+the agent refuses for want of space (`INSUFFICIENT_SPACE`, from the binding's
+space check or from the image cache) fails clean with the capacity reason
+(`host_capacity`): the VM shows `Ready=False/OperationHostAtCapacity` with
+the attempt's backoff, and is placed on another host when one is left.
+The refusal also asks the agent for an eviction pass of that pool, without
+waiting for the hourly one: it evicts least recently used cached images until
+the pool's free space reaches what the refused Create needed, never an image
+an operation holds, at most once a minute per pool and bounded to five
+minutes as a whole.
+
 ```sh
 # Hosts whose default storage pool is not ready.
 kubectl get hosts -A -o json | jq -r '.items[] | .metadata as $m

@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 18:20] - A full storage pool is not a placement candidate, a space refusal evicts and backs off, and a released Delete is followed at once (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/scheduler/filter.go`: a host whose current report shows its default storage pool full (free space at or below the headroom the agent leaves) is rejected for new VMs as `insufficient storage for the VM's disk`, whatever the VM's disk need. `StorageReady` is unchanged, so running VMs, their power operations and their deletes are unaffected; the host is a candidate again when space is freed. A host without a current report is not treated as full.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`, `internal/agent/storage/binding/api.go`: a prepare step refused for want of space (`INSUFFICIENT_SPACE`, from the binding's space check or the image cache) now fails the Create clean with the capacity reason instead of a plain not-performed, so the manager excludes the host for a while, places the VM elsewhere when it can, and backs off between attempts.
+- `internal/controller/virtualmachine_operation_identity.go`: the `OperationHostAtCapacity` message names the storage pool as a cause, so the refusal is visible on the VM's Ready condition. A Delete that an approved `operation_release` ended at its host is followed by a new Delete at once, not after the five-minute hold re-check (as a released Create already was).
+- `internal/agent/storage/cache/maint_linux.go`, `internal/agent/daemon/storage_dev.go`, `internal/agent/daemon/storage_pressure_dev.go`, `internal/agent/storage/binding/create_linux.go`: a create refused for space asks the agent for an eviction pass of that pool at once instead of waiting for the hourly one (`Cache.EvictForSpace`: least recently used first, until the pool's free space reaches what the refused create needed; never an entry an operation holds). A pool is handed out at most once a minute and a pass is bounded to five minutes.
+- `internal/agent/storage/binding/api.go`, `internal/agent/storage/cache/maint_linux.go`, `internal/agent/storage/cache/cache_linux.go`: hardening of the above. A space refusal is relabelled as a capacity refusal only when it is definite (an in-doubt error carrying the reason stays in doubt). `EvictForSpace` compares against the space the refusal used (free less the running downloads' reservations), caps the need at the pool's size, and evicts past the normal bound only when free space plus the idle entries could reach the need, so other tenants' idle images are not evicted for nothing. An image-cache refusal carries the space the image needed.
+- `internal/controller/virtualmachine_operation_dirty_create_test.go`, `internal/scheduler/storage_ready_test.go`, `internal/agent/executor/cloudhypervisor/retry_linux_test.go`, `internal/agent/storage/binding/create_linux_test.go`, `internal/agent/storage/cache/cache_test.go`, `internal/agent/daemon/storage_pressure_dev_test.go`: tests for each of the above.
+- `docs/per-host-agent-development.md`, `docs/clustered-provider-inventory.md`: the full-pool rejection, the capacity refusal and the eviction pass.
+
+### Why
+A nested-KVM run showed a pool with no free space staying a placement candidate: Creates were refused for space and retried on the same host, the cache was only trimmed hourly, the reason never reached the VM, and a released Delete waited five minutes.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
 ## [2026-12-19 14:00] - A VM with no NICs can be created on a pool with a network catalogue (development builds only)
 **Author:** @wrkode (William Rizzo)
 

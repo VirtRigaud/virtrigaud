@@ -94,6 +94,9 @@ type Error struct {
 	Reason Reason
 	// Sub qualifies the reason (one of the Sub constants), or is empty.
 	Sub string
+	// Need is the free space the refused request needed, set with
+	// ReasonInsufficientSpace when it is known; 0 otherwise.
+	Need uint64
 }
 
 // Error implements error.

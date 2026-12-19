@@ -128,6 +128,17 @@ func (ec *evalContext) filterHost(h *v1beta1.Host) (reason, detail string, err e
 		}
 	}
 
+	// 1d. For the same hosts, a default storage pool a current report shows
+	//     full (no free space beyond the headroom the agent leaves) cannot
+	//     take a new VM's disk: its agent would refuse the Create for space
+	//     and the VM would retry there. The host stays Ready and keeps its
+	//     running VMs; only new placement skips it. No current report (an
+	//     absent, Unknown or stale one) is not "full": it is left to the
+	//     checks above, as for 1c.
+	if ec.req.RequireStorageReady && ec.defaultPoolFull(h) {
+		return rejInsufficientStorage, "default storage pool is full", nil
+	}
+
 	// 2-3. Hard host allow/deny lists (VMPlacementPolicy.Hard.Hosts / ExcludedHosts).
 	if ec.hard != nil {
 		if len(ec.hard.Hosts) > 0 && !containsString(ec.hard.Hosts, h.Name) {
@@ -248,6 +259,15 @@ func (ec *evalContext) defaultPoolFreeBytes(h *v1beta1.Host) *int64 {
 	}
 	free := max(s.Pools[0].FreeBytes-int64(hostidentity.StorageHeadroomBytes), 0) // #nosec G115 -- 1 GiB
 	return &free
+}
+
+// defaultPoolFull reports whether h's current report shows its default
+// storage pool full: it has no free space left beyond the headroom the
+// agent leaves (defaultPoolFreeBytes is 0). A host without a current report
+// is not full as far as this knows.
+func (ec *evalContext) defaultPoolFull(h *v1beta1.Host) bool {
+	free := ec.defaultPoolFreeBytes(h)
+	return free != nil && *free <= 0
 }
 
 // capacityShortfall returns the arithmetic behind a capacity rejection of h

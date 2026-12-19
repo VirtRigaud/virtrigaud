@@ -407,6 +407,15 @@ func (c *Cache) pinned(ctx context.Context, pool, name string, digest []byte) (b
 // when unset) or the pool's free space is below the low watermark. A pinned
 // entry is never evicted. It returns the number of entries evicted.
 func (c *Cache) Evict(ctx context.Context, pool string) (int, error) {
+	return c.EvictForSpace(ctx, pool, 0)
+}
+
+// EvictForSpace is Evict that also keeps going, least recently used first,
+// until the pool's free space reaches need bytes (0 asks for nothing more
+// than Evict does). It evicts only what Evict may evict: a pinned entry (one
+// an operation holds, a create in flight included) is never evicted, so the
+// pool may still be short of need when it returns.
+func (c *Cache) EvictForSpace(ctx context.Context, pool string, need uint64) (int, error) {
 	root, err := c.o.Pools.Root(pool, false)
 	if err != nil {
 		return 0, fail(ReasonStorageNotReady, "")
@@ -415,6 +424,13 @@ func (c *Cache) Evict(ctx context.Context, pool string) (int, error) {
 	if err != nil {
 		return 0, fail(ReasonStorageNotReady, "")
 	}
+	// The space a create needs is judged as its refusal judged it: the free
+	// space less the running downloads' reservations (Available).
+	held := uint64(0)
+	if avail, aerr := c.Available(pool); aerr == nil {
+		held = sat(free, avail)
+	}
+	need = min(need, total)
 	var quota uint64
 	if err := c.o.Journal.View(ctx, func(tx *journal.Tx) error {
 		rec, ok, err := storage.GetPool(tx, pool)
@@ -445,9 +461,25 @@ func (c *Cache) Evict(ctx context.Context, pool string) (int, error) {
 		}
 	}
 	sort.SliceStable(live, func(i, j int) bool { return live[i].rec.GetLastUsedUnix() < live[j].rec.GetLastUsedUnix() })
+	if need > 0 && sat(free, held) < need {
+		// Evicting past the normal bound only helps when every idle entry
+		// together could reach need; otherwise it would only evict other
+		// tenants' idle images without letting the refused create in.
+		var evictable uint64
+		for _, e := range live {
+			if pin, perr := c.pinned(ctx, pool, e.name, e.digest); perr == nil && !pin {
+				evictable += e.rec.GetRawSize()
+			}
+		}
+		if sat(free, held)+evictable < need {
+			c.o.Log.Info("the idle cache entries cannot make the space a refused create needed; evicting only to the normal bound",
+				"pool", pool, "need", need, "free", sat(free, held), "evictable", evictable)
+			need = 0
+		}
+	}
 	n := 0
 	for _, e := range live {
-		if size <= quota && free >= low {
+		if size <= quota && free >= low && sat(free, held) >= need {
 			break
 		}
 		ok, err := c.evictOne(ctx, root, pool, e)

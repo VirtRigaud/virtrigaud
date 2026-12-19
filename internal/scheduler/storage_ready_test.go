@@ -169,3 +169,61 @@ func requireTally(t *testing.T, err error, reason, msg string) {
 	require.True(t, errors.As(err, &nfe), msg)
 	assert.Equal(t, 1, nfe.Tally()[reason], msg)
 }
+
+// TestScheduleStorageDefaultPoolFull: with RequireStorageReady, a host whose
+// current report shows its default pool full (no free space beyond the
+// agent's headroom) takes no new VM even when the VM names no disk need, and
+// stays StorageReady (its running VMs are unaffected); a host without a
+// current report is not treated as full.
+func TestScheduleStorageDefaultPoolFull(t *testing.T) {
+	const gib = int64(1 << 30)
+	now := time.Unix(1_800_000_000, 0)
+	host := func(name string, free int64, opts ...hostOpt) v1beta1.Host {
+		h := newHost(name, 8, 16384, append([]hostOpt{withDefaultPoolFree(free, now.Add(-time.Minute))}, opts...)...)
+		hb := metav1.NewTime(now)
+		h.Status.LastHeartbeatTime = &hb
+		return h
+	}
+	schedule := func(hosts ...v1beta1.Host) (Result, error) {
+		req := baseReq(hosts...)
+		req.RequireStorageReady = true
+		req.HeartbeatMaxAge, req.Now = 5*time.Minute, now
+		return Schedule(req)
+	}
+
+	// The full host would win Spread: the other has less room.
+	full := host("host-full", 0)
+	full.Status.AllocatableCPU = p32(64)
+	res, err := schedule(full, host("host-roomy", 50*gib))
+	require.NoError(t, err)
+	assert.Equal(t, "host-roomy", res.HostID, "a full default pool is not a placement candidate")
+
+	// Only the headroom left is as good as full; a byte more is not.
+	_, err = schedule(host("host-headroom", gib))
+	requireTally(t, err, rejInsufficientStorage, "free space equal to the headroom")
+	res, err = schedule(host("host-bit", gib+1))
+	require.NoError(t, err)
+	assert.Equal(t, "host-bit", res.HostID)
+
+	// No current report proves nothing about being full.
+	for name, h := range map[string]v1beta1.Host{
+		"StorageReady Unknown": host("host-unknown", 0, func(h *v1beta1.Host) {
+			h.Status.Conditions = nil
+			withStorageReady(metav1.ConditionUnknown, v1beta1.HostReasonStorageStale)(h)
+		}),
+		"observed too long ago": host("host-old", 0, func(h *v1beta1.Host) {
+			at := metav1.NewTime(now.Add(-time.Hour))
+			h.Status.AgentStorage.ObservedAt = &at
+		}),
+	} {
+		res, err := schedule(h)
+		require.NoError(t, err, name)
+		assert.Equal(t, h.Name, res.HostID, name)
+	}
+
+	// Other Providers' hosts are not consulted.
+	req := baseReq(full)
+	res, err = Schedule(req)
+	require.NoError(t, err)
+	assert.Equal(t, "host-full", res.HostID)
+}

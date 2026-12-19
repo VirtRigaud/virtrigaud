@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -311,6 +312,15 @@ func ReasonOf(err error) string {
 	return ""
 }
 
+// IsSpaceRefusal reports whether err is a storage step refusal for want of
+// space on the pool (reason INSUFFICIENT_SPACE, from the binding's own check
+// or qualified from the image cache) that is definite: the effect did not
+// happen, and the host has no room for it now. An in-doubt error that
+// carries the reason is not one.
+func IsSpaceRefusal(err error) bool {
+	return errors.Is(err, executor.ErrNotPerformed) && strings.HasPrefix(ReasonOf(err), ReasonInsufficientSpace)
+}
+
 func notPerformed(reason string, cause error) *Error {
 	return &Error{Reason: reason, Definite: true, Err: cause}
 }
@@ -516,6 +526,12 @@ type Options struct {
 	// executor's boot records; UndoCreate refuses without it (nil) and
 	// whenever it cannot say so.
 	NeverBooted func(ctx context.Context, vmUID string, bindingID []byte) (bool, error)
+	// OnInsufficientSpace, when set, is called after a create was refused
+	// for want of space on pool (not performed with INSUFFICIENT_SPACE,
+	// from the binding's own check or from the image cache), with the
+	// bytes the create needed free (0 when the refusal did not say). It
+	// must not block: the agent uses it to ask for a prompt eviction pass.
+	OnInsufficientSpace func(pool string, need uint64)
 	// Audit receives every audit event; nil drops them.
 	Audit func(AuditEvent)
 	// Log is the logger.

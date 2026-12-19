@@ -565,7 +565,9 @@ func (c *Cache) reserve(pool string, need uint64) (*reservation, func(), error) 
 		avail = sat(free, c.outstandingLocked(pool))
 	}
 	if avail < need && !guard.Off(guard.CacheSpacePrecheck) {
-		return nil, nil, fail(ReasonInsufficientSpace, "")
+		e := fail(ReasonInsufficientSpace, "")
+		e.Need = need
+		return nil, nil, e
 	}
 	r := &reservation{need: need}
 	if c.reserved[pool] == nil {

@@ -365,6 +365,9 @@ func TestSpaceReservation(t *testing.T) {
 	x.pools.setSpace(size, 1<<40)
 	_, err = x.acquire(x.req("/img/b.raw", b))
 	requireReason(t, err, ReasonInsufficientSpace, "")
+	var ce *Error
+	require.ErrorAs(t, err, &ce)
+	assert.Greater(t, ce.Need, size, "the refusal carries the space the image needed")
 	assert.Empty(t, x.names(dirTmp))
 }
 
@@ -582,6 +585,36 @@ func TestEvictLowWatermark(t *testing.T) {
 	n, err = x.c.Evict(context.Background(), testPool)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
+}
+
+// EvictForSpace evicts, below the quota and above the low watermark, while
+// the pool's free space is short of what a refused create needed; an entry
+// an operation holds (its requester's handle) is never evicted for it.
+func TestEvictForSpace(t *testing.T) {
+	x := newCx(t)
+	img := testImage()
+	x.serve("/img/a.raw", img)
+	r := x.req("/img/a.raw", img)
+	held := x.mustAcquire(r)
+	x.pools.setSpace(1<<39, 1<<40)
+	n, err := x.c.EvictForSpace(context.Background(), testPool, 1<<38)
+	require.NoError(t, err)
+	assert.Zero(t, n, "enough free space already: nothing to evict")
+	free := uint64(1 << 39)
+	size := uint64(len(img))
+	n, err = x.c.EvictForSpace(context.Background(), testPool, free+size)
+	require.NoError(t, err)
+	assert.Zero(t, n, "an entry in use is never evicted")
+	require.NoError(t, held.Close())
+	n, err = x.c.EvictForSpace(context.Background(), testPool, free+size+1)
+	require.NoError(t, err)
+	assert.Zero(t, n, "free space and every idle entry together fall short: nothing is evicted for it")
+	n, err = x.c.EvictForSpace(context.Background(), testPool, 1<<41)
+	require.NoError(t, err)
+	assert.Zero(t, n, "a need above the pool is capped, and still cannot be met")
+	n, err = x.c.EvictForSpace(context.Background(), testPool, free+size)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "an idle entry is evicted for the space asked for when that can reach it")
 }
 
 // Trash collection removes entries of terminal or unknown operations and

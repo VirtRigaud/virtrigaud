@@ -183,6 +183,34 @@ func TestCreateSpacePrecheck(t *testing.T) {
 	assert.Equal(t, -1, index(x.trace(), "fs:mkdirat:"), "nothing was created")
 }
 
+// A create refused for want of space tells the agent (Options.OnInsufficientSpace)
+// which pool, and how much free space it needed; a create refused for
+// another reason does not.
+func TestCreateSpaceRefusalNotifies(t *testing.T) {
+	x := newBx(t)
+	type note struct {
+		pool string
+		need uint64
+	}
+	var notes []note
+	x.o.OnInsufficientSpace = func(pool string, need uint64) { notes = append(notes, note{pool, need}) }
+	x.open()
+	x.pools.SetFree(32 << 10)
+	_, err := x.create(x.spec(64 << 10))
+	require.Error(t, err)
+	require.True(t, IsSpaceRefusal(err))
+	require.Len(t, notes, 1)
+	assert.Equal(t, x.spec(64<<10).Pool, notes[0].pool)
+	assert.Greater(t, notes[0].need, uint64(32<<10), "the need is above what was free")
+
+	s := x.spec(64 << 10)
+	s.RootSize = 4096
+	_, err = x.create(s)
+	require.Error(t, err)
+	assert.False(t, IsSpaceRefusal(err))
+	assert.Len(t, notes, 1, "a refusal for another reason is not a space pressure")
+}
+
 // A binding directory that exists without a record is never overwritten: the
 // create holds (guard storage-existence-guard).
 func TestCreateExistenceGuard(t *testing.T) {

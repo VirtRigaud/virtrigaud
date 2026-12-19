@@ -163,3 +163,56 @@ func TestIdentityCreateDirtyDuringDelete_DeleteFollowsPromptly(t *testing.T) {
 		})
 	}
 }
+
+// A VM's Delete is in flight and the host then signs it FailedDirty with
+// an approved operation_release: the deletion's reconcile that learns it
+// requeues at once and the next one sends a new Delete (the host admits it),
+// not after the FailedDirty hold's re-check interval. Any other reason keeps
+// the hold interval.
+func TestIdentityDeleteReleased_NewDeleteFollowsPromptly(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		prompt bool
+	}{
+		{outcomeOperationRelease, true},
+		{"effect_error", false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			stub := newIdentityStub()
+			deleteDone := false
+			stub.onSend = func(p contracts.PreparedOperation) (contracts.OperationAnswer, error) {
+				if p.Kind == contracts.OperationKindDelete {
+					return contracts.OperationAnswer{TaskRef: "task-delete"}, nil
+				}
+				return contracts.OperationAnswer{ID: "vm-1"}, nil
+			}
+			stub.onTask = func(string) (contracts.TaskStatus, error) {
+				if deleteDone {
+					return contracts.TaskStatus{Outcome: contracts.TaskOutcomeFailedDirty, IsCompleted: true, Error: "x",
+						OutcomeReason: tc.reason}, nil
+				}
+				return contracts.TaskStatus{Outcome: contracts.TaskOutcomeRunning}, nil
+			}
+			r, req := createdIdentityVM(t, stub)
+			markDeleted(t, r, nil)
+			reconcileN(t, r, req, 1)
+			require.Equal(t, 1, countKind(stub, contracts.OperationKindDelete), "the first Delete is sent")
+			require.NotNil(t, inFlightAttempt(idVM(t, r)), "the Delete is in flight")
+
+			deleteDone = true
+			res := reconcileN(t, r, req, 1)
+			d := findAttempt(idVM(t, r), contracts.OperationKindDelete)
+			require.NotNil(t, d)
+			require.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty, d.Outcome)
+			require.Equal(t, tc.reason, d.OutcomeReason)
+			if !tc.prompt {
+				assert.Equal(t, operationHoldRecheckInterval, res.RequeueAfter, "the hold keeps its re-check interval")
+				return
+			}
+			assert.True(t, res.Requeue, "requeued at once")
+			assert.Zero(t, res.RequeueAfter)
+			reconcileN(t, r, req, 1)
+			assert.Equal(t, 2, countKind(stub, contracts.OperationKindDelete), "a new Delete is sent on the next reconcile")
+		})
+	}
+}
