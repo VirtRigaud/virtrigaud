@@ -592,7 +592,10 @@ func TestRealEventSocketBounds(t *testing.T) {
 		t.Skipf("no netlink socket here: %v", err)
 	}
 	defer src.close()
-	e := src.(*rtnlEvents)
+	e, ok := src.(*rtnlEvents)
+	if !ok {
+		t.Fatalf("source %T", src)
+	}
 	if len(e.buf) != eventReadBuf {
 		t.Fatalf("read buffer %d", len(e.buf))
 	}
