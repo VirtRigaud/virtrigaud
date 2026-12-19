@@ -642,7 +642,7 @@ func newResetExecutor(restore *fencing.RestoreExecutor, log *fencing.ObjectLog, 
 		for _, p := range proof {
 			answers.TimeProvers = append(answers.TimeProvers, p)
 		}
-		exec.TimeQuorum = clock.Config().ResetQuorum
+		exec.TimeQuorum, exec.Clock = clock.Config().ResetQuorum, clock
 		setupLog.Info("Clock-floor resets read the authenticated time from Roughtime sources", "resetSources", len(reset),
 			"proofSources", len(proof), "quorum", exec.TimeQuorum)
 		return exec, nil

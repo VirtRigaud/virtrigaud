@@ -32,27 +32,40 @@ import (
 // delegation window, response signature, Merkle path), and its signed
 // midpoint and radius are the ones recorded.
 func VerifyEvidence(ev Evidence, key ed25519.PublicKey) error {
-	if len(key) != ed25519.PublicKeySize {
-		return errors.New("evidence: not an Ed25519 public key")
-	}
-	if ev.Protocol != ProtocolIETF && ev.Protocol != ProtocolGoogle {
-		return fmt.Errorf("evidence of %s: protocol %q", ev.Source, ev.Protocol)
-	}
-	size := NonceSizeOf(ev.Protocol)
-	if len(ev.Blind) != size || len(ev.Nonce) != size {
-		return fmt.Errorf("evidence of %s: a blind and a nonce of %d bytes are required", ev.Source, size)
-	}
-	if !bytes.Equal(ChainNonce(ev.Prev, ev.Blind), ev.Nonce) && !mutationOff(guardEvidenceBinding) {
-		return fmt.Errorf("evidence of %s: the nonce is not derived from the previous reply and the blind", ev.Source)
-	}
-	mid, rad, err := protocol.VerifyReply(protocolVersions(ev.Protocol), ev.Reply, key, ev.Nonce)
+	mid, rad, err := ReplyTime(ev, key)
 	if err != nil {
-		return fmt.Errorf("evidence of %s: %w", ev.Source, err)
+		return err
 	}
 	if !mid.Equal(ev.Midpoint) || rad != ev.Radius {
 		return fmt.Errorf("evidence of %s: the recorded time is not the one the reply signs", ev.Source)
 	}
 	return nil
+}
+
+// ReplyTime verifies ev as VerifyEvidence does, without a recorded time,
+// and returns the midpoint and radius its reply signs.
+func ReplyTime(ev Evidence, key ed25519.PublicKey) (time.Time, time.Duration, error) {
+	if len(key) != ed25519.PublicKeySize {
+		return time.Time{}, 0, errors.New("evidence: not an Ed25519 public key")
+	}
+	if ev.Protocol != ProtocolIETF && ev.Protocol != ProtocolGoogle {
+		return time.Time{}, 0, fmt.Errorf("evidence of %s: protocol %q", ev.Source, ev.Protocol)
+	}
+	size := NonceSizeOf(ev.Protocol)
+	if len(ev.Blind) != size || len(ev.Nonce) != size {
+		return time.Time{}, 0, fmt.Errorf("evidence of %s: a blind and a nonce of %d bytes are required", ev.Source, size)
+	}
+	if len(ev.Reply) > MaxReplySize {
+		return time.Time{}, 0, fmt.Errorf("evidence of %s: a reply of more than %d bytes", ev.Source, MaxReplySize)
+	}
+	if !bytes.Equal(ChainNonce(ev.Prev, ev.Blind), ev.Nonce) && !mutationOff(guardEvidenceBinding) {
+		return time.Time{}, 0, fmt.Errorf("evidence of %s: the nonce is not derived from the previous reply and the blind", ev.Source)
+	}
+	mid, rad, err := protocol.VerifyReply(protocolVersions(ev.Protocol), ev.Reply, key, ev.Nonce)
+	if err != nil {
+		return time.Time{}, 0, fmt.Errorf("evidence of %s: %w", ev.Source, err)
+	}
+	return mid.UTC(), rad, nil
 }
 
 // MisbehaviourError reports two replies of one chain whose signed times

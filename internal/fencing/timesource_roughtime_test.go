@@ -37,9 +37,11 @@ import (
 	"github.com/cloudflare/roughtime/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	"github.com/projectbeskar/virtrigaud/internal/authtime"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 )
 
@@ -320,7 +322,7 @@ func TestReset_RoughtimeEndToEnd(t *testing.T) {
 	f := newResetFixture(t, time.Nanosecond)
 	w := newRTWorld(t)
 	w.setDown("rt-b", true)
-	f.e.TimeSources, f.e.TimeQuorum = w.resetSources(), 2
+	f.e.TimeSources, f.e.TimeQuorum, f.e.Clock = w.resetSources(), 2, w.clock
 	ch := string(f.provider.UID)
 	req := f.runToAdvance(t)
 	require.NoError(t, f.reconcile(req))
@@ -332,4 +334,26 @@ func TestReset_RoughtimeEndToEnd(t *testing.T) {
 	c, _ := w.cfg.Source("rt-c")
 	assert.Equal(t, []string{hex.EncodeToString(a.KeyDigest()), hex.EncodeToString(c.KeyDigest())}, rec.Reset.CustodySourceKeyDigests)
 	assert.Equal(t, 1, f.hosts.appliedCount("h-ch"))
+
+	// The stored record carries the evidence; an auditor re-verifies it
+	// from the record alone, and a tampered record does not read back.
+	require.Len(t, rec.Reset.TimeEvidence, 2)
+	blob, err := f.olog.ResetRecord(context.Background(), ch, 2, rec.Position)
+	require.NoError(t, err)
+	sb, _, err := operation.CeremonyRecordOf(blob)
+	require.NoError(t, err)
+	m, err := operation.DecodeAuthorityRecord(sb.GetBody())
+	require.NoError(t, err)
+	require.Len(t, m.GetClockFloorReset().GetTimeEvidence(), 2)
+	stored := *rec
+	stored.Reset = nil
+	require.NoError(t, resetOf(m, &stored))
+	keys := map[string]ed25519.PublicKey{"rt-a": a.Key(), "rt-c": c.Key()}
+	require.NoError(t, VerifyResetTimeEvidence(stored.Reset, keys))
+	tampered := proto.CloneOf(m)
+	reply := tampered.GetClockFloorReset().GetTimeEvidence()[1].GetReply()
+	reply[len(reply)/2] ^= 1
+	again := *rec
+	again.Reset = nil
+	require.ErrorIs(t, resetOf(tampered, &again), errRecordInvalid)
 }

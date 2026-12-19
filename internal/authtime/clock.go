@@ -303,13 +303,25 @@ func (c *Clock) SourceInterval(ctx context.Context, name string) (Interval, erro
 	if err != nil {
 		return Interval{}, err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	r, ok := s.readings[name]
+	i, ok := c.SampleInterval(s, name)
 	if !ok {
 		return Interval{}, fmt.Errorf("time source %s did not answer within bounds in the latest sample", name)
 	}
-	return c.extrapolate(r.Interval, c.mono()-s.at), nil
+	return i, nil
+}
+
+// SampleInterval is the time reset source name proved in sample s,
+// extrapolated to now; ok is false when it did not answer within bounds in
+// s.
+func (c *Clock) SampleInterval(s *Sample, name string) (Interval, bool) {
+	if s == nil {
+		return Interval{}, false
+	}
+	r, ok := s.readings[name]
+	if !ok {
+		return Interval{}, false
+	}
+	return c.extrapolate(r.Interval, c.mono()-s.at), true
 }
 
 // Prove queries proof source name once, unchained, with blind (the binding

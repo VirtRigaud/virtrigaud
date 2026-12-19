@@ -1411,6 +1411,14 @@ type ClockFloorReset struct {
 	// sources from the reset by key as well as by name: a pin whose key
 	// digest is one of these is not independent, whatever its name. Additive.
 	CustodySourceKeyDigests [][]byte `protobuf:"bytes,7,rep,name=custody_source_key_digests,json=custodySourceKeyDigests,proto3" json:"custody_source_key_digests,omitempty"`
+	// time_evidence is the verifiable evidence of the authenticated time the
+	// reset floor was taken from, when it was taken from Roughtime sources:
+	// one entry per custody source, in the order the sources were queried
+	// (each request's nonce chained to the previous entry's reply), at most
+	// 16. Empty for a reset read from development key-file sources. An
+	// auditor holding the sources' keys verifies every entry offline.
+	// Additive.
+	TimeEvidence []*TimeEvidence `protobuf:"bytes,8,rep,name=time_evidence,json=timeEvidence,proto3" json:"time_evidence,omitempty"`
 }
 
 func (x *ClockFloorReset) Reset() {
@@ -1494,6 +1502,149 @@ func (x *ClockFloorReset) GetCustodySourceKeyDigests() [][]byte {
 	return nil
 }
 
+func (x *ClockFloorReset) GetTimeEvidence() []*TimeEvidence {
+	if x != nil {
+		return x.TimeEvidence
+	}
+	return nil
+}
+
+// TimeEvidence is one Roughtime exchange of a clock-floor reset's
+// authenticated time: the signed reply, how its request's nonce was built,
+// and the bounds it was accepted under.
+type TimeEvidence struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// source names the custody source (one of custody_source).
+	Source string `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
+	// protocol is "ietf" (draft-11 or draft-08 framing) or "google"
+	// (Google-Roughtime).
+	Protocol string `protobuf:"bytes,2,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	// key_digest is the SHA-256 digest of public_key: the custody source key
+	// digest of source.
+	KeyDigest []byte `protobuf:"bytes,3,opt,name=key_digest,json=keyDigest,proto3" json:"key_digest,omitempty"`
+	// public_key is the source's long-term Ed25519 public key (32 bytes).
+	PublicKey []byte `protobuf:"bytes,4,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	// blind is the request's blinding value (32 bytes for "ietf", 64 for
+	// "google").
+	Blind []byte `protobuf:"bytes,5,opt,name=blind,proto3" json:"blind,omitempty"`
+	// nonce is the request's nonce: the Roughtime chain nonce of the previous
+	// entry's reply (none for the first entry) and blind.
+	Nonce []byte `protobuf:"bytes,6,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	// reply is the server's reply as received (at most 2048 bytes).
+	Reply []byte `protobuf:"bytes,7,opt,name=reply,proto3" json:"reply,omitempty"`
+	// round_trip_ms is the measured round trip, rounded up to a millisecond.
+	RoundTripMs uint32 `protobuf:"varint,8,opt,name=round_trip_ms,json=roundTripMs,proto3" json:"round_trip_ms,omitempty"`
+	// max_round_trip_ms is the bound the round trip was accepted under.
+	MaxRoundTripMs uint32 `protobuf:"varint,9,opt,name=max_round_trip_ms,json=maxRoundTripMs,proto3" json:"max_round_trip_ms,omitempty"`
+	// operator is the source's declared operator (independence domain).
+	Operator string `protobuf:"bytes,10,opt,name=operator,proto3" json:"operator,omitempty"`
+}
+
+func (x *TimeEvidence) Reset() {
+	*x = TimeEvidence{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_provider_v1_authority_proto_msgTypes[16]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *TimeEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TimeEvidence) ProtoMessage() {}
+
+func (x *TimeEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_provider_v1_authority_proto_msgTypes[16]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TimeEvidence.ProtoReflect.Descriptor instead.
+func (*TimeEvidence) Descriptor() ([]byte, []int) {
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *TimeEvidence) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *TimeEvidence) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
+}
+
+func (x *TimeEvidence) GetKeyDigest() []byte {
+	if x != nil {
+		return x.KeyDigest
+	}
+	return nil
+}
+
+func (x *TimeEvidence) GetPublicKey() []byte {
+	if x != nil {
+		return x.PublicKey
+	}
+	return nil
+}
+
+func (x *TimeEvidence) GetBlind() []byte {
+	if x != nil {
+		return x.Blind
+	}
+	return nil
+}
+
+func (x *TimeEvidence) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+func (x *TimeEvidence) GetReply() []byte {
+	if x != nil {
+		return x.Reply
+	}
+	return nil
+}
+
+func (x *TimeEvidence) GetRoundTripMs() uint32 {
+	if x != nil {
+		return x.RoundTripMs
+	}
+	return 0
+}
+
+func (x *TimeEvidence) GetMaxRoundTripMs() uint32 {
+	if x != nil {
+		return x.MaxRoundTripMs
+	}
+	return 0
+}
+
+func (x *TimeEvidence) GetOperator() string {
+	if x != nil {
+		return x.Operator
+	}
+	return ""
+}
+
 // AuthorityRestore is the payload of an EAL_RECORD_KIND_CEREMONY record that
 // opens a new incarnation of a Provider's log (sequence 1, chained to the
 // previous incarnation's last record) after an approved restore. The
@@ -1542,7 +1693,7 @@ type AuthorityRestore struct {
 func (x *AuthorityRestore) Reset() {
 	*x = AuthorityRestore{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[16]
+		mi := &file_provider_v1_authority_proto_msgTypes[17]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1555,7 +1706,7 @@ func (x *AuthorityRestore) String() string {
 func (*AuthorityRestore) ProtoMessage() {}
 
 func (x *AuthorityRestore) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[16]
+	mi := &file_provider_v1_authority_proto_msgTypes[17]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1568,7 +1719,7 @@ func (x *AuthorityRestore) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorityRestore.ProtoReflect.Descriptor instead.
 func (*AuthorityRestore) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{16}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *AuthorityRestore) GetAction() string {
@@ -1664,7 +1815,7 @@ type EALAcknowledgedTail struct {
 func (x *EALAcknowledgedTail) Reset() {
 	*x = EALAcknowledgedTail{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[17]
+		mi := &file_provider_v1_authority_proto_msgTypes[18]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1677,7 +1828,7 @@ func (x *EALAcknowledgedTail) String() string {
 func (*EALAcknowledgedTail) ProtoMessage() {}
 
 func (x *EALAcknowledgedTail) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[17]
+	mi := &file_provider_v1_authority_proto_msgTypes[18]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1690,7 +1841,7 @@ func (x *EALAcknowledgedTail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EALAcknowledgedTail.ProtoReflect.Descriptor instead.
 func (*EALAcknowledgedTail) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{17}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *EALAcknowledgedTail) GetGeneration() uint64 {
@@ -1811,7 +1962,7 @@ type EALCheckpoint struct {
 func (x *EALCheckpoint) Reset() {
 	*x = EALCheckpoint{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[18]
+		mi := &file_provider_v1_authority_proto_msgTypes[19]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1824,7 +1975,7 @@ func (x *EALCheckpoint) String() string {
 func (*EALCheckpoint) ProtoMessage() {}
 
 func (x *EALCheckpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[18]
+	mi := &file_provider_v1_authority_proto_msgTypes[19]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1837,7 +1988,7 @@ func (x *EALCheckpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EALCheckpoint.ProtoReflect.Descriptor instead.
 func (*EALCheckpoint) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{18}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *EALCheckpoint) GetHead() *EALPosition {
@@ -1956,7 +2107,7 @@ type EALFinishedBatch struct {
 func (x *EALFinishedBatch) Reset() {
 	*x = EALFinishedBatch{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[19]
+		mi := &file_provider_v1_authority_proto_msgTypes[20]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -1969,7 +2120,7 @@ func (x *EALFinishedBatch) String() string {
 func (*EALFinishedBatch) ProtoMessage() {}
 
 func (x *EALFinishedBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[19]
+	mi := &file_provider_v1_authority_proto_msgTypes[20]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1982,7 +2133,7 @@ func (x *EALFinishedBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EALFinishedBatch.ProtoReflect.Descriptor instead.
 func (*EALFinishedBatch) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{19}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *EALFinishedBatch) GetOpen() *GenerationBatchOpen {
@@ -2022,7 +2173,7 @@ type EALHostActionSummary struct {
 func (x *EALHostActionSummary) Reset() {
 	*x = EALHostActionSummary{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[20]
+		mi := &file_provider_v1_authority_proto_msgTypes[21]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2035,7 +2186,7 @@ func (x *EALHostActionSummary) String() string {
 func (*EALHostActionSummary) ProtoMessage() {}
 
 func (x *EALHostActionSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[20]
+	mi := &file_provider_v1_authority_proto_msgTypes[21]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2048,7 +2199,7 @@ func (x *EALHostActionSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EALHostActionSummary.ProtoReflect.Descriptor instead.
 func (*EALHostActionSummary) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{20}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *EALHostActionSummary) GetPosition() *EALPosition {
@@ -2109,7 +2260,7 @@ type EALFinishedHostAction struct {
 func (x *EALFinishedHostAction) Reset() {
 	*x = EALFinishedHostAction{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[21]
+		mi := &file_provider_v1_authority_proto_msgTypes[22]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2122,7 +2273,7 @@ func (x *EALFinishedHostAction) String() string {
 func (*EALFinishedHostAction) ProtoMessage() {}
 
 func (x *EALFinishedHostAction) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[21]
+	mi := &file_provider_v1_authority_proto_msgTypes[22]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2135,7 +2286,7 @@ func (x *EALFinishedHostAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EALFinishedHostAction.ProtoReflect.Descriptor instead.
 func (*EALFinishedHostAction) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{21}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *EALFinishedHostAction) GetRequestUid() string {
@@ -2168,7 +2319,7 @@ type EALFenceFloor struct {
 func (x *EALFenceFloor) Reset() {
 	*x = EALFenceFloor{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[22]
+		mi := &file_provider_v1_authority_proto_msgTypes[23]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2181,7 +2332,7 @@ func (x *EALFenceFloor) String() string {
 func (*EALFenceFloor) ProtoMessage() {}
 
 func (x *EALFenceFloor) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[22]
+	mi := &file_provider_v1_authority_proto_msgTypes[23]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2194,7 +2345,7 @@ func (x *EALFenceFloor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EALFenceFloor.ProtoReflect.Descriptor instead.
 func (*EALFenceFloor) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{22}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *EALFenceFloor) GetRequestUid() string {
@@ -2232,7 +2383,7 @@ type RecoveryPolicyObject struct {
 func (x *RecoveryPolicyObject) Reset() {
 	*x = RecoveryPolicyObject{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[23]
+		mi := &file_provider_v1_authority_proto_msgTypes[24]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2245,7 +2396,7 @@ func (x *RecoveryPolicyObject) String() string {
 func (*RecoveryPolicyObject) ProtoMessage() {}
 
 func (x *RecoveryPolicyObject) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[23]
+	mi := &file_provider_v1_authority_proto_msgTypes[24]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2258,7 +2409,7 @@ func (x *RecoveryPolicyObject) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoveryPolicyObject.ProtoReflect.Descriptor instead.
 func (*RecoveryPolicyObject) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{23}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RecoveryPolicyObject) GetRole() string {
@@ -2312,7 +2463,7 @@ type RecoveryPolicy struct {
 func (x *RecoveryPolicy) Reset() {
 	*x = RecoveryPolicy{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[24]
+		mi := &file_provider_v1_authority_proto_msgTypes[25]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2325,7 +2476,7 @@ func (x *RecoveryPolicy) String() string {
 func (*RecoveryPolicy) ProtoMessage() {}
 
 func (x *RecoveryPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[24]
+	mi := &file_provider_v1_authority_proto_msgTypes[25]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2338,7 +2489,7 @@ func (x *RecoveryPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoveryPolicy.ProtoReflect.Descriptor instead.
 func (*RecoveryPolicy) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{24}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *RecoveryPolicy) GetObjects() []*RecoveryPolicyObject {
@@ -2422,7 +2573,7 @@ type EALRecord struct {
 func (x *EALRecord) Reset() {
 	*x = EALRecord{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[25]
+		mi := &file_provider_v1_authority_proto_msgTypes[26]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2435,7 +2586,7 @@ func (x *EALRecord) String() string {
 func (*EALRecord) ProtoMessage() {}
 
 func (x *EALRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[25]
+	mi := &file_provider_v1_authority_proto_msgTypes[26]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2448,7 +2599,7 @@ func (x *EALRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EALRecord.ProtoReflect.Descriptor instead.
 func (*EALRecord) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{25}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *EALRecord) GetRecordVersion() uint32 {
@@ -2762,7 +2913,7 @@ type HostAction struct {
 func (x *HostAction) Reset() {
 	*x = HostAction{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[26]
+		mi := &file_provider_v1_authority_proto_msgTypes[27]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2775,7 +2926,7 @@ func (x *HostAction) String() string {
 func (*HostAction) ProtoMessage() {}
 
 func (x *HostAction) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[26]
+	mi := &file_provider_v1_authority_proto_msgTypes[27]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2788,7 +2939,7 @@ func (x *HostAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostAction.ProtoReflect.Descriptor instead.
 func (*HostAction) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{26}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *HostAction) GetAction() string {
@@ -2937,7 +3088,7 @@ type HostActionPlacementDelete struct {
 func (x *HostActionPlacementDelete) Reset() {
 	*x = HostActionPlacementDelete{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[27]
+		mi := &file_provider_v1_authority_proto_msgTypes[28]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -2950,7 +3101,7 @@ func (x *HostActionPlacementDelete) String() string {
 func (*HostActionPlacementDelete) ProtoMessage() {}
 
 func (x *HostActionPlacementDelete) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[27]
+	mi := &file_provider_v1_authority_proto_msgTypes[28]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2963,7 +3114,7 @@ func (x *HostActionPlacementDelete) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostActionPlacementDelete.ProtoReflect.Descriptor instead.
 func (*HostActionPlacementDelete) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{27}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *HostActionPlacementDelete) GetVmUid() string {
@@ -3121,7 +3272,7 @@ type HostActionClaimRelease struct {
 func (x *HostActionClaimRelease) Reset() {
 	*x = HostActionClaimRelease{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[28]
+		mi := &file_provider_v1_authority_proto_msgTypes[29]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3134,7 +3285,7 @@ func (x *HostActionClaimRelease) String() string {
 func (*HostActionClaimRelease) ProtoMessage() {}
 
 func (x *HostActionClaimRelease) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[28]
+	mi := &file_provider_v1_authority_proto_msgTypes[29]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3147,7 +3298,7 @@ func (x *HostActionClaimRelease) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostActionClaimRelease.ProtoReflect.Descriptor instead.
 func (*HostActionClaimRelease) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{28}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *HostActionClaimRelease) GetVmUid() string {
@@ -3229,7 +3380,7 @@ type HostActionOperation struct {
 func (x *HostActionOperation) Reset() {
 	*x = HostActionOperation{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_provider_v1_authority_proto_msgTypes[29]
+		mi := &file_provider_v1_authority_proto_msgTypes[30]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -3242,7 +3393,7 @@ func (x *HostActionOperation) String() string {
 func (*HostActionOperation) ProtoMessage() {}
 
 func (x *HostActionOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_provider_v1_authority_proto_msgTypes[29]
+	mi := &file_provider_v1_authority_proto_msgTypes[30]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3255,7 +3406,7 @@ func (x *HostActionOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostActionOperation.ProtoReflect.Descriptor instead.
 func (*HostActionOperation) Descriptor() ([]byte, []int) {
-	return file_provider_v1_authority_proto_rawDescGZIP(), []int{29}
+	return file_provider_v1_authority_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *HostActionOperation) GetOpId() []byte {
@@ -3498,7 +3649,7 @@ var file_provider_v1_authority_proto_rawDesc = []byte{
 	0x64, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28, 0x09, 0x52, 0x0b, 0x72, 0x65, 0x71, 0x75, 0x65, 0x73,
 	0x74, 0x55, 0x69, 0x64, 0x73, 0x12, 0x1c, 0x0a, 0x09, 0x61, 0x62, 0x61, 0x6e, 0x64, 0x6f, 0x6e,
 	0x65, 0x64, 0x18, 0x04, 0x20, 0x01, 0x28, 0x08, 0x52, 0x09, 0x61, 0x62, 0x61, 0x6e, 0x64, 0x6f,
-	0x6e, 0x65, 0x64, 0x22, 0xff, 0x02, 0x0a, 0x0f, 0x43, 0x6c, 0x6f, 0x63, 0x6b, 0x46, 0x6c, 0x6f,
+	0x6e, 0x65, 0x64, 0x22, 0xbf, 0x03, 0x0a, 0x0f, 0x43, 0x6c, 0x6f, 0x63, 0x6b, 0x46, 0x6c, 0x6f,
 	0x6f, 0x72, 0x52, 0x65, 0x73, 0x65, 0x74, 0x12, 0x27, 0x0a, 0x0f, 0x63, 0x68, 0x61, 0x6c, 0x6c,
 	0x65, 0x6e, 0x67, 0x65, 0x5f, 0x6e, 0x6f, 0x6e, 0x63, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0c,
 	0x52, 0x0e, 0x63, 0x68, 0x61, 0x6c, 0x6c, 0x65, 0x6e, 0x67, 0x65, 0x4e, 0x6f, 0x6e, 0x63, 0x65,
@@ -3522,7 +3673,30 @@ var file_provider_v1_authority_proto_rawDesc = []byte{
 	0x6f, 0x64, 0x79, 0x5f, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x5f, 0x6b, 0x65, 0x79, 0x5f, 0x64,
 	0x69, 0x67, 0x65, 0x73, 0x74, 0x73, 0x18, 0x07, 0x20, 0x03, 0x28, 0x0c, 0x52, 0x17, 0x63, 0x75,
 	0x73, 0x74, 0x6f, 0x64, 0x79, 0x53, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x4b, 0x65, 0x79, 0x44, 0x69,
-	0x67, 0x65, 0x73, 0x74, 0x73, 0x22, 0x85, 0x03, 0x0a, 0x10, 0x41, 0x75, 0x74, 0x68, 0x6f, 0x72,
+	0x67, 0x65, 0x73, 0x74, 0x73, 0x12, 0x3e, 0x0a, 0x0d, 0x74, 0x69, 0x6d, 0x65, 0x5f, 0x65, 0x76,
+	0x69, 0x64, 0x65, 0x6e, 0x63, 0x65, 0x18, 0x08, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x19, 0x2e, 0x70,
+	0x72, 0x6f, 0x76, 0x69, 0x64, 0x65, 0x72, 0x2e, 0x76, 0x31, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x45,
+	0x76, 0x69, 0x64, 0x65, 0x6e, 0x63, 0x65, 0x52, 0x0c, 0x74, 0x69, 0x6d, 0x65, 0x45, 0x76, 0x69,
+	0x64, 0x65, 0x6e, 0x63, 0x65, 0x22, 0xad, 0x02, 0x0a, 0x0c, 0x54, 0x69, 0x6d, 0x65, 0x45, 0x76,
+	0x69, 0x64, 0x65, 0x6e, 0x63, 0x65, 0x12, 0x16, 0x0a, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x12, 0x1a,
+	0x0a, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x12, 0x1d, 0x0a, 0x0a, 0x6b, 0x65,
+	0x79, 0x5f, 0x64, 0x69, 0x67, 0x65, 0x73, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x09,
+	0x6b, 0x65, 0x79, 0x44, 0x69, 0x67, 0x65, 0x73, 0x74, 0x12, 0x1d, 0x0a, 0x0a, 0x70, 0x75, 0x62,
+	0x6c, 0x69, 0x63, 0x5f, 0x6b, 0x65, 0x79, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x09, 0x70,
+	0x75, 0x62, 0x6c, 0x69, 0x63, 0x4b, 0x65, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x62, 0x6c, 0x69, 0x6e,
+	0x64, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x05, 0x62, 0x6c, 0x69, 0x6e, 0x64, 0x12, 0x14,
+	0x0a, 0x05, 0x6e, 0x6f, 0x6e, 0x63, 0x65, 0x18, 0x06, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x05, 0x6e,
+	0x6f, 0x6e, 0x63, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x72, 0x65, 0x70, 0x6c, 0x79, 0x18, 0x07, 0x20,
+	0x01, 0x28, 0x0c, 0x52, 0x05, 0x72, 0x65, 0x70, 0x6c, 0x79, 0x12, 0x22, 0x0a, 0x0d, 0x72, 0x6f,
+	0x75, 0x6e, 0x64, 0x5f, 0x74, 0x72, 0x69, 0x70, 0x5f, 0x6d, 0x73, 0x18, 0x08, 0x20, 0x01, 0x28,
+	0x0d, 0x52, 0x0b, 0x72, 0x6f, 0x75, 0x6e, 0x64, 0x54, 0x72, 0x69, 0x70, 0x4d, 0x73, 0x12, 0x29,
+	0x0a, 0x11, 0x6d, 0x61, 0x78, 0x5f, 0x72, 0x6f, 0x75, 0x6e, 0x64, 0x5f, 0x74, 0x72, 0x69, 0x70,
+	0x5f, 0x6d, 0x73, 0x18, 0x09, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x0e, 0x6d, 0x61, 0x78, 0x52, 0x6f,
+	0x75, 0x6e, 0x64, 0x54, 0x72, 0x69, 0x70, 0x4d, 0x73, 0x12, 0x1a, 0x0a, 0x08, 0x6f, 0x70, 0x65,
+	0x72, 0x61, 0x74, 0x6f, 0x72, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x6f, 0x70, 0x65,
+	0x72, 0x61, 0x74, 0x6f, 0x72, 0x22, 0x85, 0x03, 0x0a, 0x10, 0x41, 0x75, 0x74, 0x68, 0x6f, 0x72,
 	0x69, 0x74, 0x79, 0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x12, 0x16, 0x0a, 0x06, 0x61, 0x63,
 	0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69,
 	0x6f, 0x6e, 0x12, 0x23, 0x0a, 0x0d, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x65, 0x72, 0x5f, 0x66, 0x6c,
@@ -3956,7 +4130,7 @@ func file_provider_v1_authority_proto_rawDescGZIP() []byte {
 }
 
 var file_provider_v1_authority_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_provider_v1_authority_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_provider_v1_authority_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_provider_v1_authority_proto_goTypes = []any{
 	(EALRecordKind)(0),                // 0: provider.v1.EALRecordKind
 	(*ChallengeRequest)(nil),          // 1: provider.v1.ChallengeRequest
@@ -3975,98 +4149,100 @@ var file_provider_v1_authority_proto_goTypes = []any{
 	(*GenerationBatchOpen)(nil),       // 14: provider.v1.GenerationBatchOpen
 	(*GenerationBatchClose)(nil),      // 15: provider.v1.GenerationBatchClose
 	(*ClockFloorReset)(nil),           // 16: provider.v1.ClockFloorReset
-	(*AuthorityRestore)(nil),          // 17: provider.v1.AuthorityRestore
-	(*EALAcknowledgedTail)(nil),       // 18: provider.v1.EALAcknowledgedTail
-	(*EALCheckpoint)(nil),             // 19: provider.v1.EALCheckpoint
-	(*EALFinishedBatch)(nil),          // 20: provider.v1.EALFinishedBatch
-	(*EALHostActionSummary)(nil),      // 21: provider.v1.EALHostActionSummary
-	(*EALFinishedHostAction)(nil),     // 22: provider.v1.EALFinishedHostAction
-	(*EALFenceFloor)(nil),             // 23: provider.v1.EALFenceFloor
-	(*RecoveryPolicyObject)(nil),      // 24: provider.v1.RecoveryPolicyObject
-	(*RecoveryPolicy)(nil),            // 25: provider.v1.RecoveryPolicy
-	(*EALRecord)(nil),                 // 26: provider.v1.EALRecord
-	(*HostAction)(nil),                // 27: provider.v1.HostAction
-	(*HostActionPlacementDelete)(nil), // 28: provider.v1.HostActionPlacementDelete
-	(*HostActionClaimRelease)(nil),    // 29: provider.v1.HostActionClaimRelease
-	(*HostActionOperation)(nil),       // 30: provider.v1.HostActionOperation
-	(ChallengePurpose)(0),             // 31: provider.v1.ChallengePurpose
-	(*SignedBlob)(nil),                // 32: provider.v1.SignedBlob
-	(*OperationGrant)(nil),            // 33: provider.v1.OperationGrant
-	(*timestamppb.Timestamp)(nil),     // 34: google.protobuf.Timestamp
-	(*EALPosition)(nil),               // 35: provider.v1.EALPosition
-	(OperationKind)(0),                // 36: provider.v1.OperationKind
+	(*TimeEvidence)(nil),              // 17: provider.v1.TimeEvidence
+	(*AuthorityRestore)(nil),          // 18: provider.v1.AuthorityRestore
+	(*EALAcknowledgedTail)(nil),       // 19: provider.v1.EALAcknowledgedTail
+	(*EALCheckpoint)(nil),             // 20: provider.v1.EALCheckpoint
+	(*EALFinishedBatch)(nil),          // 21: provider.v1.EALFinishedBatch
+	(*EALHostActionSummary)(nil),      // 22: provider.v1.EALHostActionSummary
+	(*EALFinishedHostAction)(nil),     // 23: provider.v1.EALFinishedHostAction
+	(*EALFenceFloor)(nil),             // 24: provider.v1.EALFenceFloor
+	(*RecoveryPolicyObject)(nil),      // 25: provider.v1.RecoveryPolicyObject
+	(*RecoveryPolicy)(nil),            // 26: provider.v1.RecoveryPolicy
+	(*EALRecord)(nil),                 // 27: provider.v1.EALRecord
+	(*HostAction)(nil),                // 28: provider.v1.HostAction
+	(*HostActionPlacementDelete)(nil), // 29: provider.v1.HostActionPlacementDelete
+	(*HostActionClaimRelease)(nil),    // 30: provider.v1.HostActionClaimRelease
+	(*HostActionOperation)(nil),       // 31: provider.v1.HostActionOperation
+	(ChallengePurpose)(0),             // 32: provider.v1.ChallengePurpose
+	(*SignedBlob)(nil),                // 33: provider.v1.SignedBlob
+	(*OperationGrant)(nil),            // 34: provider.v1.OperationGrant
+	(*timestamppb.Timestamp)(nil),     // 35: google.protobuf.Timestamp
+	(*EALPosition)(nil),               // 36: provider.v1.EALPosition
+	(OperationKind)(0),                // 37: provider.v1.OperationKind
 }
 var file_provider_v1_authority_proto_depIdxs = []int32{
-	31, // 0: provider.v1.ChallengeRequest.purpose:type_name -> provider.v1.ChallengePurpose
-	32, // 1: provider.v1.ChallengeResponse.host_answer:type_name -> provider.v1.SignedBlob
-	33, // 2: provider.v1.AttestRequest.grant:type_name -> provider.v1.OperationGrant
-	32, // 3: provider.v1.AttestRequest.authority_record:type_name -> provider.v1.SignedBlob
-	33, // 4: provider.v1.LedgerMarkRequest.grant:type_name -> provider.v1.OperationGrant
-	33, // 5: provider.v1.RetireIfUnknownRequest.grant:type_name -> provider.v1.OperationGrant
-	32, // 6: provider.v1.AuthorityResponse.host_answer:type_name -> provider.v1.SignedBlob
-	33, // 7: provider.v1.ActivateRequest.grant:type_name -> provider.v1.OperationGrant
-	32, // 8: provider.v1.ActivateRequest.authority_record:type_name -> provider.v1.SignedBlob
-	33, // 9: provider.v1.AdminRequest.grant:type_name -> provider.v1.OperationGrant
-	32, // 10: provider.v1.AdminRequest.authority_record:type_name -> provider.v1.SignedBlob
-	33, // 11: provider.v1.TimeSyncRequest.grant:type_name -> provider.v1.OperationGrant
+	32, // 0: provider.v1.ChallengeRequest.purpose:type_name -> provider.v1.ChallengePurpose
+	33, // 1: provider.v1.ChallengeResponse.host_answer:type_name -> provider.v1.SignedBlob
+	34, // 2: provider.v1.AttestRequest.grant:type_name -> provider.v1.OperationGrant
+	33, // 3: provider.v1.AttestRequest.authority_record:type_name -> provider.v1.SignedBlob
+	34, // 4: provider.v1.LedgerMarkRequest.grant:type_name -> provider.v1.OperationGrant
+	34, // 5: provider.v1.RetireIfUnknownRequest.grant:type_name -> provider.v1.OperationGrant
+	33, // 6: provider.v1.AuthorityResponse.host_answer:type_name -> provider.v1.SignedBlob
+	34, // 7: provider.v1.ActivateRequest.grant:type_name -> provider.v1.OperationGrant
+	33, // 8: provider.v1.ActivateRequest.authority_record:type_name -> provider.v1.SignedBlob
+	34, // 9: provider.v1.AdminRequest.grant:type_name -> provider.v1.OperationGrant
+	33, // 10: provider.v1.AdminRequest.authority_record:type_name -> provider.v1.SignedBlob
+	34, // 11: provider.v1.TimeSyncRequest.grant:type_name -> provider.v1.OperationGrant
 	10, // 12: provider.v1.TimeSyncRequest.time_proofs:type_name -> provider.v1.TimeProof
-	34, // 13: provider.v1.TimeProof.midpoint:type_name -> google.protobuf.Timestamp
-	34, // 14: provider.v1.ClockFloorReset.precondition_floor:type_name -> google.protobuf.Timestamp
-	34, // 15: provider.v1.ClockFloorReset.reset_floor:type_name -> google.protobuf.Timestamp
-	35, // 16: provider.v1.AuthorityRestore.old_head:type_name -> provider.v1.EALPosition
-	18, // 17: provider.v1.AuthorityRestore.acknowledged_tails:type_name -> provider.v1.EALAcknowledgedTail
-	35, // 18: provider.v1.EALCheckpoint.head:type_name -> provider.v1.EALPosition
-	25, // 19: provider.v1.EALCheckpoint.recovery_policy:type_name -> provider.v1.RecoveryPolicy
-	13, // 20: provider.v1.EALCheckpoint.certified_issuers:type_name -> provider.v1.IssuerCertified
-	23, // 21: provider.v1.EALCheckpoint.fence_floors:type_name -> provider.v1.EALFenceFloor
-	21, // 22: provider.v1.EALCheckpoint.host_actions:type_name -> provider.v1.EALHostActionSummary
-	22, // 23: provider.v1.EALCheckpoint.finished_host_actions:type_name -> provider.v1.EALFinishedHostAction
-	14, // 24: provider.v1.EALCheckpoint.open_batch:type_name -> provider.v1.GenerationBatchOpen
-	20, // 25: provider.v1.EALCheckpoint.finished_batches:type_name -> provider.v1.EALFinishedBatch
-	14, // 26: provider.v1.EALFinishedBatch.open:type_name -> provider.v1.GenerationBatchOpen
-	15, // 27: provider.v1.EALFinishedBatch.close:type_name -> provider.v1.GenerationBatchClose
-	35, // 28: provider.v1.EALHostActionSummary.position:type_name -> provider.v1.EALPosition
-	27, // 29: provider.v1.EALHostActionSummary.host_action:type_name -> provider.v1.HostAction
-	24, // 30: provider.v1.RecoveryPolicy.objects:type_name -> provider.v1.RecoveryPolicyObject
-	34, // 31: provider.v1.RecoveryPolicy.effective_since:type_name -> google.protobuf.Timestamp
-	0,  // 32: provider.v1.EALRecord.kind:type_name -> provider.v1.EALRecordKind
-	11, // 33: provider.v1.EALRecord.approvals:type_name -> provider.v1.EALApproval
-	34, // 34: provider.v1.EALRecord.written_at:type_name -> google.protobuf.Timestamp
-	12, // 35: provider.v1.EALRecord.generation_advance:type_name -> provider.v1.GenerationAdvance
-	19, // 36: provider.v1.EALRecord.checkpoint:type_name -> provider.v1.EALCheckpoint
-	25, // 37: provider.v1.EALRecord.recovery_policy:type_name -> provider.v1.RecoveryPolicy
-	17, // 38: provider.v1.EALRecord.authority_restore:type_name -> provider.v1.AuthorityRestore
-	13, // 39: provider.v1.EALRecord.issuer_certified:type_name -> provider.v1.IssuerCertified
-	27, // 40: provider.v1.EALRecord.host_action:type_name -> provider.v1.HostAction
-	14, // 41: provider.v1.EALRecord.generation_batch_open:type_name -> provider.v1.GenerationBatchOpen
-	15, // 42: provider.v1.EALRecord.generation_batch_close:type_name -> provider.v1.GenerationBatchClose
-	16, // 43: provider.v1.EALRecord.clock_floor_reset:type_name -> provider.v1.ClockFloorReset
-	30, // 44: provider.v1.HostAction.operation:type_name -> provider.v1.HostActionOperation
-	29, // 45: provider.v1.HostAction.claim_release:type_name -> provider.v1.HostActionClaimRelease
-	28, // 46: provider.v1.HostAction.placement_delete:type_name -> provider.v1.HostActionPlacementDelete
-	11, // 47: provider.v1.HostActionPlacementDelete.approvals:type_name -> provider.v1.EALApproval
-	36, // 48: provider.v1.HostActionOperation.kind:type_name -> provider.v1.OperationKind
-	34, // 49: provider.v1.HostActionOperation.residue_verified_at:type_name -> google.protobuf.Timestamp
-	34, // 50: provider.v1.HostActionOperation.operation_verified_at:type_name -> google.protobuf.Timestamp
-	1,  // 51: provider.v1.HostAuthority.Challenge:input_type -> provider.v1.ChallengeRequest
-	3,  // 52: provider.v1.HostAuthority.Attest:input_type -> provider.v1.AttestRequest
-	4,  // 53: provider.v1.HostAuthority.LedgerMark:input_type -> provider.v1.LedgerMarkRequest
-	5,  // 54: provider.v1.HostAuthority.RetireIfUnknown:input_type -> provider.v1.RetireIfUnknownRequest
-	7,  // 55: provider.v1.HostAuthority.Activate:input_type -> provider.v1.ActivateRequest
-	8,  // 56: provider.v1.HostAuthority.Admin:input_type -> provider.v1.AdminRequest
-	9,  // 57: provider.v1.HostAuthority.TimeSync:input_type -> provider.v1.TimeSyncRequest
-	2,  // 58: provider.v1.HostAuthority.Challenge:output_type -> provider.v1.ChallengeResponse
-	6,  // 59: provider.v1.HostAuthority.Attest:output_type -> provider.v1.AuthorityResponse
-	6,  // 60: provider.v1.HostAuthority.LedgerMark:output_type -> provider.v1.AuthorityResponse
-	6,  // 61: provider.v1.HostAuthority.RetireIfUnknown:output_type -> provider.v1.AuthorityResponse
-	6,  // 62: provider.v1.HostAuthority.Activate:output_type -> provider.v1.AuthorityResponse
-	6,  // 63: provider.v1.HostAuthority.Admin:output_type -> provider.v1.AuthorityResponse
-	6,  // 64: provider.v1.HostAuthority.TimeSync:output_type -> provider.v1.AuthorityResponse
-	58, // [58:65] is the sub-list for method output_type
-	51, // [51:58] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	35, // 13: provider.v1.TimeProof.midpoint:type_name -> google.protobuf.Timestamp
+	35, // 14: provider.v1.ClockFloorReset.precondition_floor:type_name -> google.protobuf.Timestamp
+	35, // 15: provider.v1.ClockFloorReset.reset_floor:type_name -> google.protobuf.Timestamp
+	17, // 16: provider.v1.ClockFloorReset.time_evidence:type_name -> provider.v1.TimeEvidence
+	36, // 17: provider.v1.AuthorityRestore.old_head:type_name -> provider.v1.EALPosition
+	19, // 18: provider.v1.AuthorityRestore.acknowledged_tails:type_name -> provider.v1.EALAcknowledgedTail
+	36, // 19: provider.v1.EALCheckpoint.head:type_name -> provider.v1.EALPosition
+	26, // 20: provider.v1.EALCheckpoint.recovery_policy:type_name -> provider.v1.RecoveryPolicy
+	13, // 21: provider.v1.EALCheckpoint.certified_issuers:type_name -> provider.v1.IssuerCertified
+	24, // 22: provider.v1.EALCheckpoint.fence_floors:type_name -> provider.v1.EALFenceFloor
+	22, // 23: provider.v1.EALCheckpoint.host_actions:type_name -> provider.v1.EALHostActionSummary
+	23, // 24: provider.v1.EALCheckpoint.finished_host_actions:type_name -> provider.v1.EALFinishedHostAction
+	14, // 25: provider.v1.EALCheckpoint.open_batch:type_name -> provider.v1.GenerationBatchOpen
+	21, // 26: provider.v1.EALCheckpoint.finished_batches:type_name -> provider.v1.EALFinishedBatch
+	14, // 27: provider.v1.EALFinishedBatch.open:type_name -> provider.v1.GenerationBatchOpen
+	15, // 28: provider.v1.EALFinishedBatch.close:type_name -> provider.v1.GenerationBatchClose
+	36, // 29: provider.v1.EALHostActionSummary.position:type_name -> provider.v1.EALPosition
+	28, // 30: provider.v1.EALHostActionSummary.host_action:type_name -> provider.v1.HostAction
+	25, // 31: provider.v1.RecoveryPolicy.objects:type_name -> provider.v1.RecoveryPolicyObject
+	35, // 32: provider.v1.RecoveryPolicy.effective_since:type_name -> google.protobuf.Timestamp
+	0,  // 33: provider.v1.EALRecord.kind:type_name -> provider.v1.EALRecordKind
+	11, // 34: provider.v1.EALRecord.approvals:type_name -> provider.v1.EALApproval
+	35, // 35: provider.v1.EALRecord.written_at:type_name -> google.protobuf.Timestamp
+	12, // 36: provider.v1.EALRecord.generation_advance:type_name -> provider.v1.GenerationAdvance
+	20, // 37: provider.v1.EALRecord.checkpoint:type_name -> provider.v1.EALCheckpoint
+	26, // 38: provider.v1.EALRecord.recovery_policy:type_name -> provider.v1.RecoveryPolicy
+	18, // 39: provider.v1.EALRecord.authority_restore:type_name -> provider.v1.AuthorityRestore
+	13, // 40: provider.v1.EALRecord.issuer_certified:type_name -> provider.v1.IssuerCertified
+	28, // 41: provider.v1.EALRecord.host_action:type_name -> provider.v1.HostAction
+	14, // 42: provider.v1.EALRecord.generation_batch_open:type_name -> provider.v1.GenerationBatchOpen
+	15, // 43: provider.v1.EALRecord.generation_batch_close:type_name -> provider.v1.GenerationBatchClose
+	16, // 44: provider.v1.EALRecord.clock_floor_reset:type_name -> provider.v1.ClockFloorReset
+	31, // 45: provider.v1.HostAction.operation:type_name -> provider.v1.HostActionOperation
+	30, // 46: provider.v1.HostAction.claim_release:type_name -> provider.v1.HostActionClaimRelease
+	29, // 47: provider.v1.HostAction.placement_delete:type_name -> provider.v1.HostActionPlacementDelete
+	11, // 48: provider.v1.HostActionPlacementDelete.approvals:type_name -> provider.v1.EALApproval
+	37, // 49: provider.v1.HostActionOperation.kind:type_name -> provider.v1.OperationKind
+	35, // 50: provider.v1.HostActionOperation.residue_verified_at:type_name -> google.protobuf.Timestamp
+	35, // 51: provider.v1.HostActionOperation.operation_verified_at:type_name -> google.protobuf.Timestamp
+	1,  // 52: provider.v1.HostAuthority.Challenge:input_type -> provider.v1.ChallengeRequest
+	3,  // 53: provider.v1.HostAuthority.Attest:input_type -> provider.v1.AttestRequest
+	4,  // 54: provider.v1.HostAuthority.LedgerMark:input_type -> provider.v1.LedgerMarkRequest
+	5,  // 55: provider.v1.HostAuthority.RetireIfUnknown:input_type -> provider.v1.RetireIfUnknownRequest
+	7,  // 56: provider.v1.HostAuthority.Activate:input_type -> provider.v1.ActivateRequest
+	8,  // 57: provider.v1.HostAuthority.Admin:input_type -> provider.v1.AdminRequest
+	9,  // 58: provider.v1.HostAuthority.TimeSync:input_type -> provider.v1.TimeSyncRequest
+	2,  // 59: provider.v1.HostAuthority.Challenge:output_type -> provider.v1.ChallengeResponse
+	6,  // 60: provider.v1.HostAuthority.Attest:output_type -> provider.v1.AuthorityResponse
+	6,  // 61: provider.v1.HostAuthority.LedgerMark:output_type -> provider.v1.AuthorityResponse
+	6,  // 62: provider.v1.HostAuthority.RetireIfUnknown:output_type -> provider.v1.AuthorityResponse
+	6,  // 63: provider.v1.HostAuthority.Activate:output_type -> provider.v1.AuthorityResponse
+	6,  // 64: provider.v1.HostAuthority.Admin:output_type -> provider.v1.AuthorityResponse
+	6,  // 65: provider.v1.HostAuthority.TimeSync:output_type -> provider.v1.AuthorityResponse
+	59, // [59:66] is the sub-list for method output_type
+	52, // [52:59] is the sub-list for method input_type
+	52, // [52:52] is the sub-list for extension type_name
+	52, // [52:52] is the sub-list for extension extendee
+	0,  // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_provider_v1_authority_proto_init() }
@@ -4270,7 +4446,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[16].Exporter = func(v any, i int) any {
-			switch v := v.(*AuthorityRestore); i {
+			switch v := v.(*TimeEvidence); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4282,7 +4458,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[17].Exporter = func(v any, i int) any {
-			switch v := v.(*EALAcknowledgedTail); i {
+			switch v := v.(*AuthorityRestore); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4294,7 +4470,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[18].Exporter = func(v any, i int) any {
-			switch v := v.(*EALCheckpoint); i {
+			switch v := v.(*EALAcknowledgedTail); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4306,7 +4482,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[19].Exporter = func(v any, i int) any {
-			switch v := v.(*EALFinishedBatch); i {
+			switch v := v.(*EALCheckpoint); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4318,7 +4494,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[20].Exporter = func(v any, i int) any {
-			switch v := v.(*EALHostActionSummary); i {
+			switch v := v.(*EALFinishedBatch); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4330,7 +4506,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[21].Exporter = func(v any, i int) any {
-			switch v := v.(*EALFinishedHostAction); i {
+			switch v := v.(*EALHostActionSummary); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4342,7 +4518,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[22].Exporter = func(v any, i int) any {
-			switch v := v.(*EALFenceFloor); i {
+			switch v := v.(*EALFinishedHostAction); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4354,7 +4530,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[23].Exporter = func(v any, i int) any {
-			switch v := v.(*RecoveryPolicyObject); i {
+			switch v := v.(*EALFenceFloor); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4366,7 +4542,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[24].Exporter = func(v any, i int) any {
-			switch v := v.(*RecoveryPolicy); i {
+			switch v := v.(*RecoveryPolicyObject); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4378,7 +4554,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[25].Exporter = func(v any, i int) any {
-			switch v := v.(*EALRecord); i {
+			switch v := v.(*RecoveryPolicy); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4390,7 +4566,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[26].Exporter = func(v any, i int) any {
-			switch v := v.(*HostAction); i {
+			switch v := v.(*EALRecord); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4402,7 +4578,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[27].Exporter = func(v any, i int) any {
-			switch v := v.(*HostActionPlacementDelete); i {
+			switch v := v.(*HostAction); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4414,7 +4590,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[28].Exporter = func(v any, i int) any {
-			switch v := v.(*HostActionClaimRelease); i {
+			switch v := v.(*HostActionPlacementDelete); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -4426,6 +4602,18 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 		file_provider_v1_authority_proto_msgTypes[29].Exporter = func(v any, i int) any {
+			switch v := v.(*HostActionClaimRelease); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_provider_v1_authority_proto_msgTypes[30].Exporter = func(v any, i int) any {
 			switch v := v.(*HostActionOperation); i {
 			case 0:
 				return &v.state
@@ -4438,7 +4626,7 @@ func file_provider_v1_authority_proto_init() {
 			}
 		}
 	}
-	file_provider_v1_authority_proto_msgTypes[25].OneofWrappers = []any{
+	file_provider_v1_authority_proto_msgTypes[26].OneofWrappers = []any{
 		(*EALRecord_GenerationAdvance)(nil),
 		(*EALRecord_Checkpoint)(nil),
 		(*EALRecord_RecoveryPolicy)(nil),
@@ -4455,7 +4643,7 @@ func file_provider_v1_authority_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_provider_v1_authority_proto_rawDesc,
 			NumEnums:      1,
-			NumMessages:   30,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

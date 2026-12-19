@@ -256,6 +256,7 @@ func cloneReset(r *ClockFloorReset) *ClockFloorReset {
 	c := *r
 	c.Request.Approvals = slices.Clone(r.Request.Approvals)
 	c.CustodySourceKeyDigests = slices.Clone(r.CustodySourceKeyDigests)
+	c.TimeEvidence = cloneEvidence(r.TimeEvidence)
 	return &c
 }
 

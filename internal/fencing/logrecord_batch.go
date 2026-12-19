@@ -160,6 +160,10 @@ type ClockFloorReset struct {
 	// them. A record this build appends carries them; one read from a log
 	// written before may not.
 	CustodySourceKeyDigests []string
+	// TimeEvidence is the verifiable evidence of the authenticated time,
+	// one entry per custody source in query order, when the floor was read
+	// from Roughtime sources (VerifyResetTimeEvidence); empty otherwise.
+	TimeEvidence []ResetTimeEvidence
 	// IssuerCertDigest is the SHA-256 digest (hex) of the batch
 	// generation's issuer certificate.
 	IssuerCertDigest string
@@ -260,6 +264,9 @@ func checkReset(rec LogRecord) error {
 	if _, err := custodyKeyDigests(r); err != nil {
 		return err
 	}
+	if err := checkResetEvidence(r); err != nil {
+		return err
+	}
 	return checkConsumed(r.Request)
 }
 
@@ -345,9 +352,14 @@ func setReset(m *providerv1.EALRecord, rec LogRecord) error {
 	if err != nil {
 		return err
 	}
+	evidence, err := timeEvidenceMessages(r.TimeEvidence)
+	if err != nil {
+		return err
+	}
 	m.Payload = &providerv1.EALRecord_ClockFloorReset{ClockFloorReset: &providerv1.ClockFloorReset{
 		ChallengeNonce: nonce, PreconditionFloor: timestamppb.New(r.PreconditionFloor), ResetFloor: timestamppb.New(r.ResetFloor),
 		GenerationFloor: r.GenerationFloor, CustodySource: r.CustodySource, IssuerCertDigest: d, CustodySourceKeyDigests: keys,
+		TimeEvidence: evidence,
 	}}
 	return nil
 }
@@ -369,6 +381,11 @@ func resetOf(m *providerv1.EALRecord, rec *LogRecord) error {
 	}
 	for _, k := range p.GetCustodySourceKeyDigests() {
 		rec.Reset.CustodySourceKeyDigests = append(rec.Reset.CustodySourceKeyDigests, hex.EncodeToString(k))
+	}
+	if len(p.GetTimeEvidence()) > 0 {
+		if rec.Reset.TimeEvidence, err = timeEvidenceOf(p.GetTimeEvidence()); err != nil {
+			return err
+		}
 	}
 	return checkReset(*rec)
 }

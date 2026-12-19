@@ -463,10 +463,13 @@ func (run *resetRun) resetOne(ctx context.Context, w *restoreWorld, b Generation
 	if reason := e.checkTarget(target, params.ObservedFloor.Time, floor); reason != "" {
 		return false, reason, nil
 	}
+	if err := e.requireResetEvidence(src); err != nil {
+		return false, "", err
+	}
 	rec := LogRecord{Kind: LogRecordClockFloorReset, HostID: target.HostID, EnrolmentID: target.EnrolmentID,
 		Reset: &ClockFloorReset{ChallengeNonce: hex.EncodeToString(target.ChallengeNonce), PreconditionFloor: target.ClockFloor.UTC(),
 			ResetFloor: floor, GenerationFloor: g - 1, CustodySource: src.names, CustodySourceKeyDigests: src.keys,
-			IssuerCertDigest: certDigest, Request: *c}}
+			TimeEvidence: src.evidence, IssuerCertDigest: certDigest, Request: *c}}
 	written, err := x.Authority.AppendClockFloorReset(ctx, p.UID, g, rec)
 	if err != nil {
 		if errors.Is(err, errRecordInvalid) {

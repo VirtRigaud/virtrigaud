@@ -126,6 +126,15 @@ const (
 	// guardResetIssuerValidity: the reset issuer's certificate is valid over
 	// the whole authenticated interval of the reading.
 	guardResetIssuerValidity mutationGuard = "fencing-reset-issuer-validity"
+	// guardResetEvidenceVerified: a reset record's time evidence verifies
+	// (VerifyResetTimeEvidence) whenever the record is built or read.
+	guardResetEvidenceVerified mutationGuard = "fencing-reset-evidence-verified"
+	// guardResetEvidenceFloor: a reset record's reset floor is supported by
+	// its time evidence.
+	guardResetEvidenceFloor mutationGuard = "fencing-reset-evidence-floor"
+	// guardResetEvidenceRequired: a reset read through the authenticated
+	// time clock carries the evidence of every custody source.
+	guardResetEvidenceRequired mutationGuard = "fencing-reset-evidence-required"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -137,5 +146,6 @@ func batchMutationGuards() []mutationGuard {
 		guardResetFloorAhead, guardResetTimeAgreement, guardResetTimeRadius, guardResetPendingExpires, guardResetWindow,
 		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources, guardResetRecordRead,
 		guardResetRecordAgain, guardResetAppliedDigest, guardResetSourceKeys,
-		guardResetRecordKeys, guardResetFlagsKeys, guardResetSourceDomains, guardResetTimeQuorum, guardResetIssuerValidity}
+		guardResetRecordKeys, guardResetFlagsKeys, guardResetSourceDomains, guardResetTimeQuorum, guardResetIssuerValidity,
+		guardResetEvidenceVerified, guardResetEvidenceFloor, guardResetEvidenceRequired}
 }
