@@ -74,6 +74,26 @@ PINS=(
 	"qemu|${QEMU_VERSION}|https://download.qemu.org/qemu-${QEMU_VERSION}.tar.xz|e0517349b50ca73ebec2fa85b06050d5c463ca65c738833bd8fc1f15f180be51"
 )
 
+# mirrors <name>: further URLs of a pinned tarball, one per line, tried in
+# order when its own URL fails and checked against the same pin. The tarballs
+# on github.com have none.
+mirrors() {
+	case "$1" in
+	zlib)
+		echo "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz"
+		echo "https://sources.openwrt.org/zlib-1.3.1.tar.gz"
+		;;
+	glib)
+		echo "https://sources.buildroot.net/libglib2/glib-2.82.5.tar.xz"
+		echo "https://ftp.gnome.org/pub/gnome/sources/glib/2.82/glib-2.82.5.tar.xz"
+		;;
+	qemu)
+		echo "https://sources.buildroot.net/qemu/qemu-${QEMU_VERSION}.tar.xz"
+		echo "https://sources.openwrt.org/qemu-${QEMU_VERSION}.tar.xz"
+		;;
+	esac
+}
+
 WORK="${REPO_ROOT}/bin/qemu-img-build"
 OUT="${REPO_ROOT}/bin/qemu-img/${QEMU_VERSION}"
 ARTEFACT="${OUT}/qemu-img"
@@ -102,7 +122,7 @@ pin() {
 
 # fetch <name>: the verified tarball's path.
 fetch() {
-	local name="$1" url sum f got
+	local name="$1" url sum f got alt
 	url="$(pin "${name}" 2)"
 	sum="$(pin "${name}" 3)"
 	local dl="${PINNED_SOURCES_DIR:-${WORK}/dl}"
@@ -114,7 +134,9 @@ fetch() {
 	fi
 	# Downloads (or re-downloads a file that does not match) and keeps only
 	# content that matches the pin; the check below repeats it.
-	"${REPO_ROOT}/hack/fetch-pinned.sh" "${url}" "${sum}" "${f}" >&2
+	alt="$(mirrors "${name}")"
+	# shellcheck disable=SC2086 # one word per mirror URL
+	"${REPO_ROOT}/hack/fetch-pinned.sh" "${url}" "${sum}" "${f}" ${alt} >&2
 	got="$(sha256sum "${f}" | cut -d' ' -f1)"
 	if [ "${got}" != "${sum}" ]; then
 		rm -f "${f}"

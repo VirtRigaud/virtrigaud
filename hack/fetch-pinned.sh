@@ -17,12 +17,15 @@
 # pinned one (development builds only: the launcher toolchain and the static
 # qemu-img sources).
 #
-#   hack/fetch-pinned.sh URL SHA256 DEST
+#   hack/fetch-pinned.sh URL SHA256 DEST [MIRROR_URL...]
 #
-# DEST is written only with verified content: each attempt downloads to
+# Each attempt tries URL and then the mirrors in order. The pin is the same for
+# all of them, so a mirror can only supply the identical file.
+#
+# DEST is written only with verified content: each download goes to
 # DEST.part, checks the SHA-256 and moves it into place only on a match. A
-# mismatch is never accepted: the file is deleted and, if attempts remain,
-# downloaded again (a truncated or substituted response from the server).
+# mismatch is never accepted: the file is deleted and the next source or
+# attempt is tried (a truncated or substituted response from the server).
 # When DEST already exists and matches, nothing is downloaded; when it exists
 # and does not match, it is deleted and downloaded again.
 #
@@ -35,13 +38,14 @@
 # 2 usage error.
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-    sed -n '16,35p' "$0" >&2
+if [[ $# -lt 3 ]]; then
+    sed -n '16,38p' "$0" >&2
     exit 2
 fi
 url="$1"
 want="$2"
 dest="$3"
+sources=("${url}" "${@:4}")
 if [[ ! "${want}" =~ ^[0-9a-f]{64}$ ]]; then
     echo "fetch-pinned: ${want} is not a SHA-256" >&2
     exit 2
@@ -69,24 +73,26 @@ fi
 mkdir -p "$(dirname "${dest}")"
 part="${dest}.part"
 for ((i = 1; i <= attempts; i++)); do
-    rm -f "${part}"
-    echo "fetch-pinned: downloading ${url} (attempt ${i} of ${attempts})"
-    if ! curl -fsSL --connect-timeout "${connect_timeout}" --retry 2 --retry-delay 5 \
-        --max-time 1800 -o "${part}" "${url}"; then
-        echo "fetch-pinned: download failed: ${url}" >&2
-    else
+    for source in "${sources[@]}"; do
+        rm -f "${part}"
+        echo "fetch-pinned: downloading ${source} (attempt ${i} of ${attempts})"
+        if ! curl -fsSL --connect-timeout "${connect_timeout}" \
+            --max-time 1800 -o "${part}" "${source}"; then
+            echo "fetch-pinned: download failed: ${source}" >&2
+            continue
+        fi
         got="$(sha "${part}")"
         if [[ "${got}" == "${want}" ]]; then
             mv "${part}" "${dest}"
             echo "fetch-pinned: $(basename "${dest}") verified"
             exit 0
         fi
-        echo "fetch-pinned: SHA-256 mismatch for ${url}: got ${got}, want ${want}; discarded" >&2
-    fi
+        echo "fetch-pinned: SHA-256 mismatch for ${source}: got ${got}, want ${want}; discarded" >&2
+    done
     rm -f "${part}"
     if ((i < attempts)); then
         sleep $((backoff * i))
     fi
 done
-echo "fetch-pinned: no verified copy of ${url} after ${attempts} attempt(s)" >&2
+echo "fetch-pinned: no verified copy of ${url} from ${#sources[@]} source(s) after ${attempts} attempt(s)" >&2
 exit 1

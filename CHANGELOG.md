@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Added
-- `hack/fetch-pinned.sh` (and `_test.sh`): downloads a file and keeps it only if its SHA-256 is the pinned one; a mismatch is discarded and retried, never accepted; attempts and connection time are bounded; an existing file is reused only if it matches.
+- `hack/fetch-pinned.sh` (and `_test.sh`): downloads a file and keeps it only if its SHA-256 is the pinned one; a mismatch is discarded and retried, never accepted; attempts and connection time are bounded; an existing file is reused only if it matches. Mirror URLs are tried when the first host fails, against the same pin.
 
 ### Changed
-- `hack/launcher-toolchain.sh`, `hack/qemu-img-static.sh`: downloads go through `hack/fetch-pinned.sh`; `PINNED_SOURCES_DIR` keeps the verified tarballs for reuse. The pins, the checks after download, the static ELF and mode checks are unchanged.
-- `.github/workflows/ci.yml` (Test (development build)): caches the verified pinned sources keyed on the scripts that hold the pins.
+- `hack/launcher-toolchain.sh`, `hack/qemu-img-static.sh`: downloads go through `hack/fetch-pinned.sh`, with mirrors for musl, zlib, GLib and QEMU; `PINNED_SOURCES_DIR` keeps the verified tarballs for reuse. The pins, the checks after download, the static ELF and mode checks are unchanged.
+- `.github/workflows/ci.yml` (Test (development build)): caches the verified pinned sources keyed on the scripts that hold the pins, and saves them as soon as all are verified.
 
 ### Fixed
 - `hack/qemu-img-static.sh`: a refused download now stops the stage at once (`inherit_errexit`).

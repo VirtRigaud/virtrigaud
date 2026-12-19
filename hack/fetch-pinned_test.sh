@@ -111,6 +111,14 @@ expect "nothing kept after an HTTP error" test ! -e "${d}/e"
 
 check 1 "unreachable host fails" FETCH_ATTEMPTS=1 bash "${script}" "http://127.0.0.1:1/x" "${want}" "${d}/f"
 
+check 0 "a mirror is used when the first host is unreachable" FETCH_ATTEMPTS=1 bash "${script}" "http://127.0.0.1:1/x" "${want}" "${d}/m1" "${base}/good"
+expect "the mirror's file is the pinned content" cmp -s "${d}/m1" "${work}/good"
+check 0 "a mirror is used when the first host serves other content" FETCH_ATTEMPTS=1 bash "${script}" "${base}/bad" "${want}" "${d}/m2" "${base}/missing" "${base}/good"
+expect "the accepted mirror file is the pinned content" cmp -s "${d}/m2" "${work}/good"
+check 1 "a mirror serving other content is refused" FETCH_ATTEMPTS=1 bash "${script}" "http://127.0.0.1:1/x" "${want}" "${d}/m3" "${base}/bad"
+expect "nothing kept after a mirror mismatch" test ! -e "${d}/m3"
+expect "no partial file after a mirror mismatch" test ! -e "${d}/m3.part"
+
 # An existing file is reused only if it matches; the server is not needed.
 cp "${work}/good" "${d}/g"
 check 0 "existing verified file is reused" bash "${script}" "http://127.0.0.1:1/x" "${want}" "${d}/g"

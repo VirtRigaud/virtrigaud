@@ -28,6 +28,11 @@ cd "${REPO_ROOT}"
 MUSL_VERSION="1.2.6"
 MUSL_SHA256="d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a"
 MUSL_URL="https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz"
+# Tried in order when MUSL_URL fails; checked against the same pin.
+MUSL_MIRRORS=(
+	"https://sources.buildroot.net/musl/musl-${MUSL_VERSION}.tar.gz"
+	"https://sources.openwrt.org/musl-${MUSL_VERSION}.tar.gz"
+)
 PREFIX="${REPO_ROOT}/bin/musl-${MUSL_VERSION}"
 MUSL_GCC="${PREFIX}/bin/musl-gcc"
 
@@ -54,7 +59,7 @@ trap 'rm -rf "${work}"' EXIT
 tarball="${MUSL_TARBALL:-}"
 if [ -z "${tarball}" ]; then
 	tarball="${PINNED_SOURCES_DIR:-${work}}/musl-${MUSL_VERSION}.tar.gz"
-	"${REPO_ROOT}/hack/fetch-pinned.sh" "${MUSL_URL}" "${MUSL_SHA256}" "${tarball}"
+	"${REPO_ROOT}/hack/fetch-pinned.sh" "${MUSL_URL}" "${MUSL_SHA256}" "${tarball}" "${MUSL_MIRRORS[@]}"
 fi
 got="$(sha256sum "${tarball}" | cut -d' ' -f1)"
 if [ "${got}" != "${MUSL_SHA256}" ]; then
