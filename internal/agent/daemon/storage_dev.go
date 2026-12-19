@@ -172,6 +172,9 @@ type agentStorage struct {
 	helpers *hostHelpers
 	// netAttached is set once the executor has its network backend.
 	netAttached bool
+	// netIDs records the interface indexes of the physical networks'
+	// bridges as the agent attached to them (nil: none is checked).
+	netIDs *bridgeIdentities
 	// netCaps reports the anti-spoofing capabilities the net helper
 	// enforces now (set with the network backend).
 	netCaps func(context.Context) []string

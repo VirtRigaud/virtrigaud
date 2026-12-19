@@ -367,7 +367,7 @@ func TestSegment(t *testing.T) {
 			t.Errorf("segment %+v: %v, calls %v", other, err, f.calls)
 		}
 		rep, err := b.Reconcile(ctx, []netlife.Desired{{Attachment: x, Active: true}})
-		if err == nil || len(rep.Drift) != 1 || len(rep.Activated) != 0 {
+		if err == nil || len(rep.Drift) < 1 || len(rep.Activated) != 0 {
 			t.Errorf("reconcile of segment %+v: %v %+v", other, err, rep)
 		}
 	}

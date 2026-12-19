@@ -154,6 +154,11 @@ type Options struct {
 	netOps netOps
 	// nftOps, in tests, replaces the net role's nft calls.
 	nftOps nftOps
+	// netEvents, in tests, replaces the source of the net role's bridge
+	// watch (without it, a test that replaced netOps has no watch).
+	netEvents func() (linkEventSource, error)
+	// watchOpts, in tests, replaces the bridge watch's timings.
+	watchOpts *watchOptions
 }
 
 // Server is a running helper server.
@@ -267,6 +272,17 @@ func (s *Server) Serve(ctx context.Context) error {
 		go func() {
 			defer s.wg.Done()
 			s.drainWatch(sumCtx, ln)
+		}()
+	}
+	if open := s.bridgeWatchSource(); open != nil {
+		wo := defaultWatchOptions()
+		if s.o.watchOpts != nil {
+			wo = *s.o.watchOpts
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.net.watch(sumCtx, open, wo)
 		}()
 	}
 	if s.o.Config.Agent.SELinuxLabel == "" && s.o.SELinuxEnabled() {

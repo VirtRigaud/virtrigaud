@@ -53,6 +53,9 @@ type Action struct {
 	// SetUp, for ActAdopt, is the forwarding state to set (nil: already
 	// right).
 	SetUp *bool
+	// MTUDrift, for ActAdopt, marks an endpoint whose MTU is not its
+	// entry's: when it cannot be re-asserted it is set down.
+	MTUDrift bool
 }
 
 // ReconcilePlan is what a reconcile will do and report.
@@ -134,6 +137,16 @@ func Plan(desired []Desired, observed []Observed) ReconcilePlan {
 				act.SetUp = &up
 				p.Drift = append(p.Drift, Finding{TapName: name, Detail: "the endpoint's anti-spoofing filter was not its desired one: activated again"})
 			}
+			// An endpoint whose MTU is not its entry's is flagged and
+			// re-asserted (the backend gives it the bridge's MTU, which
+			// is the entry's, or refuses); when it cannot be re-asserted
+			// it is set down, never left forwarding with another MTU
+			// than its guest was told.
+			if a.Segment.MTU != 0 && o.MTU != a.Segment.MTU && !guard.Off(guard.NetPlanMTUDrift) {
+				act.MTUDrift = true
+				p.Drift = append(p.Drift, Finding{TapName: name,
+					Detail: "the endpoint's MTU is not its entry's: it is re-asserted, and set down when that fails"})
+			}
 			p.Actions = append(p.Actions, act)
 		}
 	}
@@ -209,6 +222,14 @@ func RunPlan(ctx context.Context, b Primitives, p ReconcilePlan) (Report, error)
 		case ActAdopt:
 			if err := b.Attach(ctx, a); err != nil {
 				fail(a, "attach", err)
+				if act.MTUDrift {
+					// Not left forwarding with an MTU that is not its entry's.
+					if derr := b.Deactivate(ctx, a.ID, a.BindingID); derr != nil {
+						fail(a, "deactivate", derr)
+					} else {
+						r.Deactivated = append(r.Deactivated, a.ID)
+					}
+				}
 				continue
 			}
 			r.Adopted = append(r.Adopted, a.ID)

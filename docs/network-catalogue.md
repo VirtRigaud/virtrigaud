@@ -539,13 +539,47 @@ host does with each NIC:
   while its TAP is still up on a bridge that does not enforce its VLAN, and
   `Inactive` once the TAP is set down, which normally happens before the
   manager's next answer from the host. The status can lag the host by up to
-  the manager's refresh interval (2 minutes at most). Until that reconcile, at most one network report
-  period (about 30 seconds), the TAPs keep forwarding across the merged
-  segment: this is the fail-closed latency, because the agent does not
-  watch the bridge's netlink events. Once the bridge filters again, they are
-  re-asserted on their recorded VLAN only and forward again. A NIC on the
-  host's own access VLAN (without a catalogue entry) is set down the same
-  way.
+  the manager's refresh interval (2 minutes at most).
+
+  The fail-closed latency is the time between the bridge changing and its
+  TAPs going down. The net helper watches the kernel's link notifications
+  (the link group and, where the kernel has it, the bridge VLAN group): a
+  notification that concerns a bridge or a bridge port makes it read the
+  links and the ports' VLANs once and set down every TAP of the agent whose
+  bridge no longer filters VLANs with 802.1Q, as it is, or whose VLANs are
+  no longer the ones it set the TAP up with. The tests measure the path
+  from a notification to the set-down, on a fake host and a fake event
+  source, at about one millisecond (the slowest of twenty runs under four);
+  on a real host the kernel's notification and two netlink dumps come on
+  top, milliseconds, which the lab run measures. The helper's watch is
+  bounded: looks are coalesced and at least 50 ms apart, its memory is the
+  event socket's receive buffer and one datagram, and an overflow of the
+  socket (notifications lost), a message it cannot decode, its own start
+  and a reopened socket are each a full look. A look that cannot read the
+  links is tried again with a backoff, and nothing is guessed from it. The
+  agent's periodic reconcile stays the backstop: if the watch is not
+  running (no event socket could be opened; the helper logs it) the TAPs
+  keep forwarding across the merged segment until the next network report,
+  at most about 30 seconds. Once the bridge filters again, the TAPs are
+  re-asserted on their recorded VLAN by the agent's reconcile only and
+  forward again; the watch never sets a TAP up. A NIC on the host's own
+  access VLAN (without a catalogue entry) is set down the same way. The
+  watch sets down only a TAP of the helper's shape whose stamp names it,
+  never another link.
+- **A bridge replaced under its name.** The agent records the interface
+  index of each physical network's bridge when it attaches its network (the
+  first report that can read it, for a bridge that is not there yet), and
+  compares it at every report and before it makes or re-asserts a TAP. A
+  bridge deleted and made again under the same name has another index: its
+  physical network is reported not ready (`BRIDGE_MISSING`), nothing is
+  enslaved to it, and it is ready again only when the recorded bridge is back
+  or the agent restarts and attaches to the bridge as it is then. The net
+  helper keeps its own record (the index it first saw under each configured
+  name, forgotten at its restart), refuses to enslave to another and sets
+  down a TAP of the agent that is up on one, and uses a bridge only when its
+  primary name is the configured one (the kernel resolves an alternative
+  name of an interface to that interface; one that is not the bridge by its
+  primary name is refused).
 - **Verified status.** The VM's signed NIC state carries the VLAN the host
   reads the NIC's TAP back on. A NIC its host shows active on another VLAN
   than its entry's is shown `Degraded` (treat it as unprotected), and none of
