@@ -834,14 +834,16 @@ type TimeProof struct {
 	// Empty when roughtime_reply is set.
 	Signature []byte `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"`
 	// roughtime_reply, when set, is the reply of a Roughtime server (IETF
-	// framing, draft-08 or draft-11, at most 2048 bytes) whose long-term key
-	// the host pins for source, and signature is empty. The request's nonce
-	// is the Roughtime chain nonce of no previous reply and a blind of the
-	// first 32 bytes of SHA-512 over the 29 ASCII bytes
+	// framing, draft-08 or draft-11, or Google-Roughtime; at most 2048 bytes)
+	// whose long-term key the host pins for source, and signature is empty.
+	// The request's nonce is the Roughtime chain nonce of no previous reply
+	// and a blind of SHA-512 over the 29 ASCII bytes
 	// "virtrigaud.roughtime-proof.v1" and one zero byte, source's length (1
-	// byte) and source, and nonce. midpoint and radius_ms are the reply's
-	// signed midpoint and radius. The host verifies the reply itself; the
-	// manager that relays it cannot alter it.
+	// byte) and source, and nonce (its first 32 bytes in the IETF framing,
+	// all 64 in Google-Roughtime). midpoint is the reply's signed midpoint
+	// and radius_ms its signed radius rounded up to a whole millisecond. The
+	// host verifies the reply itself; the manager that relays it cannot
+	// alter it.
 	RoughtimeReply []byte `protobuf:"bytes,6,opt,name=roughtime_reply,json=roughtimeReply,proto3" json:"roughtime_reply,omitempty"`
 }
 

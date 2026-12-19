@@ -59,6 +59,7 @@ func TestConfig_Defaults(t *testing.T) {
 	assert.Equal(t, DefaultMaxDriftPPM, c.MaxDriftPPM)
 	assert.Len(t, c.ResetSources(), 2)
 	assert.Len(t, c.ProofSources(), 1)
+	assert.Equal(t, ProtocolIETF, c.Sources[0].Protocol)
 }
 
 // Each malformed configuration is refused.
@@ -74,6 +75,7 @@ func TestConfig_Refusals(t *testing.T) {
 		"zero key":            func(c *Config) { c.Sources[0].PublicKey = base64.StdEncoding.EncodeToString(make([]byte, 32)) },
 		"no operator":         func(c *Config) { c.Sources[0].Operator = " " },
 		"bad role":            func(c *Config) { c.Sources[0].Role = "both" },
+		"bad protocol":        func(c *Config) { c.Sources[0].Protocol = "draft-15" },
 		"quorum above":        func(c *Config) { c.ResetQuorum = 3 },
 		"quorum below":        func(c *Config) { c.ResetQuorum = 1 },
 		"radius above":        func(c *Config) { c.MaxRadius = Duration(11 * time.Second) },

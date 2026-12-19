@@ -32,6 +32,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cloudflare/roughtime/protocol"
+
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 )
 
@@ -44,6 +46,19 @@ const (
 	// probation. It is never a reset source: probation must end on a source
 	// independent of the one that set the reset floor.
 	RoleProof = "proof"
+)
+
+// Protocols of a configured time source.
+const (
+	// ProtocolIETF is the IETF Roughtime framing, draft-11 or draft-08
+	// (32-byte nonces, whole-second midpoints and radii). The default.
+	ProtocolIETF = "ietf"
+	// ProtocolGoogle is the original Google-Roughtime format (64-byte
+	// nonces, microsecond midpoints and radii, no version negotiation). Its
+	// replies are signed the same way (a root-signed delegation, an online
+	// key's signature over the midpoint, radius and Merkle root); it is
+	// accepted only for a source configured with it.
+	ProtocolGoogle = "google"
 )
 
 // Bounds of a configuration.
@@ -125,8 +140,29 @@ type Source struct {
 	Operator string `json:"operator"`
 	// Role is RoleReset or RoleProof.
 	Role string `json:"role"`
+	// Protocol is ProtocolIETF (the default) or ProtocolGoogle.
+	Protocol string `json:"protocol,omitempty"`
 
 	key ed25519.PublicKey
+}
+
+// versions are the Roughtime versions the source is asked in.
+func (s Source) versions() []protocol.Version { return protocolVersions(s.Protocol) }
+
+// protocolVersions are the Roughtime versions of a protocol.
+func protocolVersions(p string) []protocol.Version {
+	if p == ProtocolGoogle {
+		return []protocol.Version{protocol.VersionGoogle}
+	}
+	return Versions
+}
+
+// NonceSizeOf is the nonce (and blind) size of a protocol.
+func NonceSizeOf(p string) int {
+	if p == ProtocolGoogle {
+		return GoogleNonceSize
+	}
+	return NonceSize
 }
 
 // Key is the source's decoded public key (set by Config.Validate).
@@ -300,6 +336,13 @@ func (s *Source) validate() error {
 	}
 	if s.Role != RoleReset && s.Role != RoleProof {
 		return fmt.Errorf("time source %s: role %q is neither %q nor %q", s.Name, s.Role, RoleReset, RoleProof)
+	}
+	switch s.Protocol {
+	case "":
+		s.Protocol = ProtocolIETF
+	case ProtocolIETF, ProtocolGoogle:
+	default:
+		return fmt.Errorf("time source %s: protocol %q is neither %q nor %q", s.Name, s.Protocol, ProtocolIETF, ProtocolGoogle)
 	}
 	return nil
 }

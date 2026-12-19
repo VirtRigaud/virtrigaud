@@ -48,7 +48,11 @@ func newRoughtimeServer(t *testing.T) *roughtimeServer {
 // reply asks the server at now for a reply to the proof request of source
 // and the challenge nonce.
 func (s *roughtimeServer) reply(t *testing.T, source string, nonce []byte, now time.Time) []byte {
-	_, _, req, err := protocol.CreateRequest(s.vers, bytes.NewReader(RoughtimeProofBlind(source, nonce)), nil,
+	blind := RoughtimeProofBlind(source, nonce)
+	if s.vers[0] != protocol.VersionGoogle {
+		blind = blind[:32]
+	}
+	_, _, req, err := protocol.CreateRequest(s.vers, bytes.NewReader(blind), nil,
 		s.root.Public().(ed25519.PublicKey))
 	require.NoError(t, err)
 	parsed, err := protocol.ParseRequest(req)
@@ -68,7 +72,7 @@ func (s *roughtimeServer) reply(t *testing.T, source string, nonce []byte, now t
 // proof is the Roughtime proof of reply, naming midpoint and radius.
 func roughtimeProof(source string, nonce, reply []byte, mid time.Time, radius time.Duration) *providerv1.TimeProof {
 	return &providerv1.TimeProof{Source: source, Nonce: nonce, Midpoint: timestamppb.New(mid),
-		RadiusMs: uint32(radius.Milliseconds()), RoughtimeReply: reply} // #nosec G115 -- a test radius
+		RadiusMs: RoughtimeRadiusMs(radius), RoughtimeReply: reply}
 }
 
 // A Roughtime proof verifies under the pinned key for the host's own
@@ -168,6 +172,36 @@ func TestRoughtimeProofNonce(t *testing.T) {
 	assert.NotEqual(t, a, RoughtimeProofNonce("b", n))
 	assert.NotEqual(t, a, RoughtimeProofNonce("a", bytes.Repeat([]byte{8}, IDLen)))
 	want := make([]byte, 32)
-	protocol.CalculateChainNonce(want, nil, RoughtimeProofBlind("a", n))
+	protocol.CalculateChainNonce(want, nil, RoughtimeProofBlind("a", n)[:32])
 	assert.Equal(t, want, a)
+	g := GoogleRoughtimeProofNonce("a", n)
+	require.Len(t, g, 64)
+	assert.NotEqual(t, a, g[:32])
+	assert.Equal(t, uint32(1001), RoughtimeRadiusMs(1000*time.Millisecond+time.Microsecond))
+	assert.Equal(t, uint32(1000), RoughtimeRadiusMs(time.Second))
+}
+
+// A Google-Roughtime reply (64-byte nonce, microsecond times) verifies,
+// with its radius rounded up to a whole millisecond, and not when the
+// proof's radius_ms is not that rounding or the reply is for another
+// challenge.
+func TestVerifyTimeProof_GoogleRoughtime(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 123456000, time.UTC)
+	srv := newRoughtimeServer(t)
+	srv.vers = []protocol.Version{protocol.VersionGoogle}
+	srv.radius = 1500*time.Millisecond + 300*time.Microsecond
+	pins := []ClockPin{{Name: "rt-proof", Key: srv.root.Public().(ed25519.PublicKey), NotAfter: now.Add(time.Hour)}}
+	nonce := bytes.Repeat([]byte{0x42}, IDLen)
+	reply := srv.reply(t, "rt-proof", nonce, now)
+	got, r := VerifyTimeProof(roughtimeProof("rt-proof", nonce, reply, now, srv.radius), pins, nonce, now)
+	require.Nil(t, r)
+	assert.True(t, got.Midpoint.Equal(now))
+	assert.Equal(t, srv.radius, got.Radius)
+	p := roughtimeProof("rt-proof", nonce, reply, now, srv.radius)
+	p.RadiusMs--
+	_, r = VerifyTimeProof(p, pins, nonce, now)
+	require.NotNil(t, r)
+	_, r = VerifyTimeProof(roughtimeProof("rt-proof", nonce, srv.reply(t, "rt-proof", bytes.Repeat([]byte{1}, IDLen), now), now,
+		srv.radius), pins, nonce, now)
+	require.NotNil(t, r, "another challenge")
 }

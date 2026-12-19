@@ -32,6 +32,8 @@ import (
 const (
 	// NonceSize is the size of an IETF Roughtime nonce and blind.
 	NonceSize = 32
+	// GoogleNonceSize is the size of a Google-Roughtime nonce and blind.
+	GoogleNonceSize = 64
 	// MaxReplySize bounds a reply: a server never answers with more than
 	// the request (protocol.MinRequestSize), and a reply above this is
 	// refused, not truncated.
@@ -40,9 +42,8 @@ const (
 	DefaultQueryTimeout = 5 * time.Second
 )
 
-// Versions are the Roughtime versions VirtRigaud speaks, most preferred
-// first: the IETF framing of draft-11 and draft-08. Google-Roughtime is not
-// spoken.
+// Versions are the IETF Roughtime versions VirtRigaud speaks, most
+// preferred first: the framing of draft-11 and draft-08 (ProtocolIETF).
 var Versions = []protocol.Version{protocol.VersionDraft11, protocol.VersionDraft08}
 
 // Result labels of virtrigaud_authtime_queries_total: why a query failed,
@@ -147,6 +148,8 @@ type Evidence struct {
 	// Source names the source; Operator is its independence domain.
 	Source   string `json:"source"`
 	Operator string `json:"operator"`
+	// Protocol is the source's protocol (ProtocolIETF or ProtocolGoogle).
+	Protocol string `json:"protocol"`
 	// PublicKey is the source's long-term public key.
 	PublicKey []byte `json:"publicKey"`
 	// Prev is the previous reply of the chain (empty for the first).
@@ -171,16 +174,16 @@ type Evidence struct {
 }
 
 // ChainNonce is the nonce of a request chained to prev (empty for the first
-// of a chain) with blind: SHA-512(SHA-512(prev) || blind), truncated to
-// NonceSize (the Roughtime chaining rule).
+// of a chain) with blind: SHA-512(SHA-512(prev) || blind), truncated to the
+// blind's size (the Roughtime chaining rule).
 func ChainNonce(prev, blind []byte) []byte {
-	n := make([]byte, NonceSize)
+	n := make([]byte, len(blind))
 	protocol.CalculateChainNonce(n, prev, blind)
 	return n
 }
 
 // Query asks src for the time with a request chained to prev, blinded with
-// blind (random when nil), and verifies the reply under src's pinned key
+// blind (random when nil; NonceSizeOf the source's protocol), and verifies the reply under src's pinned key
 // for that request's nonce. It checks neither radius nor round trip (the
 // Clock does); mono reads the monotonic clock.
 func Query(ctx context.Context, t Transport, src Source, blind, prev []byte, mono func() time.Duration) (Evidence, error) {
@@ -190,16 +193,20 @@ func Query(ctx context.Context, t Transport, src Source, blind, prev []byte, mon
 	if len(src.key) == 0 {
 		return fail(ResultInvalid, errors.New("the source has no validated key"))
 	}
+	if src.Protocol == "" {
+		src.Protocol = ProtocolIETF
+	}
+	size := NonceSizeOf(src.Protocol)
 	if blind == nil {
-		blind = make([]byte, NonceSize)
+		blind = make([]byte, size)
 		if _, err := rand.Read(blind); err != nil {
 			return fail(ResultUnreachable, fmt.Errorf("draw a blind: %w", err))
 		}
 	}
-	if len(blind) != NonceSize {
-		return fail(ResultInvalid, fmt.Errorf("a blind of %d bytes", len(blind)))
+	if len(blind) != size {
+		return fail(ResultInvalid, fmt.Errorf("a blind of %d bytes, %d expected", len(blind), size))
 	}
-	nonce, _, req, err := protocol.CreateRequest(Versions, bytes.NewReader(blind), prev, src.key)
+	nonce, _, req, err := protocol.CreateRequest(src.versions(), bytes.NewReader(blind), prev, src.key)
 	if err != nil {
 		return fail(ResultInvalid, fmt.Errorf("build the request: %w", err))
 	}
@@ -211,11 +218,11 @@ func Query(ctx context.Context, t Transport, src Source, blind, prev []byte, mon
 	if len(x.Reply) > MaxReplySize {
 		return fail(ResultUnreachable, fmt.Errorf("a reply of more than %d bytes", MaxReplySize))
 	}
-	mid, rad, err := protocol.VerifyReply(Versions, x.Reply, src.key, nonce)
+	mid, rad, err := protocol.VerifyReply(src.versions(), x.Reply, src.key, nonce)
 	if err != nil {
 		return fail(ResultInvalid, err)
 	}
-	return Evidence{Source: src.Name, Operator: src.Operator, PublicKey: append([]byte(nil), src.key...),
+	return Evidence{Source: src.Name, Operator: src.Operator, Protocol: src.Protocol, PublicKey: append([]byte(nil), src.key...),
 		Prev: append([]byte(nil), prev...), Blind: append([]byte(nil), blind...), Nonce: nonce,
 		Reply: append([]byte(nil), x.Reply...), Midpoint: mid.UTC(), Radius: rad, RoundTrip: x.RoundTrip, Peer: x.Peer,
 		received: received}, nil

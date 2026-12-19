@@ -59,10 +59,18 @@ whose times contradict that order are evidence of a misbehaving server. This mee
 needs 1 to 3 directly: the host's challenge nonce is bound into the request nonce, the
 host verifies the reply with its pinned key, and the radius is signed.
 
-Roughtime is still an Internet-Draft; servers implement different draft versions. The
-implementation therefore speaks the IETF framing of draft-08 and draft-11 only, which
-current public servers answer, and refuses the older Google-Roughtime format (no
-version negotiation, different nonce size).
+Roughtime is still an Internet-Draft, and servers implement different versions of it.
+The implementation speaks the IETF framing of draft-08 and draft-11 (the versions the
+chosen library verifies) and, for a source configured with `"protocol": "google"`, the
+original Google-Roughtime format. Google-Roughtime replies are signed the same way (a
+root-signed delegation with a validity window, an online key's signature over the
+midpoint, radius and Merkle root, the client's nonce as a Merkle leaf) with 64-byte
+nonces and microsecond times; it lacks version negotiation, which matters for
+interoperability, not for verification. It is accepted because, when this was tested,
+most public servers either spoke a later draft that no maintained Go library verifies
+or omitted a tag the library requires in the IETF framing, while answering
+Google-Roughtime correctly. A source never falls back from one protocol to the other:
+its protocol is configured.
 
 **Selection.** Roughtime for both uses. NTS remains the recommended protection for the
 fleet's ordinary NTP (an operating-system configuration, outside VirtRigaud), and an

@@ -289,11 +289,13 @@ func TestClock_SourceInterval(t *testing.T) {
 func TestClock_Prove(t *testing.T) {
 	w := newWorld(t, 2)
 	c := w.clock()
-	blind := make([]byte, NonceSize)
+	blind := make([]byte, GoogleNonceSize)
 	blind[0] = 7
 	ev, err := c.Prove(context.Background(), "p1", blind)
 	require.NoError(t, err)
-	assert.Equal(t, ChainNonce(nil, blind), ev.Nonce)
+	assert.Equal(t, ChainNonce(nil, blind[:NonceSize]), ev.Nonce)
+	_, err = c.Prove(context.Background(), "p1", blind[:NonceSize])
+	require.Error(t, err, "a proof blind is 64 bytes")
 	src, _ := w.cfg.Source("p1")
 	require.NoError(t, VerifyEvidence(ev, src.Key()))
 	_, err = c.Prove(context.Background(), "r1", blind)
@@ -327,4 +329,30 @@ func TestClock_CheckCertificate(t *testing.T) {
 	require.NoError(t, c.CheckCertificate(cert))
 	w.mono.advance(10 * time.Minute)
 	require.ErrorIs(t, c.CheckCertificate(cert), ErrExpired)
+}
+
+// A source configured for Google-Roughtime is asked in it (64-byte nonces,
+// microsecond times) and agrees with IETF sources; its evidence verifies.
+func TestClock_GoogleRoughtimeSource(t *testing.T) {
+	w := newWorld(t, 3)
+	w.cfg.Sources[1].Protocol = ProtocolGoogle
+	w.cfg.Sources[3].Protocol = ProtocolGoogle
+	c := w.clock()
+	s, err := c.Sample(context.Background())
+	require.NoError(t, err)
+	require.Len(t, s.Evidence, 3)
+	assert.Len(t, s.Evidence[1].Nonce, GoogleNonceSize)
+	assert.Equal(t, ProtocolGoogle, s.Evidence[1].Protocol)
+	keys := map[string]ed25519.PublicKey{}
+	for _, src := range w.cfg.Sources {
+		keys[src.Name] = src.Key()
+	}
+	require.NoError(t, VerifyChain(s.Evidence, keys))
+	blind := make([]byte, GoogleNonceSize)
+	ev, err := c.Prove(context.Background(), "p1", blind)
+	require.NoError(t, err)
+	assert.Equal(t, ChainNonce(nil, blind), ev.Nonce)
+	require.NoError(t, VerifyEvidence(ev, keys["p1"]))
+	ev.Protocol = ProtocolIETF
+	require.Error(t, VerifyEvidence(ev, keys["p1"]), "evidence is verified in its own protocol")
 }

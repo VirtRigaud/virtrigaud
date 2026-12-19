@@ -59,29 +59,49 @@ const (
 	roughtimeNonceSize = 32
 )
 
-// roughtimeVersions are the Roughtime versions a proof may answer in.
-var roughtimeVersions = []protocol.Version{protocol.VersionDraft11, protocol.VersionDraft08}
+// roughtimeVersions are the IETF Roughtime versions a proof may answer in;
+// a proof may also answer in Google-Roughtime (googleVersions).
+var (
+	roughtimeVersions = []protocol.Version{protocol.VersionDraft11, protocol.VersionDraft08}
+	googleVersions    = []protocol.Version{protocol.VersionGoogle}
+)
 
 // RoughtimeProofBlind is the blind of the Roughtime request a proof for
-// source and the host's time challenge nonce is fetched with: the first 32
-// bytes of SHA-512 over RoughtimeProofDomain, source's length (1 byte) and
-// source, and nonce.
+// source and the host's time challenge nonce is fetched with: SHA-512 over
+// RoughtimeProofDomain, source's length (1 byte) and source, and nonce (all
+// 64 bytes for Google-Roughtime; the first 32 for the IETF framing).
 func RoughtimeProofBlind(source string, nonce []byte) []byte {
 	h := sha512.New()
 	h.Write([]byte(RoughtimeProofDomain))
 	h.Write([]byte{byte(len(source))})
 	h.Write([]byte(source))
 	h.Write(nonce)
-	return h.Sum(nil)[:roughtimeNonceSize]
+	return h.Sum(nil)
 }
 
-// RoughtimeProofNonce is the nonce of that request: the Roughtime chain
-// nonce of no previous reply and RoughtimeProofBlind. A reply for it was
-// signed after the host drew its challenge.
+// RoughtimeProofNonce is the IETF nonce of that request: the Roughtime
+// chain nonce of no previous reply and the first 32 bytes of
+// RoughtimeProofBlind. A reply for it was signed after the host drew its
+// challenge.
 func RoughtimeProofNonce(source string, nonce []byte) []byte {
 	n := make([]byte, roughtimeNonceSize)
+	protocol.CalculateChainNonce(n, nil, RoughtimeProofBlind(source, nonce)[:roughtimeNonceSize])
+	return n
+}
+
+// GoogleRoughtimeProofNonce is the Google-Roughtime nonce of that request:
+// the chain nonce of no previous reply and all 64 bytes of
+// RoughtimeProofBlind.
+func GoogleRoughtimeProofNonce(source string, nonce []byte) []byte {
+	n := make([]byte, sha512.Size)
 	protocol.CalculateChainNonce(n, nil, RoughtimeProofBlind(source, nonce))
 	return n
+}
+
+// RoughtimeRadiusMs is a signed radius as a proof's radius_ms: rounded up
+// to a whole millisecond.
+func RoughtimeRadiusMs(r time.Duration) uint32 {
+	return uint32((r + time.Millisecond - 1) / time.Millisecond) // #nosec G115 -- callers bound r by MaxTimeProofRadius
 }
 
 // RuleTimeProof is the rule of a time proof that does not verify.
@@ -154,8 +174,10 @@ func VerifyTimeProof(p *providerv1.TimeProof, pins []ClockPin, nonce []byte, wal
 // no signature beside the reply, a reply of at most MaxRoughtimeReply bytes
 // that verifies under key for RoughtimeProofNonce of the proof's source and
 // challenge (the delegation, its window, the response signature and the
-// Merkle path), a signed radius of at most MaxTimeProofRadius, and the
-// proof's midpoint and radius exactly the signed ones.
+// Merkle path) in the IETF framing or, failing that, for
+// GoogleRoughtimeProofNonce in Google-Roughtime, a signed radius of at most
+// MaxTimeProofRadius, and the proof's midpoint exactly the signed one and
+// its radius_ms the signed radius rounded up (RoughtimeRadiusMs).
 func verifyRoughtimeProof(p *providerv1.TimeProof, key ed25519.PublicKey) (VerifiedTimeProof, *Refusal) {
 	reply := p.GetRoughtimeReply()
 	switch {
@@ -164,11 +186,14 @@ func verifyRoughtimeProof(p *providerv1.TimeProof, key ed25519.PublicKey) (Verif
 	case len(reply) > MaxRoughtimeReply:
 		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof's Roughtime reply is above %d bytes", MaxRoughtimeReply)
 	}
-	nonce := RoughtimeProofNonce(p.GetSource(), p.GetNonce())
+	nonce, gnonce := RoughtimeProofNonce(p.GetSource(), p.GetNonce()), GoogleRoughtimeProofNonce(p.GetSource(), p.GetNonce())
 	if mutationOff(guardTimeProofRoughtimeBinding) {
-		nonce = roughtimeReplyNonce(reply)
+		nonce, gnonce = roughtimeReplyNonce(reply), roughtimeReplyNonce(reply)
 	}
 	mid, rad, err := protocol.VerifyReply(roughtimeVersions, reply, key, nonce)
+	if err != nil {
+		mid, rad, err = protocol.VerifyReply(googleVersions, reply, key, gnonce)
+	}
 	if err != nil {
 		return VerifiedTimeProof{}, unauthenticated(RuleTimeProof, "the time proof's Roughtime reply does not verify for the "+
 			"challenge under the pinned key")
@@ -176,7 +201,7 @@ func verifyRoughtimeProof(p *providerv1.TimeProof, key ed25519.PublicKey) (Verif
 	if rad > MaxTimeProofRadius && !mutationOff(guardTimeProofRadius) {
 		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof's radius is above %s", MaxTimeProofRadius)
 	}
-	if (!mid.Equal(p.GetMidpoint().AsTime()) || rad != time.Duration(p.GetRadiusMs())*time.Millisecond) &&
+	if (!mid.Equal(p.GetMidpoint().AsTime()) || p.GetRadiusMs() != RoughtimeRadiusMs(rad)) &&
 		!mutationOff(guardTimeProofRoughtimeFields) {
 		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof's midpoint or radius is not the one its Roughtime "+
 			"reply signs")
@@ -184,14 +209,14 @@ func verifyRoughtimeProof(p *providerv1.TimeProof, key ed25519.PublicKey) (Verif
 	return VerifiedTimeProof{Source: p.GetSource(), Midpoint: mid.UTC(), Radius: rad}, nil
 }
 
-// roughtimeReplyNonce is the nonce a framed reply names (nil when it names
-// none); only a mutation test build reads it, in place of the challenge's.
+// roughtimeReplyNonce is the nonce a reply names (nil when it names none);
+// only a mutation test build reads it, in place of the challenge's.
 func roughtimeReplyNonce(reply []byte) []byte {
 	const frame = 12 // "ROUGHTIM" and a 4-byte length
-	if len(reply) < frame {
-		return nil
+	if len(reply) >= frame && bytes.HasPrefix(reply, []byte("ROUGHTIM")) {
+		reply = reply[frame:]
 	}
-	msg, err := protocol.Decode(reply[frame:])
+	msg, err := protocol.Decode(reply)
 	if err != nil {
 		return nil
 	}

@@ -313,7 +313,8 @@ func (c *Clock) SourceInterval(ctx context.Context, name string) (Interval, erro
 }
 
 // Prove queries proof source name once, unchained, with blind (the binding
-// of a host's challenge), and returns the verified evidence: within the
+// of a host's challenge: GoogleNonceSize bytes, of which an IETF source
+// takes the first NonceSize), and returns the verified evidence: within the
 // radius and round trip bounds, and not wholly before the floor (such a
 // proof is not relayed).
 func (c *Clock) Prove(ctx context.Context, name string, blind []byte) (Evidence, error) {
@@ -321,6 +322,10 @@ func (c *Clock) Prove(ctx context.Context, name string, blind []byte) (Evidence,
 	if !ok || src.Role != RoleProof {
 		return Evidence{}, fmt.Errorf("%s is not a configured proof time source", name)
 	}
+	if len(blind) != GoogleNonceSize {
+		return Evidence{}, fmt.Errorf("a proof blind of %d bytes, %d expected", len(blind), GoogleNonceSize)
+	}
+	blind = blind[:NonceSizeOf(src.Protocol)]
 	qctx, cancel := context.WithTimeout(ctx, c.queryTimeout())
 	defer cancel()
 	ev, err := Query(qctx, c.transport, src, blind, nil, c.mono)

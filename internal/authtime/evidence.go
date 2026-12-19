@@ -35,13 +35,17 @@ func VerifyEvidence(ev Evidence, key ed25519.PublicKey) error {
 	if len(key) != ed25519.PublicKeySize {
 		return errors.New("evidence: not an Ed25519 public key")
 	}
-	if len(ev.Blind) != NonceSize || len(ev.Nonce) != NonceSize {
-		return fmt.Errorf("evidence of %s: a blind and a nonce of %d bytes are required", ev.Source, NonceSize)
+	if ev.Protocol != ProtocolIETF && ev.Protocol != ProtocolGoogle {
+		return fmt.Errorf("evidence of %s: protocol %q", ev.Source, ev.Protocol)
+	}
+	size := NonceSizeOf(ev.Protocol)
+	if len(ev.Blind) != size || len(ev.Nonce) != size {
+		return fmt.Errorf("evidence of %s: a blind and a nonce of %d bytes are required", ev.Source, size)
 	}
 	if !bytes.Equal(ChainNonce(ev.Prev, ev.Blind), ev.Nonce) && !mutationOff(guardEvidenceBinding) {
 		return fmt.Errorf("evidence of %s: the nonce is not derived from the previous reply and the blind", ev.Source)
 	}
-	mid, rad, err := protocol.VerifyReply(Versions, ev.Reply, key, ev.Nonce)
+	mid, rad, err := protocol.VerifyReply(protocolVersions(ev.Protocol), ev.Reply, key, ev.Nonce)
 	if err != nil {
 		return fmt.Errorf("evidence of %s: %w", ev.Source, err)
 	}

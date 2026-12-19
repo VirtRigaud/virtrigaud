@@ -19,7 +19,6 @@ package fencing
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -89,9 +88,8 @@ func (p *RoughtimeProver) Prove(ctx context.Context, nonce []byte) (*providerv1.
 	if ev.Radius < 0 || ev.Radius > grantverify.MaxTimeProofRadius {
 		return nil, fmt.Errorf("time source %s: a radius of %s", p.name, ev.Radius)
 	}
-	radius := uint32(ev.Radius / time.Millisecond) // #nosec G115 -- at most grantverify.MaxTimeProofRadius
 	return &providerv1.TimeProof{Source: p.name, Nonce: append([]byte(nil), nonce...), Midpoint: timestamppb.New(ev.Midpoint),
-		RadiusMs: radius, RoughtimeReply: ev.Reply}, nil
+		RadiusMs: grantverify.RoughtimeRadiusMs(ev.Radius), RoughtimeReply: ev.Reply}, nil
 }
 
 // RoughtimeSources returns the clock's reset sources and its proof sources.
