@@ -853,6 +853,13 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		if serr != nil && binding.ReasonOf(err) == binding.ReasonNoRequest {
 			err = fmt.Errorf("%w: %w", executor.ErrNotPerformed, serr)
 		}
+		if binding.IsSpaceRefusal(err) {
+			// A pool without the space the binding needs is a host with no
+			// room for the VM now: a clean, retryable refusal that the
+			// manager places elsewhere (executor.ErrNoCapacity), not a
+			// plain not-performed retried on the same host.
+			err = fmt.Errorf("%w: the pool has no space for the binding: %w", executor.ErrNoCapacity, err)
+		}
 	}
 	if errors.Is(err, executor.ErrNotPerformed) && (claimed || guard.Off(guard.CHPrepareReleasesOwnClaim)) {
 		// Nothing of the binding remains, and the uid was claimed by this

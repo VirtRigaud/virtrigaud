@@ -200,6 +200,9 @@ type agentStorage struct {
 	pools    *pool.Manager
 	cache    *cache.Cache
 	bindings *binding.Manager
+	// pressure collects the pools whose create was refused for want of
+	// space, for a prompt, bounded eviction pass (maintain).
+	pressure *spacePressure
 
 	stop      context.CancelFunc
 	adminDone chan struct{}
@@ -488,7 +491,8 @@ func (s *agentStorage) start(ctx context.Context, st *opstore.Store) error {
 	if hooks.labeler != nil {
 		labeler = hooks.labeler
 	}
-	if s.bindings, err = binding.Open(ctx, binding.Options{Journal: j, Pools: pm, Images: s.cache, Fence: s.fence, Locks: s.locks,
+	s.pressure = newSpacePressure(storageSpaceEvictEvery)
+	if s.bindings, err = binding.Open(ctx, binding.Options{Journal: j, OnInsufficientSpace: s.pressure.note, Pools: pm, Images: s.cache, Fence: s.fence, Locks: s.locks,
 		AgentUID: -1, Log: log.WithName("bindings"),
 		Quota: hooks.quota, ProjectIDs: hooks.projects, QuotaMaxBytes: hooks.maxBytes, RequireQuota: requireQuota(s.sc), Labeler: labeler, LabelFor: hooks.labelFor,
 		Audit: func(ev binding.AuditEvent) {
@@ -737,10 +741,21 @@ func (s *agentStorage) maintain(ctx context.Context) {
 	growWait := storageRetryFirst
 	growRetry := time.NewTimer(growWait)
 	defer growRetry.Stop()
+	// spaceRetry fires when a pool asked for again within its period may
+	// be evicted for.
+	spaceRetry := time.NewTimer(time.Hour)
+	spaceRetry.Stop()
+	defer spaceRetry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.pressure.wake:
+			s.evictUnderPressure(ctx, log, spaceRetry)
+			continue
+		case <-spaceRetry.C:
+			s.evictUnderPressure(ctx, log, spaceRetry)
+			continue
 		case <-s.pools.VerifyWake():
 			for _, ps := range s.pools.Status() {
 				if !passDue(ps) || ctx.Err() != nil {
@@ -794,6 +809,25 @@ func (s *agentStorage) maintain(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// evictUnderPressure runs the eviction pass the pools whose create was
+// refused for want of space ask for (at most once per period each), and
+// arms retry for a pool asked for again before its period ended.
+func (s *agentStorage) evictUnderPressure(ctx context.Context, log logr.Logger, retry *time.Timer) {
+	now := time.Now()
+	reqs := s.pressure.due(now)
+	var ready []spaceRequest
+	for _, r := range reqs {
+		if st, ok := s.pools.PoolStatus(r.pool); ok && st.Ready {
+			ready = append(ready, r)
+		}
+	}
+	evictForSpace(ctx, s.cache, ready, log)
+	if wait := s.pressure.deferred(time.Now()); wait > 0 {
+		retry.Reset(wait)
+	}
+	s.kickReport()
 }
 
 // referenced reports whether a pool entry still carries an operation id

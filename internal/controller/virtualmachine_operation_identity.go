@@ -400,7 +400,7 @@ func deleteReleasedNow(vm *infravirtrigaudiov1beta1.VirtualMachine, a *infravirt
 // otherwise.
 func retryBackoffCondition(a *infravirtrigaudiov1beta1.OperationAttempt, wait time.Duration) (string, string) {
 	if a.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedClean && a.OutcomeReason == operationOutcomeHostCapacity {
-		return k8s.ReasonOperationHostAtCapacity, fmt.Sprintf("%s attempt %d was not performed: host %s has no room for it now (%s); "+
+		return k8s.ReasonOperationHostAtCapacity, fmt.Sprintf("%s attempt %d was not performed: host %s has no room for it now (%s: its VM limit, or the space of its storage pool); "+
 			"attempt %d is sent in %s", a.Kind, a.Attempt, a.HostID, a.OutcomeReason, a.Attempt+1, wait.Round(time.Second))
 	}
 	return k8s.ReasonOperationRetryBackoff, fmt.Sprintf("%s attempt %d was not performed (%s); attempt %d is sent in %s",

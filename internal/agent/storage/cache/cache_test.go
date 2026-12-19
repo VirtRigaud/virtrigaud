@@ -584,6 +584,28 @@ func TestEvictLowWatermark(t *testing.T) {
 	assert.Equal(t, 1, n)
 }
 
+// EvictForSpace evicts, below the quota and above the low watermark, while
+// the pool's free space is short of what a refused create needed; an entry
+// an operation holds (its requester's handle) is never evicted for it.
+func TestEvictForSpace(t *testing.T) {
+	x := newCx(t)
+	img := testImage()
+	x.serve("/img/a.raw", img)
+	r := x.req("/img/a.raw", img)
+	held := x.mustAcquire(r)
+	x.pools.setSpace(1<<39, 1<<40)
+	n, err := x.c.EvictForSpace(context.Background(), testPool, 1<<38)
+	require.NoError(t, err)
+	assert.Zero(t, n, "enough free space already: nothing to evict")
+	n, err = x.c.EvictForSpace(context.Background(), testPool, 1<<41)
+	require.NoError(t, err)
+	assert.Zero(t, n, "an entry in use is never evicted")
+	require.NoError(t, held.Close())
+	n, err = x.c.EvictForSpace(context.Background(), testPool, 1<<41)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "an idle entry is evicted for the space asked for")
+}
+
 // Trash collection removes entries of terminal or unknown operations and
 // garbage, and keeps those of open operations.
 func TestCollectTrash(t *testing.T) {

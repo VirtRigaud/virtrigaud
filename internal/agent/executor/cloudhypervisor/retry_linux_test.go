@@ -31,6 +31,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	ch "github.com/projectbeskar/virtrigaud/internal/agent/executor/cloudhypervisor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/agent/storage/binding"
 )
 
 // The vmm helper restarts during a Create's SPAWN (its connection is lost
@@ -251,6 +252,36 @@ func TestPrepareLeafRemovalFailureInDoubt(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(x.opts.StateDir, "uids"))
 	require.NoError(t, err)
 	assert.Len(t, entries, 1, "the claim stays with its leaf")
+}
+
+// A pool without the space the binding needs is a host with no room for the
+// VM now: the prepare step's refusal for space (INSUFFICIENT_SPACE, from the
+// binding's check or from the image cache) fails the Create clean with the
+// capacity reason, so the manager places the VM on another host after its
+// backoff; any other definite refusal stays a plain not-performed. Nothing
+// of the VM is left on the host.
+func TestInsufficientSpaceIsACapacityRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string
+		want   string
+	}{
+		{"binding check", binding.ReasonInsufficientSpace, opstore.ReasonHostCapacity},
+		{"image cache", binding.ReasonInsufficientSpace + "{sub}", opstore.ReasonHostCapacity},
+		{"other refusal", binding.ReasonStagingFailed, opstore.ReasonNotPerformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newHx(t)
+			x.stor.mu.Lock()
+			x.stor.prepareErr = &binding.Error{Reason: tc.reason, Definite: true}
+			x.stor.mu.Unlock()
+			v := x.run("vm-a", rid(), kCreate, payload(t, smallClass))
+			require.Equal(t, opstore.StateFailedClean, v.State, "reason %s", v.Reason)
+			assert.Equal(t, tc.want, v.Reason)
+			assert.False(t, v.Irrev, "no once step began")
+			x.nothingLeft("vm-a")
+		})
+	}
 }
 
 type assertErr string

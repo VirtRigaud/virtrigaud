@@ -96,7 +96,11 @@ func (m *Manager) PrepareBinding(ctx context.Context, ref StepRef, spec *Binding
 	}
 	c := &createRun{m: m, ref: ref, spec: spec, name: stagingName(spec.VMUID, spec.BindingID, ref.OpID)}
 	defer c.close()
-	return c.run(ctx)
+	err = c.run(ctx)
+	if m.o.OnInsufficientSpace != nil && IsSpaceRefusal(err) {
+		m.o.OnInsufficientSpace(spec.Pool, c.spaceNeed)
+	}
+	return err
 }
 
 // ResolvePrepare answers Inspect for the prepare-storage step from the
@@ -141,6 +145,9 @@ type createRun struct {
 	ref  StepRef
 	spec *BindingSpec
 	name string
+	// spaceNeed is the free space the create needed, set when the space
+	// check refused it (see Options.OnInsufficientSpace).
+	spaceNeed uint64
 
 	held     *fsx.Held
 	root     *fsx.Root
@@ -524,6 +531,7 @@ func (c *createRun) checkSpace(context.Context) error {
 		return notPerformed(ReasonStorageNotReady, err)
 	}
 	if avail < need && !guard.Off(guard.StorageSpacePrecheck) {
+		c.spaceNeed = need
 		return notPerformed(ReasonInsufficientSpace, nil)
 	}
 	return nil

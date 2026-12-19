@@ -407,6 +407,15 @@ func (c *Cache) pinned(ctx context.Context, pool, name string, digest []byte) (b
 // when unset) or the pool's free space is below the low watermark. A pinned
 // entry is never evicted. It returns the number of entries evicted.
 func (c *Cache) Evict(ctx context.Context, pool string) (int, error) {
+	return c.EvictForSpace(ctx, pool, 0)
+}
+
+// EvictForSpace is Evict that also keeps going, least recently used first,
+// until the pool's free space reaches need bytes (0 asks for nothing more
+// than Evict does). It evicts only what Evict may evict: a pinned entry (one
+// an operation holds, a create in flight included) is never evicted, so the
+// pool may still be short of need when it returns.
+func (c *Cache) EvictForSpace(ctx context.Context, pool string, need uint64) (int, error) {
 	root, err := c.o.Pools.Root(pool, false)
 	if err != nil {
 		return 0, fail(ReasonStorageNotReady, "")
@@ -447,7 +456,7 @@ func (c *Cache) Evict(ctx context.Context, pool string) (int, error) {
 	sort.SliceStable(live, func(i, j int) bool { return live[i].rec.GetLastUsedUnix() < live[j].rec.GetLastUsedUnix() })
 	n := 0
 	for _, e := range live {
-		if size <= quota && free >= low {
+		if size <= quota && free >= low && free >= need {
 			break
 		}
 		ok, err := c.evictOne(ctx, root, pool, e)
