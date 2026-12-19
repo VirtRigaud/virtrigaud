@@ -101,7 +101,11 @@ func (s *identityStub) BuildOperation(_ context.Context, id contracts.OperationA
 	var msg proto.Message
 	switch req.Kind {
 	case contracts.OperationKindCreate:
-		msg = &providerv1.CreateRequest{Name: req.Spec.Name, TargetHostId: id.HostID,
+		class, err := json.Marshal(req.Spec.Class)
+		if err != nil {
+			return contracts.PreparedOperation{}, err
+		}
+		msg = &providerv1.CreateRequest{Name: req.Spec.Name, TargetHostId: id.HostID, ClassJson: string(class),
 			Owner: &providerv1.ObjectIdentity{Uid: id.VMUID}, UserData: s.userData,
 			NetworkAuthorization: req.Spec.NetworkAuthorization}
 	case contracts.OperationKindPowerOn, contracts.OperationKindPowerOff, contracts.OperationKindReboot,

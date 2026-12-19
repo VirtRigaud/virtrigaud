@@ -168,11 +168,19 @@ var _ = Describe("Clustered scheduling against committed capacity (envtest)", fu
 			g.Expect(unschedulable).To(Equal(vmCount - fits))
 		}, "30s", "200ms").Should(Succeed())
 
+		// A VM's Create may be sent more than once: a reconcile that reads the
+		// VM before its id reaches the cache sends it again to its pending
+		// host, which the provider answers as an idempotent success (ADR-0007
+		// Addendum A, A2). What must hold is that only the VMs that fit were
+		// ever created, each on one host.
 		By("never overbooking afterwards")
+		Eventually(func() int { return len(provider.createdHosts()) }, "30s", "100ms").Should(Equal(fits))
 		Consistently(func(g Gomega) {
 			holding, _ := tally(g)
 			g.Expect(holding).To(Equal(fits))
-			g.Expect(provider.creates.Load()).To(BeNumerically("==", fits))
+			created := provider.createdHosts()
+			g.Expect(created).To(HaveLen(fits))
+			g.Expect(created).To(HaveEach(1), "every Create of a VM names the same host")
 		}, "3s", "200ms").Should(Succeed())
 
 		// The waiters now back off for at least 30 s. Freed capacity wakes

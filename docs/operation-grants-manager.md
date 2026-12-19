@@ -663,7 +663,8 @@ as the reconcile read them. A write that fails sends nothing. The order of one a
    Delete's is kept until the finalizer is released, and the latest Create's, when it was
    not performed, is replaced by a redacted intent kept while that Create is the latest;
    see "Intent Secrets"). A successful Create writes `Terminal`,
-   `status.id` and the confirmed placement in one status write.
+   `status.id`, the confirmed placement and the size it asked for
+   (`status.currentResources`) in one status write.
 
 A VM's finalizer is released once a Delete attempt is `Terminal/Succeeded`, or when no
 Create of the VM was ever performed: it has no Create attempt and no binding, or its latest
