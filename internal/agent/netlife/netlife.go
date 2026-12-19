@@ -156,6 +156,11 @@ type AllowSet struct {
 	MACs []net.HardwareAddr
 	// Prefixes are the source addresses the VM may use.
 	Prefixes []netip.Prefix
+	// ExpectMTU, when not 0, is the MTU the endpoint must have when it is
+	// set up (the attachment's recorded entry MTU): a backend that reads a
+	// different one back sets the endpoint down again and refuses. It is no
+	// part of the anti-spoofing allow-set (Empty ignores it).
+	ExpectMTU uint32
 }
 
 // Empty reports an allow-set that names nothing and enforces nothing.
@@ -330,6 +335,10 @@ var (
 	// is not its physical network's configured one: its endpoint is never
 	// moved to another VLAN or MTU.
 	ErrSegment = errors.New("netlife: the attachment's VLAN or MTU is not its physical network's")
+	// ErrBridgeChanged refuses an attachment whose physical network's bridge
+	// is not the one the agent attached to (it was deleted and made again,
+	// or its identity cannot be read): nothing is made or re-asserted on it.
+	ErrBridgeChanged = errors.New("netlife: the bridge is not the one the agent attached to")
 	// ErrListOverflow is a list of endpoints larger than the backend lists
 	// (the host maximum): an endpoint missing from it is unknown, and so is
 	// whether the host filters.

@@ -128,7 +128,25 @@ func TestNetworkSegmentReconcile(t *testing.T) {
 	assert.True(t, n.tap(running).up)
 	assert.Len(t, rep.Recreated, 1)
 	assert.Len(t, rep.Adopted, 1)
-	assert.Empty(t, rep.Drift)
+	// The drifted TAP had no MTU: flagged as not its entry's, and
+	// re-asserted (nothing else is drift).
+	require.Len(t, rep.Drift, 1)
+	assert.Contains(t, rep.Drift[0].Detail, "MTU")
+}
+
+// A NIC's entry MTU goes with every activation (a power-on and the network
+// reconcile), so the backend can check the TAP it set up against it; the
+// guest's own MTU is the seed's, rendered per NIC.
+func TestNetworkActivationCarriesTheEntryMTU(t *testing.T) {
+	x, n := newSegHx(t, labSegment)
+	vm := "vm-mtu"
+	b := rid()
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kCreate, netPayload(t, oneNetwork)).State)
+	assert.EqualValues(t, labSegment.MTU, n.tap(vm).allow.ExpectMTU, "the boot's activation")
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOff, nil).State)
+	n.tap(vm).allow = netlife.AllowSet{}
+	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kPowerOn, nil).State)
+	assert.EqualValues(t, labSegment.MTU, n.tap(vm).allow.ExpectMTU, "the power-on's activation")
 }
 
 // When the host's physical network is reconfigured with another VLAN or MTU,

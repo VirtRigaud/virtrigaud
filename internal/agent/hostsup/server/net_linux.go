@@ -189,6 +189,38 @@ type netBackend struct {
 	mu sync.Mutex
 	// f is the TAP filters' state (anti-spoofing), under mu.
 	f filters
+	// idMu guards bridgeIDs.
+	idMu sync.Mutex
+	// bridgeIDs are the interface indexes of the configured bridges as the
+	// helper first saw them, by name: a bridge deleted and made again has
+	// another index, and is not the bridge the helper's TAPs belong to.
+	bridgeIDs map[string]int32
+}
+
+// noteBridge records the interface index of the configured bridge br when
+// the helper has not seen one under its name yet, and reports whether br is
+// the bridge it first saw: a bridge made again under the same name has, in
+// the ordinary case, another index (the kernel hands indexes out in
+// increasing order), so it is not the bridge the helper's TAPs and the
+// agent's records were made for. This defends against an accidental
+// replacement, not a deliberate one: a holder of CAP_NET_ADMIN can make a
+// bridge with an explicit free index. That is a documented residual; the
+// segment enforcement (VLAN filtering and the TAP's VLANs) is checked
+// independently of the identity. A helper that starts
+// after the bridge was replaced records the new one: the agent compares its
+// own record of the index (its attach) too.
+func (b *netBackend) noteBridge(br link) bool {
+	b.idMu.Lock()
+	defer b.idMu.Unlock()
+	if b.bridgeIDs == nil {
+		b.bridgeIDs = map[string]int32{}
+	}
+	have, ok := b.bridgeIDs[br.Name]
+	if !ok {
+		b.bridgeIDs[br.Name] = br.Index
+		return true
+	}
+	return have == br.Index
 }
 
 // netOutcome is one verb's closed outcome.
@@ -477,6 +509,16 @@ func (b *netBackend) ensure(r *pb.TapEnsure) netOutcome {
 	if err != nil {
 		return netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 	}
+	// The kernel resolves an alternative name of an interface too: the
+	// link read is the configured bridge only when its primary name is the
+	// configured one, and only when it is the bridge first seen under it.
+	if br.Name != bridge && !guard.Off(guard.HelperNetBridgeNameExact) {
+		return netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the name resolves to another interface than the configured bridge (an alternative name)"))
+	}
+	if !b.noteBridge(br) && !guard.Off(guard.HelperNetBridgeIdentity) {
+		return b.downOnSegmentRefusal(r.GetName(), s, netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge,
+			errors.New("the bridge is not the one the helper first saw under its name (it was deleted and made again)")))
+	}
 	if bad := b.checkSegment(br, vlan, mtu); bad != nil {
 		if bad.reason == role.ReasonVLAN {
 			return b.downOnSegmentRefusal(r.GetName(), s, *bad)
@@ -757,6 +799,23 @@ func (b *netBackend) setState(r *pb.TapSetState) netOutcome {
 // A TAP on no bridge forwards nowhere and may be set up; a TAP whose master
 // is not a Linux bridge (a bond, a VRF, Open vSwitch) is refused.
 func (b *netBackend) checkForwarding(l link) *netOutcome {
+	if l.Master == 0 {
+		return nil
+	}
+	br, err := b.ops.link("", l.Master)
+	if err != nil {
+		o := netRefuse(pb.Status_INTERNAL, role.ReasonInternal, fmt.Errorf("read the TAP's bridge: %w", err))
+		return &o
+	}
+	return b.refuseForwarding(l, br, b.ops.portVLANs, true)
+}
+
+// refuseForwarding is checkForwarding's decision for the TAP l (enslaved to
+// the link br, read now), with the bridge ports' VLANs read by portVLANs
+// (the bridge watch reads them once for every TAP). withMTU adds the check
+// that the TAP's MTU is its bridge's, which a TAP is set up with and a
+// running one is not cut for.
+func (b *netBackend) refuseForwarding(l, br link, portVLANs func() (map[int32][]bridgeVLAN, error), withMTU bool) *netOutcome {
 	refuse := func(why string) *netOutcome {
 		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonVLAN, errors.New(why))
 		return &o
@@ -765,20 +824,27 @@ func (b *netBackend) checkForwarding(l link) *netOutcome {
 		o := netRefuse(pb.Status_INTERNAL, role.ReasonInternal, err)
 		return &o
 	}
-	if l.Master == 0 {
-		return nil
-	}
-	br, err := b.ops.link("", l.Master)
-	if err != nil {
-		return internal(fmt.Errorf("read the TAP's bridge: %w", err))
-	}
 	if br.Kind != iflaInfoKindBridge {
 		// A bond, a VRF or an Open vSwitch port: no backend of the helper's
 		// makes one, and its VLANs are not the bridge's.
 		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the TAP's master is not a Linux bridge"))
 		return &o
 	}
-	all, err := b.ops.portVLANs()
+	// The TAP's master must be a bridge the configuration names: a TAP moved
+	// onto another bridge (one that may not filter VLANs) must not forward.
+	if !b.cfg.Network.HasBridge(br.Name) && !guard.Off(guard.HelperNetForwardingConfiguredBridge) {
+		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the TAP's bridge is not one the configuration names"))
+		return &o
+	}
+	if b.cfg.Network.HasBridge(br.Name) && !b.noteBridge(br) && !guard.Off(guard.HelperNetForwardingBridgeIdentity) {
+		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the TAP's bridge is not the one the helper first saw under its name"))
+		return &o
+	}
+	if withMTU && l.MTU != br.MTU && !guard.Off(guard.HelperNetUpChecksMTU) {
+		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonMTU, fmt.Errorf("the TAP's MTU is %d, not its bridge's %d", l.MTU, br.MTU))
+		return &o
+	}
+	all, err := portVLANs()
 	if err != nil {
 		return internal(fmt.Errorf("read the TAP's VLANs: %w", err))
 	}

@@ -239,6 +239,37 @@ type Backend struct {
 	listSeq atomic.Uint64
 	// now is the clock (time.Now; tests set their own).
 	now func() time.Time
+	// verify, when set, checks that a bridge is the one the agent attached
+	// to (nil error), or says why not.
+	verify atomic.Pointer[BridgeVerifier]
+}
+
+// BridgeVerifier checks that the bridge named is the one the agent attached
+// to: nil when it is (or does not exist at all, which the helper refuses),
+// an error when it is another bridge under the same name or cannot be read.
+type BridgeVerifier func(bridge string) error
+
+// SetBridgeVerifier makes the backend check every bridge with f before it
+// makes or re-asserts a TAP on it, and report a physical network not ready
+// while its bridge fails the check. A nil f removes the check.
+func (b *Backend) SetBridgeVerifier(f BridgeVerifier) {
+	if f == nil {
+		b.verify.Store(nil)
+		return
+	}
+	b.verify.Store(&f)
+}
+
+// checkBridge runs the bridge verifier, if any.
+func (b *Backend) checkBridge(bridge string) error {
+	f := b.verify.Load()
+	if f == nil || guard.Off(guard.NetBridgeIdentityAttach) {
+		return nil
+	}
+	if err := (*f)(bridge); err != nil {
+		return fmt.Errorf("%w: %w", netlife.ErrBridgeChanged, err)
+	}
+	return nil
 }
 
 var (
@@ -302,13 +333,15 @@ func (b *Backend) Segment(physnet string) (netlife.Segment, bool) {
 func (b *Backend) CheckReadiness(ctx context.Context) []netlife.PhysnetReadiness {
 	_, _, err := b.listTaps(ctx)
 	var out []netlife.PhysnetReadiness
-	for p := range b.physnets {
+	for p, pn := range b.physnets {
 		r := netlife.PhysnetReadiness{Physnet: p, Ready: err == nil}
 		switch {
 		case netlife.ListIncomplete(err):
 			r.Reason = "the net host helper's TAP list is incomplete"
 		case err != nil:
 			r.Reason = "the net host helper does not answer"
+		case b.checkBridge(pn.Bridge) != nil:
+			r.Ready, r.Reason = false, "the bridge is not the one the agent attached to"
 		}
 		out = append(out, r)
 	}
@@ -360,6 +393,11 @@ func (b *Backend) ensure(ctx context.Context, a netlife.Attachment) (client.TapI
 	}
 	name, err := a.TapName()
 	if err != nil {
+		return client.TapInfo{}, err
+	}
+	// Never made or re-asserted on a bridge that is not the one attached
+	// to: the helper enslaves by name.
+	if err := b.checkBridge(pn.Bridge); err != nil {
 		return client.TapInfo{}, err
 	}
 	ts := client.TapSegment{AccessVLAN: seg.AccessVLAN, MTU: seg.MTU}
@@ -419,8 +457,11 @@ func (b *Backend) Activate(ctx context.Context, id netlife.AttachmentID, binding
 		if !allow.Empty() && !guard.Off(guard.NetActivateEmptyAllow) {
 			return fmt.Errorf("%w: an allow-set without an anti-spoofing mode", netlife.ErrNotSupported)
 		}
-		_, err = b.h.SetTapState(ctx, name, stamp, true)
-		return mapErr(err)
+		ti, serr := b.h.SetTapState(ctx, name, stamp, true)
+		if serr != nil {
+			return mapErr(serr)
+		}
+		return b.checkMTU(ctx, name, stamp, ti, allow.ExpectMTU)
 	}
 	addrs, ok := allow.Addrs()
 	switch {
@@ -429,8 +470,27 @@ func (b *Backend) Activate(ctx context.Context, id netlife.AttachmentID, binding
 	case allow.Mode == netlife.AntiSpoofMACOnly && len(addrs) != 0:
 		return fmt.Errorf("%w: addresses in an allow-set of mode MACOnly", netlife.ErrInvalid)
 	}
-	_, err = b.h.ActivateTap(ctx, name, stamp, client.TapFilter{Mode: filterMode(allow.Mode), GuestMAC: allow.MACs[0], Addresses: addrs})
-	return mapErr(err)
+	ti, err := b.h.ActivateTap(ctx, name, stamp, client.TapFilter{Mode: filterMode(allow.Mode), GuestMAC: allow.MACs[0], Addresses: addrs})
+	if err != nil {
+		return mapErr(err)
+	}
+	return b.checkMTU(ctx, name, stamp, ti, allow.ExpectMTU)
+}
+
+// checkMTU checks the MTU read back from a TAP just set up against the
+// entry's (want; 0: none recorded): a TAP that has another is set down again
+// and refused (netlife.ErrSegment), so a guest never gets a link whose MTU
+// differs from the one its seed and its entry say. The helper itself sets a
+// TAP up only with its bridge's MTU; this is the entry's.
+func (b *Backend) checkMTU(ctx context.Context, name, stamp string, ti client.TapInfo, want uint32) error {
+	if want == 0 || ti.MTU == want || guard.Off(guard.NetActivateMTUChecked) {
+		return nil
+	}
+	cause := fmt.Errorf("%w: the TAP's MTU is %d, the entry's is %d", netlife.ErrSegment, ti.MTU, want)
+	if _, err := b.h.SetTapState(ctx, name, stamp, false); err != nil {
+		return errors.Join(cause, fmt.Errorf("set the TAP down: %w", mapErr(err)))
+	}
+	return cause
 }
 
 // Deactivate implements netlife.Backend: an absent TAP forwards nothing.

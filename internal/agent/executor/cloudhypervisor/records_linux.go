@@ -29,8 +29,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
+	"github.com/projectbeskar/virtrigaud/internal/redact"
 )
 
 // The executor's durable directories, under its state directory.
@@ -86,6 +88,28 @@ type uidClaim struct {
 type records struct {
 	dir               string
 	uidBase, uidCount uint32
+	// claimErr is why the latest full read of the uid claims failed (nil:
+	// it did not): the host-level state "the claims are unreadable".
+	claimErr atomic.Pointer[string]
+}
+
+// noteClaims records the outcome of a full read of the uid claims.
+func (r *records) noteClaims(err error) {
+	if err == nil {
+		r.claimErr.Store(nil)
+		return
+	}
+	s := redact.Bound(err.Error(), maxErrorText, "...")
+	r.claimErr.Store(&s)
+}
+
+// claimsUnreadable returns why the uid claims could not be read at the latest
+// full read of them, or "" when they could (or none was made yet).
+func (r *records) claimsUnreadable() string {
+	if s := r.claimErr.Load(); s != nil {
+		return *s
+	}
+	return ""
 }
 
 func newRecords(dir string, base, count uint32) (*records, error) {
@@ -163,23 +187,52 @@ func (r *records) all() (map[string]vmRecord, error) {
 }
 
 // claimOf returns the uid claimed for vm, if any.
+//
+// Every claim is read, so that the host-level state (claimsUnreadable) is the
+// truth about all of them: a claim of vm that is readable is returned even
+// when another cannot be read, and a vm none of whose claims is readable is
+// in doubt (an error) while any claim, or the directory, cannot be read: the
+// unreadable one may be vm's.
 func (r *records) claimOf(vm string) (uint32, uidClaim, bool, error) {
 	entries, err := os.ReadDir(filepath.Join(r.dir, uidsDir))
 	if err != nil {
-		return 0, uidClaim{}, false, fmt.Errorf("cloudhypervisor: list the uid claims: %w", err)
+		err = fmt.Errorf("cloudhypervisor: list the uid claims: %w", err)
+		r.noteClaims(err)
+		return 0, uidClaim{}, false, err
 	}
+	var (
+		bad   error
+		nbad  int
+		uid   uint32
+		claim uidClaim
+		found bool
+	)
 	for _, en := range entries {
-		uid, err := strconv.ParseUint(en.Name(), 10, 32)
+		n, err := strconv.ParseUint(en.Name(), 10, 32)
 		if err != nil {
 			continue
 		}
 		c, ok, err := readJSON[uidClaim](filepath.Join(r.dir, uidsDir, en.Name()))
 		if err != nil {
-			return 0, uidClaim{}, false, err
+			nbad++
+			if bad == nil {
+				bad = err
+			}
+			continue
 		}
-		if ok && c.VM == vm {
-			return uint32(uid), c, true, nil
+		if ok && c.VM == vm && !found {
+			uid, claim, found = uint32(n), c, true
 		}
+	}
+	if bad != nil {
+		bad = fmt.Errorf("cloudhypervisor: %d uid claim(s) cannot be read: %w", nbad, bad)
+	}
+	r.noteClaims(bad)
+	switch {
+	case found:
+		return uid, claim, true, nil
+	case bad != nil:
+		return 0, uidClaim{}, false, bad
 	}
 	return 0, uidClaim{}, false, nil
 }

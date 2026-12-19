@@ -86,6 +86,12 @@ type residueCollector struct {
 	// TOMBSTONED items left in place, by reason; only run's goroutine uses
 	// them, and each pass that did anything logs them.
 	collected, skipped map[string]uint64
+	// checkClaims, when set, reads the executor's uid claims in full and
+	// says why they cannot be read ("" when they can): the host-level
+	// claim state, which the executor logs when it begins and ends. It
+	// runs at every look of run, so the state is reported even while no
+	// Create arrives.
+	checkClaims func() string
 }
 
 // residueSnapshot is one snapshot and when it was taken.
@@ -175,12 +181,21 @@ func (c *residueCollector) run(ctx context.Context) {
 				c.log.Info("no residue snapshot was taken; the last one is kept", "error", lastErr)
 			}
 		}
+		if c.checkClaims != nil {
+			c.checkClaims()
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
 	}
+}
+
+// claimStateChecker is an executor that reads its uid claims in full and
+// reports why it cannot (the cloudhypervisor executor).
+type claimStateChecker interface {
+	CheckClaimState() string
 }
 
 // residueAdapter is the agent's residue collector as the server's
@@ -221,6 +236,9 @@ func (s *agentStorage) startResidue(ctx context.Context, st *opstore.Store, log 
 	c := &residueCollector{scanner: scanner, store: st, now: time.Now, log: log, listBindings: storage.ListBindings}
 	if rc, ok := s.exec.(executor.ResidueCollector); ok {
 		c.collector = rc
+	}
+	if cc, ok := s.exec.(claimStateChecker); ok {
+		c.checkClaims = cc.CheckClaimState
 	}
 	s.residue.Store(c)
 	s.residueDone = make(chan struct{})

@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"sort"
 	"time"
 
@@ -51,6 +52,10 @@ var _ netHelper = (*client.Client)(nil)
 // before a power-on, whether the net helper filters now; a backend it cannot
 // ask is taken for one that does not.
 var _ chexec.FilterProber = (*linuxbridge.Backend)(nil)
+
+// The residue collector's loop reads the executor's uid claims in full at
+// every look, so the host-level claim state is reported.
+var _ claimStateChecker = (*chexec.Executor)(nil)
 
 // networkExecutor is an executor with VM networking (the cloudhypervisor
 // executor).
@@ -117,6 +122,17 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 	if err != nil || b == nil {
 		return err
 	}
+	// Each bridge's interface index is recorded as the agent attaches (a
+	// bridge that cannot be read yet is recorded at the first report that
+	// reads it): the name alone is not the bridge.
+	ids := newBridgeIdentities(sysClassNet)
+	for _, n := range s.physnets() {
+		if err := ids.check(n.Bridge); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Info("the bridge's interface index cannot be recorded now", "physnet", n.Physnet, "error", err.Error())
+		}
+	}
+	b.SetBridgeVerifier(ids.verify)
+	s.netIDs = ids
 	if err := nx.AttachNetworks(b, physnets); err != nil {
 		return err
 	}
