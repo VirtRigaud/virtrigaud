@@ -118,7 +118,7 @@ const RuleTimeProof Rule = "time_proof"
 func TimeProofSignatureInput(source string, nonce []byte, midpoint time.Time, radiusMs uint32) []byte {
 	m := make([]byte, 0, len(TimeProofDomain)+1+len(source)+len(nonce)+12)
 	m = append(m, TimeProofDomain...)
-	m = append(m, byte(len(source)))
+	m = append(m, byte(len(source))) // #nosec G115 -- a time source name is at most 64 bytes (ValidTimeSourceName)
 	m = append(m, source...)
 	m = append(m, nonce...)
 	m = binary.BigEndian.AppendUint64(m, uint64(midpoint.UnixNano())) // #nosec G115 -- two's complement by definition

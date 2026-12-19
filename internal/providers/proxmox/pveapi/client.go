@@ -115,7 +115,7 @@ func NewClient(config *Config) (*Client, error) {
 	// Create HTTP client with TLS configuration
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: config.InsecureSkipVerify,
+			InsecureSkipVerify: config.InsecureSkipVerify, // #nosec G402 -- the operator's explicit choice; false by default
 		},
 	}
 

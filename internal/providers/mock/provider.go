@@ -394,7 +394,7 @@ func (p *Provider) Power(ctx context.Context, req *providerv1.PowerRequest) (*pr
 			newState = mockPowerStateOn
 			// Assign IP when powering on
 			if len(vm.IPs) == 0 {
-				vm.IPs = []string{fmt.Sprintf("192.168.1.%d", 100+rand.Intn(50))}
+				vm.IPs = []string{fmt.Sprintf("192.168.1.%d", 100+rand.Intn(50))} // #nosec G404 -- simulated value of the mock provider
 			}
 		case providerv1.PowerOp_POWER_OP_OFF:
 			newState = mockPowerStateOff
@@ -521,7 +521,7 @@ func (p *Provider) ListVMs(ctx context.Context, req *providerv1.ListVMsRequest) 
 		networks := []*providerv1.NetworkInfo{
 			{
 				Name:      "default",
-				Mac:       fmt.Sprintf("52:54:00:%02x:%02x:%02x", rand.Intn(256), rand.Intn(256), rand.Intn(256)),
+				Mac:       fmt.Sprintf("52:54:00:%02x:%02x:%02x", rand.Intn(256), rand.Intn(256), rand.Intn(256)), // #nosec G404 -- simulated value of the mock provider
 				IpAddress: "",
 			},
 		}
@@ -633,7 +633,7 @@ func (p *Provider) SnapshotCreate(ctx context.Context, req *providerv1.SnapshotC
 		Name:        req.NameHint,
 		CreatedTime: time.Now(),
 		Description: req.Description,
-		SizeBytes:   int64(rand.Intn(1000000000) + 100000000), // 100MB to 1GB
+		SizeBytes:   int64(rand.Intn(1000000000) + 100000000), // #nosec G404 -- simulated size, 100MB to 1GB
 		HasMemory:   req.IncludeMemory,
 	}
 
@@ -941,7 +941,7 @@ func (p *Provider) shouldFail(operation string) bool {
 // simulateDelay simulates network/processing delay if slow mode is enabled.
 func (p *Provider) simulateDelay() {
 	if p.slowMode {
-		delay := time.Duration(rand.Intn(500)+100) * time.Millisecond
+		delay := time.Duration(rand.Intn(500)+100) * time.Millisecond // #nosec G404 -- simulated value of the mock provider
 		time.Sleep(delay)
 	}
 }

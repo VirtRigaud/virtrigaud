@@ -21,6 +21,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -284,6 +285,75 @@ func TestBuildSSHCommand_KeyBranch(t *testing.T) {
 	got, readErr := os.ReadFile(proxmoxSSHPrivateKeyPath)
 	require.NoError(t, readErr)
 	assert.Equal(t, pem+"\n", string(got))
+}
+
+// TestWriteProxmoxSSHPrivateKey_DoesNotFollowPlantedLink plants a link at the
+// key path: the key replaces the link and its target is left alone.
+func TestWriteProxmoxSSHPrivateKey_DoesNotFollowPlantedLink(t *testing.T) {
+	require.NoError(t, os.RemoveAll(proxmoxSSHPrivateKeyDir))
+	t.Cleanup(func() { _ = os.RemoveAll(proxmoxSSHPrivateKeyDir) })
+	require.NoError(t, os.Mkdir(proxmoxSSHPrivateKeyDir, 0o700))
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, os.WriteFile(target, []byte("untouched"), 0o600))
+	require.NoError(t, os.Symlink(target, proxmoxSSHPrivateKeyPath))
+
+	path, err := writeProxmoxSSHPrivateKey(" key-bytes\n\n")
+	require.NoError(t, err)
+
+	fi, err := os.Lstat(path)
+	require.NoError(t, err)
+	assert.True(t, fi.Mode().IsRegular(), "the key must be a regular file, not the planted link")
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "key-bytes\n", string(got))
+	got, err = os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "untouched", string(got))
+
+	// A second write replaces the key and leaves no other copy.
+	_, err = writeProxmoxSSHPrivateKey("second")
+	require.NoError(t, err)
+	entries, err := os.ReadDir(proxmoxSSHPrivateKeyDir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+}
+
+// TestEnsurePrivateDir covers a directory that is new, has too wide a mode,
+// is a symbolic link, is a file, or belongs to another user.
+func TestEnsurePrivateDir(t *testing.T) {
+	t.Run("new", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "d")
+		require.NoError(t, ensurePrivateDir(dir))
+		fi, err := os.Stat(dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
+	})
+	t.Run("too wide a mode is narrowed", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "d")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		require.NoError(t, os.Chmod(dir, 0o777)) //nolint:gosec // the mode under test
+		require.NoError(t, ensurePrivateDir(dir))
+		fi, err := os.Stat(dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
+	})
+	t.Run("symbolic link is refused", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "d")
+		require.NoError(t, os.Symlink(t.TempDir(), link))
+		assert.ErrorContains(t, ensurePrivateDir(link), "is not a directory")
+	})
+	t.Run("file is refused", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "d")
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		assert.ErrorContains(t, ensurePrivateDir(file), "is not a directory")
+	})
+	t.Run("another user's directory is refused", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("the test runs as root, which owns /")
+		}
+		assert.ErrorContains(t, ensurePrivateDir("/"), "belongs to user 0")
+	})
 }
 
 // TestBuildSSHCommand_NoCredentials asserts the no-credential case returns an

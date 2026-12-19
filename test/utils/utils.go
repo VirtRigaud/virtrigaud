@@ -245,7 +245,5 @@ func UncommentCode(filename, target, prefix string) error {
 	if err != nil {
 		return err
 	}
-	// false positive
-	// nolint:gosec
-	return os.WriteFile(filename, out.Bytes(), 0o644)
+	return os.WriteFile(filename, out.Bytes(), 0o644) // #nosec G306 -- rewrites a project source file, which is world-readable
 }
