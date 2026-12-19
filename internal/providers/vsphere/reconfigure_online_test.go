@@ -169,7 +169,7 @@ func TestReconfigure_SuspendedVMTakesNoChange(t *testing.T) {
 func TestReconfigure_CPUNotMultipleOfCoresPerSocketIsRefused(t *testing.T) {
 	p, vm := simVM(t) // powered off
 	ctx := context.Background()
-	task, err := vm.Reconfigure(ctx, types.VirtualMachineConfigSpec{NumCPUs: 4, NumCoresPerSocket: 2})
+	task, err := vm.Reconfigure(ctx, types.VirtualMachineConfigSpec{NumCPUs: 4, NumCoresPerSocket: types.NewInt32(2)})
 	require.NoError(t, err)
 	require.NoError(t, task.Wait(ctx))
 
@@ -184,6 +184,20 @@ func TestReconfigure_CPUNotMultipleOfCoresPerSocketIsRefused(t *testing.T) {
 	assert.Equal(t, int32(6), cpu)
 }
 
+// TestPlanReconfigure_UnsetCoresPerSocketIsOne: a vCenter before 7.0 U3 may
+// leave the cores per socket unset, which means one: any CPU count is planned.
+func TestPlanReconfigure_UnsetCoresPerSocketIsOne(t *testing.T) {
+	p := &Provider{logger: slog.Default()}
+	vm := diskVM(types.VirtualMachinePowerStatePoweredOff, flatBacking(nil, ""), types.VirtualSCSISharingNoSharing)
+	vm.Config.Hardware.NumCoresPerSocket = nil
+	desired := &reconfigureDesired{}
+	desired.Class.CPU = 3
+	spec, err := p.planReconfigure("vm-1", vm, desired)
+	require.NoError(t, err)
+	require.NotNil(t, spec)
+	assert.Equal(t, int32(3), spec.NumCPUs)
+}
+
 // diskVM is a synthetic VM read for planReconfigure: one recorded additional
 // disk "data" (2 GiB) with backing, on a SCSI controller with sharedBus.
 func diskVM(power types.VirtualMachinePowerState, backing types.BaseVirtualDeviceBackingInfo, sharedBus types.VirtualSCSISharing) *mo.VirtualMachine {
@@ -192,7 +206,7 @@ func diskVM(power types.VirtualMachinePowerState, backing types.BaseVirtualDevic
 		Runtime: types.VirtualMachineRuntimeInfo{PowerState: power},
 		Config: &types.VirtualMachineConfigInfo{
 			Hardware: types.VirtualHardware{
-				NumCPU: 2, NumCoresPerSocket: 1, MemoryMB: 2048,
+				NumCPU: 2, NumCoresPerSocket: types.NewInt32(1), MemoryMB: 2048,
 				Device: []types.BaseVirtualDevice{
 					&types.ParaVirtualSCSIController{VirtualSCSIController: types.VirtualSCSIController{
 						VirtualController: types.VirtualController{VirtualDevice: types.VirtualDevice{Key: 1000}},
