@@ -304,7 +304,7 @@ func (s *Server) operate(ctx context.Context, method string, req any) (any, erro
 		s.opts.Operations.Start(ref, verified.RequestBytes)
 	case opstore.OutcomeKnown:
 		if (d.Op.State == opstore.StateAccepted || d.Op.State == opstore.StateExecuting) &&
-			!(s.opts.ShuttingDown != nil && s.opts.ShuttingDown(ctx)) {
+			(s.opts.ShuttingDown == nil || !s.opts.ShuttingDown(ctx)) {
 			// A run that ended early (a store error) is resumed; a live
 			// run makes this a no-op. Not while the host shuts down: the
 			// run resumes after the next boot.

@@ -40,7 +40,8 @@ func (m *scriptedManager) SystemState(context.Context) (string, error) {
 	if m.err.Load() {
 		return "", errors.New("bus unreachable")
 	}
-	return m.state.Load().(string), nil
+	st, _ := m.state.Load().(string)
+	return st, nil
 }
 
 func (m *scriptedManager) Jobs(context.Context) ([]systemd.Job, error) { return nil, nil }
