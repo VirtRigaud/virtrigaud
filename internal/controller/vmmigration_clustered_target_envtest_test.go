@@ -405,7 +405,7 @@ func newRoutedFixture(prov *routedMigrationProvider, opts routedFixtureOptions) 
 		Scheme:                 k8sClient.Scheme(),
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
-		Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+		Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 	}
 	mgr, err := ctrl.NewManager(cfg, mgrOpts)
 	Expect(err).NotTo(HaveOccurred())

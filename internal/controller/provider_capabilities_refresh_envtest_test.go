@@ -107,11 +107,12 @@ func startCapabilityRefreshManager(ns string, reader ProviderCapabilityReader) {
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{ns: {}}},
-		Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+		Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 	})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&ProviderReconciler{
 		Client:                    mgr.GetClient(),
+		APIReader:                 mgr.GetAPIReader(),
 		Scheme:                    mgr.GetScheme(),
 		Recorder:                  mgr.GetEventRecorderFor("provider-controller"),
 		CapabilityReader:          reader,

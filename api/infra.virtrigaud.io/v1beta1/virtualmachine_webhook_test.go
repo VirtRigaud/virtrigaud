@@ -169,19 +169,3 @@ func TestVirtualMachineValidator_PowerStateOnlyUpdate(t *testing.T) {
 		})
 	}
 }
-
-// TestVirtualMachineValidator_WrongType: a non-VirtualMachine object is an
-// error, not a panic.
-func TestVirtualMachineValidator_WrongType(t *testing.T) {
-	v := &VirtualMachineValidator{}
-	ctx := context.Background()
-	if _, err := v.ValidateCreate(ctx, &VMClass{}); err == nil {
-		t.Fatal("want an error for a VMClass on create")
-	}
-	if _, err := v.ValidateUpdate(ctx, &VMClass{}, &VirtualMachine{}); err == nil {
-		t.Fatal("want an error for a VMClass old object")
-	}
-	if _, err := v.ValidateUpdate(ctx, &VirtualMachine{}, &VMClass{}); err == nil {
-		t.Fatal("want an error for a VMClass new object")
-	}
-}

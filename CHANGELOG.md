@@ -122,6 +122,38 @@ In the regulated profile no approval counted, so dual-approval actions could nev
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-19 11:20] - Kubernetes libraries 1.37, controller-runtime 0.25, cel-go 0.29 and the other Go dependencies
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `go.mod`, `sdk/go.mod`: k8s.io modules 0.32.1 to 0.37.4, controller-runtime 0.20.4 to 0.25.3, cel-go 0.22.0 to 0.29.2 (the version `k8s.io/apiserver` 0.37 is built with).
+- `go.mod`, `sdk/go.mod`, `proto/go.mod`, `test/proxmox-grpc-test/go.mod`: grpc 1.83.2 to 1.86.0, protobuf 1.36.12, `golang.org/x` modules. Root module also: OpenTelemetry 1.48.0, govmomi 0.52.0 to 0.56.2, minio-go 7.1.0 to 7.4.1, Prometheus client 1.25.0, cobra 1.10.2, zap 1.28.0, fsnotify 1.10.1, bbolt 1.5.0, dbus 5.2.4, libvirtxml 1.12010.0, ginkgo 2.36.0, gomega 1.44.0.
+- `api/infra.virtrigaud.io/v1beta1/*_webhook.go`: the validating webhooks implement controller-runtime's typed `admission.Validator`. Exported `ValidateCreate`, `ValidateUpdate` and `ValidateDelete` take the concrete type instead of `runtime.Object`. A request that carries another kind is refused while it is decoded, as an error response.
+- `Makefile`, `.github/workflows/ci.yml`: controller-gen 0.17.2 to 0.23.0; the envtest API server is now 1.37 (it follows `k8s.io/api`).
+- `config/crd/bases/`, `charts/virtrigaud/files/dev-crds/`: regenerated. Repeated enums are merged and descriptions of embedded Pod types are refreshed. `Provider.spec.runtime` accepts the fields Kubernetes added to the Pod API: `env[].valueFrom.fileKeyRef`, and `grpc.mode` and `httpGet.protocol` of the probes. No field is removed and no accepted value changes.
+- `cmd/manager/controller_defaults.go`: the manager keeps client-go's work queue. controller-runtime uses its priority queue by default since 0.23; that is a scheduling change and stays off.
+- `.github/workflows/ci.yml`: the gosec step may take 600 seconds (was 300). It takes 210 to 282 seconds on main and needs longer with the larger dependency set. Its rules, exclusions and failure conditions do not change.
+- `.golangci.yml`: three APIs that controller-runtime deprecates and still supports (`Result.Requeue`, `GetEventRecorderFor`, `scheme.Builder`) are excluded from SA1019, each with the reason.
+- `hack/third-party-notices/licenses.json`: licence review of the new set. New modules are MIT, BSD-3-Clause or Apache-2.0.
+- `docs/compatibility.md`, `docs/upgrading.md`, `docs/vm-ownership.md`: tested Kubernetes version, upgrade notes, govmomi version. The minimum Kubernetes version does not change.
+
+### Fixed
+- `api/infra.virtrigaud.io/v1beta1/vmimage_types.go`: `spec.source.http.format` is limited to `raw` and `qcow2` by a pattern. controller-gen 0.21 and later drops a field's enum when its type has one, so the regenerated CRD would have admitted every image format.
+- `internal/providers/vsphere/reconfigure.go`: an unset number of cores per socket, which govmomi now reports as nil, is read as one, as vCenter documents.
+- `internal/controller/provider_inuse_envtest_test.go`, `provider_capabilities_refresh_envtest_test.go`: the Provider controller gets the uncached reader, as in the manager. Without it the live in-use check read through the cache, which now refuses a paged list.
+
+### Added
+- Tests: every validating webhook refuses another kind on create and update; the manager's queue setting; a CPU change of a vSphere VM with unset cores per socket.
+
+### Why
+Dependabot pull requests #659 and #669 could not be merged one by one: cel-go 0.29 needs newer `k8s.io` modules, and those need code changes.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 07:00] - A created VM's size is recorded with the Create's Terminal marker; four flaky tests fixed
 **Author:** @wrkode (William Rizzo)
 

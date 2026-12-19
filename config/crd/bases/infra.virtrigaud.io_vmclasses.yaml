@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.17.2
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: vmclasses.infra.virtrigaud.io
 spec:
   group: infra.virtrigaud.io
@@ -227,15 +227,6 @@ spec:
                 maxProperties: 50
                 type: object
               firmware:
-                allOf:
-                - enum:
-                  - BIOS
-                  - UEFI
-                  - EFI
-                - enum:
-                  - BIOS
-                  - UEFI
-                  - EFI
                 default: BIOS
                 description: |-
                   Firmware specifies the firmware type: BIOS (the default) or UEFI. The
@@ -245,6 +236,10 @@ spec:
                   firmware. On libvirt, UEFI is OVMF without Secure Boot on the q35
                   machine type, chosen by libvirt from the host's installed firmware
                   (docs/libvirt-firmware.md). Proxmox and mock ignore this field.
+                enum:
+                - BIOS
+                - UEFI
+                - EFI
                 type: string
               guestToolsPolicy:
                 default: install

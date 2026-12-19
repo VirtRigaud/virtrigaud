@@ -25,10 +25,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -105,8 +103,8 @@ type ProviderCustomValidator struct {
 }
 
 // Compile-time assertion that ProviderCustomValidator satisfies the
-// controller-runtime CustomValidator contract.
-var _ webhook.CustomValidator = &ProviderCustomValidator{}
+// controller-runtime Validator contract.
+var _ admission.Validator[*Provider] = &ProviderCustomValidator{}
 
 // SetupProviderWebhookWithManager registers the Provider validating webhook with
 // the manager's webhook server. enabledDevProviderTypes are the
@@ -114,8 +112,7 @@ var _ webhook.CustomValidator = &ProviderCustomValidator{}
 // in a release build). Callers gate this on webhook serving being configured
 // (certs available); see cmd/manager/main.go.
 func SetupProviderWebhookWithManager(mgr ctrl.Manager, enabledDevProviderTypes map[ProviderType]struct{}) error {
-	return ctrl.NewWebhookManagedBy(mgr).
-		For(&Provider{}).
+	return ctrl.NewWebhookManagedBy(mgr, &Provider{}).
 		WithValidator(&ProviderCustomValidator{EnabledDevProviderTypes: enabledDevProviderTypes}).
 		Complete()
 }
@@ -146,11 +143,7 @@ func forceDeleteWarnings(provider *Provider) admission.Warnings {
 // enforces the ADR-0007 D2 topology×type rule, the /tmp size-limit and the
 // disk-size limit annotations. It warns when the force-delete annotation is
 // set (forceDeleteWarnings) and on every admission of a development-only type.
-func (v *ProviderCustomValidator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
-	provider, ok := obj.(*Provider)
-	if !ok {
-		return nil, fmt.Errorf("expected a Provider object but got %T", obj)
-	}
+func (v *ProviderCustomValidator) ValidateCreate(ctx context.Context, provider *Provider) (admission.Warnings, error) {
 	warnings := forceDeleteWarnings(provider)
 	devWarnings, err := v.validateDevProviderType(ctx, provider, admissionOperationCreate, true)
 	warnings = append(warnings, devWarnings...)
@@ -171,15 +164,7 @@ func (v *ProviderCustomValidator) ValidateCreate(ctx context.Context, obj runtim
 // with CEL transition rules), refuses a spec change of a development-only
 // provider type the development gate does not enable, and re-checks the D2
 // topology×type rule against the new object. It warns as ValidateCreate does.
-func (v *ProviderCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	provider, ok := newObj.(*Provider)
-	if !ok {
-		return nil, fmt.Errorf("expected a Provider object but got %T", newObj)
-	}
-	old, ok := oldObj.(*Provider)
-	if !ok {
-		return nil, fmt.Errorf("expected a Provider object but got %T", oldObj)
-	}
+func (v *ProviderCustomValidator) ValidateUpdate(ctx context.Context, old, provider *Provider) (admission.Warnings, error) {
 	warnings := forceDeleteWarnings(provider)
 	if err := validateTypeUnchanged(old, provider); err != nil {
 		return warnings, err
@@ -352,7 +337,7 @@ func validateMaxDiskSizeAnnotation(old, updated *Provider) error {
 
 // ValidateDelete is a no-op: deletion is always allowed. It returns no admission
 // warnings.
-func (v *ProviderCustomValidator) ValidateDelete(_ context.Context, _ runtime.Object) (admission.Warnings, error) {
+func (v *ProviderCustomValidator) ValidateDelete(_ context.Context, _ *Provider) (admission.Warnings, error) {
 	return nil, nil
 }
 

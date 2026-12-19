@@ -235,8 +235,9 @@ func (p *Provider) planReconfigure(vmID string, vmMo *mo.VirtualMachine, desired
 	cpuFrom, cpuTo := cfg.Hardware.NumCPU, cfg.Hardware.NumCPU
 	if desired.Class.CPU > 0 && desired.Class.CPU != cfg.Hardware.NumCPU {
 		cpuTo = desired.Class.CPU
-		if cps := cfg.Hardware.NumCoresPerSocket; cps > 1 && cpuTo%cps != 0 {
-			return nil, sdkerrors.NewInvalidSpec(cpuNotMultipleOfCoresFormat, cpuTo, cps)
+		// Unset (vCenter before 7.0 U3) means one core per socket.
+		if cps := cfg.Hardware.NumCoresPerSocket; cps != nil && *cps > 1 && cpuTo%*cps != 0 {
+			return nil, sdkerrors.NewInvalidSpec(cpuNotMultipleOfCoresFormat, cpuTo, *cps)
 		}
 		p.logger.Info("CPU change requested", "vm_id", vmID, "old", cpuFrom, "new", cpuTo)
 		spec.NumCPUs = cpuTo

@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.17.2
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: vmplacementpolicies.infra.virtrigaud.io
 spec:
   group: infra.virtrigaud.io
@@ -264,20 +264,14 @@ spec:
                                         maxLength: 253
                                         type: string
                                       operator:
-                                        allOf:
-                                        - enum:
-                                          - In
-                                          - NotIn
-                                          - Exists
-                                          - DoesNotExist
-                                        - enum:
-                                          - In
-                                          - NotIn
-                                          - Exists
-                                          - DoesNotExist
                                         description: |-
                                           Operator represents the relationship between the label and Values: In,
                                           NotIn, Exists or DoesNotExist.
+                                        enum:
+                                        - In
+                                        - NotIn
+                                        - Exists
+                                        - DoesNotExist
                                         type: string
                                       values:
                                         description: |-
@@ -445,20 +439,14 @@ spec:
                                     maxLength: 253
                                     type: string
                                   operator:
-                                    allOf:
-                                    - enum:
-                                      - In
-                                      - NotIn
-                                      - Exists
-                                      - DoesNotExist
-                                    - enum:
-                                      - In
-                                      - NotIn
-                                      - Exists
-                                      - DoesNotExist
                                     description: |-
                                       Operator represents the relationship between the label and Values: In,
                                       NotIn, Exists or DoesNotExist.
+                                    enum:
+                                    - In
+                                    - NotIn
+                                    - Exists
+                                    - DoesNotExist
                                     type: string
                                   values:
                                     description: |-
@@ -770,20 +758,14 @@ spec:
                                         maxLength: 253
                                         type: string
                                       operator:
-                                        allOf:
-                                        - enum:
-                                          - In
-                                          - NotIn
-                                          - Exists
-                                          - DoesNotExist
-                                        - enum:
-                                          - In
-                                          - NotIn
-                                          - Exists
-                                          - DoesNotExist
                                         description: |-
                                           Operator represents the relationship between the label and Values: In,
                                           NotIn, Exists or DoesNotExist.
+                                        enum:
+                                        - In
+                                        - NotIn
+                                        - Exists
+                                        - DoesNotExist
                                         type: string
                                       values:
                                         description: |-
@@ -951,20 +933,14 @@ spec:
                                     maxLength: 253
                                     type: string
                                   operator:
-                                    allOf:
-                                    - enum:
-                                      - In
-                                      - NotIn
-                                      - Exists
-                                      - DoesNotExist
-                                    - enum:
-                                      - In
-                                      - NotIn
-                                      - Exists
-                                      - DoesNotExist
                                     description: |-
                                       Operator represents the relationship between the label and Values: In,
                                       NotIn, Exists or DoesNotExist.
+                                    enum:
+                                    - In
+                                    - NotIn
+                                    - Exists
+                                    - DoesNotExist
                                     type: string
                                   values:
                                     description: |-
@@ -1198,17 +1174,13 @@ spec:
                           maxLength: 253
                           type: string
                         operator:
-                          allOf:
-                          - enum:
-                            - Exists
-                            - Equal
-                          - enum:
-                            - Exists
-                            - Equal
                           default: Equal
                           description: |-
                             Operator represents the relationship between the key and value. Accepted
                             but not acted on in this release.
+                          enum:
+                          - Exists
+                          - Equal
                           type: string
                         tolerationSeconds:
                           description: |-
@@ -1503,17 +1475,13 @@ spec:
                           maxLength: 253
                           type: string
                         operator:
-                          allOf:
-                          - enum:
-                            - Exists
-                            - Equal
-                          - enum:
-                            - Exists
-                            - Equal
                           default: Equal
                           description: |-
                             Operator represents the relationship between the key and value. Accepted
                             but not acted on in this release.
+                          enum:
+                          - Exists
+                          - Equal
                           type: string
                         tolerationSeconds:
                           description: |-

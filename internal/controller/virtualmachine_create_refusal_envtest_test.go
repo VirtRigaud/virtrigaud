@@ -78,7 +78,7 @@ var _ = Describe("A VM create the provider refuses (envtest)", func() {
 			Scheme:                 k8sClient.Scheme(),
 			Metrics:                metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress: "0",
-			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		prov := &rejectingImageProvider{}
@@ -150,7 +150,7 @@ var _ = Describe("A VM create the provider refuses (envtest)", func() {
 			Scheme:                 k8sClient.Scheme(),
 			Metrics:                metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress: "0",
-			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+			Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation, UsePriorityQueue: new(false)},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		prov := &refusingVMProvider{}

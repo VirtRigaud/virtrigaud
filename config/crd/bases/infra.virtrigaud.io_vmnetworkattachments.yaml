@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.17.2
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: vmnetworkattachments.infra.virtrigaud.io
 spec:
   group: infra.virtrigaud.io
@@ -208,21 +208,15 @@ spec:
                     - address
                     type: object
                   type:
-                    allOf:
-                    - enum:
-                      - DHCP
-                      - Static
-                      - Pool
-                      - None
-                    - enum:
-                      - DHCP
-                      - Static
-                      - Pool
-                      - None
                     default: DHCP
                     description: |-
                       Type specifies the IP allocation type. Accepted but not acted on in this
                       release.
+                    enum:
+                    - DHCP
+                    - Static
+                    - Pool
+                    - None
                     type: string
                 type: object
               metadata:
@@ -482,24 +476,17 @@ spec:
                         type: integer
                     type: object
                   type:
-                    allOf:
-                    - enum:
-                      - bridged
-                      - nat
-                      - isolated
-                      - host-only
-                      - external
-                    - enum:
-                      - bridged
-                      - nat
-                      - isolated
-                      - host-only
-                      - external
                     default: bridged
                     description: |-
                       Type specifies the network type. Accepted but not acted on in this
                       release. The network a VM joins is set by the provider block (portgroup,
                       networkName or bridge).
+                    enum:
+                    - bridged
+                    - nat
+                    - isolated
+                    - host-only
+                    - external
                     type: string
                   vsphere:
                     description: |-
