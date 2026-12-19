@@ -2030,6 +2030,8 @@ const (
 	HelperNetBridgeIdentity Name = "helper-net-bridge-identity"
 	// HelperNetForwardingBridgeIdentity: a TAP is set up, and kept up by the bridge watch, only while its bridge is the one the helper first saw under its name.
 	HelperNetForwardingBridgeIdentity Name = "helper-net-forwarding-bridge-identity"
+	// HelperNetForwardingConfiguredBridge: a TAP is set up, and kept up by the bridge watch, only while its master is a bridge the helper's configuration names.
+	HelperNetForwardingConfiguredBridge Name = "helper-net-forwarding-configured-bridge"
 	// HelperNetUpChecksMTU: a TAP is set up only while its MTU is its bridge's.
 	HelperNetUpChecksMTU Name = "helper-net-up-checks-mtu"
 	// NetReportBridgeIdentity: the network report shows a physical network ready only while its bridge is the one (same interface index) the agent attached to.
@@ -2491,7 +2493,7 @@ func All() []Name {
 		AdminDeleteProvider, AdminDeleteBusy, AdminDeleteVMHold, AdminDeleteRunning, AdminDeleteRecheck, AdminDeleteStoreFull,
 		AdminRequestIndexReserved, AdminOpsDiscarded, AdminDeleteRunningAudited,
 		HelperNetWatchBridgeEvents, HelperNetWatchSetsDown, HelperNetWatchStartSync, HelperNetWatchResyncOnOverflow, HelperNetWatchOwnedOnly,
-		HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,
+		HelperNetForwardingConfiguredBridge, HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
 	}
 }

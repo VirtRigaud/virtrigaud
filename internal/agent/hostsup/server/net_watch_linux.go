@@ -109,6 +109,9 @@ type linkEvent struct {
 	index int32
 	// kind is the link kind the message names ("" for none).
 	kind string
+	// hasMaster marks a message that carries IFLA_MASTER (the link is
+	// enslaved to something).
+	hasMaster bool
 	// malformed marks a message that did not decode; it is a reason to look.
 	malformed bool
 }
@@ -118,7 +121,10 @@ type linkEvent struct {
 // family, which carries a port's VLANs) or a bridge VLAN, or it could not
 // be decoded.
 func (e linkEvent) relevant() bool {
+	// A TAP (a tun device) that carries a master was enslaved or moved: to
+	// another bridge, a bond, a VRF or Open vSwitch. That is a look too.
 	return e.malformed || e.family == unix.AF_BRIDGE || e.kind == iflaInfoKindBridge ||
+		(e.typ == unix.RTM_NEWLINK && e.kind == iflaInfoKindTun && e.hasMaster) ||
 		e.typ == rtmNewVLAN || e.typ == rtmDelVLAN
 }
 
@@ -168,6 +174,7 @@ func parseLinkEvent(m rawMsg) linkEvent {
 		ev.malformed = true
 		return ev
 	}
+	_, ev.hasMaster = as[unix.IFLA_MASTER]
 	if li, ok := as[unix.IFLA_LINKINFO]; ok {
 		info, err := parseAttrs(li)
 		if err != nil {

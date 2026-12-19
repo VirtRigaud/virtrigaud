@@ -49,13 +49,17 @@ import (
 // claims cannot be read.
 var errClaimsUnreadable = errors.New("cloudhypervisor: the host's uid-claim state cannot be read, so no new VM is accepted until it can")
 
-// noteClaimState logs the host-level claim state when it changes, given the
-// outcome (nil: read in full) of a read of the claims.
-func (e *Executor) noteClaimState(err error) {
+// noteClaimState logs the host-level claim state when it changes. The state
+// is that of the latest full read of every claim (records.claimsUnreadable),
+// never the outcome of one VM's lookup: a VM whose own claim is readable
+// finds it even while another is not, and that is no sign the claims can be
+// read.
+func (e *Executor) noteClaimState() {
+	why := e.rec.claimsUnreadable()
 	switch {
-	case err != nil && e.claimsReported.CompareAndSwap(false, true):
-		e.log.Error(err, "the host's uid claims cannot be read: new VMs are refused (and VMs with a claim in doubt are held) until they can")
-	case err == nil && e.claimsReported.CompareAndSwap(true, false):
+	case why != "" && e.claimsReported.CompareAndSwap(false, true):
+		e.log.Error(errors.New(why), "the host's uid claims cannot be read: new VMs are refused (and VMs with a claim in doubt are held) until they can")
+	case why == "" && e.claimsReported.CompareAndSwap(true, false):
 		e.log.Info("the host's uid claims can be read again: new VMs are accepted")
 	}
 }
@@ -65,8 +69,8 @@ func (e *Executor) noteClaimState(err error) {
 // residue collector's loop), so the state is logged when it begins and ends
 // even while no Create arrives.
 func (e *Executor) CheckClaimState() string {
-	_, _, _, err := e.rec.claimOf("")
-	e.noteClaimState(err)
+	_, _, _, _ = e.rec.claimOf("")
+	e.noteClaimState()
 	return e.rec.claimsUnreadable()
 }
 

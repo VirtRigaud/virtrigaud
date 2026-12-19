@@ -794,7 +794,7 @@ func (e *Executor) runPrepare(ctx context.Context, op executor.Operation, step e
 		// directory and TAPs come after it and go before it), so a VM
 		// with none has nothing here: a fresh run.
 		_, _, had, err := e.rec.claimOf(op.VMUID)
-		e.noteClaimState(err)
+		e.noteClaimState()
 		if err != nil {
 			// A VM with nothing on this host at all (no record, no leaf,
 			// no VMM, all of which a claim made by an earlier run

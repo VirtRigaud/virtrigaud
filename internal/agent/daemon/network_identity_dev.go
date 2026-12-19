@@ -34,10 +34,13 @@ var errBridgeReplaced = errors.New("the bridge is not the one the agent attached
 // bridge of the agent's physical networks as the agent first saw it (at its
 // attach, else the first time it can be read), and compares it with the
 // bridge's index now. The index is the kernel's identity of an interface:
-// a bridge deleted and made again under the same name has another one (the
-// kernel hands indexes out in increasing order and reuses none while the
-// host runs), and so has any other interface that took the name. The name
-// alone is not an identity; this is.
+// a bridge deleted and made again under the same name has, in the ordinary
+// case, another one (the kernel hands indexes out in increasing order), and
+// so has any other interface that took the name. The name alone is not an
+// identity; this is. It defends against an accidental replacement, not a
+// deliberate one: a holder of CAP_NET_ADMIN can make a bridge with an
+// explicit free index. That residual is documented, and the segment
+// enforcement (VLAN filtering, the TAPs' VLANs) is checked independently.
 //
 // A bridge that was already replaced when the agent first saw it cannot be
 // told from the right one (the agent's baseline is the bridge it found); the

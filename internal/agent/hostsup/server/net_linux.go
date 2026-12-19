@@ -199,10 +199,14 @@ type netBackend struct {
 
 // noteBridge records the interface index of the configured bridge br when
 // the helper has not seen one under its name yet, and reports whether br is
-// the bridge it first saw: a bridge made again under the same name has
-// another index (the kernel gives an interface index out in increasing
-// order, and reuses none while the host runs), so it is not the bridge the
-// helper's TAPs and the agent's records were made for. A helper that starts
+// the bridge it first saw: a bridge made again under the same name has, in
+// the ordinary case, another index (the kernel hands indexes out in
+// increasing order), so it is not the bridge the helper's TAPs and the
+// agent's records were made for. This defends against an accidental
+// replacement, not a deliberate one: a holder of CAP_NET_ADMIN can make a
+// bridge with an explicit free index. That is a documented residual; the
+// segment enforcement (VLAN filtering and the TAP's VLANs) is checked
+// independently of the identity. A helper that starts
 // after the bridge was replaced records the new one: the agent compares its
 // own record of the index (its attach) too.
 func (b *netBackend) noteBridge(br link) bool {
@@ -824,6 +828,12 @@ func (b *netBackend) refuseForwarding(l, br link, portVLANs func() (map[int32][]
 		// A bond, a VRF or an Open vSwitch port: no backend of the helper's
 		// makes one, and its VLANs are not the bridge's.
 		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the TAP's master is not a Linux bridge"))
+		return &o
+	}
+	// The TAP's master must be a bridge the configuration names: a TAP moved
+	// onto another bridge (one that may not filter VLANs) must not forward.
+	if !b.cfg.Network.HasBridge(br.Name) && !guard.Off(guard.HelperNetForwardingConfiguredBridge) {
+		o := netRefuse(pb.Status_UNSUPPORTED_HOST, role.ReasonBridge, errors.New("the TAP's bridge is not one the configuration names"))
 		return &o
 	}
 	if b.cfg.Network.HasBridge(br.Name) && !b.noteBridge(br) && !guard.Off(guard.HelperNetForwardingBridgeIdentity) {
