@@ -62,6 +62,8 @@ var _ claimStateChecker = (*chexec.Executor)(nil)
 type networkExecutor interface {
 	AttachNetworks(b chexec.Network, physnets []chexec.Physnet) error
 	ReconcileNetwork(ctx context.Context) (netlife.Report, error)
+	SetRequireNetworkAuthorization(require bool)
+	UnauthorizedNICVMs() (int, error)
 }
 
 // newNetBackend returns the Linux bridge backend of the storage
@@ -133,10 +135,12 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 	}
 	b.SetBridgeVerifier(ids.verify)
 	s.netIDs = ids
+	nx.SetRequireNetworkAuthorization(s.requireNetworkAuth())
 	if err := nx.AttachNetworks(b, physnets); err != nil {
 		return err
 	}
 	s.netAttached = true
+	s.warnUnauthorizedNICs(nx, log)
 	// The network report lists an access VLAN only when the helper's
 	// configuration (the agent's reading of it) allows it on the bridge.
 	s.adoptNetAllows(s.helpers.cfg)
@@ -144,6 +148,24 @@ func (s *agentStorage) attachNetwork(ctx context.Context, log logr.Logger) error
 	s.netLiveCaps = func() []string { return b.LiveFilterCapabilities(netReportMaxAge) }
 	log.Info("VM network attached", "backend", b.String())
 	return nil
+}
+
+// warnUnauthorizedNICs logs, when the agent requires network
+// authorisations, how many VMs of this host already have a NIC without one.
+// Requiring them does not stop those VMs (adoption and the network reconcile
+// keep their TAPs up): an operator must stop or recreate them.
+func (s *agentStorage) warnUnauthorizedNICs(nx networkExecutor, log logr.Logger) {
+	if !s.requireNetworkAuth() {
+		return
+	}
+	n, err := nx.UnauthorizedNICVMs()
+	switch {
+	case err != nil:
+		log.Error(err, "the VMs with a NIC realised without a network authorisation could not be counted")
+	case n > 0:
+		log.Info("WARNING: VMs with a NIC realised without a network authorisation keep running; this agent requires one for any new "+
+			"Create, power-on or reboot, so stop or recreate them", "vms", n)
+	}
 }
 
 // reconcileNetwork is the network's recovery at start: it re-asserts every

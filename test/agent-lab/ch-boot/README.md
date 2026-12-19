@@ -138,6 +138,22 @@ IMAGE=lab-net ./network.sh workload ch-net   # the same on the lab image (VARIAN
 ./network.sh teardown
 ```
 
+**Network authorisation.** The agent requires a network authorisation for any
+NIC by default (`cloudHypervisor.networkAuthorization`, absent means
+`required`), so `workload` exercises the secure path: it adds a catalogue entry
+(`ENTRY`, default `ch-net-entry`: untagged, or an access entry when `VLAN` is
+set, the MTU of `MTU` or 1500, anti-spoofing `None`, on the physical network
+`dev`) to the Provider's `HostPool`, creates a `VMNetworkAttachment`
+(`ATTACHMENT`, default `ch-net-att`) naming it, and gives the VM
+`networkRef`. The `HOSTPOOL` variable names the pool when the namespace holds
+more than one. `LEGACY_NET=1` (on `setup` and on `workload`) is the explicit
+alternative for a pool with no catalogue: `setup` writes
+`"networkAuthorization": "legacy"` and the workload names the physical network
+as before, so the NIC goes without an authorisation. The same switch works
+through `mh-host.sh network` (setup) and `mh-ctl.sh vm` (workload); `mh-host.sh
+restore` changes no configuration, so it keeps whatever `setup` wrote. These
+steps were checked with `bash -n` only (not run: no lab).
+
 `check` recomputes the TAP name and the guest MAC from the VM UID the way the
 agent derives them and fails unless: the TAP is stamped for the VM and the
 VMM's uid, its tun owner is root with no tun group, it is enslaved to `vrtgbr0`, with the host MAC `fe:` and the guest

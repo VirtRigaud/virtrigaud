@@ -17,6 +17,7 @@ limitations under the License.
 package server_test
 
 import (
+	"errors"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -155,5 +156,110 @@ func TestOperation_ZeroNICAuthorization(t *testing.T) {
 	on.NetworkAuthorization = zero()
 	if _, err := e.send(e.newOp(kOn, "vm-1", o.id.BindingID, 1, on)); err != nil {
 		t.Fatalf("power-on with a zero-NIC authorisation: %v", err)
+	}
+}
+
+// TestOperation_RequireNetworkAuthorization: an agent that requires network
+// authorisations refuses, definitely and with a network cause, a Create that
+// asks for NICs and carries none; nothing is run. A zero-NIC Create without
+// an authorisation, and any Create with a valid authorisation, are admitted;
+// an agent not configured to require one admits the unauthorised Create as
+// before (the legacy behaviour).
+func TestOperation_RequireNetworkAuthorization(t *testing.T) {
+	nets := `[{"Name":"eth0"}]`
+	require := func(o *server.Options) { o.RequireNetworkAuthorization = true }
+
+	e := newOpsEnv(t, require)
+	req := createReq("vm-1", nil)
+	req.NetworksJson = nets
+	_, err := e.send(e.newOp(kCreate, "vm-1", randID(), 1, req))
+	if status.Code(err) != codes.FailedPrecondition || reasonOf(err) != grantverify.ReasonGrantMismatch {
+		t.Fatalf("unauthorised Create with NICs: %v", err)
+	}
+	if _, ok := contracts.NetworkAuthorizationRefusal(err); !ok {
+		t.Fatalf("the refusal does not name its network cause: %v", err)
+	}
+	if n := e.exec.total(); n != 0 {
+		t.Fatalf("effects = %d after the refusal, want 0", n)
+	}
+	for name, n := range map[string]string{"empty": "", "null": "null", "empty list": "[]"} {
+		e = newOpsEnv(t, require)
+		zero := createReq("vm-2", nil)
+		zero.NetworksJson = n
+		if _, err := e.send(e.newOp(kCreate, "vm-2", randID(), 1, zero)); err != nil {
+			t.Fatalf("zero-NIC Create without authorisation (%s): %v", name, err)
+		}
+	}
+	// A present authorisation is checked as always, and admitted when valid.
+	e = newOpsEnv(t, require)
+	ok := createReq("vm-3", nil)
+	ok.NetworksJson = nets
+	ok.NetworkAuthorization = noneNICAuth()
+	if _, err := e.send(e.newOp(kCreate, "vm-3", randID(), 1, ok)); err != nil {
+		t.Fatalf("authorised Create: %v", err)
+	}
+
+	// Legacy: not required, so the unauthorised Create is admitted.
+	e = newOpsEnv(t)
+	legacy := createReq("vm-4", nil)
+	legacy.NetworksJson = nets
+	if _, err := e.send(e.newOp(kCreate, "vm-4", randID(), 1, legacy)); err != nil {
+		t.Fatalf("legacy unauthorised Create: %v", err)
+	}
+}
+
+// TestOperation_RequireNetworkAuthorizationPower: when the host holds NICs of
+// the VM's placement, a power-on or reboot without a network authorisation is
+// refused at admission, definitely and with the network cause; one with an
+// authorisation, a VM without NICs, a source that cannot answer, and an agent
+// that does not require authorisations are admitted as before.
+func TestOperation_RequireNetworkAuthorizationPower(t *testing.T) {
+	nic := []*providerv1.NICState{{Name: "net0", Mac: []byte{2, 0, 0, 0, 0, 1}}}
+	for name, tc := range map[string]struct {
+		nics    []*providerv1.NICState
+		err     error
+		require bool
+		auth    bool
+		refused bool
+	}{
+		"NICs, no authorisation": {nics: nic, require: true, refused: true},
+		"NICs, authorisation":    {nics: nic, require: true, auth: true},
+		"no NICs":                {require: true},
+		"source cannot answer":   {err: errors.New("no state"), require: true},
+		"legacy agent":           {nics: nic},
+	} {
+		for _, kind := range []providerv1.OperationKind{kOn, providerv1.OperationKind_OPERATION_KIND_REBOOT} {
+			src := &fakeVMNetwork{nics: tc.nics, err: tc.err}
+			e := newOpsEnv(t, func(o *server.Options) { o.VMNetwork = src; o.RequireNetworkAuthorization = tc.require })
+			pop := providerv1.PowerOp_POWER_OP_ON
+			if kind != kOn {
+				pop = providerv1.PowerOp_POWER_OP_REBOOT
+			}
+			req := powerReq("vm-1", pop)
+			if tc.auth {
+				req.NetworkAuthorization = noneNICAuth()
+			}
+			create := e.newOp(kCreate, "vm-1", randID(), 1, createReq("vm-1", nil))
+			task, err := e.send(create)
+			if err != nil {
+				t.Fatalf("%s: Create: %v", name, err)
+			}
+			e.waitDone(task)
+			before := e.exec.total()
+			_, err = e.send(e.newOp(kind, "vm-1", create.id.BindingID, 1, req))
+			if tc.refused {
+				if status.Code(err) != codes.FailedPrecondition || reasonOf(err) != grantverify.ReasonGrantMismatch {
+					t.Fatalf("%s %v: %v", name, kind, err)
+				}
+				if _, ok := contracts.NetworkAuthorizationRefusal(err); !ok {
+					t.Fatalf("%s %v: no network cause: %v", name, kind, err)
+				}
+				if n := e.exec.total(); n != before {
+					t.Fatalf("%s %v: effects = %d, want %d", name, kind, n, before)
+				}
+			} else if err != nil {
+				t.Fatalf("%s %v: %v", name, kind, err)
+			}
+		}
 	}
 }

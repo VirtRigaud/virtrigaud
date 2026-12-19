@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 20:00] - An agent refuses NICs that carry no network authorisation unless legacy is explicit (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `internal/agent/config/storage_dev.go`: new `cloudHypervisor.networkAuthorization` (`required` or `legacy`; absent means `required`; refused with any other value or without a network section). Required is the default, so the unauthorised NIC path (the host's only physical network, no catalogue entry or tenant check) is reached only by an explicit `legacy`.
+- `internal/agent/server/network_auth.go`, `operation.go`, `server.go`: with it required, admission refuses, definitely and with the network cause, a Create that asks for NICs and carries no authorisation. A Create that asks for no network is admitted as before.
+- `internal/agent/executor/cloudhypervisor/network_linux.go`, `network_auth_linux.go`: the executor enforces the same independently of admission, and also refuses (not performed, no effect) a power-on or reboot of a VM that has NICs when the request carries no authorisation. A step run without its request (resumed after an agent restart: a power-on, a reboot, or the boot step of a Create) of a VM with a NIC recorded without an authorisation is refused before any VMM is spawned or TAP raised. A VM with no NICs is unaffected.
+- `internal/agent/server/network_auth.go`: admission also refuses a power-on or reboot without an authorisation when the host reports NICs of the VM's placement, with the definite network cause.
+- `internal/agent/daemon/`: the agent passes the setting to the server and the executor, and logs a warning at start with the number of VMs that already have a NIC realised without an authorisation (requiring one does not stop them).
+- `test/agent-lab/ch-boot/network.sh`, `test/agent-lab/ch-boot/README.md`: the first-NIC lab creates a catalogue entry and a `VMNetworkAttachment` and exercises the secure path; `LEGACY_NET=1` is the explicit alternative.
+
+### Added
+- `internal/agent/internal/guard/guard.go`, `docs/per-host-agent-development.md`: mutation guards `admit-require-network-auth`, `admit-require-auth-power`, `ch-net-require-auth-create`, `ch-net-require-auth-power`, `ch-net-require-auth-recorded` and `config-network-auth-default-required`, each killed by a test under `virtrigaud_mutation,virtrigaud_dev`; the setting, the upgrade order (the manager must be a development build; running VMs are not stopped) are documented.
+
+### Why
+A Create, power-on or reboot that asked for NICs but carried no authorisation (a manager defect, or a downgraded manager) was realised on the host's only physical network without the catalogue and tenant checks. The agent now fails closed instead of treating a missing authorisation as permission.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 14:00] - Agent: a failed inspection is retried before an operation is recorded OutcomeUnknown (development builds only)
 **Author:** @wrkode (William Rizzo)
 
@@ -21,6 +44,14 @@ One transient probe failure after a host start left a Stop or Delete OutcomeUnkn
 ### Impact
 - [ ] Breaking change
 - [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [x] Config change only
 - [ ] Config change only
 - [ ] Documentation only
 

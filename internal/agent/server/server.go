@@ -317,6 +317,12 @@ type Options struct {
 	// for a GetHostInfo that asks for it; nil (an agent that runs no VM
 	// networking, a release build) answers with no physical networks.
 	Network NetworkSource
+	// RequireNetworkAuthorization makes admission refuse, definitely and
+	// before anything is recorded, a Create that asks for NICs and carries
+	// no network authorisation (a power-on or reboot carries no NIC list:
+	// the executor refuses one of a VM that has NICs). False: the legacy
+	// behaviour, NICs without an authorisation are admitted.
+	RequireNetworkAuthorization bool
 	// VMNetwork supplies the state of a VM placement's NICs for a Describe
 	// that asks for it; nil (an agent that runs no VM networking, a release
 	// build) answers with no NICs.

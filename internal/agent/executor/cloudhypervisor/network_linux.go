@@ -217,6 +217,43 @@ func (e *Executor) AttachNetworks(b Network, physnets []Physnet) error {
 	return nil
 }
 
+// SetRequireNetworkAuthorization makes the executor refuse, independently of
+// the server's admission, a Create that asks for NICs and a power-on or
+// reboot of a VM that has NICs when the request carries no network
+// authorisation. The zero value (not required) is the legacy behaviour:
+// NICs without an authorisation go on the host's only physical network.
+func (e *Executor) SetRequireNetworkAuthorization(require bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.requireAuth = require
+}
+
+// UnauthorizedNICVMs returns how many VMs of this host have a NIC recorded
+// without a network authorisation: the VMs a requirement for authorisations
+// does not stop (they keep running, their TAPs stay up), which an operator
+// must stop or recreate.
+func (e *Executor) UnauthorizedNICVMs() (int, error) {
+	recs, err := e.rec.all()
+	if err != nil {
+		return 0, fmt.Errorf("cloudhypervisor: list the VM records: %w", err)
+	}
+	count := 0
+	for _, rec := range recs {
+		if slices.ContainsFunc(rec.NICs, func(n nicRecord) bool { return n.Authorized == nil }) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// requiresNetworkAuth reports whether NICs without an authorisation are
+// refused.
+func (e *Executor) requiresNetworkAuth() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.requireAuth
+}
+
 // network returns the backend (nil: none).
 func (e *Executor) network() Network {
 	e.mu.Lock()
@@ -378,6 +415,10 @@ func (e *Executor) nicIntent(op executor.Operation, host bool) ([]nicRecord, err
 	}
 	if len(nets) == 0 {
 		return nil, checkNoAuthorizedNICs(auth)
+	}
+	if auth == nil && e.requiresNetworkAuth() && !guard.Off(guard.CHNetRequireAuthCreate) {
+		return nil, fmt.Errorf("%w: the Create asks for %d NICs and carries no network authorisation, which this host requires",
+			errRequest, len(nets))
 	}
 	if len(nets) > MaxNICs && !guard.Off(guard.CHNetMaxNICs) {
 		return nil, fmt.Errorf("%w: %d networks, at most %d are supported", errRequest, len(nets), MaxNICs)
@@ -631,6 +672,24 @@ func (e *Executor) checkCreatedNICs(ctx context.Context, vm string, rec *vmRecor
 	return nil
 }
 
+// checkRecordedNICsAuthorized refuses, not performed, a boot or respawn of a
+// VM with a NIC recorded without a network authorisation when this executor
+// requires one. It does not depend on the step carrying its request, so a
+// step resumed after an agent restart (the request is held in memory only)
+// is refused as well. A VM with no NICs is unaffected.
+func (e *Executor) checkRecordedNICsAuthorized(rec *vmRecord) error {
+	if !e.requiresNetworkAuth() || guard.Off(guard.CHNetRequireAuthRecorded) {
+		return nil
+	}
+	for i, n := range rec.NICs {
+		if n.Authorized == nil {
+			return fmt.Errorf("%w: %w: NIC %d was realised without a network authorisation, which this host requires; "+
+				"stop or recreate the VM", executor.ErrNotPerformed, errRequest, i)
+		}
+	}
+	return nil
+}
+
 // errNICNotRecorded refuses a boot that would start a VM without a NIC it
 // asks for.
 var errNICNotRecorded = errors.New("cloudhypervisor: a NIC the VM asks for is being released, not recorded or not held by its VMM")
@@ -643,6 +702,9 @@ var errNICNotRecorded = errors.New("cloudhypervisor: a NIC the VM asks for is be
 // and the VM's record keeps what is left of its NICs for the Delete (or the
 // network reconcile) to release.
 func (e *Executor) checkBootNICs(op executor.Operation, rec *vmRecord) error {
+	if err := e.checkRecordedNICsAuthorized(rec); err != nil {
+		return err
+	}
 	if guard.Off(guard.CHBootRefusesMissingNIC) {
 		return nil
 	}

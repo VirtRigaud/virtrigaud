@@ -379,10 +379,15 @@ func (s *Server) checkNew(verified *grantverify.Verified, view opstore.HostView,
 	if s.opts.Network != nil {
 		physnets = s.opts.Network.NetworkState(context.Background())
 	}
-	if err := checkNetworkAuthorization(verified.Kind, verified.Request, body.GetVmUid(), physnets); err != nil {
+	if err := checkNetworkAuthorization(verified.Kind, verified.Request, body.GetVmUid(), physnets, s.opts.RequireNetworkAuthorization); err != nil {
 		audit("refused", grantverify.ReasonGrantMismatch)
 		// The cause tells the manager the request does not fit this host's
 		// network enforcement, so it stops delivering it again unchanged.
+		return refusalWith(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error(),
+			map[string]string{MetadataCause: CauseNetworkNotRealisable})
+	}
+	if err := s.checkPowerNICsAuthorized(verified, body); err != nil {
+		audit("refused", grantverify.ReasonGrantMismatch)
 		return refusalWith(codes.FailedPrecondition, grantverify.ReasonGrantMismatch, err.Error(),
 			map[string]string{MetadataCause: CauseNetworkNotRealisable})
 	}

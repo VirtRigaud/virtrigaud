@@ -411,6 +411,13 @@ func (s *agentStorage) netSource() server.NetworkSource {
 	return s
 }
 
+// requireNetworkAuth reports whether the agent refuses NICs that carry no
+// network authorisation: it has a network section and its configuration did
+// not choose "legacy" (config.CloudHypervisorConfig.RequireNetworkAuthorization).
+func (s *agentStorage) requireNetworkAuth() bool {
+	return len(s.physnets()) != 0 && s.sc.CloudHypervisor.RequireNetworkAuthorization()
+}
+
 // vmNetSource is the executor's VM NIC state as the server's
 // VMNetworkSource; nil without a network section or an executor that
 // reports NICs (the answers then carry no NIC state, which proves nothing).

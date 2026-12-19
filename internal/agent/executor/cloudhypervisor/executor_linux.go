@@ -236,6 +236,10 @@ type Executor struct {
 	// physnetStates reports the physical networks' current state (nil:
 	// unknown, so no network authorisation is realised; SetPhysnetStates).
 	physnetStates func() []*providerv1.PhysnetState
+	// requireAuth refuses a Create that asks for NICs, and a power-on or
+	// reboot of a VM that has some, when the request carries no network
+	// authorisation (SetRequireNetworkAuthorization).
+	requireAuth bool
 	// vmLocks are the VMs' locks: every step holds its VM's, and the
 	// network reconcile takes the ones that are free.
 	vmLocks vmLocks

@@ -2013,6 +2013,18 @@ const (
 	AdmitAccessVLANReported Name = "admit-access-vlan-reported"
 	// AdmitZeroNICsNoNetworks: the agent admits a network authorisation of no NICs for a Create only when the Create's own networks list is empty.
 	AdmitZeroNICsNoNetworks Name = "admit-zero-nics-no-networks"
+	// AdmitRequireNetworkAuth: an agent configured to require network authorisations refuses, at admission, a Create that asks for NICs and carries none.
+	AdmitRequireNetworkAuth Name = "admit-require-network-auth"
+	// CHNetRequireAuthCreate: an executor told to require network authorisations refuses a Create that asks for NICs and carries none.
+	CHNetRequireAuthCreate Name = "ch-net-require-auth-create"
+	// CHNetRequireAuthPower: an executor told to require network authorisations refuses a power-on or reboot of a VM that has NICs when the request carries none.
+	CHNetRequireAuthPower Name = "ch-net-require-auth-power"
+	// CHNetRequireAuthRecorded: an executor told to require network authorisations never starts or respawns a VM with a NIC recorded without an authorisation, whether or not its step carries the request (a resumed power-on, reboot or Create boot included).
+	CHNetRequireAuthRecorded Name = "ch-net-require-auth-recorded"
+	// AdmitRequireAuthPower: an agent configured to require network authorisations refuses, at admission, a power-on or reboot without an authorisation when the VM has NICs on this host.
+	AdmitRequireAuthPower Name = "admit-require-auth-power"
+	// ConfigNetworkAuthDefaultRequired: an agent configuration that does not choose requires network authorisations (the legacy unauthorised path is only ever explicit).
+	ConfigNetworkAuthDefaultRequired Name = "config-network-auth-default-required"
 	// CHNetZeroNICAuthExact: the executor accepts a network authorisation of no NICs for a Create with no networks, and refuses one that names NICs.
 	CHNetZeroNICAuthExact Name = "ch-net-zero-nic-auth-exact"
 	// HelperNetSegmentRefusalSetsDown: a TAP_ENSURE refused for its segment (a VLAN no longer allowed, a VLAN on a bridge that does not filter VLANs with 802.1Q, no VLAN on one that does) sets the existing up TAP down.
@@ -2480,7 +2492,7 @@ func All() []Name {
 		CHNetBridgeOncePerPhysnet, CHNetOneGateway,
 		NetAccessVLANPermitted, CHNetAuthorizedVLANRecorded, CHNetVLANConfigured, CHNetVLANReported, CHNetVLANNeverMoved,
 		CHNetVLANRecoveryFailClosed, CHNetUnauthorizedNeedsHostVLAN, CHNetNICStateVLANObserved, NetReportVLANFiltering,
-		NetReportVLANHelperAllowed, AdmitAccessVLANReported, AdmitZeroNICsNoNetworks, CHNetZeroNICAuthExact, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
+		NetReportVLANHelperAllowed, AdmitAccessVLANReported, AdmitZeroNICsNoNetworks, CHNetZeroNICAuthExact, AdmitRequireNetworkAuth, CHNetRequireAuthCreate, CHNetRequireAuthPower, CHNetRequireAuthRecorded, AdmitRequireAuthPower, ConfigNetworkAuthDefaultRequired, HelperNetSegmentRefusalSetsDown, HelperNetVLANReadbackFiltering,
 		HelperAuditListOwnBudget, HelperNetTapListBound, HelperNetTapListLinkBound, HelperNetTapListEpoch, HelperNetTapListRequestBounds, HelperNetTapListPageBytes, HelperNetTapListSorted, ClientTapListEpoch, ClientTapListFiltering, ClientTapListProgress, ClientTapListTotal,
 		CHNetVLANFilteringNow, CHNetNICStateVLANReported, NetReportAllowsFollowHelper, NetReportRefreshBeforeRepair,
 		CHTempSweepOnlyTemps,

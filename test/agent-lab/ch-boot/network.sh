@@ -88,6 +88,16 @@ VLAN=${VLAN:-}
 MTU=${MTU:-}
 OTHER_VLAN=${OTHER_VLAN:-$(( ${VLAN:-1} == 4094 ? 4093 : ${VLAN:-1} + 1 ))}
 PROBE_ADDR=${PROBE_ADDR:-10.77.0.2/24}
+# The workload's NIC goes through a HostPool catalogue entry (ENTRY, an
+# untagged or VLAN access entry with anti-spoofing None on PHYSNET) and a
+# VMNetworkAttachment (ATTACHMENT): the agent requires a network authorisation
+# by default, and only a catalogue entry yields one. LEGACY_NET=1 is the
+# explicit alternative for a pool with no catalogue: setup then writes
+# "networkAuthorization": "legacy" and the workload names the physical network.
+LEGACY_NET=${LEGACY_NET:-0}
+ENTRY=${ENTRY:-ch-net-entry}
+ATTACHMENT=${ATTACHMENT:-ch-net-att}
+HOSTPOOL=${HOSTPOOL:-}
 K="kubectl --kubeconfig ${LAB_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 # shellcheck source=lab-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lab-lib.sh"
@@ -118,6 +128,35 @@ c = json.load(open(p))
 exec(sys.argv[2])
 open(p, "w").write(json.dumps(c, indent=2) + "\n")
 ' "$1" "$2"
+}
+
+# catalogue_net makes the catalogue entry of the workload's network in the
+# Provider's HostPool and the attachment that names it (idempotent). The
+# entry's segment and MTU are the ones of the physical network the agent
+# was set up with (VLAN, MTU).
+catalogue_net() {
+  local pool=$HOSTPOOL
+  [ -n "$pool" ] || pool=$($K -n "$PROVIDER_NS" get hostpool -o jsonpath='{.items[0].metadata.name}')
+  [ -n "$pool" ] || fail "no HostPool in $PROVIDER_NS (set HOSTPOOL)"
+  $K -n "$PROVIDER_NS" get hostpool "$pool" -o json | python3 -I -c '
+import json, sys
+p = json.load(sys.stdin)
+entry, physnet, vlan, mtu = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+nets = [n for n in p["spec"].get("networks", []) if n.get("name") != entry]
+seg = {"mode": "Access", "vlanID": int(vlan)} if vlan else {"mode": "Untagged"}
+nets.append({"name": entry, "physicalNetwork": physnet, "segmentation": seg, "mtu": mtu, "antiSpoof": "None"})
+print(json.dumps({"spec": {"networks": nets}}))
+' "$ENTRY" "$PHYSNET" "$VLAN" "${MTU:-1500}" > "$OUT/catalogue-patch.json"
+  $K -n "$PROVIDER_NS" patch hostpool "$pool" --type merge --patch-file "$OUT/catalogue-patch.json"
+  $K apply -f - <<EOF
+apiVersion: infra.virtrigaud.io/v1beta1
+kind: VMNetworkAttachment
+metadata: {name: $ATTACHMENT, namespace: $PROVIDER_NS}
+spec:
+  network:
+    cloudHypervisor: {catalogEntry: $ENTRY}
+EOF
+  log "catalogue entry $ENTRY in $pool (physical network $PHYSNET${VLAN:+, access VLAN $VLAN}), attachment $PROVIDER_NS/$ATTACHMENT"
 }
 
 make_bridge() {
@@ -189,6 +228,13 @@ EOF
     json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"]["network"]["accessVLAN"] = '"$VLAN"
   fi
   [ -z "$MTU" ] || json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"]["network"]["mtu"] = '"$MTU"
+  # The agent requires a network authorisation by default; the explicit
+  # legacy mode is for a pool with no catalogue only.
+  if [ "$LEGACY_NET" = 1 ]; then
+    json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"]["networkAuthorization"] = "legacy"'
+  else
+    json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"].pop("networkAuthorization", None)'
+  fi
   for f in vrtg-helper-net.socket vrtg-helper-net.service; do install -m 0644 "$PKG/$f" "/etc/systemd/system/$f"; done
   # components.sh delivers the helper as a merged system extension, which
   # makes /usr read-only: install only a helper that differs, and then
@@ -256,6 +302,13 @@ workload)
   # so the virtio-net device advertises none.
   guest_mtu=
   [ -z "$MTU" ] || guest_mtu="ip link set \"\$i\" mtu $MTU; "
+  if [ "$LEGACY_NET" = 1 ]; then
+    netspec="    - name: '$PHYSNET'"
+  else
+    catalogue_net
+    netspec="    - name: net0
+      networkRef: {name: $ATTACHMENT}"
+  fi
   $K apply -f - <<EOF
 apiVersion: infra.virtrigaud.io/v1beta1
 kind: VirtualMachine
@@ -267,7 +320,7 @@ spec:
   powerState: "On"
 $pin
   networks:
-    - name: '$PHYSNET'
+$netspec
   userData:
     cloudInit:
       inline: |
