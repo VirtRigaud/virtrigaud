@@ -5,6 +5,33 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 11:00] - Authenticated time: Roughtime sources for the clock-floor reset and clock probation (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/authtime/`: a Roughtime client (IETF draft-08 and draft-11 framing, or Google-Roughtime per source) built on `github.com/cloudflare/roughtime/protocol`, with no cryptography of its own. A JSON configuration holds the trust anchors: each source's name, UDP address, pinned Ed25519 key, operator and role (`reset` or `proof`), plus the reset quorum and bounds on radius, round trip, tolerance, evidence age, offline extrapolation and drift. The configuration is refused when two sources share a key, an address or an operator, when there are fewer than two reset sources or no proof source, or when the file is writable by group or others. A `Clock` samples the reset sources as one chained sequence. It requires a quorum of readings that overlap (a source that disagrees fails the sample rather than being outvoted), refuses two sources answering from one address and an agreement before its persisted floor, and persists the raised floor (atomic write, checksum, mode 0600) before the agreement is used. Between agreements it extrapolates the last one on the monotonic clock, widened by the drift bound, for at most `maxOffline`, then fails closed. Every exchange is kept as `Evidence`, which `VerifyEvidence` and `VerifyChain` verify again offline (a reversed chain order is reported as `MisbehaviourError`). Metrics with bounded labels: `virtrigaud_authtime_queries_total{source,result}`, `virtrigaud_authtime_samples_total{result}`, and uncertainty, floor, last-agreement and local-clock-offset gauges.
+- `proto/provider/v1/authority.proto`: `TimeProof.roughtime_reply` (field 6, additive). It carries a Roughtime reply to a request whose nonce is derived from the host's time challenge.
+- `internal/operation/grantverify/timeproof.go`: the host verifies a Roughtime time proof itself, under the key it pins for the source, for the nonce bound to its own challenge. It checks the signed radius against `MaxTimeProofRadius`, and the proof's midpoint and `radius_ms` must be the signed ones. The relaying manager can neither forge nor replay a proof. Agents built before this change refuse the field, so their probation does not end until they are upgraded.
+- `internal/fencing/timesource_roughtime.go`, `internal/fencing/resetflags.go`, `cmd/manager/fencing.go`: Roughtime reset sources and time provers, behind `--dev-fencing-authenticated-time-config` and `--dev-fencing-authenticated-time-floor-file`. These replace the key-file time source flags (the two cannot be combined) and register the metrics.
+- `internal/authtime/testdata/`: two of the library's recorded draft-08 and draft-11 vectors (Apache-2.0).
+- `internal/authtime/public_integration_test.go`: an optional test against the public servers of the library's ecosystem list, skipped unless `VIRTRIGAUD_AUTHTIME_PUBLIC=1`.
+- `docs/authenticated-time.md`: the protocol evaluation (Roughtime chosen because its replies are signed, verifiable, archivable evidence; NTS authenticates time to the client only), configuration, trust model, independence, metrics and what is not qualified. Indexed in `docs/README.md`.
+
+### Changed
+- `internal/fencing/clockreset_executor.go`: `ResetExecutor.TimeQuorum`. With it, a time source that cannot be read is left out of the reset and its record, and at least the quorum must be read. Without it, every source must answer, as before. Two reset sources that declare one independence domain are refused. `ResetExecutor.IssuerCertificate`, set by the manager, must be valid over the whole authenticated interval of the reading.
+- `internal/fencing/mutation_guard_batch.go`, `internal/operation/grantverify/mutation_guard.go`, `internal/authtime/mutation_guard.go`, `hack/agent-mutation.sh`: mutation guards for every new safety check (18 in authtime, 3 in the verifier, 3 in fencing). Each is killed by a test, and the harness runs the authtime guards.
+- `docs/fencing-recovery-requests.md`: the Roughtime flags, and the stand-ins section.
+- `go.mod`, `go.sum`, `hack/third-party-notices/licenses.json`: `github.com/cloudflare/roughtime v0.0.0-20260428204837-75645289794c` (Apache-2.0, no dependencies of its own).
+
+### Why
+Under the maintainer's requirement, the qualification configuration uses three independently operated, authenticated time sources, and development stand-ins are never evidence. Until now the only time sources were key files on the manager, signing a Roughtime-style stand-in.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 12:00] - Network hardening: the net helper watches bridge changes, bridges are identified by interface index, MTU is checked against the entry, an unreadable claim state fails closed (development builds only)
 **Author:** @wrkode (William Rizzo)
 

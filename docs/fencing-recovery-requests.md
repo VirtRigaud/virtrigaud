@@ -940,18 +940,26 @@ that the reset floor is read from, and one other that ends probation.
 sources), `--dev-fencing-time-proof-source name=key-file` (repeatable; never a reset time
 source) and `--dev-fencing-reset-single-time-source` (accepts one reset time source, for
 development and test installs only: that source alone then sets every reset floor).
-Without a reset issuer file no reset executor runs and approved resets stay `Approved`
-until they expire. The manager refuses to start when one key is configured under two
+`--dev-fencing-authenticated-time-config` and
+`--dev-fencing-authenticated-time-floor-file` replace the key-file time sources with
+Roughtime servers ([Authenticated time](authenticated-time.md)): the reset then needs
+`resetQuorum` reset sources to answer and agree, and a source that does not answer is
+left out of the record. Without a reset issuer file no reset executor runs and approved
+resets stay `Approved` until they expire. The manager refuses to start when one key is configured under two
 names, among the reset time sources or between a reset time source and a proof source
 (one key file named twice, or two files holding the same key): one source under two
 names is not two independent sources.
 
 **Stand-ins and limits.**
 
-- The development reset issuer and time sources are key files on the manager: the reset
-  custody, its time and the time proofs then share the manager's host. A Roughtime
-  client and an HSM clock are not implemented; the time proof is a Roughtime-style
-  stand-in (one signature), not the Roughtime protocol.
+- The development reset issuer is a key file on the manager. The development time
+  sources (`--dev-fencing-reset-time-source`, `--dev-fencing-time-proof-source`) are key
+  files too: the reset custody, its time and the time proofs then share the manager's
+  host, and their time proof is a Roughtime-style stand-in (one signature). The
+  Roughtime sources of `--dev-fencing-authenticated-time-config` replace them: real
+  Roughtime servers with pinned keys, a quorum and a persisted floor, and time proofs
+  the host verifies itself (see [Authenticated time](authenticated-time.md)). An HSM
+  clock is not implemented.
 - The custody reads its time from the same time sources the reset floor is read from.
 - A new enrolment does not start in probation, and carries no initial floor from
   custody's time: its first corroborated attestation sets the floor as before.
