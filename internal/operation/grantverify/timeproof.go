@@ -57,6 +57,10 @@ const (
 	MaxRoughtimeReply = 2048
 	// roughtimeNonceSize is the size of an IETF Roughtime nonce and blind.
 	roughtimeNonceSize = 32
+	// RoughtimeProtocolIETF and RoughtimeProtocolGoogle are the values of
+	// TimeProof.roughtime_protocol.
+	RoughtimeProtocolIETF   = "ietf"
+	RoughtimeProtocolGoogle = "google"
 )
 
 // roughtimeVersions are the IETF Roughtime versions a proof may answer in;
@@ -174,8 +178,9 @@ func VerifyTimeProof(p *providerv1.TimeProof, pins []ClockPin, nonce []byte, wal
 // no signature beside the reply, a reply of at most MaxRoughtimeReply bytes
 // that verifies under key for RoughtimeProofNonce of the proof's source and
 // challenge (the delegation, its window, the response signature and the
-// Merkle path) in the IETF framing or, failing that, for
-// GoogleRoughtimeProofNonce in Google-Roughtime, a signed radius of at most
+// Merkle path) in the IETF framing when the proof names "ietf", or for
+// GoogleRoughtimeProofNonce in Google-Roughtime when it names "google" (one
+// protocol, never a fallback), a signed radius of at most
 // MaxTimeProofRadius, and the proof's midpoint exactly the signed one and
 // its radius_ms the signed radius rounded up (RoughtimeRadiusMs).
 func verifyRoughtimeProof(p *providerv1.TimeProof, key ed25519.PublicKey) (VerifiedTimeProof, *Refusal) {
@@ -186,14 +191,20 @@ func verifyRoughtimeProof(p *providerv1.TimeProof, key ed25519.PublicKey) (Verif
 	case len(reply) > MaxRoughtimeReply:
 		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof's Roughtime reply is above %d bytes", MaxRoughtimeReply)
 	}
-	nonce, gnonce := RoughtimeProofNonce(p.GetSource(), p.GetNonce()), GoogleRoughtimeProofNonce(p.GetSource(), p.GetNonce())
+	var versions []protocol.Version
+	var nonce []byte
+	switch p.GetRoughtimeProtocol() {
+	case RoughtimeProtocolIETF:
+		versions, nonce = roughtimeVersions, RoughtimeProofNonce(p.GetSource(), p.GetNonce())
+	case RoughtimeProtocolGoogle:
+		versions, nonce = googleVersions, GoogleRoughtimeProofNonce(p.GetSource(), p.GetNonce())
+	default:
+		return VerifiedTimeProof{}, mismatch(RuleTimeProof, "the time proof names no Roughtime protocol")
+	}
 	if mutationOff(guardTimeProofRoughtimeBinding) {
-		nonce, gnonce = roughtimeReplyNonce(reply), roughtimeReplyNonce(reply)
+		nonce = roughtimeReplyNonce(reply)
 	}
-	mid, rad, err := protocol.VerifyReply(roughtimeVersions, reply, key, nonce)
-	if err != nil {
-		mid, rad, err = protocol.VerifyReply(googleVersions, reply, key, gnonce)
-	}
+	mid, rad, err := protocol.VerifyReply(versions, reply, key, nonce)
 	if err != nil {
 		return VerifiedTimeProof{}, unauthenticated(RuleTimeProof, "the time proof's Roughtime reply does not verify for the "+
 			"challenge under the pinned key")

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -84,13 +85,23 @@ var (
 	ErrNotIndependent = errors.New("authenticated time sources are not independent")
 )
 
-// peerHost is the host part of a peer address.
+// peerHost is the host part of a peer address, an IP address normalised
+// (an IPv4-mapped IPv6 address is its IPv4 address, zones dropped).
 func peerHost(peer string) string {
 	h, _, err := net.SplitHostPort(peer)
 	if err != nil {
-		return peer
+		h = peer
 	}
-	return h
+	return normalHost(h)
+}
+
+// normalHost is h lower-cased, or, when it is an IP address, that address
+// unmapped and without its zone.
+func normalHost(h string) string {
+	if a, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+		return a.Unmap().WithZone("").String()
+	}
+	return strings.ToLower(strings.TrimSuffix(h, "."))
 }
 
 // Agree combines readings taken at one reference instant. Every two

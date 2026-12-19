@@ -18,6 +18,7 @@ package fencing
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -104,6 +105,20 @@ func timeEvidenceMessages(evs []ResetTimeEvidence) ([]*providerv1.TimeEvidence, 
 	return out, nil
 }
 
+// evidenceSettings are r's clock settings for its record, in the wire's
+// units (zero without evidence).
+func evidenceSettings(r *ClockFloorReset) (quorum, tolMs, ageMs uint32, err error) {
+	if len(r.TimeEvidence) == 0 {
+		return 0, 0, 0, nil
+	}
+	tol, ok1 := ceilMs(r.TimeTolerance)
+	age, ok2 := ceilMs(r.MaxEvidenceAge)
+	if !ok1 || !ok2 || r.TimeQuorum < 0 || r.TimeQuorum > MaxResetTimeEvidence {
+		return 0, 0, 0, fmt.Errorf("%w: a clock-floor reset with time settings out of range", errRecordInvalid)
+	}
+	return uint32(r.TimeQuorum), tol, age, nil // #nosec G115 -- bounded above
+}
+
 // timeEvidenceOf converts a decoded record's evidence; a key digest that is
 // not its public key's is refused.
 func timeEvidenceOf(ms []*providerv1.TimeEvidence) ([]ResetTimeEvidence, error) {
@@ -156,9 +171,15 @@ var errNoTimeEvidence = errors.New("the clock-floor reset carries no authenticat
 //     reply that contradicts the chain's order);
 //   - each round trip is within its bound, and the bound within
 //     authtime.LimitMaxRoundTrip;
+//   - the archived clock settings are within their limits: a quorum of at
+//     least authtime.MinResetSources met by the entries, a tolerance and a
+//     maximum evidence age;
+//   - the entries are independent (distinct keys and operators) and agree:
+//     every two signed intervals overlap within the archived tolerance,
+//     each widened by the longest the sample's queries can have taken;
 //   - the reset floor is supported: not below the earliest signed lower
 //     bound (by more than the drift slack), nor above the earliest upper
-//     bound plus the longest a sample is reused.
+//     bound plus the archived maximum evidence age.
 //
 // A record without evidence is errNoTimeEvidence.
 func VerifyResetTimeEvidence(r *ClockFloorReset, keys map[string]ed25519.PublicKey) error {
@@ -170,6 +191,12 @@ func VerifyResetTimeEvidence(r *ClockFloorReset, keys map[string]ed25519.PublicK
 		len(r.CustodySourceKeyDigests) != len(names) {
 		return fmt.Errorf("%w: the time evidence is not one entry per custody source", errRecordInvalid)
 	}
+	if (r.TimeQuorum < authtime.MinResetSources || r.TimeQuorum > len(r.TimeEvidence) || r.TimeTolerance <= 0 ||
+		r.TimeTolerance > authtime.LimitTolerance || r.MaxEvidenceAge <= 0 || r.MaxEvidenceAge > authtime.LimitMaxEvidenceAge) &&
+		!mutationOff(guardResetEvidenceAgreement) {
+		return fmt.Errorf("%w: time evidence under settings out of range (quorum %d of %d entries, tolerance %s, evidence age %s)",
+			errRecordInvalid, r.TimeQuorum, len(r.TimeEvidence), r.TimeTolerance, r.MaxEvidenceAge)
+	}
 	digests := make(map[string]string, len(names))
 	for i, n := range names {
 		digests[n] = r.CustodySourceKeyDigests[i]
@@ -179,6 +206,13 @@ func VerifyResetTimeEvidence(r *ClockFloorReset, keys map[string]ed25519.PublicK
 	seen := map[string]bool{}
 	var prev []byte
 	var lowest, upper time.Time
+	var span time.Duration
+	type signed struct {
+		source  string
+		lo, hi  time.Time
+		key, op string
+	}
+	var intervals []signed
 	for _, e := range r.TimeEvidence {
 		want, ok := digests[e.Source]
 		if !ok || seen[e.Source] {
@@ -201,6 +235,13 @@ func VerifyResetTimeEvidence(r *ClockFloorReset, keys map[string]ed25519.PublicK
 		if keys != nil && !bytes.Equal(keys[e.Source], e.PublicKey) {
 			return fmt.Errorf("%w: time evidence of %s under a key other than the one given for it", errRecordInvalid, e.Source)
 		}
+		op := strings.ToLower(strings.TrimSpace(e.Operator))
+		for _, o := range intervals {
+			if (o.key == string(e.PublicKey) || o.op == op) && !mutationOff(guardResetEvidenceAgreement) {
+				return fmt.Errorf("%w: the time evidence of %s and %s is not independent (one key or one operator)",
+					errRecordInvalid, o.source, e.Source)
+			}
+		}
 		if e.MaxRoundTrip <= 0 || e.MaxRoundTrip > authtime.LimitMaxRoundTrip || e.RoundTrip < 0 || e.RoundTrip > e.MaxRoundTrip {
 			return fmt.Errorf("%w: time evidence of %s with a round trip of %s (bound %s)", errRecordInvalid, e.Source, e.RoundTrip,
 				e.MaxRoundTrip)
@@ -220,13 +261,24 @@ func VerifyResetTimeEvidence(r *ClockFloorReset, keys map[string]ed25519.PublicK
 		if hi := mid.Add(rad + e.RoundTrip); upper.IsZero() || hi.Before(upper) {
 			upper = hi
 		}
+		span += 2 * e.MaxRoundTrip
+		intervals = append(intervals, signed{source: e.Source, lo: mid.Add(-rad), hi: mid.Add(rad + e.RoundTrip),
+			key: string(e.PublicKey), op: op})
 		prev = e.Reply
+	}
+	for i, a := range intervals {
+		for _, b := range intervals[i+1:] {
+			if (a.lo.Sub(b.hi) > r.TimeTolerance+span || b.lo.Sub(a.hi) > r.TimeTolerance+span) &&
+				!mutationOff(guardResetEvidenceAgreement) {
+				return fmt.Errorf("%w: the time evidence of %s and %s disagrees", errRecordInvalid, a.source, b.source)
+			}
+		}
 	}
 	if err := authtime.VerifyChain(chain, chainKeys); err != nil {
 		return fmt.Errorf("%w: %w", errRecordInvalid, err)
 	}
 	if (r.ResetFloor.Before(lowest.Add(-resetEvidenceDriftSlack)) ||
-		r.ResetFloor.After(upper.Add(authtime.LimitMaxEvidenceAge))) && !mutationOff(guardResetEvidenceFloor) {
+		r.ResetFloor.After(upper.Add(r.MaxEvidenceAge))) && !mutationOff(guardResetEvidenceFloor) {
 		return fmt.Errorf("%w: the reset floor %s is not supported by its time evidence [%s, %s]", errRecordInvalid,
 			r.ResetFloor.UTC().Format(time.RFC3339), lowest.UTC().Format(time.RFC3339), upper.UTC().Format(time.RFC3339))
 	}
@@ -258,4 +310,39 @@ func (e *ResetExecutor) requireResetEvidence(src custodySources) error {
 		return fmt.Errorf("the authenticated time evidence does not cover the custody sources %s", src.names)
 	}
 	return nil
+}
+
+// raiseClockFloorFromLog raises the authenticated time clock's floor to the
+// latest reset floor the fencing Providers' logs record with time evidence
+// (from their newest checkpoint on): a clock whose floor file was lost, or
+// restored from an older backup, then still refuses sources that turn back
+// before a reset already taken.
+func (e *ResetExecutor) raiseClockFloorFromLog(w *restoreWorld) error {
+	if e.Clock == nil || mutationOff(guardResetFloorFromLog) {
+		return nil
+	}
+	var latest time.Time
+	for _, sv := range w.surveys {
+		for _, r := range sv.Records {
+			if r.Kind == LogRecordClockFloorReset && r.Reset != nil && len(r.Reset.TimeEvidence) > 0 && r.Reset.ResetFloor.After(latest) {
+				latest = r.Reset.ResetFloor
+			}
+		}
+	}
+	if latest.IsZero() {
+		return nil
+	}
+	if err := e.Clock.RaiseFloor(latest); err != nil {
+		return fmt.Errorf("raise the authenticated time floor to the latest recorded reset floor: %w", err)
+	}
+	return nil
+}
+
+// authenticatedFloorAfterLog is authenticatedFloor after the clock's floor
+// is raised to the latest reset floor recorded in the logs.
+func (e *ResetExecutor) authenticatedFloorAfterLog(ctx context.Context, w *restoreWorld) (time.Time, custodySources, error) {
+	if err := e.raiseClockFloorFromLog(w); err != nil {
+		return time.Time{}, custodySources{}, err
+	}
+	return e.authenticatedFloor(ctx)
 }

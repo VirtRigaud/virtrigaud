@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -87,6 +88,9 @@ type Clock struct {
 	mu    sync.Mutex
 	floor time.Time
 	last  *Sample
+	// floorNs mirrors floor (Unix nanoseconds, 0 for none) for readers that
+	// must not wait for a sample in progress (Floor, Prove).
+	floorNs atomic.Int64
 }
 
 // NewClock returns a clock for the validated configuration cfg, loading the
@@ -115,18 +119,48 @@ func NewClock(cfg *Config, o ClockOptions) (*Clock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("authenticated time: %w", err)
 	}
-	return &Clock{cfg: cfg, transport: o.Transport, store: o.Store, mono: o.Mono, wall: o.Wall, metrics: o.Metrics,
-		floor: floor}, nil
+	c := &Clock{cfg: cfg, transport: o.Transport, store: o.Store, mono: o.Mono, wall: o.Wall, metrics: o.Metrics}
+	c.setFloorLocked(floor)
+	return c, nil
+}
+
+// setFloorLocked sets the floor (c.mu held, or c not yet shared).
+func (c *Clock) setFloorLocked(t time.Time) {
+	c.floor = t
+	if t.IsZero() {
+		c.floorNs.Store(0)
+		return
+	}
+	c.floorNs.Store(t.UnixNano())
+}
+
+// RaiseFloor raises the persisted floor to t (persisted first; a t not
+// after the floor changes nothing): for an authenticated time the clock
+// learns from elsewhere, such as the latest reset floor in the authority
+// log when the floor file was lost.
+func (c *Clock) RaiseFloor(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !t.After(c.floor) {
+		return nil
+	}
+	if err := c.store.Store(t); err != nil {
+		return fmt.Errorf("%w: %w", ErrPersist, err)
+	}
+	c.setFloorLocked(t.UTC())
+	return nil
 }
 
 // Config is the clock's configuration.
 func (c *Clock) Config() *Config { return c.cfg }
 
-// Floor is the persisted floor.
+// Floor is the persisted floor. It does not wait for a sample in progress.
 func (c *Clock) Floor() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.floor
+	ns := c.floorNs.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns).UTC()
 }
 
 // drift is the most the local oscillator can drift over d.
@@ -257,7 +291,7 @@ func (c *Clock) agreeLocked(evs []Evidence) (*Sample, error) {
 		if err := c.store.Store(agreed.Lower); err != nil && !mutationOff(guardFloorPersistFirst) {
 			return nil, fmt.Errorf("%w: %w", ErrPersist, err)
 		}
-		c.floor = agreed.Lower
+		c.setFloorLocked(agreed.Lower)
 	}
 	return &Sample{Agreement: agreed, Evidence: evs, readings: byName, at: ref}, nil
 }

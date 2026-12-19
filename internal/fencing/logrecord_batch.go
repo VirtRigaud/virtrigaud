@@ -164,6 +164,10 @@ type ClockFloorReset struct {
 	// one entry per custody source in query order, when the floor was read
 	// from Roughtime sources (VerifyResetTimeEvidence); empty otherwise.
 	TimeEvidence []ResetTimeEvidence
+	// TimeQuorum, TimeTolerance and MaxEvidenceAge are the clock settings
+	// the evidence was accepted under (with TimeEvidence only).
+	TimeQuorum                    int
+	TimeTolerance, MaxEvidenceAge time.Duration
 	// IssuerCertDigest is the SHA-256 digest (hex) of the batch
 	// generation's issuer certificate.
 	IssuerCertDigest string
@@ -356,10 +360,14 @@ func setReset(m *providerv1.EALRecord, rec LogRecord) error {
 	if err != nil {
 		return err
 	}
+	quorum, tol, age, err := evidenceSettings(r)
+	if err != nil {
+		return err
+	}
 	m.Payload = &providerv1.EALRecord_ClockFloorReset{ClockFloorReset: &providerv1.ClockFloorReset{
 		ChallengeNonce: nonce, PreconditionFloor: timestamppb.New(r.PreconditionFloor), ResetFloor: timestamppb.New(r.ResetFloor),
 		GenerationFloor: r.GenerationFloor, CustodySource: r.CustodySource, IssuerCertDigest: d, CustodySourceKeyDigests: keys,
-		TimeEvidence: evidence,
+		TimeEvidence: evidence, TimeQuorum: quorum, TimeToleranceMs: tol, MaxEvidenceAgeMs: age,
 	}}
 	return nil
 }
@@ -386,6 +394,9 @@ func resetOf(m *providerv1.EALRecord, rec *LogRecord) error {
 		if rec.Reset.TimeEvidence, err = timeEvidenceOf(p.GetTimeEvidence()); err != nil {
 			return err
 		}
+		rec.Reset.TimeQuorum = int(p.GetTimeQuorum())
+		rec.Reset.TimeTolerance = time.Duration(p.GetTimeToleranceMs()) * time.Millisecond
+		rec.Reset.MaxEvidenceAge = time.Duration(p.GetMaxEvidenceAgeMs()) * time.Millisecond
 	}
 	return checkReset(*rec)
 }

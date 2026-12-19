@@ -581,6 +581,10 @@ type custodySources struct {
 	// evidence is the time evidence of those sources, in query order (with
 	// a Clock only).
 	evidence []ResetTimeEvidence
+	// quorum, tolerance and maxAge are the clock settings the evidence was
+	// accepted under.
+	quorum            int
+	tolerance, maxAge time.Duration
 }
 
 // authenticatedFloor reads every time source and returns the reset floor:
@@ -663,6 +667,8 @@ func (e *ResetExecutor) authenticatedFloor(ctx context.Context) (time.Time, cust
 	}
 	src := custodySources{names: strings.Join(sorted, ","), keys: keys}
 	if sample != nil {
+		cfg := e.Clock.Config()
+		src.quorum, src.tolerance, src.maxAge = cfg.ResetQuorum, time.Duration(cfg.Tolerance), time.Duration(cfg.MaxEvidenceAge)
 		if !slices.Equal(sampleSources(sample), sorted) {
 			return time.Time{}, custodySources{}, fmt.Errorf("the sources read (%s) are not the sources of the authenticated "+
 				"time sample (%s)", src.names, strings.Join(sampleSources(sample), ","))

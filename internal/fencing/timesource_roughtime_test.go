@@ -51,6 +51,7 @@ type rtServer struct {
 	peer string
 	mu   sync.Mutex
 	down bool
+	skew time.Duration
 }
 
 // rtTransport routes Roughtime queries to in-process servers by address.
@@ -80,7 +81,7 @@ func (tr *rtTransport) Exchange(_ context.Context, address string, request []byt
 	if err != nil {
 		return authtime.Exchange{}, err
 	}
-	now := time.Now()
+	now := time.Now().Add(s.skew)
 	cert, err := protocol.NewCertificate(now.Add(-time.Hour), now.Add(time.Hour), online, s.root)
 	if err != nil {
 		return authtime.Exchange{}, err

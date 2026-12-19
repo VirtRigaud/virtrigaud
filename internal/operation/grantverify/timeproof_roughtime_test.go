@@ -77,8 +77,12 @@ func pubOf(k ed25519.PrivateKey) ed25519.PublicKey {
 
 // proof is the Roughtime proof of reply, naming midpoint and radius.
 func roughtimeProof(source string, nonce, reply []byte, mid time.Time, radius time.Duration) *providerv1.TimeProof {
+	proto := RoughtimeProtocolIETF
+	if !bytes.HasPrefix(reply, []byte("ROUGHTIM")) {
+		proto = RoughtimeProtocolGoogle
+	}
 	return &providerv1.TimeProof{Source: source, Nonce: nonce, Midpoint: timestamppb.New(mid),
-		RadiusMs: RoughtimeRadiusMs(radius), RoughtimeReply: reply}
+		RadiusMs: RoughtimeRadiusMs(radius), RoughtimeReply: reply, RoughtimeProtocol: proto}
 }
 
 // A Roughtime proof verifies under the pinned key for the host's own
@@ -210,4 +214,29 @@ func TestVerifyTimeProof_GoogleRoughtime(t *testing.T) {
 	_, r = VerifyTimeProof(roughtimeProof("rt-proof", nonce, srv.reply(t, "rt-proof", bytes.Repeat([]byte{1}, IDLen), now), now,
 		srv.radius), pins, nonce, now)
 	require.NotNil(t, r, "another challenge")
+}
+
+// A proof is verified in the protocol it names only: a reply in the other
+// protocol, or a proof naming none, is refused.
+func TestVerifyTimeProof_RoughtimeProtocolPinned(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	nonce := bytes.Repeat([]byte{0x42}, IDLen)
+	for _, vers := range [][]protocol.Version{roughtimeVersions, googleVersions} {
+		srv := newRoughtimeServer(t)
+		srv.vers = vers
+		pins := []ClockPin{{Name: "rt-proof", Key: pubOf(srv.root), NotAfter: now.Add(time.Hour)}}
+		p := roughtimeProof("rt-proof", nonce, srv.reply(t, "rt-proof", nonce, now), now, srv.radius)
+		_, r := VerifyTimeProof(p, pins, nonce, now)
+		require.Nil(t, r)
+		if p.RoughtimeProtocol == RoughtimeProtocolIETF {
+			p.RoughtimeProtocol = RoughtimeProtocolGoogle
+		} else {
+			p.RoughtimeProtocol = RoughtimeProtocolIETF
+		}
+		_, r = VerifyTimeProof(p, pins, nonce, now)
+		require.NotNil(t, r, "the other protocol")
+		p.RoughtimeProtocol = ""
+		_, r = VerifyTimeProof(p, pins, nonce, now)
+		require.NotNil(t, r, "no protocol")
+	}
 }

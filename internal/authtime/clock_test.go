@@ -356,3 +356,33 @@ func TestClock_GoogleRoughtimeSource(t *testing.T) {
 	ev.Protocol = ProtocolIETF
 	require.Error(t, VerifyEvidence(ev, keys["p1"]), "evidence is verified in its own protocol")
 }
+
+// An IPv4 peer and its IPv4-mapped IPv6 spelling are one address.
+func TestClock_SharedPeerMapped(t *testing.T) {
+	w := newWorld(t, 2)
+	w.server("r2").peer = "[::ffff:192.0.2.1]:2002"
+	_, err := w.clock().Sample(context.Background())
+	require.ErrorIs(t, err, ErrNotIndependent)
+	assert.Equal(t, "192.0.2.1", peerHost("[::ffff:192.0.2.1]:4000"))
+	assert.Equal(t, "2001:db8::1", peerHost("[2001:db8::1%eth0]:4000"))
+	assert.Equal(t, "time.example.test", peerHost("TIME.example.test.:2002"))
+}
+
+// RaiseFloor persists a floor learnt from elsewhere first; sources behind
+// it are then refused, and a lower value changes nothing.
+func TestClock_RaiseFloor(t *testing.T) {
+	w := newWorld(t, 2)
+	c := w.clock()
+	future := w.now().Add(time.Hour)
+	require.NoError(t, c.RaiseFloor(future))
+	require.NoError(t, c.RaiseFloor(future.Add(-time.Minute)))
+	assert.True(t, c.Floor().Equal(future))
+	stored, err := w.store.Load()
+	require.NoError(t, err)
+	assert.True(t, stored.Equal(future))
+	_, err = c.Sample(context.Background())
+	require.ErrorIs(t, err, ErrRollback)
+	failing := &MemFloorStore{Fail: errors.New("disk full")}
+	w.store = failing
+	require.ErrorIs(t, w.clock().RaiseFloor(future), ErrPersist)
+}

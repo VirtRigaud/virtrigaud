@@ -261,7 +261,7 @@ func (c *Config) Validate() error {
 				other, s.Name)
 		}
 		keys[k] = s.Name
-		a := strings.ToLower(s.Address)
+		a := normalAddress(s.Address)
 		if other, ok := addrs[a]; ok && !mutationOff(guardConfigDistinctAddresses) {
 			return fmt.Errorf("time sources %q and %q have the same address %s", other, s.Name, s.Address)
 		}
@@ -308,6 +308,16 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("maxDriftPPM %d is outside (0, %d]", c.MaxDriftPPM, LimitMaxDriftPPM)
 	}
 	return nil
+}
+
+// normalAddress is a validated host:port with its host normalised
+// (normalHost), so that one address spelled two ways is one address.
+func normalAddress(addr string) string {
+	h, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return strings.ToLower(addr)
+	}
+	return net.JoinHostPort(normalHost(h), p)
 }
 
 // validate checks one source and decodes its key.
@@ -367,9 +377,15 @@ func ParseConfig(data []byte) (*Config, error) {
 
 // LoadConfig reads and validates the configuration file at path: a regular
 // file that group and others may not write (it holds the trust anchors), of
-// at most MaxConfigSize bytes.
+// at most MaxConfigSize bytes. The file is opened once: its mode is read
+// from the open file and its content through a bounded reader.
 func LoadConfig(path string) (*Config, error) {
-	fi, err := os.Stat(path)
+	f, err := os.Open(path) // #nosec G304 -- an administrator-chosen configuration file
+	if err != nil {
+		return nil, fmt.Errorf("authenticated time configuration: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("authenticated time configuration: %w", err)
 	}
@@ -383,9 +399,12 @@ func LoadConfig(path string) (*Config, error) {
 	if fi.Size() > MaxConfigSize {
 		return nil, fmt.Errorf("authenticated time configuration: %s is larger than %d bytes", path, MaxConfigSize)
 	}
-	data, err := os.ReadFile(path) // #nosec G304 -- an administrator-chosen configuration file
+	data, err := io.ReadAll(io.LimitReader(f, MaxConfigSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("authenticated time configuration: %w", err)
+	}
+	if len(data) > MaxConfigSize {
+		return nil, fmt.Errorf("authenticated time configuration: %s is larger than %d bytes", path, MaxConfigSize)
 	}
 	return ParseConfig(data)
 }

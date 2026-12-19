@@ -65,29 +65,32 @@ func TestConfig_Defaults(t *testing.T) {
 // Each malformed configuration is refused.
 func TestConfig_Refusals(t *testing.T) {
 	for name, mut := range map[string]func(c *Config){
-		"one reset source":    func(c *Config) { c.Sources[1].Role = RoleProof },
-		"no proof source":     func(c *Config) { c.Sources[2].Role = RoleReset },
-		"bad name":            func(c *Config) { c.Sources[0].Name = "A" },
-		"duplicate name":      func(c *Config) { c.Sources[1].Name = "a" },
-		"no port":             func(c *Config) { c.Sources[0].Address = "a.example.test" },
-		"bad port":            func(c *Config) { c.Sources[0].Address = "a.example.test:0" },
-		"bad key":             func(c *Config) { c.Sources[0].PublicKey = "AAAA" },
-		"zero key":            func(c *Config) { c.Sources[0].PublicKey = base64.StdEncoding.EncodeToString(make([]byte, 32)) },
-		"no operator":         func(c *Config) { c.Sources[0].Operator = " " },
-		"bad role":            func(c *Config) { c.Sources[0].Role = "both" },
-		"bad protocol":        func(c *Config) { c.Sources[0].Protocol = "draft-15" },
-		"quorum above":        func(c *Config) { c.ResetQuorum = 3 },
-		"quorum below":        func(c *Config) { c.ResetQuorum = 1 },
-		"radius above":        func(c *Config) { c.MaxRadius = Duration(11 * time.Second) },
-		"round trip above":    func(c *Config) { c.MaxRoundTrip = Duration(time.Minute) },
-		"offline above":       func(c *Config) { c.MaxOffline = Duration(8 * 24 * time.Hour) },
-		"evidence age above":  func(c *Config) { c.MaxEvidenceAge = Duration(time.Hour) },
-		"tolerance negative":  func(c *Config) { c.Tolerance = Duration(-time.Second) },
-		"drift above":         func(c *Config) { c.MaxDriftPPM = 5000 },
-		"too many sources":    func(c *Config) { c.Sources = append(c.Sources, make([]Source, MaxSources)...) },
-		"shared key":          func(c *Config) { c.Sources[1].PublicKey = c.Sources[0].PublicKey },
-		"shared operator":     func(c *Config) { c.Sources[2].Operator = "ORG A" },
-		"shared address":      func(c *Config) { c.Sources[2].Address = "A.example.test:2002" },
+		"one reset source":   func(c *Config) { c.Sources[1].Role = RoleProof },
+		"no proof source":    func(c *Config) { c.Sources[2].Role = RoleReset },
+		"bad name":           func(c *Config) { c.Sources[0].Name = "A" },
+		"duplicate name":     func(c *Config) { c.Sources[1].Name = "a" },
+		"no port":            func(c *Config) { c.Sources[0].Address = "a.example.test" },
+		"bad port":           func(c *Config) { c.Sources[0].Address = "a.example.test:0" },
+		"bad key":            func(c *Config) { c.Sources[0].PublicKey = "AAAA" },
+		"zero key":           func(c *Config) { c.Sources[0].PublicKey = base64.StdEncoding.EncodeToString(make([]byte, 32)) },
+		"no operator":        func(c *Config) { c.Sources[0].Operator = " " },
+		"bad role":           func(c *Config) { c.Sources[0].Role = "both" },
+		"bad protocol":       func(c *Config) { c.Sources[0].Protocol = "draft-15" },
+		"quorum above":       func(c *Config) { c.ResetQuorum = 3 },
+		"quorum below":       func(c *Config) { c.ResetQuorum = 1 },
+		"radius above":       func(c *Config) { c.MaxRadius = Duration(11 * time.Second) },
+		"round trip above":   func(c *Config) { c.MaxRoundTrip = Duration(time.Minute) },
+		"offline above":      func(c *Config) { c.MaxOffline = Duration(8 * 24 * time.Hour) },
+		"evidence age above": func(c *Config) { c.MaxEvidenceAge = Duration(time.Hour) },
+		"tolerance negative": func(c *Config) { c.Tolerance = Duration(-time.Second) },
+		"drift above":        func(c *Config) { c.MaxDriftPPM = 5000 },
+		"too many sources":   func(c *Config) { c.Sources = append(c.Sources, make([]Source, MaxSources)...) },
+		"shared key":         func(c *Config) { c.Sources[1].PublicKey = c.Sources[0].PublicKey },
+		"shared operator":    func(c *Config) { c.Sources[2].Operator = "ORG A" },
+		"shared address":     func(c *Config) { c.Sources[2].Address = "A.example.test:2002" },
+		"shared mapped IP": func(c *Config) {
+			c.Sources[0].Address, c.Sources[2].Address = "192.0.2.7:2002", "[::ffff:192.0.2.7]:2002"
+		},
 		"proof shares reset ": func(c *Config) { c.Sources[2].PublicKey = c.Sources[1].PublicKey },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -140,6 +143,15 @@ func TestLoadConfig(t *testing.T) {
 	require.NoError(t, os.WriteFile(p, append(append([]byte(nil), data...), []byte(`{}`)...), 0o600))
 	_, err = LoadConfig(p)
 	require.ErrorContains(t, err, "trailing")
+}
+
+// LoadConfig refuses a file above MaxConfigSize, read through a bounded
+// reader.
+func TestLoadConfig_Size(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "authtime.json")
+	require.NoError(t, os.WriteFile(p, make([]byte, MaxConfigSize+10), 0o600))
+	_, err := LoadConfig(p)
+	require.ErrorContains(t, err, "larger than")
 }
 
 // A configuration file that group or others may write is refused.

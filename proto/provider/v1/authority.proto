@@ -224,6 +224,10 @@ message TimeProof {
   // host verifies the reply itself; the manager that relays it cannot
   // alter it.
   bytes roughtime_reply = 6;
+  // roughtime_protocol is the protocol roughtime_reply is in, "ietf" or
+  // "google" (the source's configured protocol); required with
+  // roughtime_reply. The host verifies the reply in this protocol only.
+  string roughtime_protocol = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -449,6 +453,15 @@ message ClockFloorReset {
   // auditor holding the sources' keys verifies every entry offline.
   // Additive.
   repeated TimeEvidence time_evidence = 8;
+  // time_quorum is the quorum of reset sources the floor was read under
+  // (at least 2); set with time_evidence. Additive.
+  uint32 time_quorum = 9;
+  // time_tolerance_ms is the tolerance two readings were allowed to miss
+  // each other by; set with time_evidence. Additive.
+  uint32 time_tolerance_ms = 10;
+  // max_evidence_age_ms is the longest the sample was reused before the
+  // floor was taken; set with time_evidence. Additive.
+  uint32 max_evidence_age_ms = 11;
 }
 
 // TimeEvidence is one Roughtime exchange of a clock-floor reset's

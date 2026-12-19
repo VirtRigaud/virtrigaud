@@ -37,11 +37,12 @@ func fullTimeEvidence() *TimeEvidence {
 func fullClockFloorReset() *ClockFloorReset {
 	return &ClockFloorReset{ChallengeNonce: fill(0x06, 16), PreconditionFloor: timestamppb.Now(), ResetFloor: timestamppb.Now(),
 		GenerationFloor: 1, CustodySource: "rt-a", IssuerCertDigest: fill(0x07, 32), CustodySourceKeyDigests: [][]byte{fill(0x01, 32)},
-		TimeEvidence: []*TimeEvidence{fullTimeEvidence()}}
+		TimeEvidence: []*TimeEvidence{fullTimeEvidence()}, TimeQuorum: 2, TimeToleranceMs: 2000, MaxEvidenceAgeMs: 30000}
 }
 
 func TestTimeEvidence_RoundTrip(t *testing.T) {
-	proof := &TimeProof{Source: "rt-p", Nonce: fill(0x08, 16), Midpoint: timestamppb.Now(), RadiusMs: 3000, RoughtimeReply: fill(0x09, 400)}
+	proof := &TimeProof{Source: "rt-p", Nonce: fill(0x08, 16), Midpoint: timestamppb.Now(), RadiusMs: 3000, RoughtimeReply: fill(0x09, 400),
+		RoughtimeProtocol: "ietf"}
 	for _, m := range []proto.Message{fullTimeEvidence(), fullClockFloorReset(), proof} {
 		if m != proof {
 			assertEveryFieldSet(t, m)
@@ -74,6 +75,9 @@ func TestTimeEvidence_FieldNumbersPinned(t *testing.T) {
 		{"issuer_cert_digest", 6, protoreflect.BytesKind, "", false},
 		{"custody_source_key_digests", 7, protoreflect.BytesKind, "", true},
 		{"time_evidence", 8, protoreflect.MessageKind, "provider.v1.TimeEvidence", true},
+		{"time_quorum", 9, protoreflect.Uint32Kind, "", false},
+		{"time_tolerance_ms", 10, protoreflect.Uint32Kind, "", false},
+		{"max_evidence_age_ms", 11, protoreflect.Uint32Kind, "", false},
 	}, true)
 	checkFields(t, (&TimeProof{}).ProtoReflect().Descriptor(), []fieldSpec{
 		{"source", 1, protoreflect.StringKind, "", false},
@@ -82,5 +86,6 @@ func TestTimeEvidence_FieldNumbersPinned(t *testing.T) {
 		{"radius_ms", 4, protoreflect.Uint32Kind, "", false},
 		{"signature", 5, protoreflect.BytesKind, "", false},
 		{"roughtime_reply", 6, protoreflect.BytesKind, "", false},
+		{"roughtime_protocol", 7, protoreflect.StringKind, "", false},
 	}, true)
 }

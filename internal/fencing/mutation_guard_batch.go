@@ -135,6 +135,13 @@ const (
 	// guardResetEvidenceRequired: a reset read through the authenticated
 	// time clock carries the evidence of every custody source.
 	guardResetEvidenceRequired mutationGuard = "fencing-reset-evidence-required"
+	// guardResetEvidenceAgreement: a reset record's time evidence meets its
+	// archived quorum and its entries are independent and agree within its
+	// archived tolerance.
+	guardResetEvidenceAgreement mutationGuard = "fencing-reset-evidence-agreement"
+	// guardResetFloorFromLog: before a reset floor is read, the clock's floor
+	// is raised to the latest reset floor recorded in the logs.
+	guardResetFloorFromLog mutationGuard = "fencing-reset-floor-from-log"
 )
 
 // batchMutationGuards lists the guards declared in this file.
@@ -147,5 +154,6 @@ func batchMutationGuards() []mutationGuard {
 		guardResetAbandonOnFailure, guardResetTimeGivesUp, guardBatchFinishedCarried, guardResetTwoSources, guardResetRecordRead,
 		guardResetRecordAgain, guardResetAppliedDigest, guardResetSourceKeys,
 		guardResetRecordKeys, guardResetFlagsKeys, guardResetSourceDomains, guardResetTimeQuorum, guardResetIssuerValidity,
-		guardResetEvidenceVerified, guardResetEvidenceFloor, guardResetEvidenceRequired}
+		guardResetEvidenceVerified, guardResetEvidenceFloor, guardResetEvidenceRequired, guardResetEvidenceAgreement,
+		guardResetFloorFromLog}
 }
