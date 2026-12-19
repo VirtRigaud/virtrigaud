@@ -69,8 +69,12 @@ nonces and microsecond times; it lacks version negotiation, which matters for
 interoperability, not for verification. It is accepted because, when this was tested,
 most public servers either spoke a later draft that no maintained Go library verifies
 or omitted a tag the library requires in the IETF framing, while answering
-Google-Roughtime correctly. A source never falls back from one protocol to the other:
-its protocol is configured.
+Google-Roughtime correctly. A source never falls back from one protocol to the other.
+Its protocol is configured on the manager, and a time proof names it
+(`TimeProof.roughtime_protocol`). The host verifies the reply in that protocol only,
+under the key it pins. The protocol is not pinned on the host: the relaying manager
+could name the other one, but a reply verifies only in the protocol it was signed in,
+and both are signed by the same pinned key.
 
 **Selection.** Roughtime for both uses. NTS remains the recommended protection for the
 fleet's ordinary NTP (an operating-system configuration, outside VirtRigaud), and an
@@ -186,7 +190,12 @@ sources (see
   (atomically, with a checksum, mode 0600) before the agreement is used. An agreement
   whose upper bound lies before the floor (sources turned back, or impersonated with
   their keys) is refused. A manager whose floor file fails its checksum does not start;
-  removing the file is an operator decision.
+  removing the file is an operator decision. The floor bounds safety, not
+  availability: a compromised (or faulty) reset source that still agrees with the
+  others can raise the floor past true time by up to the width of an honest interval
+  plus `tolerance`. Every later agreement is then refused with a rollback until true
+  time catches up or an operator acts. That is a denial of service, not a lowered
+  floor.
 - **Manager clock rollback.** The manager's wall clock is never authenticated time; it
   is only reported (`virtrigaud_authtime_local_clock_offset_seconds`). Stepping it back
   changes nothing.
@@ -195,6 +204,13 @@ sources (see
   again, and then not before the persisted floor. A floor restored from an older
   backup only lowers the bar to the time already proven then. A floor from a faulty
   future makes every agreement fail closed until an operator acts.
+- **Lost floor file.** A missing floor file loads as no floor. Before every reset floor
+  is read, the manager therefore raises the clock's floor, persisted first, to the
+  latest reset floor recorded with time evidence in the fencing Providers' authority
+  logs. It reads each log from its newest checkpoint on. So a floor file lost (or
+  restored from an older backup) after a reset never lets the sources turn back past
+  that reset. The manager does not refuse to start on a missing file: a first start
+  has none, and the logs it would consult are read per reset, not at startup.
 - **Disconnected operation.** Between agreements, the last one is extrapolated on the
   monotonic clock, widened by `maxDriftPPM`, for at most `maxOffline`; after that,
   authenticated time is unavailable. A reset always needs an agreement at most
@@ -212,17 +228,23 @@ sources (see
   declared operator, the protocol, the public key and its digest (which must be the
   record's custody key digest for that source), the blind, the nonce (chained to the
   previous entry's reply), the signed reply (at most 2048 bytes), the measured round
-  trip and its bound. The manager refuses to record a reset read through the
+  trip and its bound. The record also keeps the quorum, tolerance and maximum evidence
+  age it was accepted under (`time_quorum`, `time_tolerance_ms`,
+  `max_evidence_age_ms`). The manager refuses to record a reset read through the
   authenticated time clock without the evidence of every custody source. Every record
   with evidence is verified when it is built and whenever it is read back; a record
   whose evidence does not verify is refused.
 - **Offline re-verification.** `fencing.VerifyResetTimeEvidence(reset, keys)` verifies
   a reset record's evidence from the record alone. It checks one entry per custody
   source, the key digests, the Roughtime chain and every reply's signatures and Merkle
-  path (`authtime.VerifyChain`), each round trip within its bound, and that the reset
-  floor is supported by the signed times: not below the earliest signed lower bound
-  by more than one second, nor above the earliest upper bound by more than five
-  minutes. An auditor passes `keys`, their own copy of the sources' public keys, so
+  path (`authtime.VerifyChain`), and each round trip within its bound. It checks the
+  archived settings: a quorum of at least two that the entries meet, and a tolerance
+  and evidence age within their limits. It checks that the entries are independent
+  (distinct keys and operators) and agree: every two signed intervals overlap within
+  the archived tolerance, each widened by the longest the queries can have taken. It
+  checks that the reset floor is supported by the signed times: not below the
+  earliest signed lower bound by more than one second, nor above the earliest upper
+  bound by more than the archived evidence age. An auditor passes `keys`, their own copy of the sources' public keys, so
   that the keys embedded in the record are also checked against an independent copy.
   For a single exchange, `authtime.VerifyEvidence` and `authtime.ReplyTime` do the
   same.
