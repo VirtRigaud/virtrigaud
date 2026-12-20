@@ -349,6 +349,8 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	}
 	jo := opts.Journal
 	jo.Buckets = append(append([]string(nil), jo.Buckets...), buckets()...)
+	// The audit bucket is keyed by commit sequence: written in key order.
+	jo.AppendBuckets = append(append([]string(nil), jo.AppendBuckets...), bucketAudit)
 	if opts.Fencing {
 		jo = fencingJournalOptions(jo)
 	}

@@ -29,6 +29,12 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 )
 
+// appendFillPercent is the bbolt fill percent of a bucket written in key
+// order only (the chain, the checkpoints and Options.AppendBuckets): a page
+// splits only once it is full, so such a bucket's pages end full instead of
+// half full (bbolt's default, right for keys written at random).
+const appendFillPercent = 1.0
+
 // Tx is a journal transaction. A write transaction records every write so
 // that the commit can hash exactly the bytes written into the chain.
 // Returned slices are copies and stay valid after the transaction.
@@ -38,6 +44,9 @@ type Tx struct {
 	seq      uint64
 	writes   []write
 	buckets  map[string]*bolt.Bucket
+	// appendOnly names the client buckets written in key order only
+	// (Options.AppendBuckets).
+	appendOnly map[string]bool
 
 	// storeID binds every record digest to this store.
 	storeID [16]byte
@@ -60,6 +69,9 @@ func (t *Tx) lookup(name string) *bolt.Bucket {
 	}
 	b := t.btx.Bucket([]byte(name))
 	if b != nil {
+		if t.appendOnly[name] {
+			b.FillPercent = appendFillPercent
+		}
 		if t.buckets == nil {
 			t.buckets = map[string]*bolt.Bucket{}
 		}
