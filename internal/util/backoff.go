@@ -61,7 +61,7 @@ func CalculateBackoff(config BackoffConfig, attempt int) time.Duration {
 	// Add jitter if enabled
 	if config.Jitter {
 		// Add up to 10% jitter
-		jitter := delay * 0.1 * rand.Float64()
+		jitter := delay * 0.1 * rand.Float64() // #nosec G404 -- retry jitter, not a secret
 		delay += jitter
 	}
 

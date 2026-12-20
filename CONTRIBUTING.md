@@ -216,9 +216,14 @@ against a provider; see [docs/cli-tools.md](docs/cli-tools.md#vcts).
 ```bash
 make ci                       # tests, lint, proto lint, generation, CRDs, vet
 make verify-project           # project documentation and metadata checks
+make gosec                    # security scan of the Go code
 ./hack/test-ci-locally.sh     # a fuller local run of the CI workflow
 ./hack/test-helm-locally.sh   # install the chart into a kind cluster
 ```
+
+CI fails on every `gosec` finding. Fix it, or accept it with a
+`// #nosec Gxxx -- reason` comment on the line it names; the reason must say
+why the code is safe there. Dismissing the alert on GitHub is not enough.
 
 ## Documentation changes
 

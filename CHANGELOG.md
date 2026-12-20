@@ -26,6 +26,33 @@ Nothing in the manager and no chart default sets these variables; the `virtrigau
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-19 22:45] - The gosec check in CI fails on findings
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `hack/run-gosec.sh`, `.github/workflows/ci.yml`: the Security Scan job fails on any `gosec` finding. It searched the report for `"level":"error"`, which gosec writes with a space after the colon, so it always counted zero and passed. The script reads the report as JSON, and also fails when gosec timed out, wrote no readable report, or exited with an error the report does not explain (a package it could not load). gosec is pinned to v2.30.0 instead of `latest`. The findings are still uploaded to code scanning, and Trivy still runs, when the check fails.
+- `internal/providers/proxmox/ssh.go`: the SSH private key is written to a new file that then replaces `/tmp/virtrigaud-proxmox/ssh-privatekey`, so it is never written through a file or symbolic link that was there before. The provider refuses the directory when it is a symbolic link or belongs to another user, and makes it private when its mode is wider.
+- `internal/providers/vsphere/server.go`: the temporary directory of a disk export is readable only by the provider (0700, was 0755).
+- `internal/storage/pvc.go`: a directory created for a download is not accessible to other users (0750, was 0755).
+
+### Changed
+- `internal/providers/proxmox/pvefake/server.go`: the fake Proxmox VE server of the tests listens on the loopback interface only and limits the time to read request headers.
+- The other findings are accepted in the code, each with its reason: simulated values of the mock provider and the fake server, retry jitter, two mount paths and a guard name that look like credentials, `InsecureSkipVerify` options that are false by default, two bounded integer conversions, a Proxmox VE image directory, and a test helper.
+- `Makefile`: `make gosec` runs the same scan. `hack/test-ci-locally.sh` uses the same script.
+
+### Added
+- `hack/run-gosec_test.sh`, `internal/providers/proxmox/ssh_test.go`: regression tests for the check and for writing the key.
+- `CONTRIBUTING.md`, `docs/security/threat-model.md`: how the check treats findings.
+
+### Why
+The check reported "No critical security issues found" while 20 error-level alerts were open, so a new finding would not have stopped a pull request.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 20:00] - An agent refuses NICs that carry no network authorisation unless legacy is explicit (development builds only)
 **Author:** @wrkode (William Rizzo)
 

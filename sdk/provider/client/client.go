@@ -468,7 +468,7 @@ func (c *Client) withTimeout(ctx context.Context, method string) (context.Contex
 func buildTLSCredentials(config *TLSConfig) (credentials.TransportCredentials, error) {
 	tlsConfig := &tls.Config{
 		ServerName:         config.ServerName,
-		InsecureSkipVerify: config.InsecureSkipVerify,
+		InsecureSkipVerify: config.InsecureSkipVerify, // #nosec G402 -- the caller's explicit choice; false by default
 	}
 
 	// Load client certificate for mTLS
