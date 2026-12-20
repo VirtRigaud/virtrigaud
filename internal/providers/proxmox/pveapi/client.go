@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,13 @@ var ErrAPITokenRequired = errors.New("a Proxmox VE API token is required: " +
 	"set token_id (user@realm!tokenid) and token_secret in the Provider's credentials Secret; " +
 	"username and password login is not supported")
 
+// ErrInvalidCABundle is NewClient's answer to a Config whose CABundle is set but
+// holds no certificate. It names no configured value, so it can be shown in a
+// status.
+var ErrInvalidCABundle = errors.New("the Proxmox VE CA bundle holds no valid PEM certificate: " +
+	"set PROVIDER_CA_BUNDLE or PVE_CA_BUNDLE to the PEM text of the CA certificate (not a file path), " +
+	"or unset both to use the system trust store")
+
 // Config holds the PVE API client configuration
 type Config struct {
 	Endpoint string
@@ -49,8 +57,14 @@ type Config struct {
 	TokenID            string
 	TokenSecret        string
 	InsecureSkipVerify bool
-	CABundle           []byte
-	NodeSelector       []string
+	// CABundle is the PEM text of the CA certificates the server certificate of
+	// the PVE API must chain to. It replaces the system trust store. Nil means
+	// not configured: the system trust store is used. A bundle that is not nil
+	// and holds no certificate, an empty one included, is refused with
+	// ErrInvalidCABundle. It has no effect on the connection when
+	// InsecureSkipVerify is true.
+	CABundle     []byte
+	NodeSelector []string
 	// DefaultStorage is the PVE storage that disk-landing operations (notably the
 	// ADR-0006 migration `qm importdisk` target) use when neither the request nor
 	// the VM config names one. Empty falls back to the provider's compiled-in
@@ -83,7 +97,8 @@ const DefaultTaskTimeout = 5 * time.Minute
 const NodeCacheTTL = time.Minute
 
 // NewClient creates a new PVE API client. It returns ErrAPITokenRequired when
-// the Config has no complete API token.
+// the Config has no complete API token, and ErrInvalidCABundle when its
+// CABundle is set but holds no certificate.
 func NewClient(config *Config) (*Client, error) {
 	if config.Endpoint == "" {
 		return nil, fmt.Errorf("PVE_ENDPOINT environment variable is required. " +
@@ -119,10 +134,14 @@ func NewClient(config *Config) (*Client, error) {
 		},
 	}
 
-	// Configure CA bundle if provided
-	// CA bundle loading - intentionally not implemented yet, using system trust store
-	if len(config.CABundle) > 0 {
-		_ = config.CABundle // intentionally unused: custom CA support planned for future release
+	// A configured CA bundle replaces the system trust store. A bundle that
+	// cannot be used is an error, never a fallback to the system roots.
+	if config.CABundle != nil {
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(config.CABundle) {
+			return nil, ErrInvalidCABundle
+		}
+		transport.TLSClientConfig.RootCAs = roots
 	}
 
 	httpClient := &http.Client{

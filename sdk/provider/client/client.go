@@ -20,7 +20,9 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"os"
 	"time"
 
 	"google.golang.org/grpc"
@@ -62,13 +64,18 @@ type TLSConfig struct {
 	// ServerName for TLS verification
 	ServerName string
 
-	// CertFile for client certificate (mTLS)
+	// CertFile for client certificate (mTLS). It needs KeyFile: New fails when
+	// only one of the two is set.
 	CertFile string
 
-	// KeyFile for client private key (mTLS)
+	// KeyFile for client private key (mTLS). It needs CertFile.
 	KeyFile string
 
-	// CAFile for server certificate verification
+	// CAFile is a PEM file of the CA certificates the server certificate must
+	// chain to. They replace the system trust store, which is used only when
+	// CAFile is empty. New fails when the file cannot be read or holds no
+	// certificate. CAFile has no effect on the connection when
+	// InsecureSkipVerify is true. The file is read once, by New.
 	CAFile string
 }
 
@@ -456,7 +463,8 @@ func (c *Client) withTimeout(ctx context.Context, method string) (context.Contex
 	return ctx, func() {}
 }
 
-// buildTLSCredentials creates TLS credentials from the given config.
+// buildTLSCredentials creates TLS credentials from the given config. A setting
+// that cannot be applied is an error: it is never dropped.
 func buildTLSCredentials(config *TLSConfig) (credentials.TransportCredentials, error) {
 	tlsConfig := &tls.Config{
 		ServerName:         config.ServerName,
@@ -464,7 +472,10 @@ func buildTLSCredentials(config *TLSConfig) (credentials.TransportCredentials, e
 	}
 
 	// Load client certificate for mTLS
-	if config.CertFile != "" && config.KeyFile != "" {
+	if (config.CertFile == "") != (config.KeyFile == "") {
+		return nil, fmt.Errorf("CertFile and KeyFile must be set together")
+	}
+	if config.CertFile != "" {
 		cert, err := tls.LoadX509KeyPair(config.CertFile, config.KeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load client certificate: %w", err)
@@ -472,9 +483,18 @@ func buildTLSCredentials(config *TLSConfig) (credentials.TransportCredentials, e
 		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
 
-	// TODO: Load CA certificate for server verification
+	// The configured CA certificates replace the system trust store.
 	if config.CAFile != "" {
-		// Load CA cert
+		// #nosec G304 -- CAFile is the caller's configuration, not user input.
+		caPEM, err := os.ReadFile(config.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read CA file: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("CA file %s holds no valid PEM certificate", config.CAFile)
+		}
+		tlsConfig.RootCAs = roots
 	}
 
 	return credentials.NewTLS(tlsConfig), nil

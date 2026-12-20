@@ -97,6 +97,9 @@ To create a provider client:
     config := client.DefaultConfig("provider.example.com:9443")
     config.TLS.Enabled = true
     config.TLS.ServerName = "provider.example.com"
+    // The CA that signed the provider's certificate. It replaces the system
+    // trust store; leave it empty to use the system trust store.
+    config.TLS.CAFile = "/etc/virtrigaud/tls/ca.crt"
 
     client, err := client.New(config)
     if err != nil {

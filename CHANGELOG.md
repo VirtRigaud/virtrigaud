@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-19 23:05] - The Proxmox CA bundle and the SDK client's CA file are used instead of ignored
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `internal/providers/proxmox/pveapi/client.go`, `internal/providers/proxmox/server.go`: `PROVIDER_CA_BUNDLE` / `PVE_CA_BUNDLE` was read and discarded. Its certificates are now the only roots the PVE API certificate is verified against: the bundle replaces the system trust store, as the manager does with a Provider's `ca.crt`. A bundle with no valid certificate, including a variable that is set but empty, is refused: the provider makes no client, and Validate names the variables. There is no fallback to the system trust store.
+- `sdk/provider/client/client.go`: `TLSConfig.CAFile` was ignored. It now replaces the system trust store, and `New` fails when the file cannot be read or holds no certificate. `New` also fails when only one of `CertFile` and `KeyFile` is set; the client certificate was dropped without an error.
+
+### Added
+- `internal/providers/proxmox/pveapi/ca_bundle_test.go`, `internal/providers/proxmox/ca_bundle_test.go`, `sdk/provider/client/client_tls_test.go`: tests against an HTTPS and a gRPC TLS server with a trusted CA, an untrusted CA, no CA and invalid bundles.
+- `docs/proxmox-tls.md`: how to trust a private CA. `docs/upgrading.md`, `docs/README.md`, `sdk/provider/doc.go`, `examples/proxmox-complete-example.yaml` and the comments in both charts' values describe the setting.
+
+### Why
+A Proxmox provider behind a private CA could connect only with verification turned off, and one that pinned a CA still trusted every system root.
+
+### Impact
+Nothing in the manager and no chart default sets these variables; the `virtrigaud-provider-runtime` chart's Proxmox example values do. A deployment that already sets one changes as follows: with the CA of its endpoint it now connects with verification on; with another CA, an empty value or an invalid value it connected through the system trust store and now fails; with `insecureSkipVerify: true` verification stays off until that is removed. No code in this repository uses the SDK client's TLS settings.
+- [x] Breaking change (only for a CA setting that is wrong or empty, or half a client key pair)
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 22:45] - The gosec check in CI fails on findings
 **Author:** @wrkode (William Rizzo)
 

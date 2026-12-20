@@ -256,7 +256,12 @@ providers:
     #     value: "user@realm!tokenid"
     #   - name: PVE_TOKEN_SECRET  # Required, with PVE_TOKEN_ID
     #     value: "token-secret-value"
-    #   - name: PVE_INSECURE_SKIP_VERIFY  # For self-signed certificates
+    #   - name: PVE_CA_BUNDLE     # For a private CA: its PEM text, not a file path.
+    #     valueFrom:              # Replaces the system trust store (docs/proxmox-tls.md).
+    #       secretKeyRef:
+    #         name: proxmox-ca
+    #         key: ca.crt
+    #   - name: PVE_INSECURE_SKIP_VERIFY  # Turns verification off; for a lab only
     #     value: "true"
     env: []
 

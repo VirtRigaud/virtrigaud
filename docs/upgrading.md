@@ -27,6 +27,19 @@ These changes are on `main` after v0.4.3.
 | **vSphere adds the virtual TPM to a VM that also has a network.** Earlier releases dropped the device without an error when the VM's `VMClass` sets `securityProfile.tpmEnabled: true` and the VM has a network attachment that names a network. | vSphere VMs created from such a `VMClass`. | Check that vCenter can add a virtual TPM: it needs a key provider. If vCenter refuses the device, the VM create now fails instead of making a VM without it. Existing VMs are not changed: one created without its virtual TPM keeps running without it until you add the device in vCenter or re-create the VM. |
 | **The Proxmox provider refuses to work without an API token.** The manager and provider logs say that a token is required, and the Provider's VMs are `Ready=False` with reason `ProviderError`. Username and password login never worked: the provider read the two values but sent unauthenticated requests. | Proxmox Providers whose credentials Secret has `username` and `password` but not both `token_id` and `token_secret`. | Create an API token in Proxmox VE, put `token_id` (`user@realm!tokenid`) and `token_secret` in the Secret, and remove `username` and `password`. The `ssh_*` keys are separate and unchanged. |
 
+## After v0.4.3: CA settings that were ignored
+
+These changes are on `main` after v0.4.3. No manager setting or chart default sets these
+variables: you are affected only if you set them yourself, for example from the
+`virtrigaud-provider-runtime` chart's Proxmox example values.
+
+| Change | Who is affected | Action |
+|---|---|---|
+| **The Proxmox provider uses `PROVIDER_CA_BUNDLE` / `PVE_CA_BUNDLE`.** Earlier releases accepted the variables and ignored them: the provider trusted every CA in the system trust store, and no private CA. The bundle now replaces the system trust store. | Proxmox providers with either variable set. | Before you upgrade, check that the bundle holds the CA that signed the certificate at the endpoint. If it does not, the provider no longer connects, even if a public CA signed that certificate. |
+| **A CA bundle with no valid certificate is refused**, including a variable that is set but empty. Provider validation fails with a message that names the variables. | The same, when the value is empty, is a file path, or is not PEM. | Set the PEM text of the CA, or unset both variables to use the system trust store. |
+| **Verification stays off where it was turned off.** | Proxmox providers that set `insecureSkipVerify: true` (or `PVE_INSECURE_SKIP_VERIFY=true`) because the bundle did not work. | Set the bundle and remove the setting. See [Proxmox: verifying the PVE API certificate](proxmox-tls.md). |
+| **The SDK client (`sdk/provider/client`) uses `TLSConfig.CAFile`.** It was ignored; it now replaces the system trust store, and `New` fails if the file cannot be read or holds no certificate. `New` also fails when only one of `CertFile` and `KeyFile` is set: the client certificate was dropped without an error. | Go programs that use the SDK client with these fields. The manager and the providers in this repository do not. | Check that `CAFile` holds the CA of the provider's certificate, and set both `CertFile` and `KeyFile` or neither. |
+
 ## After v0.4.3: Kubernetes client libraries
 
 The manager on `main` after v0.4.3 is built with the Kubernetes 1.37 client libraries (v0.4.3: 1.32).
