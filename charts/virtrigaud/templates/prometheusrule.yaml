@@ -65,4 +65,42 @@ spec:
           annotations:
             summary: {{ `Elevated provider RPC error rate ({{ $labels.provider_type }} {{ $labels.method }})` | quote }}
             description: {{ `More than 10% of {{ $labels.method }} RPCs to {{ $labels.provider_type }} providers returned a non-OK status over the last 10m.` | quote }}
+
+    # The per-host agent's operation store (development builds only: the
+    # series exist only for Hosts whose agent reports its store capacity in
+    # a verified answer). See docs/per-host-agent-development.md#store-size.
+    - name: virtrigaud.agent-store.rules
+      rules:
+        - alert: VirtRigaudHostAgentStoreFull
+          expr: |-
+            virtrigaud_host_agent_store_live_bytes
+              > on (namespace, host) virtrigaud_host_agent_store_threshold_bytes
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: {{ `Agent operation store full on Host {{ $labels.namespace }}/{{ $labels.host }}` | quote }}
+            description: {{ `The agent refuses every new operation on this host, Delete included (STORE_FULL, definitely not performed); its VMs keep running as they are. Resolve the operations that hold their VMs, then re-key the Host (docs/per-host-agent-development.md#store-pressure-procedure).` | quote }}
+
+        - alert: VirtRigaudHostAgentStoreNearlyFull
+          expr: |-
+            virtrigaud_host_agent_store_live_bytes
+              >= on (namespace, host) (0.75 * virtrigaud_host_agent_store_threshold_bytes)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `Agent operation store above 75% on Host {{ $labels.namespace }}/{{ $labels.host }}` | quote }}
+            description: {{ `Compaction cannot drop what fills it (op_id tombstones, attempt marks, VM tombstones). Plan a re-key of the Host before the store reaches its threshold (docs/per-host-agent-development.md#store-pressure-procedure).` | quote }}
+
+        - alert: VirtRigaudHostAgentStoreFillsWithin14Days
+          expr: |-
+            predict_linear(virtrigaud_host_agent_store_live_bytes[1d], 14 * 86400)
+              > on (namespace, host) virtrigaud_host_agent_store_threshold_bytes
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `Agent operation store on Host {{ $labels.namespace }}/{{ $labels.host }} fills within 14 days` | quote }}
+            description: {{ `At the growth rate of the last day, the store reaches its threshold within 14 days. Schedule a re-key of the Host (docs/per-host-agent-development.md#store-pressure-procedure).` | quote }}
 {{- end }}

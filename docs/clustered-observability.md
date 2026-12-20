@@ -22,6 +22,8 @@ a uid.
 | `virtrigaud_operation_outcomes_total` | counter | `provider`, `kind`, `outcome` | Terminal outcomes of attempts: `Succeeded`, `FailedClean`, `FailedDirty`, `Retired`, `Cancelled`, `Rejected`, `Superseded`; plus `OutcomeUnknown`, counted once each time a VM enters the OutcomeUnknown hold (not at every re-check). |
 | `virtrigaud_operation_outcome_unknown_vms` | gauge | `provider` | VirtualMachines currently held with `Ready=False`, reason `OperationOutcomeUnknown`. Updated when a VM is reconciled or deleted. |
 | `virtrigaud_host_residue_items` | gauge | `provider`, `class` | Items the Provider's hosts hold for VM placements, summed over its hosts, by residue class (`Owned`, `Tombstoned`, `Unrecorded`, `Inconsistent`), from each host's last verified residue report ([Host residue](#host-residue)). A host without a current measured report (none, not measured, or stale) is not counted. |
+| `virtrigaud_host_agent_store_live_bytes` | gauge | `namespace`, `host` | Live size in bytes of the Host's per-host agent operation store, from the agent's last verified answer: the size admission compares with the threshold ([Store size](per-host-agent-development.md#store-size)). |
+| `virtrigaud_host_agent_store_threshold_bytes` | gauge | `namespace`, `host` | The store's size threshold from the same answer: above it the agent refuses new operations (`STORE_FULL`). Both series exist only while the Host's last verified answer measured the store ([Host store capacity](#host-store-capacity)). |
 | `virtrigaud_fencing_recovery_action_outcomes_total` | counter | `provider`, `action`, `outcome` | [FencingRecoveryRequests](per-host-agent-development.md) that reached a final phase, once per request when the phase becomes final: `outcome` is `Completed`, `Failed`, `Expired` or `Rejected`; `action` is the request's action (`operation_reinspect`, `operation_release`, `claim_release`, `placement_delete`, and so on). |
 | `virtrigaud_fencing_placement_delete_total` | counter | `provider`, `outcome` | The `placement_delete` requests of the metric above, on their own, by final phase. |
 | `virtrigaud_fencing_recovery_requests` | gauge | `provider`, `action`, `phase` | FencingRecoveryRequests that exist, by phase (`None` while a request has none yet). Requests in a final phase are kept by design, so the final-phase series only grow until an operator deletes requests. Computed at scrape time from the manager's cache. |
@@ -91,6 +93,29 @@ kubectl -n <provider-namespace> get host <host> -o jsonpath='{.status.agentResid
 kubectl -n <provider-namespace> get host <host> \
   -o jsonpath='{.status.conditions[?(@.type=="HostResidue")]}'
 ```
+
+### Host store capacity
+
+The two `virtrigaud_host_agent_store_*` gauges carry the store capacity of each
+verified host answer, the same report the Host condition `AgentStorePressure` is
+set from. A Host's series are removed when its answer does not measure the store
+(`NOT_MEASURED`, or an agent too old to report it), when a heartbeat gets no
+verified answer, when the Host is no longer polled for, or cannot be checked
+with, signed answers, and when the Host is deleted: a value is never older than
+the last verified answer, and alerts on them go quiet rather than fire on a
+stale size. The condition is the record of a store whose size is not known.
+
+The chart's `PrometheusRule` (`observability.prometheus.prometheusRule.enabled`)
+has three alerts on them, in the group `virtrigaud.agent-store.rules`:
+
+| Alert | Fires when | Severity |
+|-------|------------|----------|
+| `VirtRigaudHostAgentStoreFull` | the live size is above the threshold for 1 minute: the agent refuses every new operation on the host, a Delete included | critical |
+| `VirtRigaudHostAgentStoreNearlyFull` | the live size is at or above three quarters of the threshold for 15 minutes | warning |
+| `VirtRigaudHostAgentStoreFillsWithin14Days` | at the last day's growth rate (`predict_linear` over one day), the store reaches the threshold within 14 days, for one hour | warning |
+
+Each points at the procedure in
+[Store pressure](per-host-agent-development.md#store-pressure-procedure).
 
 ### Limits
 
