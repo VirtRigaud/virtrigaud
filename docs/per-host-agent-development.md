@@ -1402,7 +1402,38 @@ store (for example `before-accept,after-store-commit`), and kills its own
 process with SIGKILL when the last point is reached after the earlier ones;
 `VRTG_AGENT_DEV_ANCHOR_ROTATE_BYTES` shrinks the anchor log's rotation size.
 They exist for the crash-point tests (`test/conformance/clustered/agenttarget`);
-a release build ignores both.
+a release build refuses to start with either set (start refusal `CrashHookInvalid`,
+before any store is opened), and a development build refuses a point name it does not know,
+so that a typo never arms nothing. When the last point of the sequence is reached, the agent
+logs `DEVELOPMENT: exiting at an armed crash point` with the sequence, then kills itself.
+
+The plain points are the journal's (`before-store-commit`, `after-store-commit`,
+`after-anchor`, `mid-anchor-rotation`) and the operation store's (`before-accept`,
+`after-intent`, `after-witness`, `after-effect`, `after-last-done`, `after-terminal`,
+`mid-compaction`, `mid-reenrolment`, `mid-freeze`, `mid-discard`, `before-admin-quarantine`).
+
+**Step-qualified points.** The three step points also exist for one named step of one
+operation kind, written `<point>@<kind>/<step>` with the kind in lower case and dashes
+(`delete`, `power-on`) and the step the executor plan's name:
+
+| Point | Where the agent stops |
+|---|---|
+| `after-intent@<kind>/<step>` | The step's intent record is durable and anchored; the executor has not run it (and, for a once step, no witness exists yet). An irreversible step that may have started is never run again: recovery decides by inspecting its goal, and ends the operation `OutcomeUnknown` (`goal_not_observed`) when the goal is not observed. |
+| `after-witness@<kind>/<step>` | A once step's witness is durable; the executor has not run it. Recovery cannot prove the effect did not happen, so it never runs the step again and ends the operation `OutcomeUnknown` (`witness_no_effect`). |
+| `after-effect@<kind>/<step>` | The executor returned; the step's `done` record is not written. Recovery completes the step without running it again, or inspects it. |
+
+An admitted Delete on the Cloud Hypervisor executor runs the steps `stop`, `kill` (irreversible),
+`storage-delete` (irreversible) and `forget`, so for example
+`VRTG_AGENT_DEV_CRASH_AT=after-effect@delete/storage-delete` kills the agent after the
+VM's storage is gone and before the step is recorded done, and
+`after-intent@delete/kill` after the kill step's intent is durable and before the VM is
+killed. A sequence combines points, for example `before-accept,after-effect@delete/forget`
+(the `n`-th hit is not selectable: a point fires the first time it is reached after the
+earlier points of the sequence). The qualified point is reached right after its plain point,
+so a sequence naming only the plain point is unaffected. A qualifier that names no step the
+operation runs never fires. The agent's own unit tests are in
+`internal/agent/opstore/stepcrash_test.go` and
+`internal/agent/daemon/devhooks_dev_internal_test.go`.
 
 ### Storage records (development builds)
 
