@@ -86,7 +86,7 @@ repo_root() {
 validate_version() {
     local version="$1"
     [[ "$version" =~ $RELEASE_VERSION_RE ]] ||
-        die "\"${version}\" is not a release version (want vX.Y.Z or vX.Y.Z-rcN with major 0 or 1)"
+        die "\"${version}\" is not a release version (want vX.Y.Z or vX.Y.Z-alphaN, -betaN or -rcN (optionally with a dot before N), with major 0 or 1)"
 }
 
 # go_mod_content <relative go.mod path> [<commit>] prints the go.mod of the

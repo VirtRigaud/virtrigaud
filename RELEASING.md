@@ -132,8 +132,11 @@ workflow:
 - tags the Go modules at the prerelease version, which `go get ...@latest`
   does not pick while a release exists.
 
-The `latest` image tag follows `main` (the CI workflow moves it on every push
-to `main`); it is not a release alias.
+The `latest` image tag is not a prerelease alias. The CI workflow moves it on
+every push to `main`, and a stable release also moves `latest`, `X.Y` and `X`
+to its own images. A stable patch tagged on an older maintenance branch
+therefore moves `latest` and `X` back to that line: pin a full version
+(`X.Y.Z`) or a digest in production.
 
 Release builds never include development-build programs (the `virtrigaud_dev`
 build tag). A technology preview that needs them is built by its users from
