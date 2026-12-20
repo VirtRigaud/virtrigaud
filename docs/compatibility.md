@@ -49,7 +49,7 @@ original `v1alpha1` versions of the released resources were removed before
 v0.4.0; `cmd/alpha-to-beta-dryrun` now only reports that.
 
 Some resources are defined but not acted on by a controller, or are
-experimental; see the CRD table in the [README](../README.md#crds).
+experimental; see the [CRD table](features.md#crds).
 
 ### Changes within v1beta1
 

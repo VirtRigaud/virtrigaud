@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-20 23:05] - A shorter README that invites readers to try VirtRigaud
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `README.md`: rewritten as a short landing page: the VirtRigaud logo (light and dark variants), three badges (CI on `main`, latest release, licence), a short pitch, key features, how it works, current status, a quick start that matches the published Helm chart and the website's Quickstart, and links to the documentation. The clustered Cloud Hypervisor provider is described as in development only, not as available.
+- `docs/architecture.md`, `docs/compatibility.md`, `docs/provider-development.md`: links to README sections that moved now point at `docs/features.md`.
+- `docs/README.md`: lists `docs/features.md`.
+
+### Added
+- `docs/features.md`: the reference detail moved from the README (feature list, security notes, CRD table, provider feature matrix, first steps with each provider, VM migration, observability, troubleshooting, development). Its Provider examples now carry the `tls` block a Provider needs to be deployed, and its libvirt Secrets the `known_hosts` key the provider requires.
+- `docs/assets/virtrigaud-horizontal-light.svg`, `docs/assets/virtrigaud-horizontal-dark.svg`: copied unchanged from the VirtRigaud design system (Apache-2.0), so the README does not depend on another repository.
+
+### Why
+The README had grown to over 500 lines of reference detail and did not help a new reader get started. The detail is kept in `docs/` and on virtrigaud.io.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-20 13:30] - A VM whose Delete Succeeded is released after a claim conflict instead of held for good
 **Author:** @wrkode (William Rizzo)
 

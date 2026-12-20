@@ -8,6 +8,7 @@ This directory holds in-tree references that are most useful alongside the sourc
 | Path | Contents |
 |------|----------|
 | [`docs/architecture.md`](architecture.md) | Architecture overview for contributors: what VirtRigaud manages and does not, the components, how the resources relate, reconciliation, ownership and adoption, scheduling and accounting, providers, observability |
+| [`docs/features.md`](features.md) | Features, CRDs and provider support for v0.4.3, moved from the top-level README: the feature list, security notes, the CRD table, the provider feature matrix, first steps with each provider, VM migration, observability, troubleshooting and development |
 | [`docs/security/threat-model.md`](security/threat-model.md) | Security architecture and threat model: trust boundaries, assets, trust assumptions, implemented safeguards, known limitations and recommended operational controls |
 | [`docs/compatibility.md`](compatibility.md) | Versioning, supported releases, Kubernetes API, provider contract, SDK and Helm chart compatibility, and the compatibility matrix with the evidence behind each entry |
 | [`docs/provider-development.md`](provider-development.md) | In-tree and external providers, how to write a provider, and how a provider becomes part of this repository |
