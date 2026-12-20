@@ -26,10 +26,16 @@
 # To accept a finding, put `// #nosec Gxxx -- reason` on its line. Dismissing
 # the alert on GitHub does not remove it from the report.
 #
+# gosec names every file of a package by its absolute path, and its package
+# loader splits a list longer than 16383 bytes. A package whose list is split
+# is loaded in parts and looks broken. The scan therefore runs through a
+# symbolic link with a short path, wherever the checkout is.
+#
 # Environment overrides:
 #   GOSEC          gosec binary to run; installed at GOSEC_VERSION when unset
 #   GOSEC_REPORT   report file                      (default: gosec.sarif)
 #   GOSEC_TIMEOUT  time limit, as timeout(1) takes  (default: 600s)
+#   GOSEC_LIST_LIMIT  the loader's limit in bytes   (default: 16383)
 #
 # Exit status: 0 when the scan is clean, 1 otherwise.
 
@@ -40,11 +46,13 @@ set -euo pipefail
 GOSEC_VERSION="v2.30.0"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+root="$(pwd -P)"
 report="${GOSEC_REPORT:-gosec.sarif}"
 limit="${GOSEC_TIMEOUT:-600s}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
+short="${work}/r"
 
 fail() {
     echo "run-gosec: $*" >&2
@@ -62,6 +70,10 @@ fi
 # A report of an earlier run must not be taken for this one's.
 rm -f "${report}"
 
+# cd through the link sets PWD to the short path, which gosec and go use.
+ln -s "${root}" "${short}"
+cd "${short}"
+
 status=0
 timeout "${limit}" "${gosec}" \
     -fmt sarif \
@@ -76,6 +88,15 @@ timeout "${limit}" "${gosec}" \
 # log_tail: what gosec said, without its line for every package and file.
 log_tail() {
     grep -vE 'Checking (package|file): |Import directory: ' "${work}/log" | tail -n 40 >&2 || true
+}
+
+# long_packages: each package whose list of files, as gosec names them, is over
+# the limit of the package loader.
+long_packages() {
+    local limit_bytes="${GOSEC_LIST_LIMIT:-16383}"
+    go list -f '{{$d := .Dir}}{{range .GoFiles}}{{$.ImportPath}} {{$d}}/{{.}}{{"\n"}}{{end}}' ./... 2>/dev/null |
+        awk -v max="${limit_bytes}" 'NF { size[$1] += length($2) + 1 }
+            END { for (p in size) if (size[p] > max) printf "%s: %d bytes, the limit is %d\n", p, size[p], max }' || true
 }
 
 if [[ "${status}" -eq 124 ]]; then
@@ -102,6 +123,11 @@ if [[ "${findings}" -gt 0 ]]; then
 fi
 if [[ "${status}" -ne 0 ]]; then
     log_tail
+    too_long="$(long_packages)"
+    if [[ -n "${too_long}" ]]; then
+        echo "${too_long}" >&2
+        fail "the scan is incomplete: the list of files of the package(s) above is too long for gosec's package loader. Split the package; the type errors gosec reports are not in the code"
+    fi
     fail "gosec failed with exit status ${status} and reported no finding, so the scan is incomplete"
 fi
 

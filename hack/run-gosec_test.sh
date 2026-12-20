@@ -20,6 +20,7 @@ set -euo pipefail
 
 script="$(cd "$(dirname "$0")" && pwd)/run-gosec.sh"
 work="$(mktemp -d)"
+tmp="$(dirname "${work}")"
 trap 'rm -rf "${work}"' EXIT
 
 pass=0
@@ -32,6 +33,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 echo "stub gosec log line"
+if [[ -n "${STUB_PWD_FILE:-}" ]]; then pwd >"${STUB_PWD_FILE}"; fi
 sleep "${STUB_SLEEP:-0}"
 if [[ -n "${STUB_REPORT+x}" ]]; then printf '%s' "${STUB_REPORT}" >"${out}"; fi
 exit "${STUB_STATUS:-0}"
@@ -73,6 +75,14 @@ expect 1 "is not a SARIF report" "a truncated report fails" STUB_STATUS=1 STUB_R
 expect 1 "is not a SARIF report" "a report without runs fails" STUB_REPORT='{"runs":[]}'
 expect 1 "is not a SARIF report" "a report without results fails" STUB_REPORT='{"runs":[{}]}'
 expect 1 "did not finish within" "a timeout fails" GOSEC_TIMEOUT=0.2s STUB_SLEEP=5 STUB_REPORT="${clean}"
+expect 1 "too long for gosec's package loader" "a failure from a file list over the limit names the cause" \
+    GOSEC_LIST_LIMIT=1000 STUB_STATUS=1 STUB_REPORT="${clean}"
+expect 0 "no findings" "a clean scan is not affected by the limit" GOSEC_LIST_LIMIT=1000 STUB_REPORT="${clean}"
+expect 0 "no findings" "the scan runs from a short path" STUB_PWD_FILE="${work}/pwd" STUB_REPORT="${clean}"
+if [[ "$(cat "${work}/pwd")" != */r || "$(wc -c <"${work}/pwd")" -gt $((${#tmp} + 24)) ]]; then
+    fail=$((fail + 1))
+    echo "FAIL the scan ran from $(cat "${work}/pwd")" >&2
+fi
 printf '%s' "${clean}" >"${work}/r.sarif"
 expect 1 "wrote no report" "the report of an earlier run is not used" STUB_STATUS=0
 
