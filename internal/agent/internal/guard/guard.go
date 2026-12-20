@@ -1850,6 +1850,7 @@ const (
 	TimeProofAgrees Name = "time-proof-agrees"
 	// ClockResetCreditsUptime: a reset credits the uptime earned since the
 	// last tick to the catch-up budget before it moves the refill point.
+	// #nosec G101 -- a guard name, not a credential
 	ClockResetCreditsUptime Name = "clock-reset-credits-uptime"
 	// NetMACLocalUnicast: an attachment's MAC must be a locally administered unicast address.
 	NetMACLocalUnicast Name = "net-mac-local-unicast"

@@ -56,7 +56,7 @@ import (
 
 const (
 	// CredentialsPath is where the controller mounts the credentials secret
-	CredentialsPath = "/etc/virtrigaud/credentials"
+	CredentialsPath = "/etc/virtrigaud/credentials" // #nosec G101 -- a mount path, not a credential
 )
 
 // Provider implements the vSphere provider using the SDK pattern
@@ -3907,7 +3907,7 @@ func (p *Provider) exportDiskStaged(ctx context.Context, req *providerv1.ExportD
 
 	// Create a temporary directory for VMDK export
 	tempDir := fmt.Sprintf("/tmp/%s", exportID)
-	err = os.MkdirAll(tempDir, 0755)
+	err = os.MkdirAll(tempDir, 0o700)
 	if err != nil {
 		return nil, errors.NewInternal("failed to create temp directory", err)
 	}
@@ -4495,7 +4495,7 @@ func (p *Provider) ListVMs(ctx context.Context, req *providerv1.ListVMsRequest) 
 			for _, device := range vmMo.Config.Hardware.Device {
 				if disk, ok := device.(*types.VirtualDisk); ok {
 					// Get disk size in GiB
-					sizeGiB := int32(disk.CapacityInBytes / (1024 * 1024 * 1024))
+					sizeGiB := int32(disk.CapacityInBytes / (1024 * 1024 * 1024)) // #nosec G115 -- a vSphere disk is at most 62 TiB
 					if sizeGiB == 0 && disk.CapacityInBytes > 0 {
 						sizeGiB = 1 // Round up to at least 1 GiB
 					}

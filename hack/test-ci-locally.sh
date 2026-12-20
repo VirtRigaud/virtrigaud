@@ -111,42 +111,12 @@ security_job() {
     
     go mod tidy
     
-    # Install and run Gosec
-    log_info "Installing and running Gosec..."
-    go install github.com/securego/gosec/v2/cmd/gosec@v2.21.4
-    
-    export PATH="$(go env GOPATH)/bin:$PATH"
-    
-    # Run gosec with timeout and exclusions
-    timeout 300s $(go env GOPATH)/bin/gosec \
-        -fmt sarif \
-        -out gosec.sarif \
-        -exclude-dir=internal/providers/libvirt \
-        -exclude-dir=test/integration \
-        -exclude=G104,G204,G304 \
-        ./... || {
-        
-        log_info "Gosec completed. Checking results..."
-        
-        if [[ -f gosec.sarif ]]; then
-            CRITICAL_COUNT=$(grep -o '"level":"error"' gosec.sarif | wc -l || echo "0")
-            HIGH_COUNT=$(grep -o '"level":"warning"' gosec.sarif | wc -l || echo "0")
-            
-            log_info "Security scan results:"
-            log_info "   - Critical issues: $CRITICAL_COUNT"
-            log_info "   - High issues: $HIGH_COUNT"
-            
-            if [[ "$CRITICAL_COUNT" -gt 0 ]]; then
-                log_error "Critical security issues found"
-                return 1
-            else
-                log_success "No critical security issues found"
-            fi
-        else
-            log_error "SARIF file not created - gosec failed"
-            return 1
-        fi
-    }
+    log_info "Running Gosec..."
+    if ! ./hack/run-gosec.sh; then
+        log_error "Gosec check failed"
+        return 1
+    fi
+    log_success "Gosec reported no findings"
     
     # Note: We skip Trivy in local testing as it requires Docker setup
     log_warning "Skipping Trivy scan (requires Docker registry setup)"

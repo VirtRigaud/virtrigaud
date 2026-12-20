@@ -351,7 +351,7 @@ func (p *PVCStorage) Download(ctx context.Context, req DownloadRequest) (Downloa
 	if req.DestinationPath != "" {
 		// Ensure destination directory exists
 		destDir := filepath.Dir(req.DestinationPath)
-		if err := os.MkdirAll(destDir, 0755); err != nil {
+		if err := os.MkdirAll(destDir, 0o750); err != nil {
 			return DownloadResponse{}, &StorageError{
 				Type:    ErrorTypeOperationFailed,
 				Message: fmt.Sprintf("failed to create destination directory: %s", destDir),

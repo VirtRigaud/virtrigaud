@@ -157,7 +157,9 @@ between VMs on shared hardware.
   attestation and SLSA provenance, and is built for `linux/amd64` and
   `linux/arm64`. Release files are listed with SHA-256 checksums. How to
   verify them is described in [RELEASING.md](../../RELEASING.md#verifying-a-release).
-- CI runs `gosec`, Trivy (repository mode) and `govulncheck`, checks the
+- CI runs `gosec`, Trivy (repository mode) and `govulncheck`. Any `gosec`
+  finding that is not accepted in the code with a reason fails CI; the libvirt
+  provider and the rules G104, G204 and G304 are excluded. CI also checks the
   licences of Go dependencies, and verifies the DCO sign-off of pull request
   commits.
 

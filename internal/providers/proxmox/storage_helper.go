@@ -135,7 +135,7 @@ func (sm *StorageManager) uploadDirectFile(ctx context.Context, reader io.Reader
 		dir = filepath.Dir(fullPath)
 
 		// Try to create directory
-		err = os.MkdirAll(dir, 0755)
+		err = os.MkdirAll(dir, 0755) // #nosec G301 -- a Proxmox VE image directory, which the node's own services read
 		if err == nil {
 			break
 		}

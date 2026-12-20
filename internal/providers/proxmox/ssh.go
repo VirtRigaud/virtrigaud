@@ -19,13 +19,16 @@ package proxmox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 )
 
 // SSH disk DATA-plane transport for the Proxmox provider (ADR-0006 Slice 3).
@@ -67,7 +70,7 @@ const (
 	// files (token_id/token_secret) already live here (server.go); the DATA-plane
 	// SSH credential files (ssh_user/ssh_password/ssh_privatekey/known_hosts) are
 	// read from the same mount with ZERO controller/mount changes.
-	proxmoxCredentialsPath = "/etc/virtrigaud/credentials"
+	proxmoxCredentialsPath = "/etc/virtrigaud/credentials" // #nosec G101 -- a mount path, not a credential
 
 	// proxmoxKnownHostsFile is the in-pod path at which the verifying host-key
 	// material is read. It lives inside the existing credentials mount, so an
@@ -376,18 +379,63 @@ func newSSHTransport(endpoint string, logger *slog.Logger) (*sshTransport, error
 // writeProxmoxSSHPrivateKey persists the PEM private key (trimmed, single
 // trailing newline) at proxmoxSSHPrivateKeyPath with 0600 perms inside a 0700
 // dir (#249), and returns the path. It logs only the PATH, never the key bytes.
+//
+// The directory lies in the shared temporary directory, so it may exist
+// already: ensurePrivateDir refuses one that is a symbolic link or another
+// user's. The key is written to a new file that then replaces
+// proxmoxSSHPrivateKeyPath, so the key is never written through a file or a
+// link that was there before.
 func writeProxmoxSSHPrivateKey(pem string) (string, error) {
-	if err := os.MkdirAll(proxmoxSSHPrivateKeyDir, 0o700); err != nil {
-		return "", fmt.Errorf("create SSH private key directory %s: %w", proxmoxSSHPrivateKeyDir, err)
+	if err := ensurePrivateDir(proxmoxSSHPrivateKeyDir); err != nil {
+		return "", fmt.Errorf("SSH private key directory: %w", err)
 	}
-	key := strings.TrimSpace(pem) + "\n"
-	if err := os.WriteFile(proxmoxSSHPrivateKeyPath, []byte(key), 0o600); err != nil {
+	// CreateTemp opens a new file (O_EXCL) with mode 0600.
+	f, err := os.CreateTemp(proxmoxSSHPrivateKeyDir, "ssh-privatekey-*")
+	if err != nil {
+		return "", fmt.Errorf("create SSH private key file: %w", err)
+	}
+	_, err = f.WriteString(strings.TrimSpace(pem) + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), proxmoxSSHPrivateKeyPath)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
 		return "", fmt.Errorf("write SSH private key to %s: %w", proxmoxSSHPrivateKeyPath, err)
 	}
-	if err := os.Chmod(proxmoxSSHPrivateKeyPath, 0o600); err != nil {
-		return "", fmt.Errorf("chmod SSH private key %s: %w", proxmoxSSHPrivateKeyPath, err)
-	}
 	return proxmoxSSHPrivateKeyPath, nil
+}
+
+// ensurePrivateDir makes dir a directory of the current user that group and
+// others cannot access. It refuses an existing dir that is a symbolic link,
+// not a directory, or owned by another user, and removes the access of group
+// and others from one that is the current user's.
+func ensurePrivateDir(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", dir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("the owner of %s cannot be determined", dir)
+	}
+	if int64(st.Uid) != int64(os.Geteuid()) {
+		return fmt.Errorf("%s belongs to user %d, not to user %d that runs the provider", dir, st.Uid, os.Geteuid())
+	}
+	if fi.Mode().Perm() != 0o700 {
+		if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- a directory needs the execute bit
+			return fmt.Errorf("make %s private: %w", dir, err)
+		}
+	}
+	return nil
 }
 
 // ensureKeyFile materializes the SSH private key to disk on first use (when key

@@ -40,6 +40,10 @@ import (
 	"github.com/gorilla/mux"
 )
 
+// readHeaderTimeout bounds how long StartFakeServer's server waits for the
+// headers of a request.
+const readHeaderTimeout = 10 * time.Second
+
 // Server represents a fake Proxmox VE API server
 type Server struct {
 	router       *mux.Router
@@ -622,7 +626,7 @@ func (s *Server) shouldFail() bool {
 	case "always":
 		return true
 	case "random":
-		return rand.Float64() < s.config.FailureRate
+		return rand.Float64() < s.config.FailureRate // #nosec G404 -- simulated value of the test server
 	default:
 		return false
 	}
@@ -1266,7 +1270,7 @@ func (s *Server) handlePowerOp(operation string) http.HandlerFunc {
 		case "start":
 			vm.Status = "running"
 			vm.QMPStatus = "running"
-			vm.PID = rand.Intn(99999) + 1000
+			vm.PID = rand.Intn(99999) + 1000 // #nosec G404 -- simulated value of the test server
 		case "stop":
 			vm.Status = "stopped"
 			vm.QMPStatus = "stopped"
@@ -1494,7 +1498,7 @@ func (s *Server) createTaskAs(user, node, taskType, id string) string {
 		ID:        id,
 		User:      user,
 		Node:      node,
-		PID:       rand.Intn(99999) + 1000,
+		PID:       rand.Intn(99999) + 1000, // #nosec G404 -- simulated value of the test server
 		StartTime: time.Now().Unix(),
 		Status:    "running",
 		CreatedAt: time.Now(),
@@ -1894,21 +1898,22 @@ func (s *Server) handleResizeDisk(w http.ResponseWriter, r *http.Request) {
 	s.writeResponse(w, taskID)
 }
 
-// StartFakeServer starts a fake PVE server on a random port
+// StartFakeServer starts a fake PVE server on a random port of the loopback
+// interface.
 func StartFakeServer() (*Server, string, error) {
 	server := NewServer()
 
 	// Start HTTP server on random port
-	listener, err := net.Listen("tcp", ":0")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to start fake server: %w", err)
 	}
 
-	port := listener.Addr().(*net.TCPAddr).Port //nolint:errcheck // Test server port assignment
-	endpoint := fmt.Sprintf("http://localhost:%d", port)
+	endpoint := "http://" + listener.Addr().String()
+	srv := &http.Server{Handler: server, ReadHeaderTimeout: readHeaderTimeout}
 
 	go func() {
-		if err := http.Serve(listener, server); err != nil {
+		if err := srv.Serve(listener); err != nil {
 			slog.Error("Fake PVE server error", "error", err)
 		}
 	}()

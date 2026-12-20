@@ -121,7 +121,7 @@ func calculateDelay(config *RetryConfig, attempt int) time.Duration {
 	// Add jitter if enabled
 	if config.Jitter {
 		// Add random jitter up to 10% of the delay
-		jitter := delay * 0.1 * rand.Float64()
+		jitter := delay * 0.1 * rand.Float64() // #nosec G404 -- retry jitter, not a secret
 		delay += jitter
 	}
 
