@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-20 11:40] - The gosec check works in checkouts with a long path; one clock for a Host's status
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `hack/run-gosec.sh`: the scan runs through a symbolic link with a short path. gosec names every file of a package by its absolute path, and its package loader splits a list longer than 16383 bytes, so in a checkout with a long path `internal/controller` was loaded in parts and the check failed with type errors that are not in the code. CI would have reached the same limit as the package grows. When a list is still too long, the check names the package and the cause.
+- `internal/controller/host_storage.go`: `status.agentStorage.observedAt` of a Host is taken from the same clock as the rest of the host's report. In a running manager both are the wall clock, so nothing changes there. The test `TestHostReportedLabels` failed when its two passes fell into different seconds.
+
+### Added
+- `hack/run-gosec_test.sh`: cases for the short path and for a list over the limit.
+
+### Why
+The check blocks every pull request when it fails, and it failed for reasons unrelated to the code. The test failed a CI run on main.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 23:05] - The Proxmox CA bundle and the SDK client's CA file are used instead of ignored
 **Author:** @wrkode (William Rizzo)
 
