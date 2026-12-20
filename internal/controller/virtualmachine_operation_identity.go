@@ -1689,7 +1689,10 @@ func (r *VirtualMachineReconciler) confirmDeleteRelease(ctx context.Context, vm 
 
 // releaseAfterDelete removes the finalizer of a VM whose Delete attempt opID
 // Succeeded, then deletes that attempt's intent Secret (the sweeper removes
-// it if this fails).
+// it if this fails). The Secret is deleted only once the finalizer is gone:
+// while it is kept (claims not settled yet, for example after a conflict),
+// the next reconcile's confirmDeleteRelease still needs the Secret, and
+// without it the VM would be held for good.
 func (r *VirtualMachineReconciler) releaseAfterDelete(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, opID string) (ctrl.Result, error) {
 	// The claims of the deleted binding are released with the host's signed
@@ -1707,6 +1710,10 @@ func (r *VirtualMachineReconciler) releaseAfterDelete(ctx context.Context, vm *i
 	res, err := r.removeFinalizerWith(ctx, vm, forced)
 	if err != nil {
 		return res, err
+	}
+	if controllerutilContains(vm.Finalizers, infravirtrigaudiov1beta1.VirtualMachineFinalizer) {
+		// Not released yet: the intent is kept for the next attempt.
+		return res, nil
 	}
 	if derr := r.deleteIntent(ctx, ia.providerCR.Namespace, opID, vm.UID); derr != nil {
 		log.FromContext(ctx).Info("Could not remove the Delete's operation-intent Secret; the sweeper will", "error", derr.Error())

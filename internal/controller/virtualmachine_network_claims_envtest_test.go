@@ -27,6 +27,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -168,6 +169,25 @@ func keysOf(uid types.UID, alt int, address string) []netclaim.Key {
 type faultyClaims struct {
 	client.Client
 	failCreate, failStatus atomic.Bool
+	// conflictOrphan, while set, fails the next write that marks a claim
+	// Orphaned with a Conflict (as a concurrent write to the claim does),
+	// once.
+	conflictOrphan atomic.Bool
+}
+
+// staleClaims is a claim reader whose next list of claims, once armed,
+// finds none: a read that misses the claims another read then finds.
+type staleClaims struct {
+	client.Reader
+	hideNext atomic.Bool
+}
+
+func (s *staleClaims) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	if cl, ok := l.(*infravirtrigaudiov1beta1.NetworkAddressClaimList); ok && s.hideNext.CompareAndSwap(true, false) {
+		cl.Items = nil
+		return nil
+	}
+	return s.Reader.List(ctx, l, opts...)
 }
 
 var errInjected = errors.New("injected claim store fault")
@@ -192,6 +212,11 @@ func (s faultyStatus) Update(ctx context.Context, obj client.Object, opts ...cli
 	if c, ok := obj.(*infravirtrigaudiov1beta1.NetworkAddressClaim); ok && s.f.failStatus.Load() &&
 		c.Status.Phase == infravirtrigaudiov1beta1.NetworkClaimPhaseInUse {
 		return errInjected
+	}
+	if c, ok := obj.(*infravirtrigaudiov1beta1.NetworkAddressClaim); ok &&
+		c.Status.Phase == infravirtrigaudiov1beta1.NetworkClaimPhaseOrphaned && s.f.conflictOrphan.CompareAndSwap(true, false) {
+		return apierrors.NewConflict(infravirtrigaudiov1beta1.GroupVersion.WithResource("networkaddressclaims").GroupResource(),
+			c.Name, errors.New("the object has been modified"))
 	}
 	return s.SubResourceWriter.Update(ctx, obj, opts...)
 }
@@ -223,6 +248,43 @@ var _ = Describe("Network address claims of Cloud Hypervisor VMs (envtest, devel
 
 		Expect(k8sClient.Delete(ctx, vm)).To(Succeed())
 		e.waitDeleted(ctx, key)
+		Eventually(func(g Gomega) {
+			g.Expect(claimsOf(ctx, g, vm.UID)).To(BeEmpty(), "released with the host's signed deletion")
+		}, "30s", "100ms").Should(Succeed())
+	})
+
+	It("releases a VM whose claims could not be settled right after its Delete Succeeded, keeping the Delete's intent "+
+		"until the release", func() {
+		e := newClaimsEnv(ctx)
+		var f *faultyClaims
+		e.claimClient = func(c client.Client) client.Client {
+			f = &faultyClaims{Client: c}
+			return f
+		}
+		stale := &staleClaims{}
+		e.claimReader = func(r client.Reader) client.Reader {
+			stale.Reader = r
+			return stale
+		}
+		e.startManager(ctx, nil)
+		key := e.createAddressedVM(ctx, "conflict", "192.0.2.60")
+		vm := e.waitCreated(ctx, key)
+
+		// Once the Delete Succeeded, the first read of the claims misses
+		// them and the settling before the finalizer is removed then hits
+		// a conflict: the finalizer is kept, and the next reconcile must
+		// still find the Delete's intent to confirm the release.
+		Expect(k8sClient.Delete(ctx, vm)).To(Succeed())
+		Eventually(func(g Gomega) {
+			d := findAttempt(getIdentityVM(ctx, g, key), contracts.OperationKindDelete)
+			g.Expect(d).NotTo(BeNil())
+			g.Expect(d.Phase).To(Equal(infravirtrigaudiov1beta1.OperationAttemptPhaseSent))
+		}, "30s", "100ms").Should(Succeed())
+		stale.hideNext.Store(true)
+		f.conflictOrphan.Store(true)
+		e.waitDeleted(ctx, key)
+		Expect(stale.hideNext.Load()).To(BeFalse(), "a read missed the claims")
+		Expect(f.conflictOrphan.Load()).To(BeFalse(), "the conflict was injected")
 		Eventually(func(g Gomega) {
 			g.Expect(claimsOf(ctx, g, vm.UID)).To(BeEmpty(), "released with the host's signed deletion")
 		}, "30s", "100ms").Should(Succeed())

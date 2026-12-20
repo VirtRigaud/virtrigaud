@@ -99,10 +99,11 @@ type identityEnv struct {
 	eventsMu sync.Mutex
 	events   []string
 	// claims, when set, gives every manager started a network address
-	// claim store (its writes through claimClient, when set) and this
-	// policy gate.
+	// claim store (its writes through claimClient and its reads through
+	// claimReader, when set) and this policy gate.
 	claims      *netclaim.PolicyGate
 	claimClient func(client.Client) client.Client
+	claimReader func(client.Reader) client.Reader
 	// netStatusInterval, when set, replaces the pacing of the VMs'
 	// network status refresh (negative: every reconcile).
 	netStatusInterval time.Duration
@@ -446,7 +447,11 @@ func (e *identityEnv) claimStore(mgr ctrl.Manager) *netclaim.Store {
 	if e.claimClient != nil {
 		c = e.claimClient(c)
 	}
-	return &netclaim.Store{Client: c, Reader: mgr.GetAPIReader()}
+	var rd client.Reader = mgr.GetAPIReader()
+	if e.claimReader != nil {
+		rd = e.claimReader(rd)
+	}
+	return &netclaim.Store{Client: c, Reader: rd}
 }
 
 // hostAnswers is a manager's fresh state of signed host answers over trust,
