@@ -83,9 +83,25 @@ updates:
       prefix: "chore(deps)"
     ignore:
       - dependency-name: "github.com/projectbeskar/virtrigaud*"
+    # The Kubernetes libraries move together and only as far as the latest
+    # controller-runtime supports, often with a newer Go version. They have
+    # their own group so that they do not hold back the other updates.
     groups:
+      kubernetes:
+        applies-to: version-updates
+        patterns:
+          - "k8s.io/*"
+          - "sigs.k8s.io/*"
+        update-types:
+          - minor
+          - patch
       go-non-major:
         applies-to: version-updates
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "k8s.io/*"
+          - "sigs.k8s.io/*"
         update-types:
           - minor
           - patch

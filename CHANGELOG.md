@@ -5,6 +5,23 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-20 18:01] - bbolt, x/crypto, ginkgo and gomega updates; Kubernetes libraries in their own Dependabot group
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `go.mod`, `go.sum`: `go.etcd.io/bbolt` v1.5.1, `golang.org/x/crypto` v0.62.0, `github.com/onsi/ginkgo/v2` v2.38.0, `github.com/onsi/gomega` v1.45.0, and with them `golang.org/x/mod` v0.44.0, `golang.org/x/tools` v0.54.0 and `github.com/google/pprof`.
+- `.github/dependabot.yml`: minor and patch updates of `k8s.io/*` and `sigs.k8s.io/*` come in a pull request of their own.
+
+### Why
+Dependabot proposed these updates together with Kubernetes 0.38, which needs Go 1.27 and which no released controller-runtime (v0.25.3 is the latest) compiles against. The Kubernetes libraries stay at 0.37.4 until one does.
+
+### Impact
+x/crypto changes the order in which an SSH client offers its key exchange methods, so the libvirt provider's SSH connections may settle on another method than before. The set of methods offered is unchanged.
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-20 13:30] - A VM whose Delete Succeeded is released after a claim conflict instead of held for good
 **Author:** @wrkode (William Rizzo)
 
