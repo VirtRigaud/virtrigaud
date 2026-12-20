@@ -39,7 +39,8 @@ var ErrRequest = errors.New("certificate signing request refused")
 
 // ParseURIs parses the URI subject alternative names a request must carry (the
 // manager's status.agent.requestURIs): exactly the host URI identity and the
-// four enrolment record URIs, each once. It returns the parsed URIs and the
+// four enrolment record URIs, each once (and, in a development build, at
+// most one host answer key URI, WithAnswerKey). It returns the parsed URIs and the
 // host URI. Nothing but those five is accepted, so a request this package
 // builds is one the manager can authorise.
 func ParseURIs(uris []string) ([]*url.URL, string, error) {
@@ -101,6 +102,11 @@ func BuildCSR(key crypto.Signer, uris []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if ak, err := answerKeyOf(parsed, hostURI); err != nil {
+		return nil, err
+	} else if ak != nil && ak.Equal(key.Public()) {
+		return nil, fmt.Errorf("%w: the host answer key is the host key", ErrRequest)
+	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: name},
 		URIs:    parsed,
@@ -117,6 +123,39 @@ func BuildCSR(key crypto.Signer, uris []string) ([]byte, error) {
 	}
 	if err := csr.CheckSignature(); err != nil {
 		return nil, fmt.Errorf("%w: the request's signature does not verify", ErrRequest)
+	}
+	return out, nil
+}
+
+// WithAnswerKey returns uris (the Host's request URIs) with the host answer
+// key URI of answerKey (development builds) added: a request built from them
+// binds the host answer key in the enrolment record. answerKey must be an
+// ECDSA P-256 public key other than the host key; the manager refuses the
+// request otherwise.
+func WithAnswerKey(uris []string, answerKey crypto.PublicKey) ([]string, error) {
+	if !hostidentity.AnswerKeysCompiled {
+		return nil, fmt.Errorf("%w: this build does not bind host answer keys", ErrRequest)
+	}
+	_, hostURI, err := ParseURIs(uris)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range uris {
+		if hostidentity.IsAnswerKeyURI(u, hostURI) {
+			return nil, fmt.Errorf("%w: the URIs already bind a host answer key", ErrRequest)
+		}
+	}
+	der, err := hostidentity.EncodeAnswerKey(answerKey)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRequest, err)
+	}
+	td, err := hostidentity.TrustDomainOf(hostURI)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRequest, err)
+	}
+	out := append(append([]string(nil), uris...), hostidentity.AnswerKeyURI(td, der))
+	if _, _, err := ParseURIs(out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -141,4 +180,14 @@ func lenientURIs(uris []string) ([]*url.URL, string) {
 		}
 	}
 	return parsed, host
+}
+
+// answerKeyOf returns the host answer key the URIs bind (nil when none).
+func answerKeyOf(uris []*url.URL, hostURI string) (*ecdsa.PublicKey, error) {
+	rec, err := hostidentity.RecordFromURIs(uris, hostURI)
+	if err != nil {
+		return nil, nil //nolint:nilerr // the URI check above reports it, or is switched off by a mutation build
+	}
+	ak, _ := rec.AnswerPublicKey()
+	return ak, nil
 }

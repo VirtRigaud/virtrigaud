@@ -22,7 +22,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -39,6 +41,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
 
 const enrollUsage = `usage: vrtg-agent enroll <step> [flags]
@@ -153,6 +156,7 @@ func enrollCSR(args []string, log logr.Logger, stdout, stderr io.Writer, deps en
 	agentUser := fs.String("agent-user", defaultSignerAgentUser, "the agent's user (name or uid); never the signer's user")
 	out := fs.String("out", "", "where to write the request (a new file; - for standard output)")
 	urisFile := fs.String("uris-file", "", "a file with the URIs, one per line (the Host's status.agent.requestURIs)")
+	answerKeyFile := fs.String("answer-public-key-file", "", "bind this host answer key (PEM public key, from vrtg-agent answer-signer keygen) in the enrolment record: every answer is then signed by the host answer signer")
 	var uris uriList
 	fs.Var(&uris, "uri", "a URI the request must carry (repeatable): the Host's status.agent.requestURIs")
 	if err := fs.Parse(args); err != nil {
@@ -193,6 +197,17 @@ func enrollCSR(args []string, log logr.Logger, stdout, stderr io.Writer, deps en
 	if _, _, err := enrol.ParseURIs(uris); err != nil {
 		log.Error(err, "the request URIs")
 		return 2
+	}
+	if *answerKeyFile != "" {
+		ak, err := readAnswerPublicKey(*answerKeyFile, own)
+		if err != nil {
+			log.Error(err, "read --answer-public-key-file")
+			return 2
+		}
+		if uris, err = enrol.WithAnswerKey(uris, ak); err != nil {
+			log.Error(err, "bind the host answer key")
+			return 2
+		}
 	}
 	// No host key or request is made on a host the agent will refuse to
 	// start on.
@@ -375,4 +390,22 @@ func readEnrolFile(path string, uid uint32) ([]byte, error) {
 		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxEnrolFileBytes)
 	}
 	return b, nil
+}
+
+// readAnswerPublicKey reads a host answer public key file (PEM "PUBLIC
+// KEY", an ECDSA P-256 key) handed over by the answer signer's keygen.
+func readAnswerPublicKey(path string, uid uint32) (crypto.PublicKey, error) {
+	b, err := readEnrolFile(path, uid)
+	if err != nil {
+		return nil, err
+	}
+	block, rest := pem.Decode(b)
+	if block == nil || block.Type != "PUBLIC KEY" || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("not exactly one PEM PUBLIC KEY block")
+	}
+	pub, err := hostidentity.ParseAnswerKey(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	return pub, nil
 }
