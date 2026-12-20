@@ -16,7 +16,7 @@ status.
 The same API is used for every supported hypervisor, but the hypervisors
 differ. Each provider reports the capabilities it supports, and features that
 a hypervisor cannot provide are refused with a reason rather than emulated.
-The [provider feature matrix](../README.md#provider-feature-matrix) lists the
+The [provider feature matrix](features.md#provider-feature-matrix) lists the
 differences.
 
 ## What VirtRigaud does not manage

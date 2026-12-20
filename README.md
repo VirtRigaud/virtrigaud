@@ -1,513 +1,159 @@
-# VirtRigaud
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/virtrigaud-horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/virtrigaud-horizontal-light.svg">
+    <img alt="VirtRigaud" src="docs/assets/virtrigaud-horizontal-light.svg" width="420">
+  </picture>
+</p>
 
-A Kubernetes operator for managing virtual machines across multiple hypervisors.
+<p align="center">
+  <a href="https://github.com/VirtRigaud/virtrigaud/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/VirtRigaud/virtrigaud/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/VirtRigaud/virtrigaud/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/VirtRigaud/virtrigaud?sort=semver"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/VirtRigaud/virtrigaud"></a>
+</p>
 
-**Version**: v0.4.3 — [CHANGELOG](CHANGELOG.md) | [Documentation](https://virtrigaud.io/docs/)
+# VirtRigaud: Virtual Machines, the Kubernetes Way
 
-> **Upgrading from v0.3.11?** v0.4.0 carried a number of security fixes
-> since that release, several of which are breaking or change default
-> behavior (vSphere/libvirt VM-ownership checks, libvirt default cloud-init no
-> longer provisioning SSH credentials, cross-namespace clone/migration targets
-> needing a grant, `VirtualMachine.spec.providerRef` becoming immutable once
-> bound). Read **[Upgrading from v0.3.11](docs/upgrading.md)** before you
-> upgrade. Upgrading from v0.4.0 to v0.4.1 has breaking items of its own
-> (Proxmox user-data needs SSH credentials in the Provider's Secret;
-> `firmware: UEFI` on libvirt is honoured now): read
-> **[Upgrading from v0.4.0 to v0.4.1](docs/upgrading.md#upgrading-from-v040-to-v041)**.
-> Upgrading from v0.4.1 to v0.4.2 is a patch upgrade with one optional status
-> field and two manager flags added: read
-> **[Upgrading from v0.4.1 to v0.4.2](docs/upgrading.md#upgrading-from-v041-to-v042)**.
-> Upgrading from v0.4.2 to v0.4.3 is a maintenance upgrade (no CRD change)
-> that moves the default images to `ghcr.io/virtrigaud/virtrigaud/` and the Helm
-> repository to `https://virtrigaud.github.io/virtrigaud`: read
-> **[Upgrading from v0.4.2 to v0.4.3](docs/upgrading.md#upgrading-from-v042-to-v043)**.
+A Kubernetes operator that manages virtual machines on the hypervisors you
+already run: **VMware vSphere**, **Libvirt/KVM** and **Proxmox VE**.
 
-## Overview
+Describe a VM in YAML, apply it, and VirtRigaud creates and keeps it the way
+you described it: through GitOps, Kubernetes RBAC and one API across
+hypervisors. Your hypervisors stay in place.
 
-VirtRigaud is a Kubernetes operator that enables declarative management of virtual machines across different hypervisor platforms. It provides a unified API for provisioning and managing VMs on vSphere, Libvirt/KVM, and Proxmox VE through a remote gRPC provider architecture.
+## Why VirtRigaud?
 
-The manager reconciles Kubernetes custom resources; each hypervisor runs as a separate provider pod. Manager and provider pods communicate over gRPC. Credentials are scoped to the Provider CR and never flow through the manager.
+- **One API, three hypervisors** - The same `VirtualMachine`, `VMClass` and `VMImage` resources on vSphere, Libvirt/KVM and Proxmox VE, side by side in one cluster
+- **Full VM lifecycle** - Create, power, reboot, resize, delete and adopt VMs; snapshots with revert; full clones (linked clones on vSphere)
+- **Move VMs between hypervisors** - Migrate a VM's disk between any two providers, in either direction, staged through S3-compatible storage or NFS
+- **Credentials stay isolated** - Each `Provider` runs in its own pod, the only pod its credentials are mounted into; the manager talks to it over mutual TLS
+- **Honest about differences** - Each provider reports what it supports; the [capabilities matrix](https://virtrigaud.io/docs/providers/#capabilities-matrix) documents the gaps instead of hiding them
+- **Built to operate** - Prometheus metrics, a circuit breaker per Provider, and status conditions you can `kubectl wait` on
 
-VirtRigaud is for teams that run virtual machines on existing hypervisors and want to manage them the way they manage the rest of their Kubernetes estate: declaratively, through GitOps and Kubernetes RBAC, with the same API across hypervisors. The hypervisors stay in place and keep their own capabilities; each provider reports what it supports, and the differences are documented rather than hidden. See [docs/architecture.md](docs/architecture.md) for what VirtRigaud manages and what it does not.
+## How It Works
 
-## Features
+1. You create a `Provider` that points at a vCenter, a libvirt host or a Proxmox VE node
+2. The manager starts a provider pod for it and connects to it over gRPC and mutual TLS
+3. You create a `VirtualMachine` that references the Provider, a `VMClass` (size) and a `VMImage` (operating system)
+4. The manager reconciles it: the provider pod creates the VM through the hypervisor's own API
+5. Power state, IP addresses and conditions are reported back in the VM's `status`
 
-- **Multi-Hypervisor Support**: vSphere, Libvirt/KVM, and Proxmox VE simultaneously
-- **Cross-Provider VM Migration**: Storage-backend-agnostic disk migration between any two hypervisors — **S3** and **NFS** staging backends, validated across vSphere ⇄ Libvirt/KVM ⇄ Proxmox VE in **both directions** (ADR-0006). The disk is staged through object storage or an NFS export and moved with `qemu-img`; it never traverses a CSI PVC (PVC is compat-only). NFS uses qemu-img's native libnfs transport (kernel-mount on Proxmox). (v0.3.11)
-- **VM Cloning (VMClone)**: Full clones on vSphere, Proxmox and Libvirt, linked clones on vSphere only (libvirt linked clones are disabled in this release; Proxmox makes full clones only), MVP — `source.vmRef`, same-provider
-- **VMSet CRD defined; controller not yet active**: Multi-VM replica set is defined but the controller is a stub that reports `Ready=False / ControllerNotImplemented`; rolling updates and replica management are roadmap
-- **VMPlacementPolicy (reference-only)**: Placement rules (affinity, anti-affinity, resource constraints) expressed as a policy object referenced by `VirtualMachine.spec.placementRef`; no standalone enforcement controller; only the scheduler of a clustered Provider (`topology: cluster`) reads it
-- **Declarative v1beta1 API**: Stable CRDs with OpenAPI validation
-- **Cloud-Init Support**: Cross-provider VM initialisation via cloud-init
-- **Power Management**: On/Off/Graceful-Shutdown through `spec.powerState`, and one reboot per request through `spec.rebootRequestedAt` (`vrtg vm reboot`, [docs/vm-reboot.md](docs/vm-reboot.md))
-- **Async Task Tracking**: Long-running vSphere and Proxmox operations tracked via TaskStatus RPC
-- **Resource Reconfiguration**: CPU, memory, disk changes (online for vSphere/Proxmox; online for Libvirt when VM was created with `cpuHotAddEnabled`/`memoryHotAddEnabled`, otherwise power-cycle)
-- **G6 Circuit Breaker**: One circuit breaker per Provider CR for automatic failure isolation (v0.3.6+)
-- **Secure-by-default gRPC**: mTLS wired end-to-end (TLS 1.3, SNI, certwatcher hot-reload); provider pods fail closed without credentials (#147/#148, v0.3.7)
-- **Libvirt SSH host-key verification**: `known_hosts` enforced by default; TOFU removed (#149, v0.3.7)
-- **Observability**: 11 `virtrigaud_*` Prometheus metric families (1 deprecated in v0.3.6; still exposed in v0.4.3, removal scheduled for a later release)
+See [How it works](https://virtrigaud.io/how-it-works/) and the [architecture overview](docs/architecture.md).
 
-## Architecture
+## Current Status
 
-VirtRigaud uses a **Remote Provider** architecture for optimal scalability and reliability:
+**Version:** [v0.4.3](https://github.com/VirtRigaud/virtrigaud/releases/tag/v0.4.3), a maintenance release on the stable `infra.virtrigaud.io/v1beta1` API.
+It moved the images to `ghcr.io/virtrigaud/virtrigaud/` and the Helm repository to `https://virtrigaud.github.io/virtrigaud`.
+Upgrading from an older release? Read [Upgrading](docs/upgrading.md) first: some releases carry breaking changes.
 
-```mermaid
-graph TB
-    %% Kubernetes Cluster boundary
-    subgraph "Kubernetes Cluster"
-
-        %% CRDs
-        subgraph "Custom Resources (v1beta1)"
-            VM[VirtualMachine]
-            VMC[VMClass]
-            VMI[VMImage]
-            PR[Provider]
-            VMNA[VMNetworkAttachment]
-            VMSN[VMSnapshot]
-            VMSET[VMSet]
-            VMMig[VMMigration]
-            VMPP[VMPlacementPolicy]
-            VMCL[VMClone]
-        end
-
-        %% Controller
-        CTRL["VirtRigaud Manager
-        (controller + G6 CB interceptor)"]
-
-        %% Remote Providers
-        subgraph "Remote Providers (gRPC)"
-            VSP[vSphere Provider Pod]
-            LVP[Libvirt Provider Pod]
-            PXP[Proxmox Provider Pod]
-        end
-
-        %% Connections within cluster
-        VM -.-> CTRL
-        VMC -.-> CTRL
-        VMI -.-> CTRL
-        PR -.-> CTRL
-        VMNA -.-> CTRL
-
-        CTRL -->|"gRPC (G4 retry + G6 CB)"| VSP
-        CTRL -->|"gRPC (G4 retry + G6 CB)"| LVP
-        CTRL -->|"gRPC (G4 retry + G6 CB)"| PXP
-    end
-
-    %% External Infrastructure
-    subgraph "External Infrastructure"
-        subgraph "vSphere"
-            VCENTER[vCenter Server]
-        end
-        subgraph "KVM"
-            LIBVIRT[Libvirt Host]
-        end
-        subgraph "Proxmox VE"
-            PVE[Proxmox Cluster]
-        end
-    end
-
-    VSP -->|govmomi API| VCENTER
-    LVP -->|libvirt+SSH| LIBVIRT
-    PXP -->|REST API| PVE
-```
-
-### Security status (v0.4.3)
-
-The following issues were open in v0.3.6 and resolved in v0.3.7; they are closed in this release:
-
-- **mTLS wired end-to-end (#147, v0.3.7)**: manager↔provider gRPC TLS is wired through the provider `Resolver` with cert/key/CA loaded, TLS 1.3, SNI, and certwatcher hot-reload. Provider servers require and verify client certificates. Exception: the libvirt provider uses plaintext gRPC to its sidecar container and separately enforces SSH `known_hosts` — this is a documented maintainer choice, not a defect.
-- **Provider gRPC auth enforced, fail-closed (#148, v0.3.7)**: provider pods require TLS credentials and fail closed (crash-loop) at startup if credentials are absent, unless explicitly opted into insecure mode via the provider runtime config.
-- **Libvirt SSH host-key verification ON by default (#149, v0.3.7)**: the `no_verify=1` flag is removed; `known_hosts` is sourced from the credentials Secret. Trust-on-first-use (TOFU) is no longer the default.
-
-Verify these controls are correctly configured before relying on them in regulated environments. For full security guidance, see the [Security Operations Guide](https://virtrigaud.io/docs/security/).
-
-### Since v0.3.11
-
-A full codebase security review closed several cross-tenant and
-privilege-escalation issues: vSphere and libvirt `Create`/`Clone` no longer
-bind to or clone a VM/domain/template they don't own; every libvirt command
-sent over SSH is shell-quoted (closing a command-injection path) and every
-value in generated domain XML is escaped (closing an XML-injection path);
-cross-namespace `VMClone`/`VMMigration` targets require an explicit grant;
-`VirtualMachine.spec.providerRef` is immutable once a VM is bound; and libvirt
-VMs created without `spec.userData` no longer get a default SSH key or sudo
-grant. Several of these are breaking — see
-**[Upgrading from v0.3.11](docs/upgrading.md)**. The same release adds snapshot revert
-(`spec.snapshot.revertToRef`), Proxmox cloud-init storage and network handling, and an
-experimental clustered libvirt Provider; see the
-[v0.4.0 release notes](https://github.com/virtrigaud/virtrigaud/releases/tag/v0.4.0).
-
-**Treat `create` on `VMClone` as read access to the source VM's data.** A
-clone is a full copy of its source's disk and boots cloud-init user-data as
-root. On libvirt, and on Proxmox for a source created with user-data, that
-user-data can be the `VMClone`'s own
-(`spec.customization.userData.cloudInit.inline`). See
-[VM ownership: a clone's host identity](docs/vm-ownership.md#a-clones-host-identity).
-
-## CRDs
-
-The released CRDs, all `infra.virtrigaud.io/v1beta1`. API versions and compatibility rules are described in [docs/compatibility.md](docs/compatibility.md).
-
-| CRD | Short name | Controller | Description |
-|-----|-----------|------------|-------------|
-| VirtualMachine | vm | active | A virtual machine instance |
-| VMClass | vmclass | active | Resource profile (CPU, memory, disk) |
-| VMImage | vmimg | active | Base template or image reference |
-| VMNetworkAttachment | vmnet | reference-only | Network configuration referenced by `VirtualMachine.spec.networks[].networkRef`; no controller acts on it or writes its status |
-| Provider | prov | active | Hypervisor connection + runtime config |
-| VMMigration | vmmig | active | Cross-provider VM migration |
-| VMSnapshot | vmsnap | active | Snapshot lifecycle management |
-| VMClone | vmclone | active (MVP) | Cloning operations — MVP: `source.vmRef` source, same-provider, full & linked clones |
-| VMSet | vmset | not yet active | Multi-VM replica set — controller is a stub that reports `Ready=False / ControllerNotImplemented` |
-| VMPlacementPolicy | vmpp | reference-only | Placement rules (affinity, resources) — a policy object referenced by `VirtualMachine.spec.placementRef`; no standalone controller; only the scheduler of a clustered Provider reads it |
-| Host | hvh | active (experimental) | One hypervisor host of a clustered libvirt Provider (`topology: cluster`); the controller writes the provider's inventory of it to `status` |
-| HostPool | hp | active (experimental) | A pool of Hosts of a clustered libvirt Provider, from which the scheduler places VMs |
-
-Note: VMAdoption is a **controller** built into the manager, not a CRD.
-
-## Provider Feature Matrix
-
-Per the [provider documentation](https://virtrigaud.io/docs/providers/), verified against provider `GetCapabilities` responses (v0.3.11: the **NFS** migration staging backend is implemented across all three providers, both directions — alongside the **S3** backend; v0.3.9 added Libvirt Clone, ImagePrepare, online disk expansion, online reconfigure, and memory snapshots):
-
-| Feature | vSphere | Libvirt | Proxmox | Notes |
-|---------|---------|---------|---------|-------|
-| **Core Operations** | ✅ | ✅ | ✅ | Create/Delete/Power/Describe |
-| **Reconfiguration** | ✅ | ✅ | ✅ | Libvirt: online via `setvcpus/setmem --live` when VM was created with `cpuHotAddEnabled`/`memoryHotAddEnabled` (hotplug headroom provisioned at create, grows up to ~4× ceiling, vCPU hard cap 64); otherwise power-cycle ([#203]) |
-| **Disk Expansion** | ✅ | ✅ | ✅ | Libvirt: online grow via `virsh blockresize` (grow-only; desired ≤ current is a no-op) + best-effort in-guest FS grow via guest agent ([#201]) |
-| **Snapshots** | ✅ | ✅ | ✅ | Point-in-time captures |
-| **Memory Snapshots** | ✅ | ✅ | ✅ | RAM-inclusive checkpoints for a **running** VM. vSphere: `CreateSnapshot(memory=true)`. Libvirt: `snapshot-create-as` without `--disk-only`; a stopped VM is honestly downgraded to disk-only with a WARN ([#202]). |
-| **Cloning (full)** | ✅ | ✅ | ✅ | Libvirt: full copy of resolved disk path (qemu-img convert / vol-clone), same-provider ([#153]) |
-| **Linked Clones** | ✅ | ❌ | ❌ | Proxmox: every clone is a full clone; a `LinkedClone` VMClone is refused (`LinkedCloneUnsupported`). Libvirt: disabled (`SupportsLinkedClones=false`, so a `LinkedClone` VMClone is refused): the source disk is not frozen at clone time, so its writes would corrupt the clone. |
-| **Clone RPC** | ✅ | ✅ | ✅ | Libvirt Clone implemented: full copy (a linked request is refused), `source.vmRef`, same-provider ([#153]) |
-| **ImagePrepare RPC** | ✅ | ✅ | ✅ | Libvirt: import/convert image into a storage pool ([#154]) |
-| **Task Tracking** | ✅ | N/A | ✅ | Async operation monitoring |
-| **Console URLs** | ✅ | ✅ | ⚠️ | Proxmox console URL: planned |
-| **Guest Agent** | ✅ | ✅ | ✅ | IP detection and guest info |
-| **Image Import** | ✅ | ✅ | ⚠️ | Libvirt: import into storage pool ([#154]). vSphere: OVA/content library. Proxmox: URL import (`source.http`) is refused with `InvalidSpec` in this release (ADR-0009 D10); prepare a template on PVE and reference it by `source.proxmox.templateID`. |
-| **Multi-NIC** | ✅ | ✅ | ✅ | Multiple network interfaces |
-| **Circuit Breaker** | ✅ | ✅ | ✅ | One CB per Provider CR (v0.3.6) |
-| **Cross-Provider Migration** | ✅ | ✅ | ✅ | **S3 + NFS** staging backends, both directions, all pairs (ADR-0006, [#236]). vSphere stages pod-side; libvirt host-side; Proxmox node-side over SSH (NFS via kernel mount). PVC is compat-only. |
-
-[#153]: https://github.com/virtrigaud/virtrigaud/issues/153
-[#236]: https://github.com/virtrigaud/virtrigaud/issues/236
-[#154]: https://github.com/virtrigaud/virtrigaud/issues/154
-[#201]: https://github.com/virtrigaud/virtrigaud/issues/201
-[#202]: https://github.com/virtrigaud/virtrigaud/issues/202
-[#203]: https://github.com/virtrigaud/virtrigaud/issues/203
+**Experimental:** a clustered libvirt Provider (`topology: cluster`) that places VMs across a pool of hosts.
+**In development:** a clustered Cloud Hypervisor provider. It exists in development builds only and is not part of any release.
+See the [roadmap](ROADMAP.md).
 
 ## Quick Start
 
 ### Prerequisites
 
-- Kubernetes 1.25+ (1.30+ for the chart's admission policies; see the [compatibility matrix](docs/compatibility.md#compatibility-matrix))
-- Helm 3.10+
-- Go 1.26+ (for source builds only)
+- Kubernetes 1.25+ (1.30+ for the chart's admission policies; see [compatibility](docs/compatibility.md#compatibility-matrix)), with `kubectl`
+- Helm 3.8+
+- A vCenter, a libvirt/KVM host or a Proxmox VE node that the cluster can reach
 
-### Installation via Helm (Recommended)
-
-1. **Add the Helm repository**:
-   ```bash
-   helm repo add virtrigaud https://virtrigaud.github.io/virtrigaud
-   helm repo update
-   ```
-
-2. **Install VirtRigaud** (version 0.4.3):
-   ```bash
-   helm install virtrigaud virtrigaud/virtrigaud \
-     --version 0.4.3 \
-     -n virtrigaud-system --create-namespace
-   ```
-
-   CRDs are installed automatically via Helm hooks. To disable automatic CRD upgrades:
-   ```bash
-   helm install virtrigaud virtrigaud/virtrigaud \
-     --version 0.4.3 \
-     -n virtrigaud-system --create-namespace \
-     --set crdUpgrade.enabled=false
-   ```
-
-   > Providers are NOT enabled via Helm flags. Create Provider CRs (step 1 below) — the controller deploys provider pods automatically.
-
-3. **Verify the installation**:
-   ```bash
-   kubectl get pods -n virtrigaud-system
-   kubectl get crd | grep virtrigaud
-   ```
-
-4. **Upgrade**:
-   ```bash
-   helm upgrade virtrigaud virtrigaud/virtrigaud \
-     --version 0.4.3 \
-     -n virtrigaud-system
-   ```
-
-   If you carry custom values across chart versions, prefer
-   `--reset-then-reuse-values` (Helm 3.14+) over `--reuse-values` — see
-   [Upgrading from v0.3.11](docs/upgrading.md) for why, and for the breaking
-   changes in v0.4.0, v0.4.1, v0.4.2 and v0.4.3.
-
-### Development Installation
+### Install
 
 ```bash
-# Install CRDs
-make install
-
-# Run the controller locally
-make run
+helm repo add virtrigaud https://virtrigaud.github.io/virtrigaud
+helm repo update virtrigaud
+helm install virtrigaud virtrigaud/virtrigaud \
+  --version 0.4.3 \
+  --namespace virtrigaud-system --create-namespace --wait
+kubectl get pods -n virtrigaud-system
 ```
 
-Go 1.26+ is required for source builds.
+The chart installs the CRDs and the manager. You don't enable providers with
+Helm flags: you create `Provider` resources, and the manager deploys a pod for
+each one.
 
-### Using VirtRigaud
+### Create your first VM
 
-1. **Create credentials secrets**:
-
-   ```bash
-   # Libvirt — SSH key (recommended)
-   kubectl create secret generic libvirt-creds -n default \
-     --from-literal=username=your-ssh-username \
-     --from-file=ssh-privatekey=~/.ssh/id_rsa
-
-   # Libvirt — password
-   kubectl create secret generic libvirt-creds -n default \
-     --from-literal=username=your-ssh-username \
-     --from-literal=password='your-ssh-password'
-
-   # vSphere
-   kubectl create secret generic vsphere-creds -n default \
-     --from-literal=username=administrator@vsphere.local \
-     --from-literal=password='your-password'
-
-   # Proxmox VE — API token (required; keys: token_id, token_secret)
-   kubectl create secret generic proxmox-creds -n default \
-     --from-literal=token_id='virtrigaud@pve!vrtg-token' \
-     --from-literal=token_secret='xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx'
-   ```
-
-   > The Proxmox provider reads its API token from files mounted at `/etc/virtrigaud/credentials/{token_id,token_secret}`. The token is the only way it logs in: username and password login is not supported. Do NOT use `envFrom: secretRef` for Proxmox credentials — that pattern is not implemented.
-
-   > **vSphere account privileges:** the vCenter account needs **Virtual machine > Change Configuration > Advanced configuration** (`VirtualMachine.Config.AdvancedConfig`) on the target VM folder and resource pool. Every create writes an ExtraConfig owner stamp, and a create fails without that privilege. `VMImage` `templateName` must name a real vSphere template; a regular VM is never cloned. See [`docs/vm-ownership.md`](docs/vm-ownership.md#required-vcenter-privileges).
-
-2. **Create a Provider CR**:
-
-   ```yaml
-   # Libvirt/KVM
-   apiVersion: infra.virtrigaud.io/v1beta1
-   kind: Provider
-   metadata:
-     name: libvirt-kvm
-     namespace: default
-   spec:
-     type: libvirt
-     endpoint: "qemu+ssh://192.168.1.10/system"
-     credentialSecretRef:
-       name: libvirt-creds
-     runtime:
-       image: "ghcr.io/virtrigaud/virtrigaud/provider-libvirt:v0.4.3"
-       service:
-         port: 9443
-   ```
-
-   ```yaml
-   # vSphere
-   apiVersion: infra.virtrigaud.io/v1beta1
-   kind: Provider
-   metadata:
-     name: vsphere-datacenter
-     namespace: default
-   spec:
-     type: vsphere
-     endpoint: "https://vcenter.example.com:443"
-     credentialSecretRef:
-       name: vsphere-creds
-     runtime:
-       image: "ghcr.io/virtrigaud/virtrigaud/provider-vsphere:v0.4.3"
-       service:
-         port: 9443
-   ```
-
-   When you apply a Provider CR, the controller creates a dedicated Deployment and Service for the provider pod in the same namespace. Each Provider CR has isolated credentials.
-
-   > **libvirt: the host's `default` storage pool must be at
-   > `/var/lib/libvirt/images`.** The provider creates it there when it is
-   > missing, but never changes an existing pool: a `default` pool at another
-   > path fails VM creation with an actionable `InvalidSpec`. Mount shared
-   > storage at `/var/lib/libvirt/images` instead of moving the pool — see
-   > [host prerequisites](docs/clustered-provider-inventory.md#host-prerequisites).
-
-   > **libvirt: `spec.userData` is required for SSH access.** A `VirtualMachine`
-   > created without `spec.userData` gets a minimal default cloud-init that only
-   > sets the hostname and starts `qemu-guest-agent` — it does **not** create a
-   > user, an SSH key, or a sudo grant. Supply your own `spec.userData` if you
-   > need to log in.
-
-3. **Deploy a VM**:
-
-   ```bash
-   kubectl apply -f examples/vm-ubuntu-small.yaml
-   kubectl get virtualmachine -w
-   ```
-
-   See `examples/` for more examples.
-
-## VM Migration
-
-VirtRigaud migrates VMs between providers by staging the disk on a **storage-agnostic
-backend** — S3-compatible object storage or an NFS export (ADR-0006). The disk
-never traverses a CSI PVC; the source exports its native disk format and the target
-converts on import.
-
-- **S3**: the **provider pod is the S3 client**, so the bytes flow host → pod → S3 →
-  pod → host (the universal `relay` path).
-- **NFS**: the disk is staged on an NFS export and moved with `qemu-img`'s native
-  transport — libvirt (host-side) and vSphere (pod-side) use the `nfs://` libnfs
-  driver; Proxmox kernel-mounts the export (its `qemu-img` ships no libnfs). NFS
-  needs `nfs.uid/gid` set to the export owner; see [`examples/vmmigration-nfs.yaml`](examples/vmmigration-nfs.yaml).
-
-**Validated**: all three providers in **both directions** over **both backends** —
-vSphere ⇄ Libvirt/KVM ⇄ Proxmox VE (ADR-0006 Slices 1–4). The Proxmox provider
-participates as a full source and target and advertises **s3 and nfs** (not PVC: its
-disks live on the node, which a pod-mounted PVC can never reach).
-
-**Into a clustered libvirt Provider (experimental)**: a `VMMigration` may target a
-libvirt Provider with `topology: cluster` (`s3` or `nfs`, target VM in the
-migration's namespace). The target VM is created and placed first, and the disk is
-imported onto the host it was placed on. A single-host libvirt VM migrated into a
-two-host cluster over S3 and NFS was run in the lab; other sources were not. See
-[Migration into a clustered provider](docs/clustered-provider-inventory.md#migration-into-a-clustered-provider-addendum-b).
+Connect a hypervisor (credentials, a TLS certificate and a `Provider`), describe
+a size and an image, then create the VM:
 
 ```yaml
 apiVersion: infra.virtrigaud.io/v1beta1
-kind: VMMigration
+kind: VirtualMachine
 metadata:
-  name: vm-migration-example
-  namespace: default
+  name: web-01
 spec:
-  source:
-    vmRef:
-      name: source-vm
-  target:
-    name: target-vm
-    providerRef:
-      name: target-provider
-  storage:
-    type: s3
-    transferMode: relay        # relay (implemented); auto → relay
-    s3:
-      bucket: virtrigaud
-      endpoint: http://minio.example:9000   # omit for AWS S3
-      region: us-east-1
-      usePathStyle: true                     # true for MinIO/Ceph/rustfs; false for AWS
-      credentialsSecretRef:
-        name: s3-migration-credentials       # keys: accessKeyID, secretAccessKey
+  providerRef:
+    name: libvirt-lab
+  classRef:
+    name: web-tier
+  imageRef:
+    name: ubuntu-24
+  powerState: "On"
 ```
-
-> A legacy `storage.type: pvc` model (ReadWriteMany StorageClass) remains for the
-> vSphere/libvirt directions but is compat-only — it does not work for Proxmox or
-> for host-resident libvirt disks. See [`examples/migration/`](examples/migration/)
-> for per-direction examples.
-
-> **Cross-namespace targets need a grant on the target namespace.** A
-> `VMMigration` or `VMClone` creates its VM in its own namespace unless
-> `spec.target.namespace` names another one. Another namespace is used only if
-> it carries `infra.virtrigaud.io/allowed-source-namespaces` listing the source
-> namespace. Whoever can update that `Namespace` can set the annotation.
-> Without that annotation the object waits with `Ready=False` /
-> `TargetNamespaceNotAllowed` and creates nothing there. A migration's
-> `spec.source.providerRef`, if set, must name the source VM's own Provider.
-> See [`docs/cross-namespace-targets.md`](docs/cross-namespace-targets.md).
-
-> **Cross-namespace `Provider`, `VMClass` and `VMImage` references need a
-> grant on the referenced object.** A `VirtualMachine` (and the clones,
-> migrations and snapshots that act on it) may use one in another namespace
-> only if its `spec.consumerNamespaceSelector` selects the referencing
-> namespace; unset means its own namespace only, `{}` means every namespace.
-> Otherwise the object waits with `Ready=False` / `ConsumerNotAllowed` and no
-> provider call is made. **Breaking on upgrade:** set the selector on shared
-> objects after applying the new CRDs and before rolling the manager. See
-> [`docs/cross-namespace-references.md`](docs/cross-namespace-references.md).
-
-For full migration documentation including provider restart behaviour, see the [Migration Guide](https://virtrigaud.io/docs/migration/).
-
-## Observability
-
-The manager exposes Prometheus metrics at `:8080/metrics` (HTTP by default; flip `--metrics-secure=true` for HTTPS).
-
-11 of 12 `virtrigaud_*` metric families are active. `virtrigaud_queue_depth` was deprecated in v0.3.6 (use `workqueue_depth{name}` instead); it is still exposed in v0.4.3 and removal is scheduled for a later release.
-
-For the full metric catalog see [Observability](https://virtrigaud.io/docs/operate/observability/).
-
-## Troubleshooting
-
-### Missing CRDs after Helm install
 
 ```bash
-# Check if CRDs were skipped
-helm get values virtrigaud -n virtrigaud-system | grep skip-crds
-
-# Manually install CRDs
-kubectl apply -f charts/virtrigaud/crds/
-
-# Or reinstall
-helm uninstall virtrigaud -n virtrigaud-system
-helm install virtrigaud virtrigaud/virtrigaud --version 0.4.3 \
-  -n virtrigaud-system --create-namespace
+kubectl apply -f web-01.yaml
+kubectl get virtualmachine web-01 -w
 ```
 
-## Development
-
-### Building
-
-```bash
-make build          # Build the manager binary (requires Go 1.26+)
-make docker-build   # Build container image
-make test           # Run unit tests
-make generate manifests  # Regenerate CRDs and DeepCopy
-```
-
-### Local Testing
-
-```bash
-# Quick lint check (before every commit)
-./hack/test-lint-locally.sh
-
-# Comprehensive CI testing (before PRs)
-./hack/test-ci-locally.sh
-
-# Test Helm charts with Kind cluster
-./hack/test-helm-locally.sh
-```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md#testing) for the full set of tests and local checks.
+The **[Quickstart](https://virtrigaud.io/docs/start/quickstart/)** walks
+through every step on a libvirt/KVM host, from an empty cluster to a running
+VM, and shows what changes on vSphere and Proxmox VE. More manifests are in
+[`examples/`](examples/).
 
 ## Documentation
 
-Primary documentation: **[https://virtrigaud.io/docs/](https://virtrigaud.io/docs/)**
+The user documentation is at **[virtrigaud.io/docs](https://virtrigaud.io/docs/)**:
 
-In-tree references: [`docs/`](docs/README.md), including the [architecture overview](docs/architecture.md), the [security architecture and threat model](docs/security/threat-model.md), [compatibility and support](docs/compatibility.md) and the design decisions in [`docs/adr/`](docs/adr/README.md).
+- [Quickstart](https://virtrigaud.io/docs/start/quickstart/) - From an empty cluster to a running VM
+- [Install](https://virtrigaud.io/docs/start/install/) - Helm values, CRD upgrades, admission webhooks
+- [Providers](https://virtrigaud.io/docs/providers/) - Connect vSphere, Libvirt/KVM and Proxmox VE; capabilities matrix
+- [Virtual machines](https://virtrigaud.io/docs/vms/create/) - Create, power, resize, snapshot and clone VMs
+- [Migration](https://virtrigaud.io/docs/migration/) - Move VMs between hypervisors
+- [Security](https://virtrigaud.io/docs/security/) - Security model, credentials, mutual TLS, network policies
+- [Operate](https://virtrigaud.io/docs/operate/observability/) - Metrics, failure handling, upgrades, troubleshooting
+- [Reference](https://virtrigaud.io/docs/reference/resources/) - Custom resources, Helm values, CLI, metrics, provider contract
+
+In this repository:
+
+- [Features, CRDs and provider support](docs/features.md) - Feature list, CRD table, provider feature matrix, migration and troubleshooting notes
+- [Architecture](docs/architecture.md), [compatibility](docs/compatibility.md) and [upgrading](docs/upgrading.md)
+- [Security architecture and threat model](docs/security/threat-model.md)
+- [Design decisions (ADRs)](docs/adr/README.md) and the full [in-tree docs index](docs/README.md)
+- [CHANGELOG](CHANGELOG.md)
+
+## Development
+
+```bash
+git clone https://github.com/VirtRigaud/virtrigaud.git
+cd virtrigaud
+make build
+make test
+```
+
+Go 1.26+ is required. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full set
+of checks, and [writing a provider](docs/provider-development.md) to add a
+hypervisor.
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and submit changes, and [docs/provider-development.md](docs/provider-development.md) for writing a provider. The [roadmap](ROADMAP.md) lists current priorities and areas where help is welcome.
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[roadmap](ROADMAP.md) for where help is most useful.
 
-## Getting help
+Found a security issue? Please report it privately, as described in
+[SECURITY.md](SECURITY.md); do not open a public issue.
 
-See [SUPPORT.md](SUPPORT.md). Report security vulnerabilities privately, as described in [SECURITY.md](SECURITY.md); do not open a public issue.
-
-## Governance
-
-How the project makes decisions, and how contributors become maintainers, is described in [GOVERNANCE.md](GOVERNANCE.md). Releases follow [RELEASING.md](RELEASING.md). All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
-
-## Adopters
-
-Organizations using VirtRigaud are listed in [ADOPTERS.md](ADOPTERS.md). If you use it, please add yours.
-
-## Maintainers
-
-VirtRigaud is maintained by **William Rizzo** ([@wrkode](https://github.com/wrkode)).
-The authoritative list of active maintainers is [MAINTAINERS.md](MAINTAINERS.md);
-former maintainers are acknowledged in [EMERITUS.md](EMERITUS.md).
+This project follows a [Code of Conduct](CODE_OF_CONDUCT.md) and its
+[governance](GOVERNANCE.md). See [MAINTAINERS.md](MAINTAINERS.md) for who
+maintains it, and [SUPPORT.md](SUPPORT.md) for getting help. If you use
+VirtRigaud, please add your organization to [ADOPTERS.md](ADOPTERS.md).
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+Apache License 2.0 - see [LICENSE](LICENSE).
+
+---
+
+**VirtRigaud** - Declarative virtual machines on the hypervisors you already run.

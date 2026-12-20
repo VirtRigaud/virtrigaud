@@ -24,7 +24,7 @@ and keeps them in step with every change to the provider contract.
 | Mock | Testing only | No published image; build it from `cmd/provider-mock/Dockerfile` |
 
 The capabilities each provider reports are listed in the
-[provider feature matrix](../README.md#provider-feature-matrix). The
+[provider feature matrix](features.md#provider-feature-matrix). The
 `maturity` values in [`providers/catalog.yaml`](../providers/catalog.yaml) are
 the project's own assessment; they are not the result of a conformance run.
 
