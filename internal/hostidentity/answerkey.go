@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // The host answer key (development builds only). An enrolment record may
@@ -154,4 +155,33 @@ func answerVerificationKey(rec Record, leaf *ecdsa.PublicKey) (*ecdsa.PublicKey,
 		return nil, fmt.Errorf("%w: the answer key is the certificate's own key", ErrAnswerKey)
 	}
 	return pub, nil
+}
+
+// AnswerKeyOfCertificate returns the host answer key a certificate's
+// enrolment record binds (its answer key URI, under any trust domain), and
+// false when it carries none. Two answer key URIs, or one that does not
+// decode, are an error. A release build finds none (AnswerKeysCompiled).
+func AnswerKeyOfCertificate(leaf *x509.Certificate) ([]byte, bool, error) {
+	if leaf == nil || !AnswerKeysCompiled {
+		return nil, false, nil
+	}
+	var found []byte
+	for _, u := range leaf.URIs {
+		if u == nil || u.Scheme != hostURIScheme {
+			continue
+		}
+		v, ok := strings.CutPrefix(u.Path, RecordPathPrefix+RecordKindAnswerKey+"/")
+		if !ok {
+			continue
+		}
+		if found != nil {
+			return nil, false, fmt.Errorf("%w: two answer key URIs", ErrAnswerKey)
+		}
+		der, err := decodeAnswerKeyValue(v)
+		if err != nil {
+			return nil, false, err
+		}
+		found = der
+	}
+	return found, found != nil, nil
 }

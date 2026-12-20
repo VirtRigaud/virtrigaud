@@ -157,6 +157,22 @@ var ErrNoAnswer = errors.New("no signed answer can be made")
 // ErrSign is wrapped by every signing failure.
 var ErrSign = errors.New("sign host answer")
 
+// ErrNoAnswerSigner is wrapped, with ErrSign, when the host certificate's
+// enrolment record binds a host answer key and the signer given is not the
+// answer signer of that key (development builds): nothing is signed with
+// another key instead.
+var ErrNoAnswerSigner = errors.New("the enrolment binds a host answer key and its answer signer is not in use")
+
+// MessageSigner is the host answer signer's view (package answersigner): it
+// signs whole host answers, never a digest. A host whose certificate binds a
+// host answer key signs every answer, receipt and renewal request with it.
+type MessageSigner interface {
+	crypto.Signer
+	// SignMessage returns the signature over the signature input of body of
+	// bodyType (SignatureInput), ASN.1 DER.
+	SignMessage(bodyType string, body []byte) ([]byte, error)
+}
+
 // ErrInvalidInventory is wrapped when an inventory breaks a field rule: the
 // answer is not made with it, and nothing that breaks a rule is signed. The
 // error also wraps inventory.ErrTooLarge when the cause is the size bound.
@@ -189,7 +205,9 @@ var bodyTypes = []string{BodyTypeOperationAnswer, BodyTypeVMAnswer, BodyTypeHost
 	BodyTypeAuthorityAnswer}
 
 // Sign serialises body and signs it with signer, whose public key must be the
-// ECDSA P-256 key certDER certifies, for a host in identity mode (SignAs).
+// ECDSA P-256 key certDER certifies, or, when certDER's enrolment record
+// binds a host answer key, a MessageSigner of that key, for a host in
+// identity mode (SignAs).
 // The signature is verified before it is returned.
 func Sign(signer crypto.Signer, certDER []byte, body proto.Message) (*providerv1.SignedBlob, error) {
 	return SignAs(signer, certDER, hostidentity.Record{Mode: hostidentity.ModeIdentity}, body)
@@ -235,9 +253,30 @@ func signBody(signer crypto.Signer, certDER []byte, bodyType string, body proto.
 	if err != nil {
 		return nil, fmt.Errorf("%w: signer certificate does not parse", ErrSign)
 	}
-	pub, ok := signer.Public().(*ecdsa.PublicKey)
-	if !ok || pub.Curve != elliptic.P256() || !pub.Equal(cert.PublicKey) {
-		return nil, fmt.Errorf("%w: the signer is not the ECDSA P-256 key of the certificate", ErrSign)
+	// An enrolment whose record binds a host answer key signs with the
+	// answer signer only, never with the certificate's key; one that binds
+	// none signs with the certificate's key, never with an answer signer.
+	answerKeyDER, bound, err := hostidentity.AnswerKeyOfCertificate(cert)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSign, err)
+	}
+	ms, isMessageSigner := signer.(MessageSigner)
+	var pub *ecdsa.PublicKey
+	if bound {
+		ak, err := hostidentity.ParseAnswerKey(answerKeyDER)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrSign, err)
+		}
+		if !isMessageSigner || !ak.Equal(signer.Public()) {
+			return nil, fmt.Errorf("%w: %w", ErrSign, ErrNoAnswerSigner)
+		}
+		pub = ak
+	} else {
+		k, ok := signer.Public().(*ecdsa.PublicKey)
+		if isMessageSigner || !ok || k.Curve != elliptic.P256() || !k.Equal(cert.PublicKey) {
+			return nil, fmt.Errorf("%w: the signer is not the ECDSA P-256 key of the certificate", ErrSign)
+		}
+		pub = k
 	}
 	if ha, ok := body.(*providerv1.HostAnswer); ok && ha.GetInventory() != nil && !guard.Off(guard.InventoryValidate) {
 		// Whatever built the answer, an inventory that breaks a field rule is
@@ -255,7 +294,12 @@ func signBody(signer crypto.Signer, certDER []byte, bodyType string, body proto.
 		return nil, err
 	}
 	digest := sha256.Sum256(m)
-	sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	var sig []byte
+	if bound {
+		sig, err = ms.SignMessage(bodyType, raw)
+	} else {
+		sig, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSign, err)
 	}
