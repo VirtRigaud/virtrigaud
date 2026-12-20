@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Package answer makes a per-host agent's signed host answers: the exact
-// bytes of an answer body, signed by the host key under a fixed domain
-// separator, in a provider.v1.SignedBlob that a Provider relays unchanged and
+// bytes of an answer body, signed by the host key (or, for an enrolment whose
+// record binds a host answer key, by the host answer signer: MessageSigner)
+// under a fixed domain separator, in a provider.v1.SignedBlob that a Provider relays unchanged and
 // a manager verifies without trusting the Provider.
 //
 // The signature input is the 26 bytes "virtrigaud.host-signed.v1" and a zero

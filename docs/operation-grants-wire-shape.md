@@ -229,7 +229,10 @@ body
 The signature is ECDSA P-256 over the SHA-256 digest of that input, ASN.1 DER encoded,
 with `s` at most half the curve order. There is no algorithm field: the algorithm is
 fixed by the type of the key in `signer_certificate`, and the only type accepted is
-ECDSA P-256. Limits: `body_type` at most 64 bytes, `body` at most 64 KiB, `signature`
+ECDSA P-256. The key is the one `signer_certificate` certifies, unless the certificate's
+enrolment record binds a host answer key (an `answerkey` record URI, development builds
+only): then the signature is verified under that answer key only, never under the
+certificate's key. Limits: `body_type` at most 64 bytes, `body` at most 64 KiB, `signature`
 at most 160 bytes, `signer_certificate` at most 8 KiB.
 
 Test vector (it pins the framing only; its body is not a complete answer, so a verifier
@@ -412,7 +415,9 @@ host. It offers the renewal in the signed answer of a `GetHostInfo` that asked f
 - **Signature.** `pending_renewal` is a `SignedBlob` whose `body_type` is
   `provider.v1.RenewalRequest`, signed over the same signature input as the answers
   (domain separator `virtrigaud.host-signed.v1`), by the key of the host's current
-  identity certificate. Its `signer_certificate` is exactly the answer's. This is the
+  identity certificate (or, for an enrolment whose record binds a host answer key,
+  development builds, by that answer key, as every answer of it is). Its
+  `signer_certificate` is exactly the answer's. This is the
   proof that the holder of the pinned key asks for the renewal; the
   `certificate_request` inside is signed by the new key, which is the proof of
   possession of the new key. The current key never signs the PKCS #10 structure

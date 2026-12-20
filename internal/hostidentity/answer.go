@@ -316,7 +316,8 @@ func refuse(format string, args ...any) error {
 // host URI exp names and one enrolment record; it chains to exp.Anchors for
 // server authentication at exp.Now; its key is one of exp.Pins; the
 // signature over AnswerSignatureInput is a low-S DER ECDSA signature that
-// verifies; the body decodes with no unknown field in it or any nested
+// verifies under the certificate's key, or, when the certificate's record
+// binds a host answer key, under that key only; the body decodes with no unknown field in it or any nested
 // message, no undefined enum value, no field reserved for the host ledger
 // protocol (CheckNoLedgerFields) or for host-scoped fencing
 // (CheckNoFencingFields), and every field rule of its type; the

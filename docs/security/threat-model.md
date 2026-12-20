@@ -218,6 +218,17 @@ are built only with the `virtrigaud_dev` tag. Their design:
   and sign the answers they return
   ([docs/host-agent-enrolment.md](../host-agent-enrolment.md),
   [docs/per-host-agent-development.md](../per-host-agent-development.md)).
+- The host key is held by a signer process the agent reaches over a local
+  socket; it is a digest oracle, so it stops the key being copied out of the
+  agent, not a compromised agent from asking for signatures. A host can also
+  be enrolled with a separate host answer key, bound in its enrolment record
+  and held by a second process that never terminates TLS and signs only
+  well-formed, domain-separated host answers. The manager then verifies that
+  host's answers under the answer key only. This removes the TLS stack's
+  signing path from answer signing and keeps the answer key out of the agent
+  process. It does not stop code running as the agent's user from having
+  answers of its choosing signed, and a root compromise of the host defeats
+  both signers ([docs/per-host-agent-development.md](../per-host-agent-development.md)).
 - Host-scoped fencing lets an agent refuse an operation sent by a manager that
   has lost its leadership, using a per-Provider epoch. Parts of it are not
   implemented yet; see [docs/fencing-authority.md](../fencing-authority.md)
