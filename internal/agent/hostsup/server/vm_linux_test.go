@@ -118,8 +118,9 @@ func (h *spawnHarness) listener() int {
 // vmFDs opens a VMM spawn's descriptors: stdout and stderr pipes, the API
 // listener and the VM's binding directory (read-only) on the pool.
 func (h *spawnHarness) vmFDs() []int {
+	// spawnFDs closes all of its descriptors with the test, the unused one
+	// too: closing it here as well would close whatever reused its number.
 	fds := h.spawnFDs(unix.O_RDONLY)
-	_ = unix.Close(fds[2])
 	return []int{fds[0], fds[1], h.listener(), h.bindingDir()}
 }
 

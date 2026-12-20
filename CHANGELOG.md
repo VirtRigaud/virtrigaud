@@ -23,6 +23,25 @@ A long-running test left two VMs stuck in `Deleting` after a single conflicting 
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-20 13:29] - An interrupted poll no longer looks like a VM's exit (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/hostsup/server/vm_linux.go`: a signal can interrupt a poll, and the host helper took that error for an answer. While it watched a VMM it had adopted after a restart, it could forget the VMM although it still ran; while it checked whether the requester of a SPAWN was still connected, it could refuse the SPAWN with "the requester is gone". The poll is now made again.
+- `internal/agent/hostsup/server/vm_linux_test.go`: a test descriptor was closed twice, the second time possibly after its number was in use again.
+
+### Added
+- `internal/agent/hostsup/server/vm_poll_linux_test.go`: tests that poll under constant signals.
+
+### Why
+The Go runtime signals its own threads, so this happens in normal operation. `TestVMAdoptionAfterRestart` failed a CI run on main with the error this causes. A SPAWN for a VM whose VMM was forgotten is still refused while the VM's cgroup holds a process.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-20 11:40] - The gosec check works in checkouts with a long path; one clock for a Host's status
 **Author:** @wrkode (William Rizzo)
 

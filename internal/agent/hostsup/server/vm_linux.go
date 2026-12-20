@@ -715,12 +715,25 @@ func peerGone(c interface {
 	gone := false
 	if err := rc.Control(func(fd uintptr) {
 		p := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLRDHUP}} // #nosec G115 -- a descriptor number
-		n, err := unix.Poll(p, 0)
+		n, err := pollNow(unix.Poll, p)
 		gone = err != nil || (n > 0 && p[0].Revents&(unix.POLLHUP|unix.POLLRDHUP|unix.POLLERR) != 0)
 	}); err != nil {
 		return true
 	}
 	return gone
+}
+
+// pollNow asks poll (unix.Poll) for the state of p without waiting. A signal
+// can interrupt even a poll that does not wait, and the Go runtime signals
+// its own threads to preempt them: EINTR says nothing about p, so the call is
+// made again.
+func pollNow(poll func([]unix.PollFd, int) (int, error), p []unix.PollFd) (int, error) {
+	for {
+		n, err := poll(p, 0)
+		if !errors.Is(err, unix.EINTR) {
+			return n, err
+		}
+	}
 }
 
 // clearNonblock clears O_NONBLOCK on the socket descriptors of a spawn.
@@ -861,7 +874,7 @@ func waitReadable(f *os.File) {
 	}
 	_ = rc.Read(func(fd uintptr) bool {
 		p := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}} // #nosec G115 -- a descriptor number
-		n, err := unix.Poll(p, 0)
+		n, err := pollNow(unix.Poll, p)
 		return err != nil || n > 0
 	})
 }
