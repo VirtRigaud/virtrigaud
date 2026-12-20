@@ -57,6 +57,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/resilience"
 	"github.com/projectbeskar/virtrigaud/internal/runtime/remote"
 	storagemigration "github.com/projectbeskar/virtrigaud/internal/storage/migration"
+	transportgrpc "github.com/projectbeskar/virtrigaud/internal/transport/grpc"
 	"github.com/projectbeskar/virtrigaud/internal/version"
 )
 
@@ -97,6 +98,10 @@ func versionString() string {
 // Go's TLS 1.2+ defaults are safe and over-specifying ciphers is a maintenance
 // hazard (stale suites outlive their security rationale).
 const tlsVersionFloor = tls.VersionTLS12
+
+// devGrantCaptureDirFlagName is the development flag that captures every
+// signed operation the manager sends (see transportgrpc.SetGrantCaptureDir).
+const devGrantCaptureDirFlagName = "dev-grant-capture-dir"
 
 // enforceTLSMinVersion is a tls.Config mutator that pins the minimum negotiated
 // TLS version to tlsVersionFloor. It is added to the shared tlsOpts slice that
@@ -259,6 +264,10 @@ func main() {
 			"reconcile reaches a point of an operation attempt's lifecycle, or a fencing term start reaches a term-start "+
 			"point (these need fencing enabled), as <point>[:<n>], for crash tests in a lab. "+
 			"Points: "+strings.Join(controller.DevCrashPointNames(), ", ")+".")
+	var devGrantCaptureDir string
+	flag.StringVar(&devGrantCaptureDir, devGrantCaptureDirFlagName, "",
+		devOnly+"Write every signed operation the manager sends (its request bytes and signed grant) to a file in this "+
+			"directory (mode 0700), so that a lab tool can deliver the same grant again later (agent-labpki replay).")
 	flag.StringVar(&hostEnrolmentFlags.Namespace, controller.DevHostEnrolmentNamespaceFlagName, "",
 		devOnly+"Namespace of the per-host agent enrolment CertificateRequests (the host-agent issuer's namespace). "+
 			"Setting it enables per-host agent enrolment; it needs the development operation signer.")
@@ -363,6 +372,17 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "invalid --"+controller.DevCrashAtFlagName)
 		os.Exit(1)
+	}
+
+	// The development grant capture: refused by a release build, and an
+	// invalid directory stops the manager.
+	if err = transportgrpc.SetGrantCaptureDir(devGrantCaptureDir); err != nil {
+		setupLog.Error(err, "invalid --"+devGrantCaptureDirFlagName)
+		os.Exit(1)
+	}
+	if devGrantCaptureDir != "" {
+		setupLog.Info("DEVELOPMENT: every signed operation this manager sends is also written to a capture file; "+
+			"the files hold signed grants", "flag", "--"+devGrantCaptureDirFlagName, "dir", devGrantCaptureDir)
 	}
 
 	// The administrator's disk-size ceiling, checked before anything else
