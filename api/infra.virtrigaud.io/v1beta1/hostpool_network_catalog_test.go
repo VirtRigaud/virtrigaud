@@ -81,6 +81,8 @@ func TestValidateNetworkCatalogEntry_Valid(t *testing.T) {
 			Name: "lab", PhysicalNetwork: "lab", Segmentation: &NetworkSegmentation{Mode: NetworkSegmentationUntagged},
 			MTU: ptr.To[int32](9216), AntiSpoof: NetworkAntiSpoofNone,
 		},
+		// Its selector is refused by ValidateNetworkCatalogSharing, not
+		// here: the entry itself stays valid for the HostPool's namespace.
 		"strict with ipv6 only": func() PoolNetworkRef {
 			e := catalogEntry("tenant-a", nil, v6Policy([]string{"2001:db8::/64"}))
 			e.AntiSpoof = NetworkAntiSpoofStrict

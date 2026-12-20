@@ -31,9 +31,11 @@ import (
 // spec.networks (items with physicalNetwork set) at the parse level the CRD
 // cannot express portably: CIDR syntax and canonical form, IP family,
 // overlapping prefixes and reserved items outside every prefix
-// (ValidateNetworkCatalogEntry). It also repeats the CRD's entry shape rules
-// and the immutability of an entry's physicalNetwork, segmentation, mtu and
-// antiSpoof (ValidateNetworkCatalogImmutable) so the refusal names the entry.
+// (ValidateNetworkCatalogEntry). It also repeats the CRD's entry shape rules,
+// the namespace grant rules (ValidateNetworkCatalogSharing: no
+// consumerNamespaceSelector on a Strict entry with ipv6 prefixes) and the
+// immutability of an entry's physicalNetwork, segmentation, mtu and antiSpoof
+// (ValidateNetworkCatalogImmutable) so the refusal names the entry.
 //
 // It ratchets: on an update only the entries that are new or changed are
 // checked, so a HostPool stored before the webhook existed (or while it was
@@ -109,6 +111,7 @@ func ValidateHostPoolNetworks(oldNetworks, newNetworks []PoolNetworkRef) field.E
 			continue
 		}
 		errs = append(errs, ValidateNetworkCatalogEntry(path.Index(i), n)...)
+		errs = append(errs, ValidateNetworkCatalogSharing(path.Index(i), n)...)
 	}
 	// A descriptive item that reuses a catalogue entry's name is a
 	// duplicate too (the CRD rule counts every item of that name).

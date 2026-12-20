@@ -1,0 +1,116 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/netcatalog"
+)
+
+// strictGateWorld is a cloudhypervisor Provider in "infra" whose HostPool's
+// catalogue entry "prod" is Strict with the given IPv6 prefixes (and an IPv4
+// prefix), granted by its selector to namespaces labelled team=a, as stored
+// before the HostPool admission rules refused such a selector (the fake
+// client runs no CRD rule). Namespace "tenant" is labelled team=a.
+func strictGateWorld(t *testing.T, v6 []string) (*VirtualMachineReconciler, *infravirtrigaudiov1beta1.Provider) {
+	t.Helper()
+	prov := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "ch", Namespace: "infra", UID: "prov-uid"},
+		Spec: infravirtrigaudiov1beta1.ProviderSpec{Type: infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor}}
+	entry := infravirtrigaudiov1beta1.PoolNetworkRef{Name: "prod", PhysicalNetwork: "datacenter",
+		Segmentation: &infravirtrigaudiov1beta1.NetworkSegmentation{Mode: infravirtrigaudiov1beta1.NetworkSegmentationAccess, VLANID: ptr.To[int32](120)},
+		MTU:          ptr.To[int32](9000), AntiSpoof: infravirtrigaudiov1beta1.NetworkAntiSpoofStrict,
+		IPv4:                      &infravirtrigaudiov1beta1.CatalogAddressPolicy{Prefixes: []string{"192.0.2.0/24"}},
+		ConsumerNamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}}}
+	if len(v6) > 0 {
+		entry.IPv6 = &infravirtrigaudiov1beta1.CatalogAddressPolicy{Prefixes: v6}
+	}
+	pool := &infravirtrigaudiov1beta1.HostPool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "infra"},
+		Spec: infravirtrigaudiov1beta1.HostPoolSpec{ProviderRef: infravirtrigaudiov1beta1.LocalObjectReference{Name: "ch"},
+			Networks: []infravirtrigaudiov1beta1.PoolNetworkRef{entry}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant", Labels: map[string]string{"team": "a"}}}
+	c := fake.NewClientBuilder().WithScheme(coverageTestScheme(t)).WithObjects(prov, pool, ns).Build()
+	return &VirtualMachineReconciler{Client: c}, prov
+}
+
+// TestResolveNetworkGate_StrictIPv6SingleNamespace: on a stored Strict entry
+// with IPv6 prefixes whose selector selects a second namespace, that
+// namespace's VM is refused (NetworkAuthorized False,
+// StrictIPv6SingleNamespace) and gets no authorisation, before and after it
+// was placed; a VM of the HostPool's namespace is authorised; an IPv4-only
+// Strict entry is still shared.
+func TestResolveNetworkGate_StrictIPv6SingleNamespace(t *testing.T) {
+	if !netcatalog.ActsOnCatalogue {
+		t.Skip("release builds refuse every catalogue VM (DevelopmentBuildRequired)")
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		v6     []string
+		ns     string
+		placed bool
+		want   string
+	}{
+		{"second namespace", []string{"2001:db8::/64"}, "tenant", false, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+		{"second namespace, already placed", []string{"2001:db8::/64"}, "tenant", true, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+		{"the HostPool's namespace", []string{"2001:db8::/64"}, "infra", false, k8s.ReasonNetworkAuthorized},
+		{"the HostPool's namespace, already placed", []string{"2001:db8::/64"}, "infra", true, k8s.ReasonNetworkAuthorized},
+		{"second namespace, IPv4-only Strict entry", nil, "tenant", false, k8s.ReasonNetworkAuthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, prov := strictGateWorld(t, tc.v6)
+			vm, atts := netGateVM()
+			vm.Namespace = tc.ns
+			if tc.placed {
+				vm.Status.ID = "vm-id"
+			}
+			g, err := r.resolveNetworkGate(ctx, vm, prov, atts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g.decision.Reason != tc.want {
+				t.Fatalf("reason = %q (%s), want %q", g.decision.Reason, g.decision.Message, tc.want)
+			}
+			refused := tc.want != k8s.ReasonNetworkAuthorized
+			if g.authorized() == refused {
+				t.Fatalf("authorized() = %v", g.authorized())
+			}
+			// Nothing is sent to a host for a refused VM.
+			if auth := networkAuthorizationFor(g); (auth != nil) == refused {
+				t.Fatalf("authorisation = %v for reason %q", auth, tc.want)
+			}
+			applyNetworkCondition(vm, g)
+			c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionNetworkAuthorized)
+			wantStatus := metav1.ConditionTrue
+			if refused {
+				wantStatus = metav1.ConditionFalse
+			}
+			if c == nil || c.Status != wantStatus || c.Reason != tc.want {
+				t.Fatalf("condition = %+v", c)
+			}
+		})
+	}
+}

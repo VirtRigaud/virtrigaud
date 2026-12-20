@@ -87,15 +87,28 @@ const (
 	// matters.
 	NetworkAntiSpoofNone = "None"
 	// NetworkAntiSpoofMACOnly enforces, on the VM's TAP before the bridge: the
-	// source MAC, the ARP sender MAC and the neighbour-discovery link-layer
-	// options; the drop of DHCP server, router advertisement, redirect and
-	// router messages sent by the VM; the drop of VLAN-tagged frames; and an
-	// ethertype allow-list. IP source addresses are NOT checked.
+	// source MAC and the ARP sender MAC (the NIC's own; the ARP hardware type
+	// must be Ethernet); the drop of DHCP and DHCPv6 server messages, router
+	// advertisements, redirects and router renumbering sent by the VM; the
+	// drop of VLAN-tagged frames; and an ethertype allow-list (ARP, IPv4,
+	// IPv6). IP source addresses are NOT checked, and neither are the
+	// link-layer address options of neighbour-discovery messages.
 	NetworkAntiSpoofMACOnly = "MACOnly"
-	// NetworkAntiSpoofStrict enforces MACOnly plus IP source addresses: only the
-	// VM's claimed static addresses (and its EUI-64 IPv6 link-local address)
-	// may be used as source. A VM with no static address cannot send IP
-	// traffic.
+	// NetworkAntiSpoofStrict enforces MACOnly plus IP source addresses. IPv4:
+	// only the VM's claimed static addresses may be the source of IPv4
+	// packets and the sender address of ARP messages (apart from a DHCPv4
+	// discovery from 0.0.0.0 and an ARP probe). IPv6: only the VM's claimed
+	// static addresses may be the source of IPv6 packets (apart from
+	// link-local fe80::/10 sources, and :: for duplicate address detection
+	// and multicast listener reports) and the target of neighbour
+	// advertisements outside fe80::/10. IPv6 link-local addresses are NOT
+	// bound to the NIC: any fe80::/10 source and any fe80::/10
+	// neighbour-advertisement target passes, so a VM can claim the link-local
+	// address of another VM or of the gateway on its segment. An
+	// entry with antiSpoof Strict and ipv6 prefixes is therefore usable only
+	// by VMs of the HostPool's own namespace (no consumerNamespaceSelector).
+	// A VM with no static address cannot send IP traffic other than DHCPv4
+	// discovery and IPv6 link-local.
 	NetworkAntiSpoofStrict = "Strict"
 )
 
@@ -136,6 +149,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="has(self.physicalNetwork) || (!has(self.ipv4) && !has(self.ipv6) && !has(self.macPolicy) && !has(self.consumerNamespaceSelector))",message="ipv4, ipv6, macPolicy and consumerNamespaceSelector are only valid on a catalogue entry (physicalNetwork set)"
 // +kubebuilder:validation:XValidation:rule="!has(self.physicalNetwork) || self.name.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')",message="a catalogue entry's name must be a DNS label (at most 63 characters)"
 // +kubebuilder:validation:XValidation:rule="!has(self.antiSpoof) || self.antiSpoof != 'None' || !has(self.consumerNamespaceSelector)",message="antiSpoof None may not be granted to other namespaces: remove consumerNamespaceSelector or use MACOnly or Strict"
+// +kubebuilder:validation:XValidation:rule="!has(self.antiSpoof) || self.antiSpoof != 'Strict' || !has(self.ipv6) || !has(self.ipv6.prefixes) || size(self.ipv6.prefixes) == 0 || !has(self.consumerNamespaceSelector)",message="antiSpoof Strict with ipv6 prefixes may not be granted to other namespaces (IPv6 link-local addresses are not bound to the NIC): remove consumerNamespaceSelector or the ipv6 prefixes"
 // +kubebuilder:validation:XValidation:rule="!has(self.antiSpoof) || self.antiSpoof != 'Strict' || (has(self.ipv4) && has(self.ipv4.prefixes) && size(self.ipv4.prefixes) > 0) || (has(self.ipv6) && has(self.ipv6.prefixes) && size(self.ipv6.prefixes) > 0)",message="antiSpoof Strict needs at least one ipv4 or ipv6 prefix"
 type PoolNetworkRef struct {
 	// Name is the network name. For a descriptive item it is, for example, the
@@ -201,7 +215,9 @@ type PoolNetworkRef struct {
 	//   - matchLabels / matchExpressions: the namespaces whose labels match.
 	// A namespace must also be allowed to use the Provider itself. Whoever can
 	// label namespaces controls this grant. Not allowed with antiSpoof None,
-	// which provides no isolation.
+	// which provides no isolation, nor with antiSpoof Strict and ipv6
+	// prefixes, which does not bind IPv6 link-local addresses to the NIC (a
+	// selector stored before this rule existed grants no other namespace).
 	// +optional
 	ConsumerNamespaceSelector *metav1.LabelSelector `json:"consumerNamespaceSelector,omitempty"`
 }

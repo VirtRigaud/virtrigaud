@@ -60,6 +60,35 @@ func (r *PoolNetworkRef) IsNetworkCatalogEntry() bool {
 	return r != nil && r.PhysicalNetwork != ""
 }
 
+// IsStrictIPv6 reports whether the item is a catalogue entry with antiSpoof
+// Strict and at least one ipv6 prefix. Strict does not bind IPv6 link-local
+// addresses to the NIC, so such an entry is usable only by VMs of the
+// HostPool's own namespace: ValidateNetworkCatalogSharing refuses a
+// consumerNamespaceSelector on it, and the manager grants no other namespace
+// even when one is stored.
+func (r *PoolNetworkRef) IsStrictIPv6() bool {
+	return r.IsNetworkCatalogEntry() && r.AntiSpoof == NetworkAntiSpoofStrict && hasPrefixes(r.IPv6)
+}
+
+// msgStrictIPv6NotShared is the refusal of a consumerNamespaceSelector on a
+// Strict entry with ipv6 prefixes (the CRD rule has the same message).
+const msgStrictIPv6NotShared = "antiSpoof Strict with ipv6 prefixes may not be granted to other namespaces " +
+	"(IPv6 link-local addresses are not bound to the NIC): remove consumerNamespaceSelector or the ipv6 prefixes"
+
+// ValidateNetworkCatalogSharing checks the namespace grant of one HostPool
+// spec.networks item: a Strict entry with ipv6 prefixes (IsStrictIPv6) may
+// not carry a consumerNamespaceSelector. It is kept apart from
+// ValidateNetworkCatalogEntry so that an entry stored before the rule
+// existed stays valid for the VMs of the HostPool's own namespace: the
+// manager then ignores its selector rather than refusing the entry as a
+// whole. fldPath is the path of the item.
+func ValidateNetworkCatalogSharing(fldPath *field.Path, entry *PoolNetworkRef) field.ErrorList {
+	if entry.IsStrictIPv6() && entry.ConsumerNamespaceSelector != nil {
+		return field.ErrorList{field.Forbidden(fldPath.Child(fieldConsumerNamespaceSelector), msgStrictIPv6NotShared)}
+	}
+	return nil
+}
+
 // ValidateNetworkCatalogEntry checks one HostPool spec.networks item. A
 // descriptive item (no physicalNetwork) is always valid. For a catalogue entry
 // it repeats the CRD's shape rules (so a caller that cannot rely on the API

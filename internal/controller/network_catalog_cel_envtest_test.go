@@ -112,9 +112,12 @@ var _ = Describe("Network catalogue API (CRD schema and CEL rules)", func() {
 				map[string]any{"name": "br-vlan100"},
 				with(entry("tenant-a"),
 					"ipv4", map[string]any{"prefixes": []any{"192.0.2.0/24"}, "reserved": []any{"192.0.2.1"}},
-					"ipv6", map[string]any{"prefixes": []any{"2001:db8:1::/64"}},
 					"macPolicy", map[string]any{"tenantSupplied": "Allow"},
 					"consumerNamespaceSelector", map[string]any{"matchLabels": map[string]any{"team": "a"}},
+					"antiSpoof", "Strict"),
+				with(entry("infra-a"),
+					"ipv4", map[string]any{"prefixes": []any{"192.0.2.0/24"}, "reserved": []any{"192.0.2.1"}},
+					"ipv6", map[string]any{"prefixes": []any{"2001:db8:1::/64"}},
 					"antiSpoof", "Strict"),
 				with(entry("lab"), "segmentation", map[string]any{"mode": "Untagged"}, "antiSpoof", "None", "mtu", int64(9216)),
 			))).To(Succeed())
@@ -160,6 +163,34 @@ var _ = Describe("Network catalogue API (CRD schema and CEL rules)", func() {
 				"consumerNamespaceSelector", map[string]any{}))), "antiSpoof None may not be granted")
 			Expect(create(pool(with(entry("tenant-a"), "antiSpoof", "MACOnly",
 				"consumerNamespaceSelector", map[string]any{})))).To(Succeed())
+		})
+
+		It("refuses antiSpoof Strict with ipv6 prefixes granted to other namespaces", func() {
+			const msg = "antiSpoof Strict with ipv6 prefixes may not be granted to other namespaces"
+			v4 := map[string]any{"prefixes": []any{"192.0.2.0/24"}}
+			v6 := map[string]any{"prefixes": []any{"2001:db8::/64"}}
+			team := map[string]any{"matchLabels": map[string]any{"team": "a"}}
+			expectRejected(create(pool(with(entry("tenant-a"), "antiSpoof", "Strict", "ipv6", v6,
+				"consumerNamespaceSelector", map[string]any{}))), msg)
+			expectRejected(create(pool(with(entry("tenant-a"), "antiSpoof", "Strict", "ipv4", v4, "ipv6", v6,
+				"consumerNamespaceSelector", team))), msg)
+			// IPv4-only Strict, an empty ipv6 policy, Strict IPv6 of the
+			// HostPool's namespace and shared MACOnly IPv6 are admitted.
+			Expect(create(pool(with(entry("tenant-a"), "antiSpoof", "Strict", "ipv4", v4,
+				"consumerNamespaceSelector", team)))).To(Succeed())
+			Expect(create(pool(with(entry("tenant-a"), "antiSpoof", "Strict", "ipv4", v4,
+				"ipv6", map[string]any{"prefixes": []any{}}, "consumerNamespaceSelector", team)))).To(Succeed())
+			Expect(create(pool(with(entry("tenant-a"), "antiSpoof", "Strict", "ipv4", v4, "ipv6", v6)))).To(Succeed())
+			Expect(create(pool(with(entry("tenant-a"), "ipv6", v6, "consumerNamespaceSelector", team)))).To(Succeed())
+
+			// Adding ipv6 prefixes to a shared IPv4-only Strict entry is
+			// refused.
+			u := pool(with(entry("tenant-a"), "antiSpoof", "Strict", "ipv4", v4, "consumerNamespaceSelector", team))
+			Expect(create(u)).To(Succeed())
+			stored := get(u)
+			Expect(unstructured.SetNestedSlice(stored.Object, []any{with(entry("tenant-a"), "antiSpoof", "Strict",
+				"ipv4", v4, "ipv6", v6, "consumerNamespaceSelector", team)}, "spec", "networks")).To(Succeed())
+			expectRejected(k8sClient.Update(ctx, stored), msg)
 		})
 
 		It("requires at least one prefix for antiSpoof Strict", func() {

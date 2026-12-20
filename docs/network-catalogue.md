@@ -65,7 +65,7 @@ tenants cannot write it (see
 | `antiSpoof` | `None`, `MACOnly` or `Strict` (below). **Immutable.** |
 | `ipv4`, `ipv6` | Address policy of one family: `prefixes` (at most 16 canonical CIDRs a configured address must be inside; absent or empty: no address of that family is permitted) and `reserved` (at most 64 addresses or CIDRs inside the prefixes that no VM may configure: gateways, routers, DHCP servers). The IPv4 network and broadcast addresses of each prefix are always reserved. |
 | `macPolicy.tenantSupplied` | `Deny` (the default: a tenant-supplied `macAddress` is refused and the manager generates a stable MAC) or `Allow` (a locally administered unicast `macAddress` is used once claimed). |
-| `consumerNamespaceSelector` | The namespaces, other than the `HostPool`'s own, whose attachments may name the entry, with the semantics of the Provider's [`spec.consumerNamespaceSelector`](cross-namespace-references.md): unset, only the `HostPool`'s namespace; `{}`, every namespace; otherwise the namespaces whose labels match. |
+| `consumerNamespaceSelector` | The namespaces, other than the `HostPool`'s own, whose attachments may name the entry, with the semantics of the Provider's [`spec.consumerNamespaceSelector`](cross-namespace-references.md): unset, only the `HostPool`'s namespace; `{}`, every namespace; otherwise the namespaces whose labels match. Not allowed with `antiSpoof: None`, nor with `antiSpoof: Strict` and `ipv6` prefixes (see [Strict and IPv6: one namespace only](#strict-and-ipv6-one-namespace-only)). |
 
 To change an immutable field, add a new entry and move VMs to it. The address
 policy, MAC policy and namespace grant can be changed; entries can be added
@@ -77,7 +77,37 @@ and removed; a descriptive item can become a catalogue entry.
 |------|-----------------------------------------------------|
 | `None` | Nothing. **It provides no isolation**, not even between VMs of one namespace: a VM can send frames with any source MAC or IP address and impersonate any other VM or host on the segment. Do not use it where isolation matters. Allowed only on an entry with no `consumerNamespaceSelector` (the Provider's namespace only), so it is never granted to tenants. |
 | `MACOnly` | The source MAC and the ARP sender MAC are the NIC's; drops DHCP and DHCPv6 server messages, router advertisements, redirects and router renumbering from the VM, VLAN-tagged frames, and every ethertype other than ARP, IPv4 and IPv6. IP source addresses are not checked. See [What the host enforces](#what-the-host-enforces). |
-| `Strict` | `MACOnly` plus IP source addresses: only the VM's claimed static addresses (and any IPv6 link-local address, which is not bound to the NIC). Needs at least one `ipv4` or `ipv6` prefix. A VM with no static address cannot send IP traffic other than DHCPv4 discovery and IPv6 link-local. |
+| `Strict` | `MACOnly` plus IP source addresses. **IPv4**: only the VM's claimed static addresses may be the source of IPv4 packets and the sender address of ARP messages (apart from a DHCPv4 discovery from `0.0.0.0` and an ARP probe). **IPv6**: only the VM's claimed static addresses may be the source of IPv6 packets and the target of neighbour advertisements, **except link-local ones**: any `fe80::/10` source and any `fe80::/10` neighbour-advertisement target passes (and `::` for duplicate address detection and multicast listener reports). Needs at least one `ipv4` or `ipv6` prefix. A VM with no static address cannot send IP traffic other than DHCPv4 discovery and IPv6 link-local. An entry with `ipv6` prefixes is usable only by the `HostPool`'s own namespace (below). |
+
+### Strict and IPv6: one namespace only
+
+`Strict` does not bind IPv6 link-local addresses to the NIC. A VM on a
+`Strict` entry can therefore claim the link-local address of another VM or
+of the gateway on its segment (a neighbour advertisement for that address,
+sent from its own MAC) and receive their link-local IPv6 traffic, including
+traffic routed through a link-local next hop. For IPv4, `Strict` binds the
+ARP sender address, so there is no equivalent gap.
+
+Until link-local addresses are bound (planned), a `Strict` entry with `ipv6`
+prefixes is **usable only by VMs of the `HostPool`'s own namespace**:
+
+- the API server (a CEL rule) and the `vhostpool.kb.io` webhook refuse a
+  `consumerNamespaceSelector` on a `Strict` entry with `ipv6` prefixes, and
+  refuse adding `ipv6` prefixes to a `Strict` entry that has one;
+- the manager grants such an entry to no other namespace, whatever selector
+  is stored (for an entry stored before the rule existed). A VM of another
+  namespace that the selector selects gets `NetworkAuthorized` `False` with
+  reason `StrictIPv6SingleNamespace`, and nothing is placed or sent to a host.
+  A VM that is already running keeps running: it is not stopped, but it is
+  not started or restarted again on that entry. To move it, give its
+  namespace an entry of its own, or remove the entry's `ipv6` prefixes;
+- the attachment of such a namespace shows `NotGranted`
+  ([VMNetworkAttachment status](#vmnetworkattachment-status)).
+
+An IPv4-only `Strict` entry (no `ipv6` prefixes, or an empty `ipv6` policy)
+and a `MACOnly` entry can still be granted to other namespaces. For IPv6
+between tenants, give each namespace its own entry on its own segment (an
+access VLAN of its own).
 
 ### What the host enforces
 
@@ -112,7 +142,10 @@ What it does **not** do:
 - IPv6 link-local addresses are not bound to the NIC: a VM can claim the
   link-local address of another VM or of the gateway (neighbour-discovery
   spoofing of link-local next hops). The neighbour-discovery link-layer
-  address option is not checked.
+  address option is not checked. This is why a `Strict` entry with `ipv6`
+  prefixes is never shared between namespaces (see
+  [Strict and IPv6: one namespace only](#strict-and-ipv6-one-namespace-only));
+  binding link-local addresses is planned.
 - The allow-set is only what the manager signed (the claimed static
   addresses). Nothing is learned from observed traffic, DHCP leases are not
   authorised, and SLAAC or temporary IPv6 addresses do not pass `Strict`.
@@ -240,7 +273,8 @@ The API server enforces, on every create and update:
   at all; `ipv4`, `ipv6`, `macPolicy` and `consumerNamespaceSelector` only on a
   catalogue entry; a catalogue entry's name is a DNS label;
 - `antiSpoof: None` with no `consumerNamespaceSelector`; `antiSpoof: Strict`
-  with at least one prefix; `vlanID` required for `Access`, forbidden for
+  with at least one prefix, and with no `consumerNamespaceSelector` when it
+  has `ipv6` prefixes; `vlanID` required for `Access`, forbidden for
   `Untagged`;
 - catalogue entry names unique in `spec.networks`; an entry's
   `physicalNetwork`, `segmentation`, `mtu` and `antiSpoof` unchanged on update;
@@ -269,8 +303,8 @@ it checks that:
 - the prefixes of one family do not overlap;
 - every reserved item parses the same way (an address or a CIDR) and lies
   inside one of the prefixes of its family;
-- the shape and immutability rules of the CRD hold, with the entry named in the
-  refusal.
+- the shape, namespace grant and immutability rules of the CRD hold, with the
+  entry named in the refusal.
 
 The webhook **ratchets**: on an update it checks only the catalogue entries
 that are new or changed, so an entry stored before the webhook was installed
@@ -359,6 +393,7 @@ mode*; without one it is in *legacy mode*:
 | `EntryInvalid` | the entry fails the webhook's checks (a cluster without the webhook fails closed here) |
 | `EntryChanged` | the VM was placed and the entry now has another physical network, segmentation, MTU or anti-spoofing mode than when the NIC was placed on it (it was removed and re-added under the same name) |
 | `NotGranted` / `GrantRevoked` | the VM's namespace is not the `HostPool`'s and the entry's `consumerNamespaceSelector` does not select it (`GrantRevoked` once the VM was placed). Same semantics as a Provider's selector: unset grants no other namespace, `{}` grants every namespace |
+| `StrictIPv6SingleNamespace` | the VM's namespace is not the `HostPool`'s, the entry's selector selects it, and the entry is `Strict` with `ipv6` prefixes: such an entry is usable only by the `HostPool`'s namespace ([why](#strict-and-ipv6-one-namespace-only)). A placed VM keeps running and is not started again |
 | `MACNotPermitted` | `macAddress` is set and the entry's `macPolicy.tenantSupplied` is not `Allow`, or the MAC is not a locally administered unicast address, or it starts with `02:` (derived MACs) or `fe:` (host-side TAP MACs) |
 | `ClaimStoreUnavailable` | a tenant `macAddress` or a configured address must be claimed before use, and the manager has no claim store (it was not started with `--dev-network-claims`), or the claim store or its admission policy failed (the manager log has the cause); also when a stored request is about to be delivered again and the VM no longer holds its claims |
 | `AddressInUse` / `MACInUse` | another VM holds the claim of a configured address on its segment, or of the NIC's MAC on its physical network (a derived MAC is first retried with up to three alternate derivations). The first claim wins; a VM is never pre-empted, and the message names no other VM |
@@ -796,7 +831,7 @@ Provider that a VM of the attachment's namespace uses it with,
 | `state` | `available` | Meaning |
 |---|---|---|
 | `Granted` | `true` | The entry exists, is valid and grants this namespace. For an entry with `antiSpoof: None`, the message says it has no anti-spoofing and no isolation. |
-| `NotGranted` | `false` | The Provider or the entry does not grant this namespace. A Provider that does not grant the namespace (or, in another namespace, does not exist) is listed `NotGranted` whatever its type: nothing else about it is shown. |
+| `NotGranted` | `false` | The Provider or the entry does not grant this namespace (a `Strict` entry with `ipv6` prefixes grants only the `HostPool`'s namespace). A Provider that does not grant the namespace (or, in another namespace, does not exist) is listed `NotGranted` whatever its type: nothing else about it is shown. |
 | `EntryNotFound` | `false` | The Provider's `HostPool` has no catalogue entry of that name. |
 | `EntryInvalid` | `false` | The entry fails validation; the administrator must correct it. |
 
@@ -823,6 +858,14 @@ written.
   `vmnetworkattachments/status` (in the chart's manager role).
 - **Existing `VirtualMachine`s**: `ipAddress`/`prefix` keep their meaning for
   every Provider; `addresses` is absent.
+- **A stored `Strict` entry with `ipv6` prefixes and a
+  `consumerNamespaceSelector`** (admitted before the rule existed): it stays
+  usable by the `HostPool`'s namespace, and by no other one
+  (`StrictIPv6SingleNamespace`; running VMs are not stopped). A write that
+  leaves `spec.networks` unchanged (finalizers, labels, status) is admitted.
+  The webhook ratchets the entry, but `spec.networks` is one list, so the CEL
+  rule can refuse any other change of `spec.networks` until the selector or
+  the `ipv6` prefixes are removed: remove them in that same change.
 - **No new defaults** on existing fields: reading an existing object
   materialises no new field. The only new default is
   `macPolicy.tenantSupplied: Deny`, inside a `macPolicy` block an

@@ -51,7 +51,9 @@ limitations under the License.
 // between guests of the same segment beyond these source checks (a guest
 // may still send any traffic from its own addresses to any other guest);
 // it does not bind IPv6 link-local addresses (a guest can claim a link-local
-// address another guest or the gateway uses); and it learns nothing from
+// address another guest or the gateway uses, which is why the manager never
+// shares a Strict catalogue entry with IPv6 prefixes between namespaces);
+// and it learns nothing from
 // observed traffic: the authorised set is the one the manager signed.
 //
 // An inactive Spec (Active false) drops everything: an endpoint is filtered

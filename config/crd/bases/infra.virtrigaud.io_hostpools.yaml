@@ -164,7 +164,9 @@ spec:
                           - matchLabels / matchExpressions: the namespaces whose labels match.
                         A namespace must also be allowed to use the Provider itself. Whoever can
                         label namespaces controls this grant. Not allowed with antiSpoof None,
-                        which provides no isolation.
+                        which provides no isolation, nor with antiSpoof Strict and ipv6
+                        prefixes, which does not bind IPv6 link-local addresses to the NIC (a
+                        selector stored before this rule existed grants no other namespace).
                       properties:
                         matchExpressions:
                           description: matchExpressions is a list of label selector
@@ -358,6 +360,12 @@ spec:
                   - message: 'antiSpoof None may not be granted to other namespaces:
                       remove consumerNamespaceSelector or use MACOnly or Strict'
                     rule: '!has(self.antiSpoof) || self.antiSpoof != ''None'' || !has(self.consumerNamespaceSelector)'
+                  - message: 'antiSpoof Strict with ipv6 prefixes may not be granted
+                      to other namespaces (IPv6 link-local addresses are not bound
+                      to the NIC): remove consumerNamespaceSelector or the ipv6 prefixes'
+                    rule: '!has(self.antiSpoof) || self.antiSpoof != ''Strict'' ||
+                      !has(self.ipv6) || !has(self.ipv6.prefixes) || size(self.ipv6.prefixes)
+                      == 0 || !has(self.consumerNamespaceSelector)'
                   - message: antiSpoof Strict needs at least one ipv4 or ipv6 prefix
                     rule: '!has(self.antiSpoof) || self.antiSpoof != ''Strict'' ||
                       (has(self.ipv4) && has(self.ipv4.prefixes) && size(self.ipv4.prefixes)
