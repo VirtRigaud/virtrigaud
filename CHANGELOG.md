@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-20 13:30] - A VM whose Delete Succeeded is released after a claim conflict instead of held for good
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_operation_identity.go`: when a clustered VM's Delete Succeeded but its network address claims could not be settled yet (a conflicting write to a claim, for example), the manager kept the VM's finalizer, as it should, but deleted the Delete's operation-intent Secret anyway. The next reconcile then found no intent to confirm the Delete with the host and held the VM `Deleting` with `Ready=False/OperationStateLost` until an operator used orphan-on-delete or force-delete. The intent Secret is now deleted only once the finalizer has been removed, as `docs/operation-grants-manager.md` already describes, and the next reconcile confirms the Delete and releases the VM. Development builds only.
+
+### Added
+- `internal/controller/virtualmachine_network_claims_envtest_test.go`: a case where the claims are missed by one read and a claim write conflicts right after the Delete Succeeded; the VM is released and its claims are released, not orphaned.
+
+### Why
+A long-running test left two VMs stuck in `Deleting` after a single conflicting claim write, although their hosts had deleted them.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-20 13:29] - An interrupted poll no longer looks like a VM's exit (development builds only)
 **Author:** @wrkode (William Rizzo)
 
