@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 00:46] - Negative tests for authenticated time, regulated approvals and the clock-floor reset (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/authtime/malformed_test.go`: malformed and oversized Roughtime replies (empty, lying lengths and tag counts, truncated, extended, noise) are refused by the client and by evidence verification without a panic; a fuzz target checks that no reply is accepted that the pinned key did not sign for the request's nonce.
+- `internal/operation/grantverify/timeproof_malformed_test.go`: the host refuses malformed Roughtime time proofs in both protocols without a panic.
+- `internal/fencing/approver_negative_test.go`: at the host, a regulated approver list replayed onto another request, VM, binding, host, Provider, action, `whenRunning` or `notAfter` is refused, as are one approver counted twice (also under two keys), an approver certified by no pinned anchor or expired at the host's clock, and approvals after their anchor is rotated out; an overlap of both anchors verifies.
+- `internal/fencing/restore_reset_unauthorised_test.go`: a clock-floor reset with no approval, approved only by its requester, or without an authenticated time quorum leaves the Lease and floor generations, the authority logs' fencing records and the host's clock floor unchanged, and sends the host nothing.
+- `internal/agent/server/fencing_reset_unauthorised_dev_test.go`: a RESET grant whose record does not name two distinct approvers is refused at the host with its clock floor, activated epoch, generation floor and log position unchanged.
+
+### Changed
+- `internal/authtime/server_test.go`: the test world takes a `testing.TB`, so the fuzz target can use it.
+- `docs/fencing-recovery-requests.md`: records that the reset custody's key runs in the manager process (software, not hardware-backed, not independent) and what the host still checks; states the anchor-rotation rule for regulated approvals.
+- `docs/authenticated-time.md`: the tests section lists the malformed-reply tests.
+
+### Why
+The negative paths of authenticated time, dual approvals and the clock-floor reset needed explicit tests, and the limits of the development reset custody needed to be written down.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-20 23:05] - A shorter README that invites readers to try VirtRigaud
 **Author:** @wrkode (William Rizzo)
 
@@ -26,12 +50,6 @@ The README had grown to over 500 lines of reference detail and did not help a ne
 - [ ] Config change only
 - [ ] Documentation only
 
-
-### Impact
-- [ ] Breaking change
-- [ ] Requires cluster rollout
-- [ ] Config change only
-- [ ] Documentation only
 - [x] Documentation only
 
 ## [2026-12-20 21:00] - Release workflow: a prerelease cannot take a stable alias or rewrite a published chart; v0.5.0-beta.1 preparation
