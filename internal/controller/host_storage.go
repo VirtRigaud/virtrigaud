@@ -124,7 +124,7 @@ func (r *HostReconciler) applyStorage(host *infravirtrigaudiov1beta1.Host, s *pr
 		}
 		return
 	}
-	host.Status.AgentStorage = storageMirror(s, metav1.Now())
+	host.Status.AgentStorage = storageMirror(s, metav1.NewTime(r.inventoryNow()))
 	if len(s.GetPools()) == 0 {
 		meta.RemoveStatusCondition(&host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionStorageReady)
 		return
