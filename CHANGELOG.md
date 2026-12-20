@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 01:16] - Agent store: fuller pages for key-ordered buckets, store capacity metrics and alerts, a tested store pressure procedure (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/journal/store.go`, `internal/agent/journal/tx.go`, `internal/agent/journal/checkpoint.go`: the per-host agent's operation store split the pages of its key-ordered buckets (the journal chain, its checkpoints, and the new `Options.AppendBuckets`) at half, so they used about twice the page bytes their records need. They are now filled before they split. Keys, values, record digests and the chain are unchanged. A bucket in `AppendBuckets` that is not one of `Buckets` is refused at open.
+- `internal/agent/opstore/store.go`: the audit bucket, which is keyed by commit sequence, is an append bucket. With the soak loops' lifecycle mix, the store now grows by about 3.4 KB per VM lifecycle while the audit window fills, down from 4.6 KB, and by about 2 KB per lifecycle after that, which is the op_id tombstones, attempt marks and VM tombstone it must keep. A full audit window takes about 18 MiB, down from about 33 MiB.
+
+### Added
+- `internal/obs/metrics/host_store.go`, `internal/controller/host_store_capacity.go`, `internal/controller/host_controller.go`: two gauges, `virtrigaud_host_agent_store_live_bytes` and `virtrigaud_host_agent_store_threshold_bytes` (labels `namespace`, `host`), set from each verified host answer that measures the store. They are removed when no current measured verified answer exists, and when the Host is gone. The `AgentStorePressure` message now links to the new procedure.
+- `charts/virtrigaud/templates/prometheusrule.yaml`: the alerts `VirtRigaudHostAgentStoreFull`, `VirtRigaudHostAgentStoreNearlyFull` and `VirtRigaudHostAgentStoreFillsWithin14Days` (`predict_linear` over one day).
+- `internal/agent/opstore/retention_capacity_test.go`: thousands of lifecycles against a reduced threshold, up to `STORE_FULL` and back. New operations, a Delete included, are refused definitely and nothing runs on the host. Re-deliveries are still answered from their tombstones, and compaction never brings the store below the threshold. The re-key and freeze confirmation work on a full store, and a crash at each of their steps resumes. Afterwards the predecessor's op_ids are refused `UNKNOWN_TO_AGENT`, a Create of a deleted placement is still refused, and the VMs are untouched.
+- `internal/agent/opstore/retention_measure_test.go`, `internal/agent/journal/appendfill_test.go`, `internal/controller/host_store_capacity_test.go`: growth per bucket and per lifecycle, page fill, and the gauges.
+- `docs/per-host-agent-development.md`, `docs/clustered-agent-provider-development.md`, `docs/clustered-observability.md`: measured retention tables, with the guarantee each kept item protects, and the store pressure procedure with its guarantees, metrics and alerts.
+
+### Why
+A 24-hour soak projected the store full in about 58 days on a host with 1,000 VM lifecycles a day. The measurement shows that projection came mostly from the bounded audit window filling at half-full pages. Long-run growth is the exactly-once evidence, which only a re-key can drop, and that procedure had no metric, no alert and no test at capacity.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 01:48] - Exact crash points for fencing term start and agent steps, and grant replay tooling (development builds only)
 **Author:** @wrkode (William Rizzo)
 
