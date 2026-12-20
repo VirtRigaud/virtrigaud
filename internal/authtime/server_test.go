@@ -34,7 +34,7 @@ import (
 // testServer is an in-process Roughtime server: the protocol package's
 // server side, signing with a root key through a delegated online key.
 type testServer struct {
-	t      *testing.T
+	t      testing.TB
 	root   ed25519.PrivateKey
 	signer ed25519.PrivateKey // the root key the delegation is signed with (root unless a test swaps it)
 	clock  func() time.Time
@@ -51,7 +51,7 @@ type testServer struct {
 }
 
 // newTestServer returns a server whose clock is clock, with a 1 s radius.
-func newTestServer(t *testing.T, peer string, clock func() time.Time) *testServer {
+func newTestServer(t testing.TB, peer string, clock func() time.Time) *testServer {
 	_, root, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	return &testServer{t: t, root: root, signer: root, clock: clock, radius: time.Second, rtt: 20 * time.Millisecond, peer: peer}
@@ -148,7 +148,7 @@ func (m *fakeMono) advance(d time.Duration) {
 // p1, each an in-process server with its own operator and peer address,
 // all on a shared true clock.
 type world struct {
-	t       *testing.T
+	t       testing.TB
 	truth   time.Time
 	servers map[string]*testServer
 	cfg     *Config
@@ -159,7 +159,7 @@ type world struct {
 }
 
 // newWorld returns a world with reset reset sources.
-func newWorld(t *testing.T, reset int) *world {
+func newWorld(t testing.TB, reset int) *world {
 	w := &world{t: t, truth: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC), servers: map[string]*testServer{},
 		mono: &fakeMono{}, store: &MemFloorStore{}, metrics: NewMetrics()}
 	w.wall = w.truth
