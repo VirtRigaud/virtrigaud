@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+# Copyright 2026.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Regression tests for hack/release-tag.sh, hack/check-helm-index.py and
+# the refusals of hack/build-dev-preview.sh (nothing is built), and checks
+# that the release workflow uses them: a prerelease tag cannot move a stable
+# image alias, replace or rewrite a published chart, or publish a stable
+# GitHub release. With helm on PATH it also merges a real chart into an
+# index and checks that Helm still picks the stable version.
+
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "${here}/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+export LC_ALL=C
+
+pass=0
+fail=0
+check() {
+    local want="$1" desc="$2"
+    shift 2
+    local got=0
+    "$@" >"${work}/out" 2>&1 || got=$?
+    if [[ "${got}" == "${want}" ]]; then
+        pass=$((pass + 1))
+        echo "ok   ${desc}"
+    else
+        fail=$((fail + 1))
+        echo "FAIL ${desc}: exit ${got}, want ${want}"
+        sed 's/^/     /' "${work}/out"
+    fi
+}
+# check_out WANT_TEXT DESC CMD...: the command succeeds and prints WANT_TEXT.
+check_out() {
+    local want="$1" desc="$2"
+    shift 2
+    local got=0
+    "$@" >"${work}/out" 2>&1 || got=$?
+    if [[ "${got}" == 0 ]] && grep -q -x -F -- "${want}" "${work}/out"; then
+        pass=$((pass + 1))
+        echo "ok   ${desc}"
+    else
+        fail=$((fail + 1))
+        echo "FAIL ${desc}: exit ${got}, want output line '${want}'"
+        sed 's/^/     /' "${work}/out"
+    fi
+}
+# has FILE PATTERN DESC: FILE has a line matching the extended regex.
+has() {
+    if grep -q -E -- "$2" "$1"; then
+        pass=$((pass + 1))
+        echo "ok   $3"
+    else
+        fail=$((fail + 1))
+        echo "FAIL $3: no line matching '$2' in ${1#"${root}/"}"
+    fi
+}
+# lacks FILE PATTERN DESC: FILE has no line matching the extended regex.
+lacks() {
+    if grep -n -E -- "$2" "$1" >"${work}/out"; then
+        fail=$((fail + 1))
+        echo "FAIL $3:"
+        sed 's/^/     /' "${work}/out"
+    else
+        pass=$((pass + 1))
+        echo "ok   $3"
+    fi
+}
+
+rt() { bash "${here}/release-tag.sh" "$@"; }
+
+# --- classify -------------------------------------------------------------
+check_out "prerelease=true" "v0.5.0-beta.1 is a prerelease" rt classify v0.5.0-beta.1
+check_out "channel=prerelease" "v0.5.0-beta.1 is on the prerelease channel" rt classify v0.5.0-beta.1
+check_out "version=0.5.0-beta.1" "v0.5.0-beta.1 has version 0.5.0-beta.1" rt classify v0.5.0-beta.1
+check_out "prerelease=true" "v0.4.3-rc3 is a prerelease" rt classify v0.4.3-rc3
+check_out "prerelease=true" "v0.5.0-alpha.2 is a prerelease" rt classify v0.5.0-alpha.2
+check_out "prerelease=false" "v0.4.3 is stable" rt classify v0.4.3
+check_out "channel=stable" "v0.4.3 is on the stable channel" rt classify v0.4.3
+check 1 "a tag without v is refused" rt classify 0.5.0-beta.1
+check 1 "an unknown prerelease label is refused" rt classify v0.5.0-preview.1
+check 1 "a build-metadata tag is refused" rt classify v0.5.0+dev
+check 1 "major 2 is refused" rt classify v2.0.0
+check 1 "a branch name is refused" rt classify main
+check 2 "classify needs a tag" rt classify
+
+# --- require-prerelease -----------------------------------------------------
+check 0 "require-prerelease accepts v0.5.0-beta.1" rt require-prerelease v0.5.0-beta.1
+check 1 "require-prerelease refuses v0.4.3" rt require-prerelease v0.4.3
+check 1 "require-prerelease refuses an invalid tag" rt require-prerelease v0.5
+
+# --- check-image-tags -------------------------------------------------------
+img=ghcr.io/virtrigaud/virtrigaud/manager
+check 0 "prerelease: its own two tags pass" \
+    rt check-image-tags v0.5.0-beta.1 "${img}:0.5.0-beta.1" "${img}:v0.5.0-beta.1"
+check 1 "prerelease: latest is refused" \
+    rt check-image-tags v0.5.0-beta.1 "${img}:0.5.0-beta.1" "${img}:latest"
+check 1 "prerelease: the X.Y alias is refused" \
+    rt check-image-tags v0.5.0-beta.1 "${img}:0.5.0-beta.1" "${img}:0.5"
+check 1 "prerelease: the X alias is refused" \
+    rt check-image-tags v0.5.0-beta.1 "${img}:0"
+check 1 "prerelease: a stable version tag is refused" \
+    rt check-image-tags v0.5.0-beta.1 "${img}:0.5.0"
+check 1 "prerelease: another prerelease's tag is refused" \
+    rt check-image-tags v0.5.0-beta.1 "${img}:0.5.0-beta.2"
+check 1 "prerelease: a reference without a tag is refused" \
+    rt check-image-tags v0.5.0-beta.1 "${img}"
+check 1 "prerelease: a digest reference is refused" \
+    rt check-image-tags v0.5.0-beta.1 "${img}@sha256:0000"
+check 0 "prerelease: bare tags pass" rt check-image-tags v0.5.0-beta.1 0.5.0-beta.1 v0.5.0-beta.1
+check 0 "stable: the aliases are allowed" \
+    rt check-image-tags v0.4.3 "${img}:0.4.3" "${img}:0.4" "${img}:0" "${img}:v0.4.3" "${img}:latest"
+check 1 "no tags is an error" rt check-image-tags v0.5.0-beta.1
+check 1 "an invalid release tag is refused" rt check-image-tags v0.5 "${img}:0.5"
+
+# --- check-chart ------------------------------------------------------------
+chartfile() {
+    printf 'apiVersion: v2\nname: virtrigaud\nversion: %s\nappVersion: "%s"\n' "$2" "$3" > "$1"
+}
+chartfile "${work}/c1.yaml" 0.5.0-beta.1 v0.5.0-beta.1
+check 0 "chart: prerelease version and appVersion pass" rt check-chart v0.5.0-beta.1 "${work}/c1.yaml"
+chartfile "${work}/c2.yaml" 0.5.0 v0.5.0-beta.1
+check 1 "chart: a prerelease chart without its suffix is refused" rt check-chart v0.5.0-beta.1 "${work}/c2.yaml"
+chartfile "${work}/c3.yaml" 0.5.0-beta.1 v0.5.0
+check 1 "chart: a wrong appVersion is refused" rt check-chart v0.5.0-beta.1 "${work}/c3.yaml"
+chartfile "${work}/c4.yaml" 0.4.3 v0.4.3
+check 0 "chart: a stable chart passes" rt check-chart v0.4.3 "${work}/c4.yaml"
+check 1 "chart: a missing file is refused" rt check-chart v0.4.3 "${work}/missing.yaml"
+
+# --- check-helm-index.py ----------------------------------------------------
+ci() { python3 -I "${here}/check-helm-index.py" "$@"; }
+entry() { # NAME VERSION CREATED
+    printf '  - name: %s\n    version: %s\n    created: "%s"\n    digest: d-%s\n    urls:\n    - https://example.invalid/%s-%s.tgz\n' \
+        "$1" "$2" "$3" "$2" "$1" "$2"
+}
+{ echo "apiVersion: v1"; echo "entries:"; echo "  virtrigaud:"
+  entry virtrigaud 0.4.3 2026-12-12T11:36:06Z | sed 's/^/  /'
+  entry virtrigaud 0.4.3-rc3 2026-12-12T10:53:00Z | sed 's/^/  /'
+  echo 'generated: "2026-12-12T11:36:05Z"'; } > "${work}/old.yaml"
+{ echo "apiVersion: v1"; echo "entries:"; echo "  virtrigaud:"
+  entry virtrigaud 0.5.0-beta.1 2027-01-01T00:00:00Z | sed 's/^/  /'
+  entry virtrigaud 0.4.3 2026-12-12T11:36:06Z | sed 's/^/  /'
+  entry virtrigaud 0.4.3-rc3 2026-12-12T10:53:00Z | sed 's/^/  /'
+  echo 'generated: "2027-01-01T00:00:01Z"'; } > "${work}/new.yaml"
+check 0 "index: one added version, the rest unchanged, passes" \
+    ci "${work}/old.yaml" "${work}/new.yaml" virtrigaud 0.5.0-beta.1
+sed 's/2026-12-12T11:36:06Z/2027-01-01T00:00:02Z/' "${work}/new.yaml" > "${work}/new-created.yaml"
+check 1 "index: a rewritten created time of a stable entry is refused" \
+    ci "${work}/old.yaml" "${work}/new-created.yaml" virtrigaud 0.5.0-beta.1
+sed 's/d-0.4.3$/d-other/' "${work}/new.yaml" > "${work}/new-digest.yaml"
+check 1 "index: a replaced stable chart (digest) is refused" \
+    ci "${work}/old.yaml" "${work}/new-digest.yaml" virtrigaud 0.5.0-beta.1
+grep -v -e 'rc3' "${work}/new.yaml" > "${work}/new-dropped.yaml"
+check 1 "index: a dropped entry is refused" \
+    ci "${work}/old.yaml" "${work}/new-dropped.yaml" virtrigaud 0.5.0-beta.1
+check 1 "index: republishing a published version is refused" \
+    ci "${work}/old.yaml" "${work}/old.yaml" virtrigaud 0.4.3
+check 1 "index: an entry other than the published one is refused" \
+    ci "${work}/old.yaml" "${work}/new.yaml" virtrigaud 0.5.0-beta.2
+: > "${work}/empty.yaml"
+{ echo "apiVersion: v1"; echo "entries:"; echo "  virtrigaud:"
+  entry virtrigaud 0.5.0-beta.1 2027-01-01T00:00:00Z | sed 's/^/  /'; } > "${work}/first.yaml"
+check 0 "index: the first chart of a new repository passes" \
+    ci "${work}/empty.yaml" "${work}/first.yaml" virtrigaud 0.5.0-beta.1
+check 2 "index: usage error" ci "${work}/old.yaml"
+
+# --- with helm: a real merge, and Helm's choice of version -------------------
+if command -v helm >/dev/null 2>&1; then
+    export HELM_CACHE_HOME="${work}/helm/cache" HELM_CONFIG_HOME="${work}/helm/config" HELM_DATA_HOME="${work}/helm/data"
+    mkdir -p "${work}/src/virtrigaud" "${work}/served" "${work}/new-chart"
+    mkchart() { # VERSION DEST
+        printf 'apiVersion: v2\nname: virtrigaud\nversion: %s\nappVersion: "v%s"\n' "$1" "$1" > "${work}/src/virtrigaud/Chart.yaml"
+        helm package "${work}/src/virtrigaud" --destination "$2" >/dev/null
+    }
+    mkchart 0.4.3 "${work}/served"
+    mkchart 0.4.3-rc3 "${work}/served"
+    helm repo index "${work}/served" --url https://example.invalid >/dev/null
+    cp "${work}/served/index.yaml" "${work}/before.yaml"
+    mkchart 0.5.0-beta.1 "${work}/new-chart"
+    # The same commands as the release workflow's Update Helm Repository step.
+    (cd "${work}/served" && helm repo index ../new-chart --url https://example.invalid --merge index.yaml)
+    check 0 "helm: a merged index keeps every served entry unchanged" \
+        ci "${work}/before.yaml" "${work}/new-chart/index.yaml" virtrigaud 0.5.0-beta.1
+    # Re-indexing the whole served directory (what the workflow did before)
+    # rewrites the created time of every entry: the check must catch it.
+    mkdir -p "${work}/full"
+    cp "${work}/served/"*.tgz "${work}/new-chart/"*.tgz "${work}/full/"
+    helm repo index "${work}/full" --url https://example.invalid >/dev/null
+    check 1 "helm: a full re-index is caught by the check" \
+        ci "${work}/before.yaml" "${work}/full/index.yaml" virtrigaud 0.5.0-beta.1
+    # Helm's default (no --version, no --devel) is the newest stable chart;
+    # the prerelease is offered only with --devel.
+    mkdir -p "${HELM_CONFIG_HOME}" "${HELM_CACHE_HOME}/repository"
+    cp "${work}/new-chart/index.yaml" "${HELM_CACHE_HOME}/repository/vt-index.yaml"
+    printf 'apiVersion: ""\ngenerated: "0001-01-01T00:00:00Z"\nrepositories:\n- name: vt\n  url: https://example.invalid\n' > "${HELM_CONFIG_HOME}/repositories.yaml"
+    search() { helm search repo vt/virtrigaud "$@" --repository-config "${HELM_CONFIG_HOME}/repositories.yaml" -o json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["version"])'; }
+    check_out "0.4.3" "helm search: the default version is still 0.4.3" search
+    check_out "0.5.0-beta.1" "helm search --devel: the prerelease only when asked" search --devel
+else
+    echo "skip helm checks (helm is not installed)"
+fi
+
+# --- build-dev-preview.sh refusals (nothing is built) -----------------------
+bdp() { bash "${here}/build-dev-preview.sh" "$@"; }
+check 1 "dev preview: a stable version is refused" bdp v0.4.3 "${work}/dp1"
+check 1 "dev preview: an invalid version is refused" bdp main "${work}/dp2"
+mkdir -p "${work}/dp3" && touch "${work}/dp3/x"
+check 1 "dev preview: a non-empty output directory is refused" bdp v0.5.0-beta.1 "${work}/dp3"
+check 2 "dev preview: usage error" bdp v0.5.0-beta.1
+check_out "provider-cloudhypervisor-dev-linux-amd64" "dev preview: the set is named -dev" bdp --list
+bdp --list > "${work}/list"
+lacks "${work}/list" '^(qemu-img|cloud-hypervisor|vrtg-launcher|vrtg-helper)' "dev preview: no qemu-img, Cloud Hypervisor, launcher or helper in the set"
+grep -v -E -- '-dev-linux-amd64$' "${work}/list" > "${work}/undevnamed" || true
+lacks "${work}/undevnamed" '.' "dev preview: every program name carries -dev"
+
+# --- the release workflow uses the checks ------------------------------------
+wf="${root}/.github/workflows/release.yml"
+has "${wf}" 'bash hack/release-tag.sh classify "\$TAG"' "release.yml: prepare classifies the tag"
+has "${wf}" "prerelease: \\$\\{\\{ steps.classify.outputs.prerelease \\}\\}" "release.yml: prepare exports prerelease"
+has "${wf}" "latest=\\$\\{\\{ needs.prepare.outputs.prerelease == 'true' && 'false' \\|\\| 'auto' \\}\\}" "release.yml: no latest image tag for a prerelease"
+has "${wf}" 'bash hack/release-tag.sh check-image-tags "\$TAG"' "release.yml: image tags are checked before the push"
+has "${wf}" 'bash hack/release-tag.sh check-chart "\$TAG"' "release.yml: the chart version is checked"
+has "${wf}" "prerelease: \\$\\{\\{ needs.prepare.outputs.prerelease == 'true' \\}\\}" "release.yml: a prerelease is a GitHub pre-release"
+has "${wf}" 'helm repo index \.\./new-chart .*--merge index.yaml' "release.yml: the chart index is merged, not rebuilt"
+has "${wf}" 'check-helm-index.py \.\./index.before.yaml \.\./new-chart/index.yaml virtrigaud "\$VERSION"' "release.yml: the merged index is checked"
+has "${wf}" 'is already published on gh-pages' "release.yml: a published chart archive is never replaced"
+lacks "${wf}" 'helm repo index \. ' "release.yml: the served directory is never re-indexed whole"
+lacks "${wf}" 'build-dev-preview|provider-cloudhypervisor|vrtg-agent' "release.yml: builds no development-preview program"
+for f in "${root}"/.github/workflows/*.yml "${root}/Makefile"; do
+    lacks "${f}" 'build-dev-preview' "${f#"${root}/"}: does not run the development preview build"
+done
+
+echo "${pass} passed, ${fail} failed"
+[[ "${fail}" -eq 0 ]]
