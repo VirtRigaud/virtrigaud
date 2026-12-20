@@ -256,7 +256,8 @@ func main() {
 	var devCrashAt string
 	flag.StringVar(&devCrashAt, controller.DevCrashAtFlagName, "",
 		devOnly+"Exit the manager with code "+strconv.Itoa(controller.DevCrashExitCode)+" the n-th time (1 when omitted) a "+
-			"reconcile reaches a point of an operation attempt's lifecycle, as <point>[:<n>], for crash tests in a lab. "+
+			"reconcile reaches a point of an operation attempt's lifecycle, or a fencing term start reaches a term-start "+
+			"point (these need fencing enabled), as <point>[:<n>], for crash tests in a lab. "+
 			"Points: "+strings.Join(controller.DevCrashPointNames(), ", ")+".")
 	flag.StringVar(&hostEnrolmentFlags.Namespace, controller.DevHostEnrolmentNamespaceFlagName, "",
 		devOnly+"Namespace of the per-host agent enrolment CertificateRequests (the host-agent issuer's namespace). "+
@@ -957,7 +958,22 @@ func main() {
 		NetworkClaims:      networkClaimStore,
 		NetworkClaimPolicy: networkClaimPolicy,
 	}
-	if devCrash != nil {
+	if devCrash != nil && devCrash.IsTermStart() {
+		// A term-start point is armed on the fencing authority. Without
+		// fencing the point can never be reached: refuse, so a lab does not
+		// wait for a crash that cannot happen.
+		if fencingAuth == nil {
+			setupLog.Error(nil, "invalid --"+controller.DevCrashAtFlagName+": a term-start crash point needs fencing to be enabled",
+				"value", devCrash.String())
+			os.Exit(1)
+		}
+		if err = devCrash.ArmFencing(fencingAuth, os.Exit); err != nil {
+			setupLog.Error(err, "unable to arm --"+controller.DevCrashAtFlagName)
+			os.Exit(1)
+		}
+		setupLog.Info("DEVELOPMENT: the manager exits at a fencing term-start crash point", "flag", "--"+controller.DevCrashAtFlagName,
+			"value", devCrash.String(), "exitCode", controller.DevCrashExitCode)
+	} else if devCrash != nil {
 		setupLog.Info("DEVELOPMENT: the manager exits at an operation crash point", "flag", "--"+controller.DevCrashAtFlagName,
 			"value", devCrash.String(), "exitCode", controller.DevCrashExitCode)
 		vmReconciler.ArmDevCrash(devCrash, os.Exit)
