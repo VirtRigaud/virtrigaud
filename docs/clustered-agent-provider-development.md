@@ -13,7 +13,9 @@ binary prints that it is available in development builds only and exits 1.
 No release workflow, container image or make target builds it; a test in
 `cmd/provider-cloudhypervisor` checks the release workflow, the CI workflow
 and the `Makefile`, and that neither build of the binary links the `testing`
-package.
+package. To try it from a prerelease, build it from the tag with
+`hack/build-dev-preview.sh` (see [Releasing: prereleases](../RELEASING.md#prereleases)),
+which publishes nothing.
 
 ## Flags
 

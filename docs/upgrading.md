@@ -80,6 +80,89 @@ patches:
       failurePolicy: Fail
 ```
 
+## Upgrading from v0.4.3 to v0.5.0-beta.1
+
+v0.5.0-beta.1 is a **prerelease** (see the
+[v0.5.0-beta.1 release notes](release-notes/v0.5.0-beta.1.md)); v0.4.3 stays
+the latest stable release. Its release builds carry the changes on `main`
+since v0.4.2 that were not in v0.4.3 (v0.4.3 was built from the v0.4.2 tag),
+so read these sections first; each lists who is affected and what to do:
+
+- [After v0.4.2: VirtualMachine admission webhook](#after-v042-virtualmachine-admission-webhook)
+- [After v0.4.3: vSphere virtual TPM and Proxmox credentials](#after-v043-vsphere-virtual-tpm-and-proxmox-credentials)
+- [After v0.4.3: CA settings that were ignored](#after-v043-ca-settings-that-were-ignored)
+- [After v0.4.3: Kubernetes client libraries](#after-v043-kubernetes-client-libraries)
+
+The clustered Cloud Hypervisor Provider is a technology preview in
+development builds only; a release-build upgrade does not enable it.
+
+### Upgrade steps
+
+The roll order is unchanged: **CRDs, then the manager, then the providers**.
+Helm skips prereleases unless asked, so name the version:
+
+```bash
+helm repo update
+helm upgrade virtrigaud virtrigaud/virtrigaud --version 0.5.0-beta.1 \
+  -n virtrigaud-system --reset-then-reuse-values
+```
+
+- The chart's pre-upgrade hook (`crdUpgrade.enabled`, on by default) applies
+  the CRDs with server-side apply before the manager rolls. With the hook
+  off, apply them yourself first:
+  `helm pull virtrigaud/virtrigaud --version 0.5.0-beta.1 --untar` and
+  `kubectl apply --server-side -f virtrigaud/crds/`.
+- `--reset-then-reuse-values` (Helm 3.14 or newer) takes the new chart's
+  defaults, including the `experimental.*` blocks, all off, and keeps your own
+  values. With an older Helm, pass your values file instead of
+  `--reuse-values`.
+- Helm does not change a `Provider`'s image: set `spec.runtime.image` on each
+  `Provider` to `ghcr.io/virtrigaud/virtrigaud/provider-<type>:v0.5.0-beta.1`.
+
+### CRD changes since v0.4.3
+
+From `git diff v0.4.3 v0.5.0-beta.1 -- config/crd/bases`. The storage version
+stays `v1beta1`, no field is removed, and every new validation rule applies to
+a new field only.
+
+| CRD | Change |
+|---|---|
+| `NetworkAddressClaim` | **New** (`v1beta1`): the address and MAC ownership records of the Cloud Hypervisor network catalogue. Installed by every release; only a development manager writes claims. |
+| `Host` | New `spec.identity` (immutable once set) and `spec.revoked` (cannot be cleared), and per-host agent status fields (`status.agent`, `agentInventory`, `agentLastStore`, `agentLedger`, `agentResidue`, `agentStorage`, `reportedLabels`). |
+| `HostPool` | Network catalogue entries in `spec.networks[]` (`physicalNetwork`, segmentation, MTU, anti-spoofing, address prefixes and namespace grants), with validation rules on those new fields only. |
+| `VirtualMachine`, `VMClone`, `VMMigration`, `VMSet` | NIC `addresses` (several prefixes per NIC; either `ipAddress`/`prefix` or `addresses`). `VirtualMachine` also gains `spec.rebootRequestedAt` with `status.lastRebootRequestedAt` and `status.rebootInProgress` ([VM reboot](vm-reboot.md)), and `status.networks` and `status.operationAttempts` (clustered path). |
+| `VMNetworkAttachment` | New `cloudHypervisor` block (catalogue entry, immutable; MTU) and status. |
+| `Provider` | New `status.fencing` (development builds with fencing only), and the Kubernetes 1.37 Pod API fields in `spec.runtime`; the `cloudhypervisor` type stays refused by release builds. |
+| `VMImage` | New `spec.source.http.format` (`raw` or `qcow2`), read by the `cloudhypervisor` Provider only. |
+| `VMClass`, `VMSnapshot`, `VMPlacementPolicy` | Regenerated only: a duplicated enum list collapsed into one; the same values are accepted. |
+
+The development-only `FencingRecoveryRequest` and `FencingRecoveryApproval`
+CRDs (`v1alpha1`) are rendered only with `experimental.fencing.enabled`, from
+`files/dev-crds/`, never from `crds/`.
+
+### Rolling back from v0.5.0-beta.1 to v0.4.3
+
+- **Only for an install that never ran the preview.** A v0.4.3 manager has no
+  `cloudhypervisor` Provider type. Delete every `cloudhypervisor` `Provider`
+  and its VMs, and turn every `experimental.*` block off, before you roll
+  back; a rollback with them in place is unsupported.
+- **Let VM reboots finish first.** A v0.4.3 manager does not act on
+  `spec.rebootRequestedAt` and drops `status.rebootInProgress`. Roll back only
+  when this prints nothing:
+  `kubectl get virtualmachines -A -o jsonpath='{range .items[?(@.status.rebootInProgress)]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}'`
+- **Roll back the chart and the manager together** (`helm rollback <release>
+  <revision>`), then set each `Provider`'s `spec.runtime.image` back to
+  `:v0.4.3`.
+- **The newer CRDs stay installed**: the chart's CRD hook runs on install and
+  upgrade, not on rollback. They are a superset of v0.4.3's in the same
+  storage version, so the v0.4.3 manager reads every object. A v0.4.3 manager
+  does not know the fields added since; when it rewrites an object it does not
+  keep them. `NetworkAddressClaim` (and the development-only recovery CRDs,
+  kept by `helm.sh/resource-policy: keep`) stay too; delete them by hand only
+  when no object of theirs is needed. Do not re-apply the v0.4.3 CRDs over
+  objects that still carry new fields.
+- TODO(qualification): this rollback has not been run end to end yet.
+
 ## Upgrading from v0.4.2 to v0.4.3
 
 v0.4.3 is a maintenance release of v0.4.2 (see the

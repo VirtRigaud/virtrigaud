@@ -98,7 +98,7 @@ broken, publish a new patch release.
 | Assemble Release Files | Collects the release files, writes `checksums.txt` and runs `hack/verify-release-artifacts.sh` on them (which also fails on a chart archive without `LICENSE`) |
 | Sign Checksums | Signs `checksums.txt` with keyless cosign and verifies the bundle against the release workflow identity |
 | Create GitHub Release | Re-checks the checksums and publishes the release with the chart, the CLI binaries, the SBOMs, the attribution, `checksums.txt` and its signature bundle |
-| Update Helm repository | Adds the chart to the Helm repository served from the `gh-pages` branch |
+| Update Helm repository | Adds the chart to the Helm repository served from the `gh-pages` branch: merges its entry into the served index, never replaces a published archive, and checks that every published entry is unchanged |
 | Tag Go modules | Tags `sdk/vX.Y.Z` and `proto/vX.Y.Z` on the release commit |
 
 The workflow authenticates to GHCR with the repository's `GITHUB_TOKEN` and
@@ -111,6 +111,35 @@ checksums), `security-events: write` only for the scan upload, and
 `contents: write` only to publish the release, update `gh-pages` and tag the
 Go modules. The jobs that publish the release and sign the checksums run no
 repository code.
+
+### Prereleases
+
+A tag with a semver prerelease suffix (`vX.Y.Z-rcN`, `vX.Y.Z-beta.N`,
+`vX.Y.Z-alpha.N`) is a prerelease, and only such a tag is
+(`hack/release-tag.sh classify`, run by Prepare Release). For a prerelease the
+workflow:
+
+- pushes the images as `:X.Y.Z-pre` and `:vX.Y.Z-pre` only: no `latest`,
+  `X.Y` or `X` tag, and a check before the push refuses any other tag;
+- packages the chart as version `X.Y.Z-pre`, which Helm installs only when
+  asked (`--version` or `--devel`), never as the newest chart;
+- adds the chart to the Helm repository by merging its entry into the served
+  `index.yaml`, refuses to replace an archive already published, and checks
+  that every published entry is unchanged (`hack/check-helm-index.py`; the
+  same applies to stable releases);
+- publishes the GitHub release as a pre-release, which GitHub never marks as
+  the latest release;
+- tags the Go modules at the prerelease version, which `go get ...@latest`
+  does not pick while a release exists.
+
+The `latest` image tag follows `main` (the CI workflow moves it on every push
+to `main`); it is not a release alias.
+
+Release builds never include development-build programs (the `virtrigaud_dev`
+build tag). A technology preview that needs them is built by its users from
+the tag with `hack/build-dev-preview.sh`; nothing publishes those builds. See
+the [v0.5.0-beta.1 checklist](docs/release-notes/v0.5.0-beta.1-checklist.md)
+for the checks of a prerelease run.
 
 ## Release artefacts
 
