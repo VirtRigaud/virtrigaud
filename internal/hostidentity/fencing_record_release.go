@@ -22,3 +22,8 @@ package hostidentity
 // fencing-mode enrolment records (ModeFencing and the fencing floor URI):
 // false, a release build, which refuses them as an older agent does.
 const FencingRecordsCompiled = false
+
+// AnswerKeysCompiled reports whether this build parses and writes the host
+// answer key URI of an enrolment record (RecordKindAnswerKey): false; a
+// release build refuses a record that names one, as an older build does.
+const AnswerKeysCompiled = false

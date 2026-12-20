@@ -547,8 +547,10 @@ func verifyPendingRenewal(blob, pr *providerv1.SignedBlob, exp AnswerExpectation
 	return r, nil
 }
 
-// verifySigner checks the signer certificate and returns its key,
-// its enrolment record and its key pin.
+// verifySigner checks the signer certificate and returns the key the
+// message is verified under (the record's host answer key when it binds one,
+// else the certificate's key), its enrolment record and the pin of the
+// certificate's key.
 func verifySigner(der []byte, exp AnswerExpectation) (*ecdsa.PublicKey, Record, string, error) {
 	leaf, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -576,7 +578,16 @@ func verifySigner(der []byte, exp AnswerExpectation) (*ecdsa.PublicKey, Record, 
 	if err != nil || !slices.Contains(exp.Pins, pin) {
 		return nil, Record{}, "", refuse("the signer key is not pinned for the host")
 	}
-	return pub, rec, pin, nil
+	// An enrolment bound to a host answer key signs every message with it,
+	// never with the certificate's key (which the TLS stack uses).
+	vk, err := answerVerificationKey(rec, pub)
+	if err != nil {
+		return nil, Record{}, "", refuse("%v", err)
+	}
+	if mutationOff(guardAnswerKeyOnly) {
+		vk = pub
+	}
+	return vk, rec, pin, nil
 }
 
 // verifyAnswerSignature checks a low-S, exactly DER encoded ECDSA
