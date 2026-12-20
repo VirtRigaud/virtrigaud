@@ -510,7 +510,7 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 		if err != nil {
 			return false, err
 		}
-		if err := s.j.CrashPoint(PointAfterIntent); err != nil {
+		if err := s.stepCrashPoint(PointAfterIntent, op.Kind, step.Name); err != nil {
 			return false, err
 		}
 	} else if err := s.epochAllowsResume(ctx, rec); err != nil {
@@ -530,7 +530,7 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 			// again; decide by inspection only.
 			return s.resolveByInspection(ctx, rec, i, op, ReasonWitnessNoEffect, true)
 		}
-		if err := s.j.CrashPoint(PointAfterWitness); err != nil {
+		if err := s.stepCrashPoint(PointAfterWitness, op.Kind, step.Name); err != nil {
 			return false, err
 		}
 	}
@@ -549,7 +549,7 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 	st.Error = StepErrorText(runErr)
 	trace.Err = st.GetError()
 	s.traceStep(trace)
-	if err := s.j.CrashPoint(PointAfterEffect); err != nil {
+	if err := s.stepCrashPoint(PointAfterEffect, op.Kind, step.Name); err != nil {
 		return false, err
 	}
 	if runErr == nil {
