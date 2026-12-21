@@ -24,10 +24,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 )
 
-// strictShared is a Strict entry with the given policies, granted to the
-// namespaces labelled team=a.
+// strictShared is a Strict entry on VLAN 120 of "datacenter" with the
+// given policies, granted to the namespaces labelled team=a.
 func strictShared(name string, v4, v6 *CatalogAddressPolicy) PoolNetworkRef {
 	e := catalogEntry(name, v4, v6)
 	e.AntiSpoof = NetworkAntiSpoofStrict
@@ -35,41 +36,72 @@ func strictShared(name string, v4, v6 *CatalogAddressPolicy) PoolNetworkRef {
 	return e
 }
 
-// A Strict entry with ipv6 prefixes may not carry a
-// consumerNamespaceSelector (Strict does not bind IPv6 link-local addresses
-// to the NIC); an IPv4-only Strict entry, a Strict IPv6 entry without a
-// selector and a shared MACOnly IPv6 entry are unaffected.
+// unshared is e without its selector.
+func unshared(e PoolNetworkRef) PoolNetworkRef {
+	e.ConsumerNamespaceSelector = nil
+	return e
+}
+
+// onVLAN is e moved to access VLAN vlan.
+func onVLAN(e PoolNetworkRef, vlan int32) PoolNetworkRef {
+	e.Segmentation = &NetworkSegmentation{Mode: NetworkSegmentationAccess, VLANID: ptr.To(vlan)}
+	return e
+}
+
+// sharedMAC is a MACOnly entry on VLAN 120 of "datacenter" granted to every
+// namespace.
+func sharedMAC(name string) PoolNetworkRef {
+	e := catalogEntry(name, nil, nil)
+	e.ConsumerNamespaceSelector = &metav1.LabelSelector{}
+	return e
+}
+
+// On a segment (physicalNetwork and segmentation) that carries a Strict
+// entry with ipv6 prefixes, no entry may carry a consumerNamespaceSelector:
+// the Strict entry itself, an IPv4-only Strict sibling or a MACOnly one.
+// Entries on other segments, and segments without a Strict IPv6 entry, are
+// unaffected.
 func TestValidateNetworkCatalogSharing(t *testing.T) {
 	v4 := v4Policy([]string{"192.0.2.0/24"})
 	v6 := v6Policy([]string{"2001:db8::/64"})
+	infraV6 := unshared(strictShared("infra-v6", nil, v6))
 	cases := []struct {
-		name    string
-		entry   PoolNetworkRef
-		refused bool
+		name     string
+		networks []PoolNetworkRef
+		refused  bool
 	}{
-		{"strict dual stack, shared", strictShared("a", v4, v6), true},
-		{"strict ipv6 only, shared with every namespace", func() PoolNetworkRef {
+		{"strict dual stack, shared", []PoolNetworkRef{strictShared("a", v4, v6)}, true},
+		{"strict ipv6 only, shared with every namespace", []PoolNetworkRef{func() PoolNetworkRef {
 			e := strictShared("a", nil, v6)
 			e.ConsumerNamespaceSelector = &metav1.LabelSelector{}
 			return e
-		}(), true},
-		{"strict ipv4 only, shared", strictShared("a", v4, nil), false},
-		{"strict ipv4, empty ipv6 policy, shared", strictShared("a", v4, &CatalogAddressPolicy{}), false},
-		{"strict dual stack, own namespace only", func() PoolNetworkRef {
-			e := strictShared("a", v4, v6)
-			e.ConsumerNamespaceSelector = nil
+		}()}, true},
+		{"ipv4-only strict sibling of a strict ipv6 entry", []PoolNetworkRef{strictShared("a", v4, nil), infraV6}, true},
+		{"macOnly sibling of a strict ipv6 entry", []PoolNetworkRef{sharedMAC("a"), infraV6}, true},
+		{"macOnly sibling with another mtu", []PoolNetworkRef{func() PoolNetworkRef {
+			e := sharedMAC("a")
+			e.MTU = ptr.To[int32](9000)
 			return e
-		}(), false},
-		{"macOnly ipv6, shared", func() PoolNetworkRef {
+		}(), infraV6}, true},
+		{"macOnly on another vlan of the physical network", []PoolNetworkRef{onVLAN(sharedMAC("a"), 121), infraV6}, false},
+		{"macOnly on another physical network", []PoolNetworkRef{func() PoolNetworkRef {
+			e := sharedMAC("a")
+			e.PhysicalNetwork = "storage"
+			return e
+		}(), infraV6}, false},
+		{"strict ipv4 only, shared, no strict ipv6 on the segment", []PoolNetworkRef{strictShared("a", v4, nil), sharedMAC("b")}, false},
+		{"strict ipv4, empty ipv6 policy, shared", []PoolNetworkRef{strictShared("a", v4, &CatalogAddressPolicy{})}, false},
+		{"strict dual stack, own namespace only", []PoolNetworkRef{unshared(strictShared("a", v4, v6))}, false},
+		{"macOnly ipv6 policy, shared", []PoolNetworkRef{func() PoolNetworkRef {
 			e := catalogEntry("a", nil, v6)
 			e.ConsumerNamespaceSelector = &metav1.LabelSelector{}
 			return e
-		}(), false},
-		{"descriptive item", PoolNetworkRef{Name: "br0"}, false},
+		}()}, false},
+		{"descriptive item", []PoolNetworkRef{{Name: "br0"}, infraV6}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			errs := ValidateNetworkCatalogSharing(field.NewPath("e"), &tc.entry)
+			errs := ValidateNetworkCatalogSharing(field.NewPath("e"), tc.networks, &tc.networks[0])
 			if tc.refused != errorsMention(errs, "e.consumerNamespaceSelector", "may not be granted to other namespaces") {
 				t.Fatalf("refused = %v, got %v", tc.refused, errs)
 			}
@@ -78,11 +110,17 @@ func TestValidateNetworkCatalogSharing(t *testing.T) {
 			}
 		})
 	}
+	// The Strict IPv6 entry without a selector is never refused itself.
+	if errs := ValidateNetworkCatalogSharing(nil, []PoolNetworkRef{sharedMAC("a"), infraV6}, &infraV6); len(errs) != 0 {
+		t.Fatalf("the Strict IPv6 entry without a selector: %v", errs)
+	}
 }
 
-// The webhook refuses a new or changed shared Strict IPv6 entry, and
-// ratchets a stored one: an update that leaves it unchanged is admitted, so
-// the HostPool's finalizers and status can still be written.
+// The webhook refuses a new or changed sharing violation on a segment,
+// including one an update makes on an unchanged sibling, and ratchets a
+// stored one: an update that leaves it as it was is admitted, so the
+// HostPool's finalizers and status (and other entries) can still be
+// written.
 func TestHostPoolWebhook_StrictIPv6Sharing(t *testing.T) {
 	ctx := context.Background()
 	v := &HostPoolValidator{}
@@ -92,38 +130,60 @@ func TestHostPoolWebhook_StrictIPv6Sharing(t *testing.T) {
 	v4 := v4Policy([]string{"192.0.2.0/24"})
 	v6 := v6Policy([]string{"2001:db8::/64"})
 	shared := strictShared("dual", v4, v6)
+	own := unshared(shared)
+	tenantV4 := strictShared("tenant-v4", v4Policy([]string{"198.51.100.0/24"}), nil)
+	mac := sharedMAC("tenant-mac")
 
 	_, err := v.ValidateCreate(ctx, pool(shared))
 	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.networks[0].consumerNamespaceSelector") {
 		t.Fatalf("create with a shared Strict IPv6 entry: want Invalid naming the selector, got %v", err)
 	}
-	if _, err := v.ValidateCreate(ctx, pool(strictShared("v4", v4, nil))); err != nil {
-		t.Fatalf("create with a shared IPv4-only Strict entry: %v", err)
+	_, err = v.ValidateCreate(ctx, pool(own, tenantV4, mac))
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.networks[1].consumerNamespaceSelector") ||
+		!strings.Contains(err.Error(), "spec.networks[2].consumerNamespaceSelector") || strings.Contains(err.Error(), "spec.networks[0]") {
+		t.Fatalf("create with shared siblings of a Strict IPv6 entry: want Invalid naming both siblings, got %v", err)
 	}
-	own := shared
-	own.ConsumerNamespaceSelector = nil
-	if _, err := v.ValidateCreate(ctx, pool(own)); err != nil {
-		t.Fatalf("create with a Strict IPv6 entry of the HostPool's namespace: %v", err)
+	if _, err := v.ValidateCreate(ctx, pool(tenantV4, mac)); err != nil {
+		t.Fatalf("create with a shared IPv4-only Strict and MACOnly entry, no Strict IPv6: %v", err)
+	}
+	if _, err := v.ValidateCreate(ctx, pool(own, onVLAN(tenantV4, 121), onVLAN(mac, 122))); err != nil {
+		t.Fatalf("create with shared entries on other segments: %v", err)
 	}
 
-	// Adding ipv6 prefixes to a shared IPv4-only Strict entry, or a
-	// selector to a Strict IPv6 entry, is refused.
+	// An update that makes a violation is refused, also when it changes
+	// only the sibling: ipv6 prefixes added to a shared Strict entry, a
+	// Strict IPv6 entry added next to shared ones, a selector added.
 	if _, err := v.ValidateUpdate(ctx, pool(strictShared("dual", v4, nil)), pool(shared)); !apierrors.IsInvalid(err) {
 		t.Fatalf("adding ipv6 prefixes to a shared Strict entry: want Invalid, got %v", err)
+	}
+	ownV4 := unshared(strictShared("dual", v4, nil))
+	if _, err := v.ValidateUpdate(ctx, pool(ownV4, mac), pool(own, mac)); !apierrors.IsInvalid(err) ||
+		!strings.Contains(err.Error(), "spec.networks[1].consumerNamespaceSelector") {
+		t.Fatalf("adding ipv6 prefixes next to an unchanged shared MACOnly sibling: want Invalid naming it, got %v", err)
+	}
+	if _, err := v.ValidateUpdate(ctx, pool(mac), pool(mac, own)); !apierrors.IsInvalid(err) {
+		t.Fatalf("adding a Strict IPv6 entry next to a shared MACOnly one: want Invalid, got %v", err)
 	}
 	if _, err := v.ValidateUpdate(ctx, pool(own), pool(shared)); !apierrors.IsInvalid(err) {
 		t.Fatalf("sharing a Strict IPv6 entry: want Invalid, got %v", err)
 	}
 
-	// Ratcheting: a stored shared entry does not block an unrelated update,
-	// and removing its selector is admitted.
-	stored := pool(shared)
+	// Ratcheting: a stored violation does not block an unrelated update,
+	// and removing the selector is admitted.
+	stored := pool(own, mac)
 	updated := stored.DeepCopy()
 	updated.Finalizers = []string{"x"}
 	if _, err := v.ValidateUpdate(ctx, stored, updated); err != nil {
-		t.Fatalf("metadata-only update of a stored shared entry: %v", err)
+		t.Fatalf("metadata-only update of a stored violation: %v", err)
 	}
-	if _, err := v.ValidateUpdate(ctx, stored, pool(own)); err != nil {
+	other := onVLAN(sharedMAC("other"), 130)
+	if _, err := v.ValidateUpdate(ctx, stored, pool(own, mac, other)); err != nil {
+		t.Fatalf("adding an unrelated entry next to a stored violation: %v", err)
+	}
+	if _, err := v.ValidateUpdate(ctx, stored, pool(own, unshared(mac))); err != nil {
+		t.Fatalf("removing the sibling's selector: %v", err)
+	}
+	if _, err := v.ValidateUpdate(ctx, pool(shared), pool(own)); err != nil {
 		t.Fatalf("removing the selector of a stored shared entry: %v", err)
 	}
 }

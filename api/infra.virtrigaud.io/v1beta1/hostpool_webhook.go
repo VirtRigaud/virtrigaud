@@ -33,12 +33,15 @@ import (
 // overlapping prefixes and reserved items outside every prefix
 // (ValidateNetworkCatalogEntry). It also repeats the CRD's entry shape rules,
 // the namespace grant rules (ValidateNetworkCatalogSharing: no
-// consumerNamespaceSelector on a Strict entry with ipv6 prefixes) and the
-// immutability of an entry's physicalNetwork, segmentation, mtu and antiSpoof
+// consumerNamespaceSelector on an entry of a segment that carries a Strict
+// entry with ipv6 prefixes) and the immutability of an entry's
+// physicalNetwork, segmentation, mtu and antiSpoof
 // (ValidateNetworkCatalogImmutable) so the refusal names the entry.
 //
 // It ratchets: on an update only the entries that are new or changed are
-// checked, so a HostPool stored before the webhook existed (or while it was
+// checked (and, for the namespace grant rule, which depends on an entry's
+// siblings, every entry whose violation the update would make new), so a
+// HostPool stored before the webhook existed (or while it was
 // not installed) can still have its finalizers, labels and status written,
 // and can be deleted. Descriptive items (no physicalNetwork) are never
 // checked. Its failurePolicy is Fail: a catalogue entry is never admitted
@@ -107,11 +110,14 @@ func ValidateHostPoolNetworks(oldNetworks, newNetworks []PoolNetworkRef) field.E
 		} else {
 			seen[n.Name] = i
 		}
+		if sharing := ValidateNetworkCatalogSharing(path.Index(i), newNetworks, n); len(sharing) != 0 &&
+			!sharingRefusedBefore(oldNetworks, n) {
+			errs = append(errs, sharing...)
+		}
 		if unchangedIn(oldNetworks, n) {
 			continue
 		}
 		errs = append(errs, ValidateNetworkCatalogEntry(path.Index(i), n)...)
-		errs = append(errs, ValidateNetworkCatalogSharing(path.Index(i), n)...)
 	}
 	// A descriptive item that reuses a catalogue entry's name is a
 	// duplicate too (the CRD rule counts every item of that name).
@@ -124,6 +130,21 @@ func ValidateHostPoolNetworks(oldNetworks, newNetworks []PoolNetworkRef) field.E
 	}
 	errs = append(errs, ValidateNetworkCatalogImmutable(path, oldNetworks, newNetworks)...)
 	return errs
+}
+
+// sharingRefusedBefore reports whether n is unchanged in old and old
+// already broke the namespace grant rule for it
+// (ValidateNetworkCatalogSharing): a stored violation is ratcheted, but an
+// update that makes one, by changing n or a sibling entry of its segment
+// (adding ipv6 prefixes to a Strict entry, adding a Strict entry with ipv6
+// prefixes, or moving an entry onto its segment), is refused.
+func sharingRefusedBefore(old []PoolNetworkRef, n *PoolNetworkRef) bool {
+	for i := range old {
+		if equality.Semantic.DeepEqual(&old[i], n) {
+			return len(ValidateNetworkCatalogSharing(nil, old, &old[i])) != 0
+		}
+	}
+	return false
 }
 
 // unchangedIn reports whether old holds an item equal to n.

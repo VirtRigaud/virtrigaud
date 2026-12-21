@@ -886,11 +886,13 @@ const (
 	// the entry it was placed on. The VM keeps running; it is not started
 	// again until the grant is restored.
 	ReasonNetworkGrantRevoked = "GrantRevoked"
-	// ReasonNetworkStrictIPv6SingleNamespace: the entry is Strict with IPv6
-	// prefixes and the VM's namespace is not the HostPool's. Strict does not
-	// bind IPv6 link-local addresses to the NIC, so such an entry is never
-	// shared between namespaces, whatever its consumerNamespaceSelector. A
-	// placed VM keeps running and is not started again.
+	// ReasonNetworkStrictIPv6SingleNamespace: the entry is on a segment
+	// (physical network and segmentation) that carries a Strict entry with
+	// IPv6 prefixes (the entry itself or another), and the VM's namespace is
+	// not the HostPool's. Strict does not bind IPv6 link-local addresses to
+	// the NIC, so no entry of such a segment is shared between namespaces,
+	// whatever its consumerNamespaceSelector. A placed VM keeps running and is
+	// not started again.
 	ReasonNetworkStrictIPv6SingleNamespace = "StrictIPv6SingleNamespace"
 	// ReasonNetworkAddressOutsidePolicy: a configured address does not
 	// parse, or is not permitted by the entry's address policy, or the

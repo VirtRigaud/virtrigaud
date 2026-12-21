@@ -130,19 +130,21 @@ type Grant struct {
 	NamespaceFound bool
 }
 
-// Granted reports whether g's namespace may use entry e, with exactly the
-// semantics of a Provider's spec.consumerNamespaceSelector (SelectorGrants),
-// except that a Strict entry with IPv6 prefixes (IsStrictIPv6) grants only
-// the HostPool's own namespace, whatever selector it carries: Strict does
-// not bind IPv6 link-local addresses to the NIC, so a VM on such an entry
-// can claim the link-local address of any other VM on its segment, and the
-// entry is never shared between namespaces (fail closed for a selector
-// stored before the HostPool admission rules refused it).
-func Granted(e *infrav1beta1.PoolNetworkRef, g Grant) bool {
+// Granted reports whether g's namespace may use entry e of networks (its
+// HostPool's spec.networks), with exactly the semantics of a Provider's
+// spec.consumerNamespaceSelector (SelectorGrants), except that an entry on
+// a segment that carries a Strict entry with IPv6 prefixes
+// (infrav1beta1.OnStrictIPv6Segment, that entry included) grants only the
+// HostPool's own namespace, whatever selector it carries: Strict does not
+// bind IPv6 link-local addresses to the NIC and MACOnly checks no IP
+// address, so a VM on any entry of that segment can claim the link-local
+// address of a VM of the Strict IPv6 entry or of the gateway (fail closed
+// for a selector stored before the HostPool admission rules refused it).
+func Granted(networks []infrav1beta1.PoolNetworkRef, e *infrav1beta1.PoolNetworkRef, g Grant) bool {
 	if ownNamespace(g) {
 		return true
 	}
-	return !e.IsStrictIPv6() && SelectorGrants(e, g)
+	return !infrav1beta1.OnStrictIPv6Segment(networks, e) && SelectorGrants(e, g)
 }
 
 // SelectorGrants reports whether entry e's grant selects g's namespace,
@@ -267,9 +269,10 @@ func refuse(catalogue bool, reason, format string, args ...any) Decision {
 //     (EntryInvalid); a placed VM's NICs must be the ones recorded (same
 //     names, order and entries: NetworkChangeNeedsRecreate) on entries with
 //     the recorded identity (EntryChanged); the VM's namespace must be
-//     granted each entry (NotGranted, or GrantRevoked once placed; a Strict
-//     entry with IPv6 prefixes that its selector would share with another
-//     namespace is StrictIPv6SingleNamespace, see Granted); a
+//     granted each entry (NotGranted, or GrantRevoked once placed; an entry
+//     of a segment that carries a Strict entry with IPv6 prefixes that its
+//     selector would share with another namespace is
+//     StrictIPv6SingleNamespace, see Granted); a
 //     tenant MAC is refused unless the entry allows it (MACNotPermitted);
 //     every configured address must parse canonically and be permitted by
 //     the entry's address policy, and the guest MTU must not exceed the
@@ -345,10 +348,11 @@ func Resolve(req Request) Decision {
 				"catalogue entry %q (spec.networks[%d], %s) changed since the NIC was placed on it; the NIC is never "+
 					"moved to the new definition: recreate the VM, or restore the entry", e.Name, i, n.Ref.Name)
 		}
-		if !Granted(e, req.Grant) {
+		if !Granted(req.Networks, e, req.Grant) {
 			if SelectorGrants(e, req.Grant) {
-				// Selected, but a Strict entry with IPv6 prefixes is never
-				// shared between namespaces (Granted).
+				// Selected, but no entry of a segment that carries a Strict
+				// entry with IPv6 prefixes is shared between namespaces
+				// (Granted).
 				return refuseStrictIPv6Shared(e, n, i, req.Placed)
 			}
 			if req.Placed {
@@ -398,22 +402,25 @@ func Resolve(req Request) Decision {
 }
 
 // refuseStrictIPv6Shared is the refusal of NIC i (n) of a VM of another
-// namespace than the HostPool's on Strict entry e with IPv6 prefixes, which
-// its consumerNamespaceSelector selects: such an entry is usable only by the
-// HostPool's namespace. A placed VM keeps running (a refusal never stops a
-// VM) and is not started again on it.
+// namespace than the HostPool's on entry e, which its
+// consumerNamespaceSelector selects, of a segment that carries a Strict
+// entry with IPv6 prefixes (e itself or another entry): every entry of such
+// a segment is usable only by the HostPool's namespace. The message names
+// only e, never the other entry. A placed VM keeps running (a refusal never
+// stops a VM) and is not started again on it.
 func refuseStrictIPv6Shared(e *infrav1beta1.PoolNetworkRef, n NIC, i int, placed bool) Decision {
-	const why = "antiSpoof Strict does not bind IPv6 link-local addresses to the NIC, so a Strict entry with IPv6 " +
-		"prefixes is usable only by VMs of the HostPool's own namespace"
+	const why = "it is on a network segment that carries an antiSpoof Strict entry with IPv6 prefixes, and Strict " +
+		"does not bind IPv6 link-local addresses to the NIC, so every entry of such a segment is usable only by VMs of " +
+		"the HostPool's own namespace"
 	if placed {
 		return refuse(true, k8s.ReasonNetworkStrictIPv6SingleNamespace,
 			"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s; the VM keeps "+
-				"running and is not started again until the administrator gives it an entry of its own (or removes "+
-				"the entry's IPv6 prefixes)", e.Name, i, n.Ref.Name, why)
+				"running and is not started again until the administrator gives it an entry on a segment of its own",
+			e.Name, i, n.Ref.Name, why)
 	}
 	return refuse(true, k8s.ReasonNetworkStrictIPv6SingleNamespace,
-		"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s; use an entry of "+
-			"this namespace's own, or an entry without IPv6 prefixes", e.Name, i, n.Ref.Name, why)
+		"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s; use an entry on "+
+			"another segment", e.Name, i, n.Ref.Name, why)
 }
 
 // authorizedMessage is the NetworkAuthorized message of an authorised

@@ -51,17 +51,21 @@ spec:
         reserved:
           - 10.120.0.1
           - 10.120.0.240/28
-      # No ipv6 here: a Strict entry with ipv6 prefixes may not be granted to
-      # other namespaces, because Strict does not bind IPv6 link-local
-      # addresses to the NIC (see infra-v130 below).
+      # No ipv6 here: Strict does not bind IPv6 link-local addresses to the
+      # NIC, so no entry on a segment that carries a Strict entry with ipv6
+      # prefixes may be granted to other namespaces (see infra-v130 below).
+      # The VMs of this IPv4-only Strict entry send no IPv6 at all.
       macPolicy:
         tenantSupplied: Deny
       consumerNamespaceSelector:
         matchLabels:
           team: payments
-    # A dual-stack Strict entry. It has no consumerNamespaceSelector: a Strict
-    # entry with ipv6 prefixes is usable only by VMs of the HostPool's own
-    # namespace (here virtrigaud-system).
+    # A dual-stack Strict entry, on a segment of its own (VLAN 130). It has no
+    # consumerNamespaceSelector, and neither may any other entry on
+    # datacenter VLAN 130: every entry on that segment is usable only by VMs
+    # of the HostPool's own namespace (here virtrigaud-system). Do not carry
+    # VLAN 130 to other tenants' VMs by any other path either (another
+    # HostPool, another Provider, a host outside VirtRigaud).
     - name: infra-v130
       physicalNetwork: datacenter
       segmentation:
