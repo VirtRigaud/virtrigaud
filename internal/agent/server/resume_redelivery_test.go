@@ -19,6 +19,7 @@ package server_test
 import (
 	"context"
 	"encoding/hex"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,10 +40,14 @@ import (
 type haltStart struct {
 	*testExec
 	halted atomic.Bool
+	// entered is closed when a halted run of "start" began waiting.
+	entered chan struct{}
+	once    sync.Once
 }
 
 func (h *haltStart) Run(ctx context.Context, op executor.Operation, st executor.Step) error {
 	if st.Name == "start" && h.halted.Load() {
+		h.once.Do(func() { close(h.entered) })
 		<-ctx.Done()
 		return ctx.Err()
 	}
@@ -89,7 +94,9 @@ func (e *authEnv) restart(t *testing.T) {
 func TestRedelivery_ResumesExecutingCreate(t *testing.T) {
 	var halt *haltStart
 	e := newAuthEnvWith(t, func(o *opstore.Options) {
-		halt = &haltStart{testExec: o.Executor.(*testExec)}
+		x, ok := o.Executor.(*testExec)
+		require.True(t, ok, "the environment's executor")
+		halt = &haltStart{testExec: x, entered: make(chan struct{})}
 		halt.halted.Store(true)
 		o.Executor = halt
 	})
@@ -99,11 +106,14 @@ func TestRedelivery_ResumesExecutingCreate(t *testing.T) {
 	require.NoError(t, err)
 	e.ledgerMark(t, e.ledgerMarkGrant(t, c, e.store.Position(), nil))
 	key := hex.EncodeToString(o.id.OpID)
-	require.Eventually(t, func() bool {
-		e.exec.mu.Lock()
-		defer e.exec.mu.Unlock()
-		return e.exec.effects[key+"/define"] == 1
-	}, 10*time.Second, 5*time.Millisecond, "the Once step ran")
+	select {
+	case <-halt.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the Create did not reach its start step")
+	}
+	e.exec.mu.Lock()
+	require.Equal(t, 1, e.exec.effects[key+"/define"], "the Once step ran")
+	e.exec.mu.Unlock()
 
 	halt.halted.Store(false)
 	e.restart(t)
