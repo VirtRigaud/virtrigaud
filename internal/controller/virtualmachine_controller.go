@@ -2235,7 +2235,7 @@ func (r *VirtualMachineReconciler) createVMOn(
 		// A network authorisation goes only to a host that can carry it
 		// (networkHostRefusal), and only once the VM's entries are recorded.
 		if req.NetworkAuthorization != nil {
-			why, err := r.networkHostRefusal(ctx, vm, providerCR, host, req.NetworkAuthorization)
+			why, _, err := r.networkHostRefusal(ctx, vm, providerCR, host, req.NetworkAuthorization)
 			if err != nil {
 				return ctrl.Result{}, err
 			}

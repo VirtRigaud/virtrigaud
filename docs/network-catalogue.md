@@ -793,11 +793,28 @@ gate's reason (`EntryChanged` when only the stored authorisation differs);
 as for every held Create, it ends only on the host's signed retirement, a
 Delete or a force-delete. The same decision is made before an operation the
 host accepted under an earlier manager term is adopted (delivered again
-under the new term, which lets its next steps run): when it does not hold,
-the operation is not adopted and not closed (what it already did is
-unknown); it is held with `OperationOutcomeUnknown` naming the network
-reason, never delivered again, and a Delete supersedes a held power-on or
-restart.
+under the new term, which lets its next steps run), and before the request
+of an operation the host waits for after its agent restarted is delivered
+again: when it does not hold, the operation is not adopted and not closed
+(what it already did is unknown); it is held with `OperationOutcomeUnknown`
+naming the network reason, never delivered again, and a Delete supersedes a
+held power-on or restart.
+
+**Waiting for the host's report.** A refusal that comes only from a host
+report that is not available yet is not a refusal of the operation's
+authorisation: the manager holds no current verified answer from the host
+(so its agent's API version is not known), or the Host's
+`AgentAnswerVerified` is not `True` (for example after the host's agent
+restarted, before the host re-reports its network capability). The
+operation then waits: nothing is delivered, adopted or closed; Ready is
+`False` with reason `OperationInProgress` and a message saying it waits for
+the host's report; `NetworkAuthorized` is `HostCannotEnforce`; the VM's
+phase stays `Provisioning` (or its power state) and never `Failed`. The
+gate is decided again every 30 seconds and once the host's verified report
+shows it can carry the authorisation, the operation goes ahead. A definite
+refusal (a verified answer from an older agent, a Host that is gone, being
+deleted or in another pool, a verified report without the VM's entries, an
+agent's refusal, a changed or revoked entry) is held as described above.
 
 **Lab check** (two namespaces). A `MACOnly` or `Strict` entry gets an entry
 label only on a host whose net helper enforces TAP filters (`network.nft`

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/hex"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -192,4 +193,147 @@ func TestAwaitingRedelivery_NetworkGateHeld(t *testing.T) {
 	assert.Equal(t, stepHeld, step)
 	assert.Len(t, stub.sent(), sends, "nothing is delivered")
 	assert.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(vm))
+}
+
+// setHostAgentAPI sets the agent API version this manager last verified for
+// the fixture host, and when (zero: no verified host answer yet).
+func setHostAgentAPI(t *testing.T, r *VirtualMachineReconciler, version uint32, at time.Time) {
+	t.Helper()
+	prov := providerOf(t, r)
+	r.HostAnswers.mu.Lock()
+	defer r.HostAnswers.mu.Unlock()
+	s := r.HostAnswers.hosts[hostAnswerKey(prov, gateHost)]
+	require.NotNil(t, s)
+	s.hostAPIVersion, s.hostAnswerAt = version, at
+}
+
+// assertWaitingForHostReport checks that vm's in-flight PowerOn waits for its
+// host's network report: not closed, Ready OperationInProgress naming the
+// wait, NetworkAuthorized HostCannotEnforce, and the VM not Failed.
+func assertWaitingForHostReport(t *testing.T, vm *infravirtrigaudiov1beta1.VirtualMachine, opID string) {
+	t.Helper()
+	got := findAttempt(vm, contracts.OperationKindPowerOn)
+	require.NotNil(t, got)
+	assert.Equal(t, opID, got.OpID)
+	assert.NotEqual(t, infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal, got.Phase, "not closed")
+	c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady)
+	require.NotNil(t, c)
+	assert.Equal(t, k8s.ReasonOperationInProgress, c.Reason)
+	assert.Contains(t, c.Message, "waits for its host "+gateHost+" to report its network capability again")
+	assert.NotContains(t, c.Message, "earlier manager term")
+	assert.Equal(t, k8s.ReasonNetworkHostCannotEnforce, networkConditionReason(vm.Status.Conditions))
+	assert.NotEqual(t, infravirtrigaudiov1beta1.VirtualMachinePhaseFailed, derivePhase(vm), "waiting, not Failed")
+	assert.NotEqual(t, infravirtrigaudiov1beta1.VirtualMachinePhaseFailed, vm.Status.Phase, "waiting, not Failed")
+}
+
+// TestAdoptionNetworkGate_HostAgentVersionUnknownWaits: right after a restart
+// this manager holds no verified host answer of the host yet, so whether its
+// agent takes network authorisations is not known: the operation is neither
+// adopted nor held, it waits (nothing is delivered, the VM is not Failed);
+// once the host's verified answer shows the agent takes them, it is adopted.
+func TestAdoptionNetworkGate_HostAgentVersionUnknownWaits(t *testing.T) {
+	r, stub, req := adoptionWorld(t)
+	a := findAttempt(idVM(t, r), contracts.OperationKindPowerOn)
+	setHostAgentAPI(t, r, 0, time.Time{})
+
+	reconcileN(t, r, req, 2)
+	assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "not adopted: nothing is delivered")
+	assertWaitingForHostReport(t, idVM(t, r), a.OpID)
+
+	setHostAgentAPI(t, r, hostidentity.NetworkAgentAPIVersion, time.Now())
+	reconcileN(t, r, req, 1)
+	require.Equal(t, 2, countKind(stub, contracts.OperationKindPowerOn), "adopted once the host reports")
+	sends := stub.sent()
+	assert.Equal(t, a.OpID, hex.EncodeToString(sends[len(sends)-1].Identity.OpID), "the same op_id")
+}
+
+// TestAdoptionNetworkGate_HostReportUnverifiedWaits: the host's network
+// report is not from a currently verified answer (AgentAnswerVerified not
+// True, as after its agent restarted): the operation waits, nothing is
+// delivered; once the report is verified again it is adopted.
+func TestAdoptionNetworkGate_HostReportUnverifiedWaits(t *testing.T) {
+	r, stub, req := adoptionWorld(t)
+	a := findAttempt(idVM(t, r), contracts.OperationKindPowerOn)
+	setHostConditions(t, r, func(h *infravirtrigaudiov1beta1.Host) {
+		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: HostConditionAgentAnswer,
+			Status: metav1.ConditionFalse, Reason: "NoVerifiedAnswer", Message: "no answer"})
+	})
+
+	reconcileN(t, r, req, 2)
+	assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "not adopted: nothing is delivered")
+	assertWaitingForHostReport(t, idVM(t, r), a.OpID)
+
+	setHostConditions(t, r, func(h *infravirtrigaudiov1beta1.Host) {
+		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: HostConditionAgentAnswer,
+			Status: metav1.ConditionTrue, Reason: "Verified", Message: "verified"})
+	})
+	reconcileN(t, r, req, 1)
+	assert.Equal(t, 2, countKind(stub, contracts.OperationKindPowerOn), "adopted once the report is verified")
+}
+
+// TestAdoptionNetworkGate_OlderAgentHeld: a current verified host answer
+// shows an agent that does not take network authorisations: a definite
+// refusal, held as OperationOutcomeUnknown as before (the VM is Failed),
+// nothing delivered.
+func TestAdoptionNetworkGate_OlderAgentHeld(t *testing.T) {
+	r, stub, req := adoptionWorld(t)
+	setHostAgentAPI(t, r, hostidentity.NetworkAgentAPIVersion-1, time.Now())
+
+	reconcileN(t, r, req, 2)
+	assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "not adopted: nothing is delivered")
+	vm := idVM(t, r)
+	c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady)
+	require.NotNil(t, c)
+	assert.Equal(t, k8s.ReasonOperationOutcomeUnknown, c.Reason)
+	assert.Contains(t, c.Message, k8s.ReasonNetworkHostCannotEnforce)
+	assert.NotContains(t, c.Message, "earlier manager term")
+	assert.Equal(t, infravirtrigaudiov1beta1.VirtualMachinePhaseFailed, derivePhase(vm))
+}
+
+// TestAwaitingRedelivery_HostReportUnknownWaits: a host that awaits the
+// request again (its agent restarted) while this manager has no current
+// verified answer of it: nothing is delivered and the attempt waits
+// (stepWaiting), it is not held.
+func TestAwaitingRedelivery_HostReportUnknownWaits(t *testing.T) {
+	r, stub, _ := adoptionWorld(t)
+	vm := idVM(t, r)
+	a := findAttempt(vm, contracts.OperationKindPowerOn)
+	setHostAgentAPI(t, r, 0, time.Time{})
+	prov := providerOf(t, r)
+	prepared, found, err := r.loadIntent(context.Background(), vm, a.OpID, prov.Namespace)
+	require.NoError(t, err)
+	require.True(t, found)
+	sends := len(stub.sent())
+	ia := identityAttempt{providerCR: prov, sender: stub, reader: stub, result: &attemptResult{}}
+	step, res, done, err := r.redeliverAwaiting(context.Background(), vm, ia, a, prepared,
+		awaitingPoll(providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING, true), false, false)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Equal(t, stepWaiting, step)
+	assert.Equal(t, networkHostRetryInterval, res.RequeueAfter)
+	assert.Len(t, stub.sent(), sends, "nothing is delivered")
+	assertWaitingForHostReport(t, idVM(t, r), a.OpID)
+}
+
+// TestRedeliveryNetworkGate_HostReportUnknownWaits: the redelivery of a
+// PowerOn its host signed it holds no record of, while this manager has no
+// current verified answer of the host: it is not superseded, nothing is
+// delivered, it waits.
+func TestRedeliveryNetworkGate_HostReportUnknownWaits(t *testing.T) {
+	r, stub, _ := adoptionWorld(t)
+	vm := idVM(t, r)
+	a := findAttempt(vm, contracts.OperationKindPowerOn)
+	setHostAgentAPI(t, r, 0, time.Time{})
+	prov := providerOf(t, r)
+	prepared, found, err := r.loadIntent(context.Background(), vm, a.OpID, prov.Namespace)
+	require.NoError(t, err)
+	require.True(t, found)
+	sends := len(stub.sent())
+	ia := identityAttempt{providerCR: prov, sender: stub, reader: stub, result: &attemptResult{}}
+	step, _, done, err := r.redeliveryNetworkGate(context.Background(), vm, ia, a, prepared)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Equal(t, stepWaiting, step)
+	assert.Len(t, stub.sent(), sends, "nothing is delivered")
+	assertWaitingForHostReport(t, idVM(t, r), a.OpID)
 }

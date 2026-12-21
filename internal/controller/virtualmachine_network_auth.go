@@ -96,6 +96,13 @@ type networkGate struct {
 	applies bool
 	// decision is the resolution (zero when !applies).
 	decision netcatalog.Decision
+	// hostReportPending is true when the only refusal is that the VM's
+	// host has no current verified report of what it can carry (no verified
+	// host answer yet, or a stale one, for example after its agent or the
+	// manager restarted): the host may carry the authorisation once it
+	// reports again, so an operation in flight waits for that report
+	// instead of being held for an operator. Nothing is sent meanwhile.
+	hostReportPending bool
 }
 
 // authorized reports whether the VM may be realised.
@@ -256,12 +263,14 @@ func (r *VirtualMachineReconciler) decideNetworkGate(ctx context.Context, vm *in
 	if auth == nil {
 		return g, nil
 	}
-	why, err := r.networkHostRefusal(ctx, vm, providerCR, hostID, auth)
+	why, pending, err := r.networkHostRefusal(ctx, vm, providerCR, hostID, auth)
 	if err != nil {
 		return networkGate{}, err
 	}
 	if why != "" {
-		return hostCannotEnforce(why), nil
+		g := hostCannotEnforce(why)
+		g.hostReportPending = pending
+		return g, nil
 	}
 	return g, nil
 }
@@ -280,15 +289,21 @@ func hostCannotEnforce(why string) networkGate {
 // rules, scheduler.ReportedLabelsRejection: same HostPool, not being
 // deleted, AgentAnswerVerified True); or its agent refused this very
 // authorisation for vm recently (hostNetworkRefusals). Messages name only
-// the VM's host and its own entries.
+// the VM's host and its own entries. pending is true when the refusal comes
+// only from a host report that is not available now (no current verified
+// host answer, or a Host whose AgentAnswerVerified is not True): the host
+// has not shown what it can carry, which is not a refusal of the VM's
+// authorisation. A verified answer of an older agent, a Host that is gone,
+// being deleted or in another pool, a verified report without the VM's
+// entries and an agent's refusal are definite (pending false).
 func (r *VirtualMachineReconciler) networkHostRefusal(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	providerCR *infravirtrigaudiov1beta1.Provider, hostID string, auth *providerv1.NetworkAuthorization) (string, error) {
-	if !r.HostAnswers.hostTakesNetworkAuthorization(providerCR, hostID) {
-		return msgNetworkHostCannotEnforce, nil
+	providerCR *infravirtrigaudiov1beta1.Provider, hostID string, auth *providerv1.NetworkAuthorization) (string, bool, error) {
+	if takes, known := r.HostAnswers.hostTakesNetworkAuthorization(providerCR, hostID); !takes {
+		return msgNetworkHostCannotEnforce, !known, nil
 	}
 	pool, err := r.providerHostPool(ctx, providerCR)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	poolName := ""
 	if pool != nil {
@@ -299,13 +314,13 @@ func (r *VirtualMachineReconciler) networkHostRefusal(ctx context.Context, vm *i
 	case apierrors.IsNotFound(err):
 		host = nil
 	case err != nil:
-		return "", fmt.Errorf("get Host %s/%s: %w", providerCR.Namespace, hostID, err)
+		return "", false, fmt.Errorf("get Host %s/%s: %w", providerCR.Namespace, hostID, err)
 	}
 	if why := scheduler.ReportedLabelsRejection(host, poolName, requiredEntryLabels(auth)); why != "" {
 		// A refusal remembered for this VM there is lifted once the host
 		// reports the entries again (never before).
 		r.networkRefusals.lapse(providerCR, hostID, vm)
-		return fmt.Sprintf(msgNetworkHostNotReporting, hostID, why), nil
+		return fmt.Sprintf(msgNetworkHostNotReporting, hostID, why), hostReportUnverified(host, poolName), nil
 	}
 	var labels map[string]string
 	if host != nil {
@@ -313,13 +328,24 @@ func (r *VirtualMachineReconciler) networkHostRefusal(ctx context.Context, vm *i
 	}
 	why, until, ok, woke := r.networkRefusals.refused(providerCR, hostID, vm, auth, labels, r.now())
 	if ok {
-		return fmt.Sprintf(msgNetworkAgentRefused, hostID, why, until.UTC().Format(time.RFC3339)), nil
+		return fmt.Sprintf(msgNetworkAgentRefused, hostID, why, until.UTC().Format(time.RFC3339)), false, nil
 	}
 	if woke {
 		log.FromContext(ctx).Info("The host's verified network report changed since its agent refused the VM's network "+
 			"authorisation, and covers the VM's entries; the authorisation is sent to it again", "host", hostID)
 	}
-	return "", nil
+	return "", false, nil
+}
+
+// hostReportUnverified reports whether host, a Host of the HostPool pool
+// that is not being deleted, is refused by scheduler.ReportedLabelsRejection
+// only because its labels do not come from a currently verified signed
+// answer (AgentAnswerVerified not True): what it can carry is not known now,
+// as opposed to a Host that is gone, being deleted, in another pool, or whose
+// verified report lacks an entry.
+func hostReportUnverified(host *infravirtrigaudiov1beta1.Host, pool string) bool {
+	return host != nil && host.DeletionTimestamp.IsZero() && pool != "" && host.Spec.PoolRef.Name == pool &&
+		!meta.IsStatusConditionTrue(host.Status.Conditions, scheduler.ConditionAgentAnswerVerified)
 }
 
 // msgNetworkHostNotReporting is the HostCannotEnforce message of a host
@@ -378,15 +404,24 @@ func (r *VirtualMachineReconciler) holdNetworkHost(ctx context.Context, vm *infr
 }
 
 // hostTakesNetworkAuthorization reports whether the last verified host
-// answer of host came from an agent that takes network authorisations.
-func (h *HostAnswers) hostTakesNetworkAuthorization(provider *infravirtrigaudiov1beta1.Provider, hostID string) bool {
+// answer of host came from an agent that takes network authorisations
+// (takes), and whether this manager holds a current verified host answer of
+// it at all (known: one younger than hostAnswerTTL). takes false with known
+// false means the agent's version is not known now (no verified answer
+// since this manager started or since the last one expired), not that the
+// agent cannot take them.
+func (h *HostAnswers) hostTakesNetworkAuthorization(provider *infravirtrigaudiov1beta1.Provider, hostID string) (takes, known bool) {
 	if h == nil || provider == nil {
-		return false
+		return false, false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.hosts[hostAnswerKey(provider, hostID)]
-	return s != nil && s.hostAPIVersion >= hostidentity.NetworkAgentAPIVersion
+	if s == nil {
+		return false, false
+	}
+	known = !s.hostAnswerAt.IsZero() && h.now().Sub(s.hostAnswerAt) <= hostAnswerTTL
+	return s.hostAPIVersion >= hostidentity.NetworkAgentAPIVersion, known
 }
 
 // persistNetworkRecord makes vm's status.networks the record g's decision
@@ -539,12 +574,20 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 //     (a delivery may be in transit); it closes on the host's signed
 //     retirement, and a Delete or force-delete of the VM ends it as for any
 //     held Create.
+//
+// A refusal that comes only from a host report not available now (no
+// current verified report of the host, g.hostReportPending) is none of
+// these: nothing is sent, and the attempt waits for the report
+// (waitForHostNetworkReport).
 func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
 	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
 	g, reason, why, refused, err := r.storedNetworkRefusal(ctx, vm, ia, a, prepared)
 	if err != nil || !refused {
 		return stepWaiting, ctrl.Result{}, err != nil, err
+	}
+	if g.hostReportPending {
+		return stepWaiting, r.waitForHostNetworkReport(ctx, vm, a, g), true, nil
 	}
 	log.FromContext(ctx).Info("Not delivering the attempt again: its network authorisation does not hold now",
 		append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "reason", reason)...)
@@ -630,12 +673,22 @@ func (r *VirtualMachineReconciler) storedNetworkRefusal(ctx context.Context, vm 
 // in the message, never delivered again; a Delete supersedes it where the
 // rules for a held attempt allow (a PowerOn or Reboot), and force-delete
 // releases the VM. done is false when the adoption may go ahead.
+//
+// A refusal that comes only from a host report not available now (no
+// current verified report of the host, g.hostReportPending: for example
+// after the host's agent restarted, before the host reports its network
+// capability again) is not a refusal of the stored authorisation: the
+// attempt is neither adopted nor delivered, and waits for the report
+// (waitForHostNetworkReport) instead of being held.
 func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
 	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
 	g, reason, why, refused, err := r.storedNetworkRefusal(ctx, vm, ia, a, prepared)
 	if err != nil || !refused {
 		return stepWaiting, ctrl.Result{}, err != nil, err
+	}
+	if g.hostReportPending {
+		return stepWaiting, r.waitForHostNetworkReport(ctx, vm, a, g), true, nil
 	}
 	log.FromContext(ctx).Info("Not adopting the attempt: its network authorisation does not hold now",
 		"kind", a.Kind, "attempt", a.Attempt, "reason", reason)
@@ -651,9 +704,39 @@ func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *
 }
 
 // msgNetworkAdoptionRefused is the Ready message of an attempt not adopted
-// by adoptionNetworkGate (kind, attempt, network reason, why, recovery).
-const msgNetworkAdoptionRefused = "%s attempt %d is held on its host from an earlier manager term and is not adopted " +
-	"(delivered again): the VM's networks are not authorised as they were when it was made (%s: %s); %s"
+// by adoptionNetworkGate (kind, attempt, network reason, why, recovery). The
+// gate guards both the adoption of an operation held from an earlier
+// manager term and the redelivery of one its host waits for the request of
+// (after an agent restart), so the message names neither.
+const msgNetworkAdoptionRefused = "%s attempt %d is held on its host and is not adopted or delivered again: " +
+	"the VM's networks are not authorised as they were when it was made (%s: %s); %s"
+
+// waitForHostNetworkReport records that the in-flight attempt a of vm waits
+// for its host to report again what it can carry (g.hostReportPending):
+// nothing is delivered, the attempt is neither adopted nor closed, and the
+// stored authorisation is decided again once the report is there. The gate's
+// decision goes on NetworkAuthorized; Ready is False/OperationInProgress
+// (and Provisioning True for a VM not being deleted), so the VM's phase
+// stays the one of an operation in progress, never Failed.
+func (r *VirtualMachineReconciler) waitForHostNetworkReport(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	a *infravirtrigaudiov1beta1.OperationAttempt, g networkGate) ctrl.Result {
+	log.FromContext(ctx).Info("Not delivering the attempt yet: its host has no current verified network report",
+		"kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)
+	r.noteNetworkCondition(vm, g)
+	msg := fmt.Sprintf(msgNetworkHostReportPending, a.Kind, a.Attempt, a.HostID, g.decision.Message)
+	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationInProgress, msg, vm.Generation)
+	if vm.DeletionTimestamp.IsZero() {
+		k8s.SetProvisioningCondition(&vm.Status.Conditions, metav1.ConditionTrue, k8s.ReasonOperationInProgress, msg, vm.Generation)
+	}
+	r.updateStatus(ctx, vm)
+	return ctrl.Result{RequeueAfter: networkHostRetryInterval}
+}
+
+// msgNetworkHostReportPending is the Ready message of an attempt waiting in
+// waitForHostNetworkReport (kind, attempt, host, the gate's message).
+const msgNetworkHostReportPending = "%s attempt %d is in flight and waits for its host %s to report its network " +
+	"capability again in a verified answer (%s); it is not delivered again until the report shows the host can carry the " +
+	"VM's network authorisation"
 
 // msgNetworkRedeliveryRefused is the message of an attempt not delivered
 // again by redeliveryNetworkGate (kind, attempt, why).

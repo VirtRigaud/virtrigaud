@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 23:47] - An in-flight operation waits for its host's network report instead of turning Failed (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_network_auth.go`: the network gate of an adoption (`adoptionNetworkGate`: an operation held from an earlier manager term, or one whose host waits for its request after its agent restarted) and of a redelivery (`redeliveryNetworkGate`: an operation the host signed it holds no record of) no longer treats a host report that is not available yet as a refusal. When the only refusal is that the manager holds no current verified host answer (the agent's API version is not known) or that the Host's `AgentAnswerVerified` is not `True`, the attempt waits (`stepWaiting`, re-checked every 30 seconds): nothing is delivered, adopted, superseded or closed. Ready is `False/OperationInProgress` with a message saying it waits for the host's network report, `NetworkAuthorized` is `HostCannotEnforce`, and the phase is no longer `Failed`. Before this, a Create resumed on a host whose agent had just restarted was held `OperationOutcomeUnknown` (phase `Failed`) for tens of seconds until the host reported again. Definite refusals (a verified answer from an older agent, a Host gone, being deleted or in another pool, a verified report without the VM's entries, an agent's refusal, a changed or revoked entry) are held as before.
+- `internal/controller/virtualmachine_network_auth.go`: the `OperationOutcomeUnknown` message of a refused adoption no longer says the operation is held "from an earlier manager term"; the same gate also guards the redelivery to a host whose agent restarted, with no change of term.
+- `hack/helper-nocgo.sh`: `bin/vrtg-helper` is built with `-trimpath`, as the other development host-agent binaries are, so the checkout path is not embedded and the build is reproducible across checkouts.
+- `docs/network-catalogue.md`: document the wait for the host's report.
+
+### Why
+After a host agent restart, before the host re-reported its network capability, VMs whose Create was resuming showed phase `Failed` with a message about a manager term change that had not happened, then converged by themselves. A report that is not available yet is not a decision: the gate now waits for it, fail-closed.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 14:01] - A Create interrupted by an agent restart or a host power loss resumes, and a dirty failure no longer strands its VM (development builds only)
 **Author:** @wrkode (William Rizzo)
 
