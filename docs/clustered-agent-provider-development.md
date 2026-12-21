@@ -684,12 +684,12 @@ bound and the image cache quota.
 
 | Item | Grows per | Rule or residual |
 |---|---|---|
-| Operation store: op_id tombstones, attempt marks | operation | **Residual** (exactly-once evidence), kept for the enrolment's life: about 530 B per operation. Fail-closed bound: the store refuses new operations (`STORE_FULL`) above its threshold (256 MiB); a re-key starts a new enrolment and lets the predecessor's go. See [Store size](per-host-agent-development.md#store-size). |
-| Operation store: VM tombstones | deleted VM | **Residual**, kept for the store's life: about 260 B per deleted VM, inside the same threshold. |
+| Operation store: op_id tombstones, attempt marks | operation | **Residual** (exactly-once evidence), kept for the enrolment's life: about 600 B per operation (420 B of tombstone, 180 B of attempt marks). Fail-closed bound: the store refuses new operations (`STORE_FULL`) above its threshold (256 MiB); a re-key starts a new enrolment and, once its freeze is confirmed, discards the predecessor's. Signalled ahead by `AgentStorePressure` and the store alerts. See [Store pressure procedure](per-host-agent-development.md#store-pressure-procedure). |
+| Operation store: VM tombstones | deleted VM | **Residual**, kept for the store's life: about 215 B per deleted VM, inside the same threshold (about 1.2 million deleted VMs). Only a fresh store, on a host with no VM left, drops them. |
 | Operation store: operation records, step journals, storage sub-journals | operation | Compacted hourly (and early near the threshold) once the operation is finished. |
-| Operation store: audit events | operation (about 2 events) | Bounded by the audit window (100,000 events or 32 MiB), trimmed only once emitted to the system journal. |
+| Operation store: audit events | operation (about 2 events) | Bounded by the audit window (100,000 events or 32 MiB of records; about 18 MiB of pages once full), trimmed only once emitted to the system journal. |
 | Anchor log | commit | Rotated at 1 MiB. |
-| Witness files `witness/<enrolment>/<op>.<step>` | once-only step of an operation | **Residual** (exactly-once evidence): one empty file (an inode and a directory entry) per once-only step, kept for the enrolment's life, removed with the predecessor's records after a confirmed re-key. They are not counted against the store's threshold. |
+| Witness files `witness/<enrolment>/<op>.<step>` | once-only step of an operation | **Residual** (exactly-once evidence): one empty file (an inode and a directory entry) per once-only step, kept for the enrolment's life, removed with the predecessor's records after a confirmed re-key. They are not counted against the store's threshold: at about one per VM lifecycle, watch the state filesystem's free inodes (`df -i`) on a host that is not re-keyed for years. |
 | Executor VM records `vms/<vm>.json`, uid claims `uids/<uid>` | VM on the host | Removed by the VM's Delete (`forget`). A VM whose Delete never ran (an operation with an unknown outcome, a force-deleted VM) keeps them: it may still run. The uid range is the hard cap. |
 | Executor temporary files `vms/<vm>.json.tmp`, `uids/.claim-<vm>` | agent crash during a record or claim write | Removed at the next start, with the state directory locked and before any step runs; nothing ever reads them, and nothing else is removed. Those of a tombstoned placement are also collected while the agent runs ([Tombstoned residue collection](per-host-agent-development.md#tombstoned-residue-collection-development-builds)). |
 | Runtime directory `<runtime dir>/<vm>/` (API socket, serial and VMM logs) | VM on the host | Removed by the VM's Delete; a host reboot clears it (tmpfs); one a crash left after a completed Delete (tombstoned) is collected by the agent. Each log is capped (serial bound, 1 MiB by default). |
@@ -725,16 +725,23 @@ in `virtrigaud_host_residue_items{provider,class}`.
 
 ### For a long run of mixed lifecycle loops
 
-Within one enrolment, per operation the host keeps about 530 B in the
+Within one enrolment, per operation the host keeps about 600 B in the
 operation store and one empty file per once-only step, and per deleted VM
-about 260 B; the Kubernetes side keeps nothing per operation once the
-operation is terminal, except events until their TTL. A run of N operations
-therefore needs about N × 530 B of the store's 256 MiB (roughly 400,000
-operations, or 130,000 create, power and delete lifecycles, before the
-store refuses new operations), and N × (once-only steps) witness inodes on
-the state filesystem. A run that force-deletes VMs, or orphans them on
-delete, leaves their claims `Orphaned`, and their TAPs, uid claims and VM
-records on the host, for good.
+about 215 B; the Kubernetes side keeps nothing per operation once the
+operation is terminal, except events until their TTL. With the audit window
+and the chain (both bounded, about 18 MiB together once the window is
+full), a run of lifecycles of about three operations each needs about 2 KB
+per lifecycle of the store's 256 MiB: roughly 120,000 lifecycles (about four
+months at 1,000 a day) before the store refuses new operations, and one
+witness inode per once-only step on the state filesystem. While the audit
+window fills (its first 16,000 lifecycles or so) the store grows faster,
+about 3.4 KB per lifecycle: a growth rate measured in that phase and
+extrapolated puts the threshold closer than it is (about 80 days instead of
+120 at 1,000 lifecycles a day). Re-key such a host
+before the store reaches its threshold
+([Store pressure procedure](per-host-agent-development.md#store-pressure-procedure)).
+A run that force-deletes VMs, or orphans them on delete, leaves their claims
+`Orphaned`, and their TAPs, uid claims and VM records on the host, for good.
 
 ## Limits
 

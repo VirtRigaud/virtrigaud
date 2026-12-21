@@ -1353,32 +1353,101 @@ heartbeat. At `StoreNearlyFull`, act before the store reaches the threshold: res
 operations that still hold their VMs, then re-key the Host (below); if the store
 is held mostly by VM tombstones, plan the fresh-store recovery described below.
 
-What the store keeps, measured with create, power and delete cycles through
-the store's real paths (`TestGrowthBreakdown` in `internal/agent/opstore`
-prints the table), in page bytes:
+What the store keeps, measured through the store's real paths with
+Kubernetes-shaped uids and the lifecycle mix of the agent lab's soak loops
+(create and delete; create, power off, power on and delete; create, power
+off and delete: three operations per lifecycle on average), compacted and
+trimmed every 40 lifecycles (`TestRetentionMeasure` in
+`internal/agent/opstore` prints the table; `TestGrowthBreakdown` does the
+same for create, power and delete cycles), in page bytes:
 
-| Bucket | Kept for | Bytes |
-|--------|----------|-------|
-| op_id tombstones | every finished operation, for its enrolment's lifetime | about 350 B per operation |
-| attempt marks | every operation, for its enrolment's lifetime | about 180 B per operation |
-| VM tombstones | every deleted VM, for the store's lifetime | about 260 B per deleted VM |
-| audit events | the retention window only | about 290 B per event (about 2 events per operation) before trimming |
-| chain entries | the last two checkpoints' worth (bounded) | about 0.5 MiB in all |
-| operation records and step journals | until compaction | about 600 B per operation more |
+| Bucket | Kept for | Bytes | Protects |
+|--------|----------|-------|----------|
+| op_id tombstones | every finished operation, for its enrolment's lifetime | about 420 B per operation | at most one execution per op_id: a re-delivery is answered from it, and the same op_id with other identity fields is refused (`OP_ID_CONFLICT`) |
+| attempt marks | every VM and operation kind, for its enrolment's lifetime | about 180 B per operation | attempts per VM and kind only increase: a late grant of a superseded attempt is refused |
+| VM tombstones | every deleted VM, for the store's lifetime | about 215 B per deleted VM | a deleted placement is never created again, and the signed `DELETED` answer the manager releases address claims with |
+| witness files | every once-only step, for its enrolment's lifetime | one empty file each (an inode and a directory entry), outside the store and its threshold | a once-only step never runs twice, even after the store is lost or rolled back |
+| audit events | the retention window only (100,000 events by default) | about 190 B per event (about 2 events per operation): about 18 MiB once the window is full | the store's own copy of the audit trail, trimmed only once emitted to the system journal |
+| chain entries | the last two checkpoints' worth (bounded) | about 0.25 MiB in all | the store's continuity checks |
+| operation records and step journals | until compaction | about 600 B per operation more | recovery of a running operation |
 
-So once compacted and with a full audit window, the store keeps about 620 B
-per operation of that mix (about 530 B per operation plus 260 B per deleted
-VM); before audit retention it kept about 1.3 KB. That is inherent: an
-enrolment's op_id tombstones and attempt marks are kept for as long as the
-enrolment is the store's, and one VM tombstone per deleted VM for as long as
-the store exists. Under unbounded churn within one enrolment the store still
-reaches the threshold, after roughly 400,000 operations (about 130,000 VM
-lifecycles of create, power and delete) at the default threshold and audit
-window, and then refuses new operations: fail-closed, nothing is run that
-cannot be recorded. Re-keying the Host is the recovery: the new enrolment
+The audit bucket, the chain and its checkpoints are written in key order,
+so their pages are filled before they split (a store written by an earlier
+build used twice the page bytes for them; its old pages go as the audit
+window moves and the chain is pruned). Per lifecycle of that mix, the store
+therefore grows by about 3.4 KB until the audit window is full (about
+16,000 lifecycles at the default window), and by about 2 KB after: the
+op_id tombstones, attempt marks and VM tombstone of each lifecycle, which
+compaction never drops. At 1,000 lifecycles a day on one host that is
+about 3.4 MB a day for the first two weeks or so, then about 2 MB a day:
+the default threshold is reached after about four months. That is inherent:
+an enrolment's op_id tombstones and attempt marks are kept for as long as
+the enrolment is the store's, and one VM tombstone per deleted VM for as
+long as the store exists. Under unbounded churn within one enrolment the
+store reaches the threshold and then refuses new operations: fail-closed,
+nothing is run that cannot be recorded. Re-keying the Host is the recovery
+([Store pressure procedure](#store-pressure-procedure)): the new enrolment
 starts with no tombstones, and once the manager confirms the predecessor's
 freeze ([Freeze confirmation](#freeze-confirmation)), the store discards
-the predecessor's records, tombstones and attempt marks. VM tombstones stay.
+the predecessor's records, tombstones, attempt marks and witness files. VM
+tombstones stay.
+
+#### Store pressure procedure
+
+The signals, earliest first: the alert `VirtRigaudHostAgentStoreFillsWithin14Days`
+(the last day's growth reaches the threshold within 14 days), the Host condition
+`AgentStorePressure=True/StoreNearlyFull` with its Warning event and the alert
+`VirtRigaudHostAgentStoreNearlyFull` (three quarters of the threshold), then
+`StoreFull` and `VirtRigaudHostAgentStoreFull`. The gauges
+`virtrigaud_host_agent_store_live_bytes` and `virtrigaud_host_agent_store_threshold_bytes`
+carry the sizes ([Host store capacity](clustered-observability.md#host-store-capacity)).
+Act at the first of them; nothing on the host needs to stop. The gauges, and
+so the alerts, go away while the host's heartbeats get no verified answer: a
+`VirtRigaudHostAgentStoreFull` that resolves then does not mean the store has
+room. The condition `AgentStorePressure` keeps its `True` until a verified
+answer lifts it; check it before treating the store as recovered.
+
+1. **Read what fills the store.** The agent's `store compacted` log line names the
+   page bytes of each bucket (`bucketBytes`). Mostly `tombstones` and `attempts`:
+   a re-key frees them. Mostly `vm_tombstones`: a re-key frees nothing of it; see
+   the fresh-store recovery below. Mostly `ops`: operations that hold their VMs
+   (an unknown outcome, a dirty failure in doubt) keep their records; resolve
+   them first ([Fencing recovery requests](fencing-recovery-requests.md)), since a re-key only
+   freezes them.
+2. **Re-key the Host**
+   ([Re-keying an enrolled Host](host-agent-enrolment.md#re-keying-an-enrolled-host)).
+   The agent freezes the predecessor's open operations (retired when no step intent
+   exists, otherwise outcome unknown, still holding their VMs), then activates the
+   new enrolment. This works on a full store, including one with operations still
+   open or of unknown outcome: only admission compares the store with its threshold,
+   so the freeze's writes are always made (an open operation retired on a full store is covered by
+   `TestRetention_PressureRefusalRekeyRecovery`, one with a step intent held as
+   unknown by `TestReenrol_FreezeRetiresOrHolds`).
+3. **Let the manager confirm the freeze** ([Freeze confirmation](#freeze-confirmation)).
+   The agent then discards the predecessor's records in chunks of 2,048 (its next
+   compactions finish the rest) and removes its witness directory. The live size
+   falls by what the predecessor held; `AgentStorePressure` returns to `False` below
+   70% of the threshold.
+
+What holds through it, tested at a reduced threshold with thousands of lifecycles
+(`TestRetention_PressureRefusalRekeyRecovery`):
+
+- While the store is above its threshold every new operation is refused
+  `STORE_FULL`, definitely not performed, a Delete included; nothing runs on the
+  host and its VMs keep running as they are. A re-delivery of a finished operation
+  is still answered from its tombstone (and one with other identity fields refused
+  `OP_ID_CONFLICT`). Compaction never brings a store filled by that evidence below the threshold.
+- A crash at any step (between the freeze and the activation, after the first
+  discard transaction, between discard chunks) resumes at the next start or call:
+  every step is idempotent, and a confirmed discard is finished by the next
+  compaction.
+- Until the confirmation, the predecessor's op_ids are answered from its records.
+  After it, each is refused `UNKNOWN_TO_AGENT`, never definitely not performed and
+  never run again, and a grant of the predecessor is refused the same way. A Create
+  of a placement whose Delete completed is still refused (its VM tombstone is kept).
+- Guarantee given up, by design: the manager can no longer learn the outcome of a
+  predecessor's operation from the host. It confirms the freeze only once it holds
+  every such operation itself.
 
 Everything else the clustered path keeps per operation or per VM, on the
 host and in the cluster, and its bound, is listed in
@@ -1386,8 +1455,8 @@ host and in the cluster, and its bound, is listed in
 
 **VM tombstones bound the store per host, not per enrolment.** A deleted VM
 stays deleted across re-keys, so its tombstone is kept for as long as the
-store exists. At about 260 B each, the default threshold holds roughly 0.9 to
-1 million deleted VMs, fewer while the current enrolment's own tombstones
+store exists. At about 215 B each, the default threshold holds roughly 1.2
+million deleted VMs (more than three years at 1,000 a day), fewer while the current enrolment's own tombstones
 share it. A store filled by VM tombstones stays full after a re-key. It is
 recovered with a fresh store, as for a host whose disk was reinstalled:
 once no VM is left on the host, reinstall the agent's state and re-key the

@@ -26,6 +26,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -144,6 +145,14 @@ type Options struct {
 	// Buckets are the client buckets. They are created with a new store, and
 	// a missing one is created by the migration transaction.
 	Buckets []string
+	// AppendBuckets names the client buckets (of Buckets) whose keys are
+	// only ever written in increasing order, such as a commit sequence: a
+	// write transaction fills their pages completely before it splits them
+	// (appendFillPercent), instead of to half, which is what a bucket
+	// written at random keys needs. It changes how full the pages are,
+	// never a key, a value, a digest or the chain. A key written out of
+	// order costs only page space.
+	AppendBuckets []string
 	// Hooks are test fault-injection hooks.
 	Hooks Hooks
 	// Events receives quarantine events. Nil discards them.
@@ -239,6 +248,8 @@ type Store struct {
 	storeID [16]byte
 	seq     uint64
 	head    [32]byte
+	// appendOnly is the set of Options.AppendBuckets.
+	appendOnly map[string]bool
 	// retainFrom is the retention floor of Options.LedgerRetention: no chain
 	// entry at or above it is pruned. Zero (no floor) prunes nothing.
 	retainFrom atomic.Uint64
@@ -289,6 +300,13 @@ func Open(ctx context.Context, opts Options) (st *Store, err error) {
 			return nil, fmt.Errorf("open journal: bucket name %q is reserved or empty", b)
 		}
 	}
+	appendOnly := map[string]bool{}
+	for _, b := range opts.AppendBuckets {
+		if !slices.Contains(opts.Buckets, b) {
+			return nil, fmt.Errorf("open journal: append bucket %q is not a client bucket", b)
+		}
+		appendOnly[b] = true
+	}
 	if opts.FS == nil {
 		opts.FS = OSFS{}
 	}
@@ -319,7 +337,7 @@ func Open(ctx context.Context, opts Options) (st *Store, err error) {
 	if err := checkLocalFS(opts.Dir); err != nil {
 		return nil, fmt.Errorf("open journal: %w", err)
 	}
-	s := &Store{opts: opts, fsys: opts.FS}
+	s := &Store{opts: opts, fsys: opts.FS, appendOnly: appendOnly}
 	// The single-writer lock comes first: a second process must not touch
 	// any file of a store another one runs.
 	if !guard.Off(guard.LockFile) {
@@ -1270,7 +1288,7 @@ func (s *Store) updateLocked(fn func(tx *Tx) error, migrating bool) (pos Positio
 	empty := false
 	errEmpty := errors.New("empty transaction")
 	berr := s.dbUpdate(s.db, func(btx *bolt.Tx) error {
-		tx := &Tx{btx: btx, writable: true, seq: seq, storeID: s.storeID}
+		tx := &Tx{btx: btx, writable: true, seq: seq, storeID: s.storeID, appendOnly: s.appendOnly}
 		txRef = tx
 		if err := tx.loadState(); err != nil {
 			return &txFuncError{err: err}
@@ -1290,7 +1308,9 @@ func (s *Store) updateLocked(fn func(tx *Tx) error, migrating bool) (pos Positio
 		}
 		digest := txDigest(tx.writes)
 		head = nextHead(s.head, seq, digest, tx.state)
-		if err := btx.Bucket([]byte(bucketChain)).Put(seqKey(seq), chainEntry(digest, tx.state, head)); err != nil {
+		chain := btx.Bucket([]byte(bucketChain))
+		chain.FillPercent = appendFillPercent
+		if err := chain.Put(seqKey(seq), chainEntry(digest, tx.state, head)); err != nil {
 			return &txFuncError{err: fmt.Errorf("write chain entry: %w", err)}
 		}
 		if seq%s.opts.CheckpointEvery == 0 {

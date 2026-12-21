@@ -40,7 +40,9 @@ func checkpoint(btx *bolt.Tx, seq uint64, head, prev [32]byte, every, floor uint
 	cp := make([]byte, checkpointSize)
 	copy(cp[:32], head[:])
 	copy(cp[32:], prev[:])
-	if err := btx.Bucket([]byte(bucketCheckpoints)).Put(seqKey(seq), cp); err != nil {
+	cps := btx.Bucket([]byte(bucketCheckpoints))
+	cps.FillPercent = appendFillPercent
+	if err := cps.Put(seqKey(seq), cp); err != nil {
 		return fmt.Errorf("write checkpoint: %w", err)
 	}
 	if seq < 2*every {

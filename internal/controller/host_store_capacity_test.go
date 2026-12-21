@@ -28,12 +28,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -437,4 +440,93 @@ func TestHostStoreCapacity_ClearedWhenUnverifiable(t *testing.T) {
 			assert.Nil(t, meta.FindStatusCondition(h.Status.Conditions, HostConditionAgentStorePressure))
 		})
 	}
+}
+
+// storeGauges returns the store capacity gauges of the fixture's Host, and
+// whether they exist (both or neither).
+func storeGauges(t *testing.T) (live, threshold float64, ok bool) {
+	t.Helper()
+	labels := map[string]string{"namespace": clusteredNS, "host": "host-alpha"}
+	live, okLive := gaugeValue(t, "virtrigaud_host_agent_store_live_bytes", labels)
+	threshold, okThreshold := gaugeValue(t, "virtrigaud_host_agent_store_threshold_bytes", labels)
+	require.Equal(t, okLive, okThreshold, "the live size and the threshold series exist together")
+	return live, threshold, okLive
+}
+
+// The store capacity gauges follow the measured verified reports only: set
+// with the live size and the threshold of each measured report, removed when
+// a heartbeat gets no verified answer, when the agent does not measure its
+// store or stops reporting it, and when the Host can no longer be checked
+// with signed answers.
+func TestHostStoreCapacity_Gauges(t *testing.T) {
+	f := newInvFixture(t, testPolicy(t))
+	t.Cleanup(func() { metrics.DeleteHostAgentStore(clusteredNS, "host-alpha") })
+	live := uint64(640)
+	f.signed.storeCapacity = func() *providerv1.StoreCapacity { return capacityOf(live) }
+	f.reconcile(t)
+	l, th, ok := storeGauges(t)
+	require.True(t, ok, "a measured verified report publishes the gauges")
+	assert.EqualValues(t, 640, l)
+	assert.EqualValues(t, 1000, th)
+
+	live = 1001
+	f.clock.advance(time.Second)
+	f.reconcile(t)
+	l, _, ok = storeGauges(t)
+	require.True(t, ok)
+	assert.EqualValues(t, 1001, l)
+
+	// No verified answer: the last size is not current.
+	f.signed.hostErr = contracts.NewRetryableError("getHostInfo: connection refused", nil)
+	f.clock.advance(time.Second)
+	f.reconcile(t)
+	_, _, ok = storeGauges(t)
+	assert.False(t, ok, "a heartbeat without a verified answer removes the gauges")
+
+	f.signed.hostErr = nil
+	f.clock.advance(time.Second)
+	f.reconcile(t)
+	_, _, ok = storeGauges(t)
+	require.True(t, ok, "the next verified answer publishes them again")
+
+	f.signed.storeCapacity = func() *providerv1.StoreCapacity {
+		return &providerv1.StoreCapacity{Level: providerv1.StoreLevel_STORE_LEVEL_NOT_MEASURED}
+	}
+	f.clock.advance(time.Second)
+	f.reconcile(t)
+	_, _, ok = storeGauges(t)
+	assert.False(t, ok, "a report that does not measure the store removes the gauges")
+
+	f.signed.storeCapacity = func() *providerv1.StoreCapacity { return capacityOf(10) }
+	f.clock.advance(time.Second)
+	f.reconcile(t)
+	_, _, ok = storeGauges(t)
+	require.True(t, ok)
+	f.signed.storeCapacity = nil
+	f.clock.advance(time.Second)
+	f.reconcile(t)
+	_, _, ok = storeGauges(t)
+	assert.False(t, ok, "an answer without a report removes the gauges")
+
+	f.signed.storeCapacity = func() *providerv1.StoreCapacity { return capacityOf(10) }
+	f.clock.advance(time.Second)
+	f.reconcile(t)
+	_, _, ok = storeGauges(t)
+	require.True(t, ok)
+	f.r.HostAnswers = nil
+	f.clock.advance(time.Second)
+	f.reconcile(t)
+	_, _, ok = storeGauges(t)
+	assert.False(t, ok, "a Host that can no longer be checked with signed answers has no gauges")
+}
+
+// A Host that is gone has no store capacity gauges.
+func TestHostStoreCapacity_GaugesRemovedWithHost(t *testing.T) {
+	t.Cleanup(func() { metrics.DeleteHostAgentStore(clusteredNS, "host-gone-store") })
+	metrics.SetHostAgentStore(clusteredNS, "host-gone-store", 640, 1000)
+	r := newHostReconciler(coverageTestScheme(t), &stubResolver{provider: &stubProvider{}})
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: clusteredNS, Name: "host-gone-store"}})
+	require.NoError(t, err)
+	_, ok := gaugeValue(t, "virtrigaud_host_agent_store_live_bytes", map[string]string{"namespace": clusteredNS, "host": "host-gone-store"})
+	assert.False(t, ok, "the gauges of a deleted Host are removed")
 }

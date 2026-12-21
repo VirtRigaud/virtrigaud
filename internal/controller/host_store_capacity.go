@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -41,7 +42,11 @@ import (
 // from an older agent carries no report after one did, and
 // StoreCapacityStale when a heartbeat got no verified answer while it was
 // False (an old "OK" is never shown as current; a True is kept). It is
-// absent until an agent reports its store capacity. Only a verified answer
+// absent until an agent reports its store capacity. The live size and the
+// threshold of each measured report are also published as the gauges
+// virtrigaud_host_agent_store_live_bytes and
+// virtrigaud_host_agent_store_threshold_bytes (metrics.SetHostAgentStore),
+// removed whenever the condition is not set from a measured verified report. Only a verified answer
 // sets True or False (development builds). It is removed when the Host is no
 // longer polled for, or cannot be checked with, signed answers
 // (clearStorePressure): its Provider does not run per-host agents (or no
@@ -89,7 +94,7 @@ func storeSeverity(reason string) int {
 }
 
 // storeRecoveryDoc is where the store's recovery is documented.
-const storeRecoveryDoc = "docs/per-host-agent-development.md#store-size"
+const storeRecoveryDoc = "docs/per-host-agent-development.md#store-pressure-procedure"
 
 // storeCapacityRecovery is the recovery an AgentStorePressure message names.
 const storeCapacityRecovery = "compaction never drops op_id tombstones, VM tombstones or the records of unresolved " +
@@ -144,6 +149,7 @@ func (r *HostReconciler) applyStoreCapacity(host *infravirtrigaudiov1beta1.Host,
 		prevReason = prev.Reason
 	}
 	if c == nil {
+		metrics.DeleteHostAgentStore(host.Namespace, host.Name)
 		if prev != nil {
 			setHostCondition(host, HostConditionAgentStorePressure, metav1.ConditionUnknown, reasonStoreCapacityNotReported,
 				"the host's last verified answer reports no store capacity (its agent is older than the report); "+
@@ -153,6 +159,11 @@ func (r *HostReconciler) applyStoreCapacity(host *infravirtrigaudiov1beta1.Host,
 	}
 	status, reason, msg := storeCapacityCondition(c, prevReason)
 	setHostCondition(host, HostConditionAgentStorePressure, status, reason, msg)
+	if c.GetLevel() == providerv1.StoreLevel_STORE_LEVEL_NOT_MEASURED {
+		metrics.DeleteHostAgentStore(host.Namespace, host.Name)
+	} else {
+		metrics.SetHostAgentStore(host.Namespace, host.Name, c.GetLiveBytes(), c.GetThresholdBytes())
+	}
 	if storeSeverity(reason) <= storeSeverity(prevReason) || r.Recorder == nil {
 		return
 	}
@@ -165,6 +176,9 @@ func (r *HostReconciler) applyStoreCapacity(host *infravirtrigaudiov1beta1.Host,
 // current; a True one is kept (the warning stands until a verified answer
 // lifts it); any other is left as it is.
 func markStorePressureStale(host *infravirtrigaudiov1beta1.Host) {
+	// The size gauges carry only a size measured by the last verified
+	// answer: with no verified answer now, they are removed.
+	metrics.DeleteHostAgentStore(host.Namespace, host.Name)
 	c := meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentStorePressure)
 	if c == nil || c.Status != metav1.ConditionFalse {
 		return
@@ -179,5 +193,6 @@ func markStorePressureStale(host *infravirtrigaudiov1beta1.Host) {
 // is never shown for a store nobody reads. A later verified report sets it
 // again, with its event.
 func clearStorePressure(host *infravirtrigaudiov1beta1.Host) {
+	metrics.DeleteHostAgentStore(host.Namespace, host.Name)
 	meta.RemoveStatusCondition(&host.Status.Conditions, HostConditionAgentStorePressure)
 }
