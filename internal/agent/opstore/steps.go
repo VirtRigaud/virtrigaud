@@ -605,6 +605,13 @@ func (s *Store) runOnce(ctx context.Context, rec *pb.OpRecord, i int, op executo
 // refusal ends the operation as before: a clean failure is retried by the
 // manager with a new attempt, and a Create or a power or Reconfigure kind
 // that failed dirty on a step not performed has its own operator path.
+//
+// When the refused step is the plan's first and only Once or Irreversible
+// step, rec.Irrev was set by its own intent and stays set although the step
+// did nothing: the conservative dirty outcome then applies (runs again, and
+// OutcomeUnknown{step_not_ready} at the bound) where a clean failure would
+// have been honest. The Cloud Hypervisor Delete plan cannot reach this case:
+// its kill, an earlier irreversible step, has always begun.
 func (s *Store) retriesNotReady(rec *pb.OpRecord, i int, runErr error) bool {
 	if !errors.Is(runErr, executor.ErrNotPerformed) || !errors.Is(runErr, executor.ErrHostNotReady) {
 		return false

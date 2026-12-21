@@ -330,6 +330,38 @@ func TestExecute_NotReadyRunAgainRechecksTheOperation(t *testing.T) {
 	})
 }
 
+// A re-enrolment while a refused Delete waits is not held up (no runner is
+// held) and freezes the Delete OutcomeUnknown{provider_changed}, never
+// Retired: its kill began (its intent and done stay recorded; only the
+// refused step's intent is cleared), so its effect is on the host. The
+// Delete is not run again afterwards.
+func TestExecute_ReenrolWhileANotReadyDeleteWaits(t *testing.T) {
+	h := newNotReadyHarness(t, 0)
+	r := h.deleteOf()
+	h.exec.refuse["storage-delete"] = 1 << 30
+	if _, err := h.s.Execute(context.Background(), ref(r), nil); !errors.Is(err, opstore.ErrAwaitingHost) {
+		t.Fatalf("execute: %v, want ErrAwaitingHost", err)
+	}
+	next := rid()
+	if err := h.s.Reenrol(context.Background(), opstore.Enrolment{HostID: "host-1", ID: next, ProviderUID: h.provider,
+		InstallID: rid(), StartEpoch: h.start + 1}); err != nil {
+		t.Fatalf("re-enrol while the Delete waits: %v", err)
+	}
+	v, ok, err := h.s.Lookup(context.Background(), ref(r))
+	if err != nil || !ok {
+		t.Fatalf("lookup: %v %v", ok, err)
+	}
+	if v.State != opstore.StateOutcomeUnknown || v.Reason != opstore.ReasonProviderChanged {
+		t.Fatalf("frozen as %v{%s}, want OutcomeUnknown{%s}", v.State, v.Reason, opstore.ReasonProviderChanged)
+	}
+	if _, err := h.s.Execute(context.Background(), ref(r), nil); err != nil {
+		t.Fatalf("execute after the freeze: %v", err)
+	}
+	if got := h.exec.refusals["storage-delete"]; got != 1 {
+		t.Fatalf("%d runs, want 1: the frozen Delete ran again", got)
+	}
+}
+
 // The resumed Delete after a power loss on a slow host: the stop step's
 // run fails in doubt because the VM scope is not verified yet, its
 // inspection fails the same way and then reads the VM stopped, the kill

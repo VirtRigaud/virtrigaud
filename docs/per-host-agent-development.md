@@ -1161,7 +1161,8 @@ and its refused runs are counted (`Step.not_ready_runs`), in one commit
 (guard `step-retry-not-ready-durable`). The run then ends without holding
 the operation, and the runner calls it again after a doubling wait (2
 seconds, then 4, 8 and 15 at most; `Options.NotReadyBackoff`), counting no
-failure. A drain, a crash or a power cut during the wait changes nothing:
+failure. A drain ends the wait at once and runs nothing. A drain, a crash
+or a power cut during the wait loses nothing:
 the step has no intent, so the next start's recovery runs it again instead
 of deciding it by its goal. Each run again starts the step afresh, under
 every check a step start has: the record must still be executing (no

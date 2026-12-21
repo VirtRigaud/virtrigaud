@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Before this change the Delete ended `FAILED_DIRTY{not_performed}`. After that the manager sent no new Delete, and `operation_release` refused the terminal operation.
   - Once-only steps, other kinds, and refusals before any irreversible step keep their earlier outcome.
   - Mutation guards: `step-retry-not-ready-durable`, `step-retry-not-ready-dirty-delete`.
-- `internal/agent/runner/runner.go`: an `ErrAwaitingHost` run waits the time the store gives and runs again, counting no failure.
+- `internal/agent/runner/runner.go`: an `ErrAwaitingHost` run waits the time the store gives and runs again, counting no failure. A drain ends the wait at once, without running the step again; recovery runs it at the next start.
 - `internal/agent/executor/executor.go`, `internal/agent/storage/binding/api.go`: new `executor.ErrHostNotReady`. Only a definite `STORAGE_NOT_READY` storage refusal carries it (nothing was recorded); a refusal held in doubt never does. Mutation guard `storage-not-ready-retryable`.
 - `internal/agent/daemon/daemon.go`, `test/agent-lab/ch-boot/op-audit.sh`: the `operation step` trace line carries `retry`. `op-audit.sh` counts runs again apart from repeated starts, with their ends and failures (`+Nr/Me/Kf`).
 - `docs/per-host-agent-development.md`, `docs/fencing-recovery-requests.md`, `test/agent-lab/ch-boot/README.md`: document the runs again, the bound, the `step_not_ready` reason and its operator path.
