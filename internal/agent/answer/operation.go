@@ -144,6 +144,11 @@ func OperationAnswer(o Operation) (*providerv1.OperationAnswer, error) {
 			}
 			a.AwaitingRequest = o.View.AwaitingRequest
 		}
+		if a.AcceptedSeq != 0 && state == providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING {
+			// An operation resumed after a restart without the request
+			// bytes its next step needs (it waits for the same op_id).
+			a.AwaitingRequest = o.View.AwaitingRequest
+		}
 	}
 	return a, nil
 }

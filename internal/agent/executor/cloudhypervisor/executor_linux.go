@@ -321,11 +321,12 @@ func (l *vmLocks) acquire(ctx context.Context, vm string, try bool) (release fun
 }
 
 var (
-	_ executor.Executor        = (*Executor)(nil)
-	_ executor.Stopper         = (*Executor)(nil)
-	_ executor.Describer       = (*Executor)(nil)
-	_ executor.RequestOptional = (*Executor)(nil)
-	_ executor.TraceScanner    = (*Executor)(nil)
+	_ executor.Executor            = (*Executor)(nil)
+	_ executor.Stopper             = (*Executor)(nil)
+	_ executor.Describer           = (*Executor)(nil)
+	_ executor.RequestOptional     = (*Executor)(nil)
+	_ executor.StepRequestOptional = (*Executor)(nil)
+	_ executor.TraceScanner        = (*Executor)(nil)
 )
 
 func cleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p && p != "/" }
@@ -522,6 +523,16 @@ func (e *Executor) Plan(kind providerv1.OperationKind) ([]executor.Step, error) 
 // image, seed and size; every other kind runs from the VM record alone.
 func (e *Executor) RunsWithoutRequest(kind providerv1.OperationKind) bool {
 	return kind != providerv1.OperationKind_OPERATION_KIND_CREATE
+}
+
+// StepRunsWithoutRequest implements executor.StepRequestOptional: of a
+// Create, the storage preparation and the launch read the request (the
+// image, seed and shape); the boot and the wait read the VM record alone.
+func (e *Executor) StepRunsWithoutRequest(kind providerv1.OperationKind, step string) bool {
+	if kind != providerv1.OperationKind_OPERATION_KIND_CREATE {
+		return true
+	}
+	return step == StepBoot || step == StepWaitRunning
 }
 
 // stepRef returns the storage reference of op's step: the step's index in

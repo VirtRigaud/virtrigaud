@@ -53,6 +53,11 @@ type Step struct {
 	Once bool
 	// Irreversible marks a step whose effect cannot be undone.
 	Irreversible bool
+	// Resumed is set by the operation store on the step it runs when an
+	// earlier run of the operation (before an agent restart, or a run that
+	// ended on a store error) already recorded the step's intent: the step
+	// may have begun before. A plan never sets it.
+	Resumed bool
 }
 
 // Operation identifies the operation a step belongs to. It carries no
@@ -184,6 +189,19 @@ type RequestOptional interface {
 	// RunsWithoutRequest reports whether every step of kind can be run
 	// without the request bytes.
 	RunsWithoutRequest(kind providerv1.OperationKind) bool
+}
+
+// StepRequestOptional is implemented by an executor that runs some steps of
+// a kind that needs its request bytes (RequestOptional) without them. A
+// store with the ledger gate resumes an operation that a restart left with a
+// step intent and without its request bytes only when its next step runs
+// without them; otherwise the operation waits, for a bounded time, for a
+// delivery of the same op_id to bring them again. An executor that does not
+// implement it needs the request bytes for every step of such a kind.
+type StepRequestOptional interface {
+	// StepRunsWithoutRequest reports whether the step named step of kind
+	// can be run without the request bytes.
+	StepRunsWithoutRequest(kind providerv1.OperationKind, step string) bool
 }
 
 // Trace is what a trace scan found among the objects an executor owns on

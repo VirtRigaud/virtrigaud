@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
@@ -298,7 +299,10 @@ func TestLedgerGate_StartedNotGated(t *testing.T) {
 	if _, err := s.Attest(t.Context(), opstore.AttestRequest{Session: session(), Ledger: before}); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := s.Execute(t.Context(), refs[0], nil); err != nil || v.State != opstore.StateCompleted {
+	// Its request bytes, lost by the restart, are delivered again (a
+	// resumed step that needs them waits for them,
+	// TestLedgerGate_ResumedAwaitsRedelivery); the mark is not consulted.
+	if v, err := s.Execute(t.Context(), refs[0], []byte("req")); err != nil || v.State != opstore.StateCompleted {
 		t.Fatalf("a started operation was gated: %+v %v", v, err)
 	}
 }
@@ -542,4 +546,146 @@ func TestLedgerGate_ReenrolForgetsParked(t *testing.T) {
 	if v, err := h.s.Execute(t.Context(), ref(r), nil); err != nil || v.State != opstore.StateRetired {
 		t.Fatalf("the retired operation: %+v %v", v, err)
 	}
+}
+
+// resumedAfterLaunchIntent admits a Create with request bytes on a gated
+// store whose clock is *now, runs it until the agent crashes right after the
+// intent of its second (Once) step, and boots the store again, attested: the
+// Create is resumed with a step intent, and its request bytes are gone.
+func resumedAfterLaunchIntent(t *testing.T, now *time.Time) (*harness, opstore.Request, opstore.OpRef) {
+	t.Helper()
+	return resumedAfterLaunchIntentWith(t, now, nil)
+}
+
+// resumedAfterLaunchIntentWith is resumedAfterLaunchIntent with mod
+// adjusting the store's options.
+func resumedAfterLaunchIntentWith(t *testing.T, now *time.Time, mod func(*opstore.Options)) (*harness, opstore.Request, opstore.OpRef) {
+	t.Helper()
+	h, c := gateHarness(t, func(o *opstore.Options) {
+		o.Now = func() time.Time { return *now }
+		if mod != nil {
+			mod(o)
+		}
+	})
+	r := withRequest(h.req("vm-1", rid(), kCreate, 1), []byte("req"))
+	d := h.admit(r)
+	mark(t, h, c, d.Acceptance.Position, opstore.LedgerMarkApplied)
+	h.crash = &journaltest.Crasher{Point: opstore.PointAfterIntent, N: 2}
+	if _, err := h.s.Execute(t.Context(), ref(r), nil); err == nil {
+		t.Fatal("no crash after the second step's intent")
+	}
+	_ = h.s.Close()
+	h.mem.Crash()
+	h.crash = nil
+	s := h.open()
+	if err := s.EstablishContinuity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := s.Recover(t.Context())
+	if err != nil || len(refs) != 1 || !bytes.Equal(refs[0].OpID, r.OpID) {
+		t.Fatalf("recover: %v %v", refs, err)
+	}
+	if res, err := s.Attest(t.Context(), opstore.AttestRequest{Session: session(), Ledger: s.Position()}); err != nil || res.Quarantined != "" {
+		t.Fatalf("attest: %+v %v", res, err)
+	}
+	if h.exec.effects(r.OpID, "prepare") != 1 || h.exec.effects(r.OpID, "start") != 0 {
+		t.Fatalf("before the resume: prepare %d, start %d", h.exec.effects(r.OpID, "prepare"), h.exec.effects(r.OpID, "start"))
+	}
+	return h, r, refs[0]
+}
+
+// TestLedgerGate_ResumedAwaitsRedelivery: a Create that a restart left with
+// a step intent, whose next step needs its request bytes, is not run without
+// them: it parks (committing nothing), its answer says awaiting_request, it
+// stays parked across a new attestation, a delivery of another request for
+// the op_id is refused, and the same request delivered again resumes it to
+// its end with those bytes.
+func TestLedgerGate_ResumedAwaitsRedelivery(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h, r, rf := resumedAfterLaunchIntent(t, &now)
+	if _, err := h.s.Execute(t.Context(), rf, nil); !errors.Is(err, opstore.ErrAwaitingRequest) {
+		t.Fatalf("resumed without its request: %v", err)
+	}
+	if h.exec.effects(r.OpID, "start") != 0 {
+		t.Fatal("the step ran without its request")
+	}
+	v, err := h.s.AnswerOp(t.Context(), rf, 0)
+	if err != nil || v.Op.State != opstore.StateExecuting || !v.AwaitingRequest {
+		t.Fatalf("answer while parked: %+v %v", v, err)
+	}
+	// A new attestation keeps it parked.
+	if res, err := h.s.Attest(t.Context(), opstore.AttestRequest{Session: session(), Ledger: h.s.Position(), Reattest: true}); err != nil || res.Quarantined != "" {
+		t.Fatalf("attest again: %+v %v", res, err)
+	}
+	if v, _ := h.s.AnswerOp(t.Context(), rf, 0); !v.AwaitingRequest {
+		t.Fatal("a new attestation forgot the parked operation")
+	}
+	// Another request under the same op_id is not the same operation.
+	other := r
+	other.IntentDigest = bytes.Repeat([]byte{9}, 32)
+	if d := h.admit(other); !d.IsRefusal(opstore.RefusalOpIDConflict) {
+		t.Fatalf("another request for the op_id: %+v", d)
+	}
+	// The same operation delivered again (the server deposits its verified
+	// request bytes) resumes.
+	if d := h.admit(r); d.Outcome != opstore.OutcomeKnown || d.Op.State != opstore.StateExecuting {
+		t.Fatalf("the same operation again: %+v", d)
+	}
+	wake := h.s.LedgerWake()
+	h.s.DepositRequest(rf, []byte("req"))
+	if !closed(wake) {
+		t.Fatal("the deposit did not wake the parked operation")
+	}
+	if v, _ := h.s.AnswerOp(t.Context(), rf, 0); v.AwaitingRequest {
+		t.Fatal("still awaiting after the deposit")
+	}
+	if v, err := h.s.Execute(t.Context(), rf, nil); err != nil || v.State != opstore.StateCompleted {
+		t.Fatalf("after the deposit: %+v %v", v, err)
+	}
+	if got := h.exec.payload[effKey(r.OpID, "start")]; string(got) != "req" || h.exec.effects(r.OpID, "start") != 1 {
+		t.Fatalf("the step ran %d times with %q", h.exec.effects(r.OpID, "start"), got)
+	}
+	if b := h.s.Backlog(); b.ParkedRequestBytes != 0 {
+		t.Fatalf("request bytes kept after the run: %+v", b)
+	}
+}
+
+// TestLedgerGate_ResumedWaitIsBounded: without a delivery, the resumed
+// operation waits Options.RequestRedeliveryWait and then runs its step
+// without the request bytes, as it did before the wait existed; a step the
+// executor runs without them is never held.
+func TestLedgerGate_ResumedWaitIsBounded(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h, r, rf := resumedAfterLaunchIntent(t, &now)
+	if _, err := h.s.Execute(t.Context(), rf, nil); !errors.Is(err, opstore.ErrAwaitingRequest) {
+		t.Fatalf("resumed without its request: %v", err)
+	}
+	now = now.Add(opstore.DefaultRequestRedeliveryWait - time.Second)
+	if _, err := h.s.Execute(t.Context(), rf, nil); !errors.Is(err, opstore.ErrAwaitingRequest) {
+		t.Fatalf("within the wait: %v", err)
+	}
+	now = now.Add(time.Second)
+	if v, err := h.s.Execute(t.Context(), rf, nil); err != nil || v.State != opstore.StateCompleted {
+		t.Fatalf("after the wait: %+v %v", v, err)
+	}
+	if got, ok := h.exec.payload[effKey(r.OpID, "start")]; ok || h.exec.effects(r.OpID, "start") != 1 {
+		t.Fatalf("after the wait the step ran %d times, with %q", h.exec.effects(r.OpID, "start"), got)
+	}
+
+	// An executor that runs the step without the request is not held.
+	now2 := time.Unix(1_800_000_000, 0)
+	h2, r2, rf2 := resumedAfterLaunchIntentWith(t, &now2, func(o *opstore.Options) { o.Executor = stepRequestFree{o.Executor} })
+	if v, err := h2.s.Execute(t.Context(), rf2, nil); err != nil || v.State != opstore.StateCompleted {
+		t.Fatalf("a step that needs no request: %+v %v", v, err)
+	}
+	if h2.exec.effects(r2.OpID, "start") != 1 {
+		t.Fatal("the step did not run")
+	}
+}
+
+// stepRequestFree runs the Create's "start" step without its request.
+type stepRequestFree struct{ executor.Executor }
+
+func (stepRequestFree) StepRunsWithoutRequest(_ providerv1.OperationKind, step string) bool {
+	return step == "start"
 }

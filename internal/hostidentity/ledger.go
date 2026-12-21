@@ -291,11 +291,12 @@ func checkLedgerState(l *providerv1.HostLedgerState, c *providerv1.AnswerContext
 // fields (12 to 14), as the agent does before it signs.
 func checkOperationLedger(a *providerv1.OperationAnswer, pos ChainPosition) error {
 	accepted := a.GetState() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED
+	executing := a.GetState() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING
 	switch {
 	case len(a.GetAcceptedHead()) > 0 && (len(a.GetAcceptedHead()) != ledgerHeadLen || a.GetAcceptedSeq() == 0 || !accepted):
 		return refuse("an accepted head without an accepted operation and its sequence number")
-	case a.GetAwaitingRequest() && (a.GetAcceptedSeq() == 0 || !accepted):
-		return refuse("awaiting_request for an operation that is not accepted")
+	case a.GetAwaitingRequest() && (a.GetAcceptedSeq() == 0 || (!accepted && !executing)):
+		return refuse("awaiting_request for an operation that is neither accepted nor executing")
 	case a.GetAcceptedSeq() > pos.Seq:
 		return refuse("the accepted sequence number is above the answer's chain position")
 	case a.GetAcceptedSeq() != 0 && !showsRecordState(a.GetState()):

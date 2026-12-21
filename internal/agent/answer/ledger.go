@@ -428,6 +428,7 @@ func checkStoreAttestation(l *providerv1.HostLedgerState) error {
 func checkOperationLedgerFields(oa *providerv1.OperationAnswer) error {
 	set := oa.GetAcceptedSeq() != 0 || len(oa.GetAcceptedHead()) > 0 || oa.GetAwaitingRequest()
 	accepted := oa.GetState() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED
+	executing := oa.GetState() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING
 	switch {
 	case !set:
 		return nil
@@ -435,8 +436,8 @@ func checkOperationLedgerFields(oa *providerv1.OperationAnswer) error {
 		return fmt.Errorf("%w: an operation answer's ledger fields in an answer to a request that did not ask for them", errLedgerField)
 	case len(oa.GetAcceptedHead()) > 0 && (len(oa.GetAcceptedHead()) != headLen || oa.GetAcceptedSeq() == 0 || !accepted):
 		return fmt.Errorf("%w: an accepted head without an accepted operation and its sequence number", errLedgerField)
-	case oa.GetAwaitingRequest() && (oa.GetAcceptedSeq() == 0 || !accepted):
-		return fmt.Errorf("%w: awaiting_request for an operation that is not accepted", errLedgerField)
+	case oa.GetAwaitingRequest() && (oa.GetAcceptedSeq() == 0 || (!accepted && !executing)):
+		return fmt.Errorf("%w: awaiting_request for an operation that is neither accepted nor executing", errLedgerField)
 	}
 	return nil
 }

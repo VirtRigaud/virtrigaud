@@ -375,6 +375,11 @@ const (
 	// without its request bytes only when the executor runs its kind without
 	// them.
 	AwaitRequest Name = "await-request"
+	// ResumeAwaitsRequest: an operation a restart left with a step intent
+	// whose next step needs its request bytes waits, bounded, for a delivery
+	// of the same op_id to bring them, and its answer says so
+	// (awaiting_request).
+	ResumeAwaitsRequest Name = "resume-awaits-request"
 	// LedgerBehindCount: a new operation is refused while the accepted
 	// operations above the ledger mark are at their bound.
 	LedgerBehindCount Name = "ledger-behind-count"
@@ -2278,7 +2283,7 @@ func All() []Name {
 		LedgerFieldsOnlyWhenAsked, LedgerReasonsGated, OriginOnlyFirstEnrolment, OriginNeverRewritten,
 		LedgerRetentionFloor, AttestStoreMatch, AttestNotAhead, AttestHeadCompare, AttestMarkMax,
 		ChallengeSingleUse, ChallengePurpose, ChallengeExpiry, MutationsAfterAttestation, NoCommitBeforeAttest,
-		LedgerGate, AwaitRequest, LedgerBehindCount, LedgerBehindBytes, LedgerMarkSession, LedgerMarkStoreMatch,
+		LedgerGate, AwaitRequest, ResumeAwaitsRequest, LedgerBehindCount, LedgerBehindBytes, LedgerMarkSession, LedgerMarkStoreMatch,
 		LedgerMarkNotAhead, LedgerMarkHeadCompare, ExpectKnownRefused, ReceiptOnlyAccepted,
 		AttestRecordFirst, AttestRecordNeverRewritten, AttestRecordReported,
 		RetireTraceScan, RetireRecordLookup, RetireWitnessCheck, RetireSession, RetireEnrolmentActive, RetireAttemptMark,

@@ -175,6 +175,17 @@ type Options struct {
 	// ParkedRequestBudget bounds the request bytes held in memory for parked
 	// operations. Zero uses DefaultParkedRequestBudget.
 	ParkedRequestBudget int64
+	// RequestRedeliveryWait bounds how long, with the ledger gate, an
+	// operation that a restart left with a step intent but without the
+	// request bytes its next step needs waits for a delivery of the same
+	// op_id to bring them again (ErrAwaitingRequest), counted from the
+	// first time this process parked it. Once it has passed, the step runs
+	// without them, as an executor refuses (not performed). Zero uses
+	// DefaultRequestRedeliveryWait.
+	RequestRedeliveryWait time.Duration
+	// Now is the store's clock for RequestRedeliveryWait; nil uses
+	// time.Now.
+	Now func() time.Time
 	// BeforeDiscard, when set, is called with a frozen enrolment's id before
 	// ConfirmFreeze discards its records, and its error postpones the
 	// discard (the confirmation fails and may be retried: the hook must be
@@ -330,9 +341,12 @@ type Store struct {
 	parkMu      sync.Mutex
 	parked      map[string][]byte
 	parkedBytes int64
-	pending     []pendingOp
-	wake        chan struct{}
-	dirs        map[string]bool
+	// awaitSince is when this process first parked each operation with a
+	// step intent for its request bytes (resumeRequestLocked).
+	awaitSince map[string]time.Time
+	pending    []pendingOp
+	wake       chan struct{}
+	dirs       map[string]bool
 
 	// auditMu guards the audit cursor state: auditPending counts, by commit
 	// sequence, the transactions whose audit events are not emitted yet;
@@ -384,7 +398,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	}
 	s := &Store{j: j, exec: opts.Executor, opts: opts, fsys: j.FS(), audit: opts.Audit,
 		running: map[string]bool{}, dirs: map[string]bool{}, discardSem: make(chan struct{}, 1),
-		parked: map[string][]byte{}, wake: make(chan struct{})}
+		parked: map[string][]byte{}, awaitSince: map[string]time.Time{}, wake: make(chan struct{})}
 	if err := s.checkMarker(ctx); err != nil {
 		_ = j.Close()
 		return nil, fmt.Errorf("open operation store: %w", err)
