@@ -51,7 +51,8 @@ func TestRecord_RoundTrip(t *testing.T) {
 	got, err := Read(path)
 	require.NoError(t, err)
 	assert.Equal(t, providerv1.Provider_Delete_FullMethodName, got.FullMethod)
-	env, err := got.Decode()
+	env := &providerv1.OperationEnvelope{}
+	err = proto.Unmarshal(got.Envelope, env)
 	require.NoError(t, err)
 	assert.True(t, proto.Equal(testEnvelope(), env))
 }

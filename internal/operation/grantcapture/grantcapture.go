@@ -19,7 +19,9 @@ limitations under the License.
 // operation, kept byte for byte so that a test tool can deliver it again
 // later. A development manager writes captures (--dev-grant-capture-dir; a
 // release build has no writer), and the lab's replay tool reads them. The
-// package holds the format only: it neither signs nor sends anything.
+// package holds the format only: it neither signs nor sends anything, and it
+// never turns the captured bytes back into an envelope (the lab's replay tool
+// does that, outside internal/).
 //
 // A capture holds a signed grant, which authorises its operation until the
 // grant expires: it is written with mode 0600 into a directory only its owner
@@ -74,18 +76,6 @@ func NewRecord(fullMethod string, env *providerv1.OperationEnvelope, at time.Tim
 	return Record{FullMethod: fullMethod, CapturedAt: at.UTC(), Envelope: raw}, nil
 }
 
-// Decode returns the captured envelope.
-func (r Record) Decode() (*providerv1.OperationEnvelope, error) {
-	env := &providerv1.OperationEnvelope{}
-	if err := proto.Unmarshal(r.Envelope, env); err != nil {
-		return nil, fmt.Errorf("%w: decode the envelope: %w", ErrCapture, err)
-	}
-	if env.GetGrant() == nil {
-		return nil, fmt.Errorf("%w: the envelope carries no grant", ErrCapture)
-	}
-	return env, nil
-}
-
 // Encode returns the capture's file content.
 func (r Record) Encode() ([]byte, error) {
 	b, err := json.MarshalIndent(r, "", "  ")
@@ -125,8 +115,8 @@ func Read(path string) (Record, error) {
 	if r.FullMethod == "" {
 		return Record{}, fmt.Errorf("%w: %s names no method", ErrCapture, path)
 	}
-	if _, err := r.Decode(); err != nil {
-		return Record{}, err
+	if len(r.Envelope) == 0 {
+		return Record{}, fmt.Errorf("%w: %s holds no envelope", ErrCapture, path)
 	}
 	return r, nil
 }

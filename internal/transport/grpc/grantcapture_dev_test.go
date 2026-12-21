@@ -68,7 +68,8 @@ func TestGrantCapture_WritesTheDeliveredEnvelope(t *testing.T) {
 	rec, err := grantcapture.Read(files[0])
 	require.NoError(t, err)
 	assert.Equal(t, providerv1.Provider_Power_FullMethodName, rec.FullMethod)
-	env, err := rec.Decode()
+	env := &providerv1.OperationEnvelope{}
+	err = proto.Unmarshal(rec.Envelope, env)
 	require.NoError(t, err)
 	sent, ok := srv.last(t, providerv1.Provider_Power_FullMethodName).(*providerv1.PowerRequest)
 	require.True(t, ok)

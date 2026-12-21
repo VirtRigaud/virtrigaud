@@ -27,6 +27,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantcapture"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+	"github.com/projectbeskar/virtrigaud/test/agent-lab/internal/capread"
 	"github.com/projectbeskar/virtrigaud/test/agent-lab/internal/labpki"
 )
 
@@ -51,7 +52,7 @@ func TestReplayMint_WritesAReadableCapture(t *testing.T) {
 		rec, err := grantcapture.Read(out)
 		require.NoError(t, err, kind)
 		assert.Equal(t, method, rec.FullMethod)
-		env, err := rec.Decode()
+		env, err := capread.Decode(rec)
 		require.NoError(t, err)
 		assert.NotEmpty(t, env.GetRequest())
 		body := &providerv1.GrantBody{}

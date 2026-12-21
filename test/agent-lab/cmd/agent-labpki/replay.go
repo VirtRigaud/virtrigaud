@@ -36,6 +36,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantcapture"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
+	"github.com/projectbeskar/virtrigaud/test/agent-lab/internal/capread"
 	"github.com/projectbeskar/virtrigaud/test/agent-lab/internal/labpki"
 )
 
@@ -215,7 +216,7 @@ func replaySend(args []string) error {
 	if err != nil {
 		return err
 	}
-	env, err := rec.Decode()
+	env, err := capread.Decode(rec)
 	if err != nil {
 		return err
 	}
