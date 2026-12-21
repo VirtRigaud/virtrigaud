@@ -96,10 +96,16 @@ func reservedSteadyVM(status metav1.ConditionStatus, reason string) *infravirtri
 	return vm
 }
 
-// TestResizeReservation_UnrecognisedReasonKeepsIt: a reconcile of a VM in its
-// steady state does not release the reservation on a reason it does not
-// recognise, on a missing condition, or on a refusal that may have replaced an
-// earlier attempt's unresolved outcome; it does on ReconcileSuccess.
+// TestResizeReservation_UnrecognisedReasonKeepsIt: a reservation is not
+// released on a reason the manager does not recognise, on a missing
+// condition, or on a refusal that may have replaced an earlier attempt's
+// unresolved outcome; it is on ReconcileSuccess. Only the ReconcileSuccess
+// case reaches the steady-state settlement directly. In the others the
+// spec is at the recorded size, so the manager first sends the withdrawn
+// resize's confirmation (virtualmachine_resize_withdrawn.go); the provider
+// fails it here, so what is pinned is that neither the condition nor a
+// failed confirmation releases anything. resizeSettledCondition's allow-list
+// itself is pinned by TestResizeSettledCondition_AllowListOnly.
 func TestResizeReservation_UnrecognisedReasonKeepsIt(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -113,7 +119,9 @@ func TestResizeReservation_UnrecognisedReasonKeepsIt(t *testing.T) {
 		{"applied and confirmed", metav1.ConditionFalse, k8s.ReasonReconcileSuccess, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := resizeFixture(t, reportingProvider(2, 4096), reservedSteadyVM(tc.status, tc.reason), capVM("newvm"))
+			prov := reportingProvider(2, 4096)
+			prov.reconfigureErr = contracts.NewRetryableError("reconfigure: context deadline exceeded", nil)
+			r := resizeFixture(t, prov, reservedSteadyVM(tc.status, tc.reason), capVM("newvm"))
 			for range 2 {
 				_, err := r.reconcileVM(context.Background(), getVM(t, r, "app"))
 				require.NoError(t, err)

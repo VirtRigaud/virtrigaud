@@ -1843,6 +1843,15 @@ func syncPersistentXML(ctx context.Context, vp *VirshProvider, domainName string
 // Every requested change is applied live and persistently, applied
 // persistently only and reported as RestartRequired, or the call fails; see
 // reconfigure.go.
+//
+// A clustered Reconfigure runs one at a time per domain in this provider
+// process, serialized with the domain's Create, Clone and Delete
+// (lockDomain), from before its owner check until it returns. So once a
+// Reconfigure has answered, every earlier one this process accepted for the
+// domain has ended: the manager relies on this when it confirms the recorded
+// size of a withdrawn resize before releasing its reservation. A call that
+// gets no lock within its budget is not performed (domainBusyError,
+// retried).
 func (p *Provider) Reconfigure(ctx context.Context, vm contracts.VMRef, desired contracts.CreateRequest) (contracts.ReconfigureResult, error) {
 	id := vm.ID
 	log.Printf("INFO Reconfiguring VM: %s", id)
@@ -1850,6 +1859,11 @@ func (p *Provider) Reconfigure(ctx context.Context, vm contracts.VMRef, desired 
 	if p.clustered() {
 		var restart bool
 		err := p.withHostConn(ctx, vm.HostID, func(ctx context.Context, c libvirtConn) error {
+			unlock, lerr := p.lockDomain(ctx, id, guardOpReconfigure)
+			if lerr != nil {
+				return lerr
+			}
+			defer unlock()
 			var rerr error
 			restart, rerr = p.reconfigureClustered(ctx, c, id, vm.Owner, desired)
 			return rerr

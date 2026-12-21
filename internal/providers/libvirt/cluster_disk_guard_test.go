@@ -1013,6 +1013,42 @@ func TestClustered_DomainLockSerializesCheckAndAct(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{disk}, s.removals())
 	})
+	// A clustered Reconfigure takes the domain's lock before its owner check
+	// and holds it until it returns, so a later Reconfigure (the manager's
+	// confirmation of a withdrawn resize) never runs next to an earlier one
+	// this provider accepted: it waits, or is not performed.
+	t.Run("reconfigure", func(t *testing.T) {
+		s := newSharedPool(t)
+		disk := s.disk("team-a.web-disk.qcow2", "live-disk")
+		s.defineOn("host-b", "team-a.web", uuidVMOnB, guardDomainXML("team-a.web", uuidVMOnB, disk, ownerTeamA, false))
+		unlock, err := s.p.lockDomain(context.Background(), "team-a.web", "test")
+		require.NoError(t, err)
+		ref := contracts.VMRef{ID: "team-a.web", HostID: "host-b", Owner: ownerTeamA}
+		want := contracts.CreateRequest{Class: contracts.VMClass{CPU: 2, MemoryMiB: 2048}}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, err = s.p.Reconfigure(ctx, ref, want)
+		var be *domainBusyError
+		require.ErrorAs(t, err, &be)
+		assert.Empty(t, s.virshCalls("host-b"), "nothing was read or changed while the lock was held")
+
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel2()
+		done := make(chan error, 1)
+		go func() {
+			_, rerr := s.p.Reconfigure(ctx2, ref, want)
+			done <- rerr
+		}()
+		require.Eventually(t, func() bool { return s.p.domainLocks.refs("team-a.web") == 2 }, 10*time.Second, time.Millisecond,
+			"the Reconfigure waits for the earlier operation")
+		assert.Empty(t, s.virshCalls("host-b"), "and does nothing meanwhile")
+		unlock()
+		err = <-done
+		assert.False(t, stderrors.As(err, &be), "once released it runs: %v", err)
+		assert.NotEmpty(t, s.virshCalls("host-b"))
+		assert.Zero(t, s.p.domainLocks.refs("team-a.web"))
+	})
 	// A6.1 fix verification, N1: the finalizer's Delete of a VM whose Create
 	// is still running (it addresses the VM by its bare name, no status.id
 	// yet) takes the domain's lock BEFORE its owner check. It waits for the

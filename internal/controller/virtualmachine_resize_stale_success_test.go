@@ -65,7 +65,9 @@ func withdrawResize(t *testing.T, r *VirtualMachineReconciler, name string, cpu 
 // the outcome. On a new manager the user withdraws the resize while Describe
 // still reports the original size. The earlier success must not settle the
 // newer reservation: it stays stored and counted, so no other VM can take the
-// room the in-flight Reconfigure may still use.
+// room the in-flight Reconfigure may still use. The new manager confirms the
+// recorded size with the provider instead; while that confirmation fails the
+// reservation stays, and only its success releases it.
 func TestResizeReservation_StaleSuccessAfterRestart(t *testing.T) {
 	prov := reportingProvider(2, 4096) // the domain still reports its original size
 	r := resizeFixture(t, prov, wantsCPU(earlierResizeSucceeded(sized("app", 2)), 4), capVM("newvm"))
@@ -85,6 +87,7 @@ func TestResizeReservation_StaleSuccessAfterRestart(t *testing.T) {
 
 	r2 := restartedVM(r)
 	withdrawResize(t, r2, "app", 2)
+	prov.reconfigureErr = contracts.NewRetryableError("reconfigure: context deadline exceeded", nil)
 	for range 2 {
 		_, err = r2.reconcileVM(context.Background(), getVM(t, r2, "app"))
 		require.NoError(t, err)
@@ -92,10 +95,19 @@ func TestResizeReservation_StaleSuccessAfterRestart(t *testing.T) {
 	got := getVM(t, r2, "app")
 	require.NotNil(t, got.Status.Placement.ResizeReservation, "the earlier success does not settle the newer reservation")
 	assert.Equal(t, int32(4), got.Status.Placement.ResizeReservation.CPU)
-	assert.Equal(t, k8s.ReasonResizeReserved, reconfiguringCondition(got).Reason, "the outcome stays unresolved")
+	assert.False(t, resizeSettledCondition(reconfiguringCondition(got)), "the outcome stays unresolved")
 	assert.Equal(t, int32(4), admittedFootprint(got, smallVMClass(capNS)).CPU, "still counted at the reservation")
 	assert.False(t, newVMFits(t, r2), "a competing VM cannot overbook host-alpha: 4 + 4 of 8 vCPU")
-	assert.Len(t, prov.reconfigureRefs, 1, "nothing more is sent for a withdrawn resize")
+	require.Len(t, prov.reconfigureReqs, 2, "the withdrawn resize's recorded size is confirmed with the provider")
+	assert.Equal(t, int32(2), prov.reconfigureReqs[1].Class.CPU)
+
+	prov.reconfigureErr = nil
+	r2.clock = func() time.Time { return time.Now().Add(reconfigureRetryMaxInterval) }
+	for range 2 {
+		_, err = r2.reconcileVM(context.Background(), getVM(t, r2, "app"))
+		require.NoError(t, err)
+	}
+	assert.Nil(t, reservationOf(t, r2, "app"), "released only once the confirmation succeeded")
 }
 
 // TestResizeReservation_ConfirmedOutcomeSettles: with an earlier success on

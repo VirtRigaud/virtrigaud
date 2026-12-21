@@ -198,9 +198,10 @@ type Provider struct {
 	ownerListSem      *semaphore.Weighted
 	ownerListSlotWait time.Duration
 
-	// domainLocks serializes, per domain name, the clustered Create, Clone
-	// and Delete of that domain in this provider process, from the
-	// cluster-wide disk check to the act it guards (lockDomain).
+	// domainLocks serializes, per domain name, the clustered Create, Clone,
+	// Delete and Reconfigure of that domain in this provider process, from
+	// the cluster-wide disk check (or, for a Reconfigure, the owner check) to
+	// the act it guards (lockDomain).
 	domainLocks hostLocks
 }
 

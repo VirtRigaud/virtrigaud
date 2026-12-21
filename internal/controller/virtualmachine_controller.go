@@ -829,7 +829,9 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 			if c := r.placements.Load(); c != nil {
 				c.Touch(vmSchedulingUID(vm))
 			}
-			k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionTrue, k8s.ReasonTaskInProgress, "Reconfiguration in progress", vm.Generation)
+			if !confirmAsyncPending(vm) {
+				k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionTrue, k8s.ReasonTaskInProgress, "Reconfiguration in progress", vm.Generation)
+			}
 			r.updateStatus(ctx, vm)
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 		}
@@ -843,7 +845,13 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		logger.Info("Reconfigure task completed", "taskRef", vm.Status.ReconfigureTaskRef)
 		r.updateCurrentResources(vm, vmClass)
 		vm.Status.ReconfigureTaskRef = ""
-		k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonReconcileSuccess, "VM reconfigured successfully", vm.Generation)
+		if confirmAsyncPending(vm) {
+			// A withdrawn resize's confirmation answered asynchronously does
+			// not settle its reservation (virtualmachine_resize_withdrawn.go).
+			setConfirmAsync(vm, metav1.ConditionFalse)
+		} else {
+			k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonReconcileSuccess, "VM reconfigured successfully", vm.Generation)
+		}
 	}
 
 	// The NICs of a VM of a cloudhypervisor Provider are resolved against
@@ -1074,8 +1082,14 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// (recorded once if missing, raised when it reports more, lowered after a
 	// confirmed shrink), and its recorded CPU never stays below the vCPUs the
 	// provider reports it has (review H1).
+	prevCeiling := recordedMemoryCeiling(vm)
 	r.syncMemoryCeiling(ctx, vm, ref, desc)
 	r.syncRecordedCPU(ctx, vm, ref, desc)
+	// A VM holding an unresolved resize reservation whose provider reports a
+	// memory maximum beyond what it recorded has had a memory growth applied:
+	// its recorded memory follows, as its CPU does
+	// (virtualmachine_resize_withdrawn.go).
+	r.syncRecordedMemoryOfHeldResize(ctx, vm, ref, prevCeiling, desc)
 
 	// A snapshot revert spec.snapshot.revertToRef requests is sent only to a
 	// VM this Describe just reported powered off, at most once per request
@@ -1190,13 +1204,26 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// cadence, and a failed Reconfigure is re-sent even if the spec now matches
 	// the recorded size (pendingReconfigureRecheck).
 	recheckDue, recheckIn := r.pendingReconfigureRecheck(vm)
+	// A clustered resize withdrawn while its reservation is held gets a
+	// confirming Reconfigure at the recorded size, whose synchronous answer
+	// lets settleResizeReservation release it (virtualmachine_resize_withdrawn.go).
+	confirmWithdrawn := false
+	if ref.Routed() && !needsRC && !recheckDue && recheckIn == 0 {
+		confirmWithdrawn, recheckIn = r.withdrawnReservationRecheck(vm, provider, desc)
+		recheckDue = confirmWithdrawn
+	}
 	if (needsRC || recheckDue) && recheckIn == 0 {
 		desiredCPU, desiredMemoryMiB, _ := effectiveResources(vm, vmClass) // already validated above
-		logger.Info("Effective resources changed, reconfiguring VM",
-			"currentCPU", r.getCurrentCPU(vm),
-			"desiredCPU", desiredCPU,
-			"currentMemoryMiB", r.getCurrentMemoryMiB(vm),
-			"desiredMemoryMiB", desiredMemoryMiB)
+		if confirmWithdrawn {
+			logger.Info("Resize withdrawn while its reservation is held; confirming the recorded size with the provider",
+				"cpu", desiredCPU, "memoryMiB", desiredMemoryMiB)
+		} else {
+			logger.Info("Effective resources changed, reconfiguring VM",
+				"currentCPU", r.getCurrentCPU(vm),
+				"desiredCPU", desiredCPU,
+				"currentMemoryMiB", r.getCurrentMemoryMiB(vm),
+				"desiredMemoryMiB", desiredMemoryMiB)
+		}
 		// A clustered VM's resize-up is admitted against its host's free
 		// capacity first (ADR-0007 Addendum A, scheduler-accuracy amendment),
 		// and a shrink of a running clustered VM waits until it is powered off
@@ -1230,6 +1257,9 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// a reconfigure is due or waiting on its backoff.
 	if ref.Routed() && !needsRC && !recheckDue && recheckIn == 0 {
 		r.settleResizeReservation(ctx, vm, vmClass, desc)
+		// A refusal of a resize withdrawn before anything was reserved or
+		// sent is retired (#473).
+		r.retireWithdrawnRefusal(ctx, vm)
 	}
 
 	r.updateStatus(ctx, vm)
@@ -2884,7 +2914,8 @@ func powerAdjusting(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 // mayMarkPowerAdjusting reports whether adjustPowerState may put the
 // "Adjusting power state" marker on vm's Reconfiguring condition: only when
 // that condition is absent, already the marker, or settled (False with
-// ReconcileSuccess or PowerTaskFailed), and no reconfigure task is recorded.
+// ReconcileSuccess, PowerTaskFailed or ResizeWithdrawn), and no reconfigure
+// task is recorded.
 // The condition of a real reconfigure is kept: Reconfiguring=True (a
 // reconfigure in flight, RestartRequired) and Reconfiguring=False with a
 // reason the next Reconfigure depends on (ProviderError, ResizePendingPowerOff,
@@ -2900,7 +2931,7 @@ func mayMarkPowerAdjusting(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 	if c.Status == metav1.ConditionTrue {
 		return powerAdjusting(vm)
 	}
-	return c.Reason == k8s.ReasonReconcileSuccess || c.Reason == k8s.ReasonPowerTaskFailed
+	return c.Reason == k8s.ReasonReconcileSuccess || c.Reason == k8s.ReasonPowerTaskFailed || c.Reason == k8s.ReasonResizeWithdrawn
 }
 
 // settlePowerTaskFailed turns the Reconfiguring=False/PowerTaskFailed
@@ -3663,16 +3694,28 @@ func (r *VirtualMachineReconciler) reconfigureVM(
 		return ctrl.Result{}, err
 	}
 
+	// A withdrawn resize's confirmation (virtualmachine_resize_withdrawn.go)
+	// carries the VM's CPU and memory only, never a disk size, and settles its
+	// reservation only when answered synchronously.
+	confirming := ref.Routed() && r.confirmsWithdrawnResize(vm, vmClass)
+	if confirming {
+		req.Class.DiskDefaults, req.Disks = nil, nil
+	}
+
 	// No disk is grown beyond the disk-size limit: a size above it is
 	// withheld from the request (the VM's other changes still go out), and
 	// reported once (disk_size_limit.go). A disk already larger is never
 	// shrunk: every provider resizes grow-only.
-	withheld := withholdDiskGrowthOverLimit(&req, r.MaxDiskSize, providerCR, vmClass)
-	r.warnDiskGrowthWithheld(vm, withheld)
-	// Recorded in its own condition, before the call, so every outcome below
-	// (synchronous, an async task, a change pending a restart, a failure)
-	// keeps it with the status write that ends this reconcile.
-	setDiskSizeWithinLimitCondition(vm, withheld)
+	// A confirmation sends no disk size, so it neither withholds one nor
+	// settles the record of one withheld earlier.
+	if !confirming {
+		withheld := withholdDiskGrowthOverLimit(&req, r.MaxDiskSize, providerCR, vmClass)
+		r.warnDiskGrowthWithheld(vm, withheld)
+		// Recorded in its own condition, before the call, so every outcome below
+		// (synchronous, an async task, a change pending a restart, a failure)
+		// keeps it with the status write that ends this reconcile.
+		setDiskSizeWithinLimitCondition(vm, withheld)
+	}
 
 	// A Provider that requires operation identity gets the Reconfigure as a
 	// signed attempt with exactly this request.
@@ -3723,6 +3766,12 @@ func (r *VirtualMachineReconciler) reconfigureVM(
 		r.recordUnmarkedResult(vm, vmClass)
 		r.updateStatus(ctx, vm)
 		return ctrl.Result{RequeueAfter: restartPendingRecheckInterval}, nil
+	case taskRef != "" && confirming:
+		// An asynchronous provider: the task is followed to its end, and the
+		// reservation is kept (ReasonResizeConfirmAsync).
+		logger.Info("The withdrawn resize's confirmation was answered with a task; keeping its reservation", "taskRef", taskRef)
+		vm.Status.ReconfigureTaskRef = taskRef
+		setConfirmAsync(vm, metav1.ConditionTrue)
 	case taskRef != "":
 		vm.Status.ReconfigureTaskRef = taskRef
 		k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionTrue, k8s.ReasonUpdating, "VM reconfiguration in progress", vm.Generation)

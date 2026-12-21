@@ -61,6 +61,19 @@ The minimum Kubernetes version does not change
 | **The refusal of a `VMImage` `spec.source.http.format` other than `raw` or `qcow2` reads differently**: it can name a pattern instead of the supported values. The same values are refused. | Tooling that matches the text of that error. | Match the field name, not the text. |
 | **The manager fills its caches with streaming lists** (a watch that starts with the existing objects) where the API server offers them, and with ordinary lists where it does not. It needs no new permission. | Nobody, unless a proxy in front of the API server does not pass watches through. | None. To go back to ordinary lists, set the environment variable `KUBE_FEATURE_WatchListClient=false` on the manager. |
 
+## After v0.4.3: withdrawn clustered resizes
+
+These changes are on `main` after v0.4.3. They affect clustered libvirt Providers only. No
+API field, CRD or flag changes; the provider image adds an ordering guarantee.
+
+| Change | Who is affected | Action |
+|---|---|---|
+| **A withdrawn resize no longer keeps its reservation indefinitely.** When a VM's spec is set back to its recorded size while `status.placement.resizeReservation` is held (last `Reconfiguring` reason `ValidationError`, `InsufficientHostCapacity`, `InheritedAdmissionOverCapacity`, `ResizeReserved`, or any other reason that does not settle it), the manager sends a `Reconfigure` at the recorded size and releases the reservation once the provider has answered it synchronously and a later `Describe` reported the VM's size. Until then it keeps counting. See [A withdrawn resize](clustered-provider-inventory.md#a-withdrawn-resize). | VMs holding such a reservation: after the upgrade, each gets one `Reconfigure` at its current size. | None. A reservation that stays has a reason on `Reconfiguring` (for example `ValidationError` while the request cannot be built, or `ShrinkPendingPowerOff` when the VM holds more than its spec). |
+| **A stale refusal of a withdrawn resize is retired.** A resize refused before anything was reserved (`InsufficientHostCapacity`, `PlacementError`, `ShrinkPendingPowerOff`, `InheritedAdmissionOverCapacity`, `ValidationError`) and then withdrawn gets `Reconfiguring=False`, reason `ResizeWithdrawn`, instead of keeping a message that promises a retry. | Tooling that reads those reasons. | Treat `ResizeWithdrawn` as settled: nothing was sent for the withdrawn resize and nothing is retried. |
+| **The clustered libvirt provider runs one `Reconfigure` at a time per domain**, together with that domain's `Create`, `Clone` and `Delete`, and never unplugs a clustered VM's vCPUs live: a smaller count goes to the persistent definition and is answered `RestartRequired`. A call that waits its whole budget for an earlier one is not performed and is retried. | Clustered libvirt Providers. | **Upgrade the clustered Provider images before the manager.** The manager does not check the provider's version before it sends a confirmation, and an older provider image neither orders it after an earlier call it is still running nor refuses a live vCPU unplug. |
+| **The confirmation carries CPU and memory only.** It never sends a `VMClass` disk size, so it never grows a disk. | Nobody. | None. |
+| **New reasons** on `Reconfiguring`: `ResizeWithdrawn` (False) and `ResizeConfirmAsync` (True while a task answering the confirmation runs, then False; the reservation is kept). | Tooling that matches reasons. | None. No built-in clustered provider answers a `Reconfigure` with a task. |
+
 ## After v0.4.2: VirtualMachine admission webhook
 
 This change is on `main` after v0.4.2 (see
@@ -371,7 +384,9 @@ is gone (not merely not leading) before you act on a held admission.
   `InheritedAdmissionOverCapacity` or `ResizeReserved` stays, and keeps
   counting, until the next resize the provider confirms or the VM's deletion.
   No timer releases it. Do not remove it by hand without the proof described in
-  [A withdrawn resize can keep its reservation indefinitely](clustered-provider-inventory.md#a-withdrawn-resize-can-keep-its-reservation-indefinitely).
+  [A withdrawn resize](clustered-provider-inventory.md#a-withdrawn-resize).
+  A manager built after v0.4.3 recovers such a reservation by itself (see
+  [After v0.4.3: withdrawn clustered resizes](#after-v043-withdrawn-clustered-resizes)).
 - **A placed VM whose VMClass is deleted or no longer granted** is counted
   from its recorded size, never at the minimum footprint. If nothing records
   its size, capacity admissions on its Provider are refused and retried
@@ -436,9 +451,10 @@ below first; Helm does not.
   This rollback is unsupported. List the VMs that still hold one:
   `kubectl get virtualmachines -A -o jsonpath='{range .items[?(@.status.placement.resizeReservation)]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}'`
   and roll back only when it prints nothing. Let those resizes finish and be
-  confirmed. Setting a VM's size back in its spec does not necessarily
-  release its reservation (see
-  [A withdrawn resize can keep its reservation indefinitely](clustered-provider-inventory.md#a-withdrawn-resize-can-keep-its-reservation-indefinitely));
+  confirmed. Setting a VM's size back in its spec does not release its
+  reservation on a v0.4.2 or v0.4.3 manager (a later manager confirms the
+  recorded size first, see
+  [A withdrawn resize](clustered-provider-inventory.md#a-withdrawn-resize));
   while one stays, rolling back remains unsupported.
 - **Roll back the manager and the chart together** (`helm rollback`). A
   v0.4.1 manager image with this release's chart does not start: it rejects

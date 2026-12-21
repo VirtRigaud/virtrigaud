@@ -113,8 +113,9 @@ adjusted`) and the phase follows the power state again: `Running` or `Stopped`.
 Providers whose power operations are synchronous (vSphere, libvirt) never set it.
 
 - **A real reconfigure's condition is kept.** The marker is set only when
-  `Reconfiguring` is absent or settled (`False` with `ReconcileSuccess` or
-  `PowerTaskFailed`) and no `status.reconfigureTaskRef` is recorded. A power
+  `Reconfiguring` is absent or settled (`False` with `ReconcileSuccess`,
+  `PowerTaskFailed` or `ResizeWithdrawn`) and no `status.reconfigureTaskRef` is
+  recorded. A power
   operation sent while `Reconfiguring` is `True` (a reconfigure in flight,
   `ResizeReserved`, `RestartRequired`) or `False` with any reason other than `ReconcileSuccess` and
   `PowerTaskFailed` (`ProviderError`, `ResizePendingPowerOff`,

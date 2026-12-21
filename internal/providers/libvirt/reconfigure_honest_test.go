@@ -357,11 +357,14 @@ func TestClustered_Reconfigure_HonestResult(t *testing.T) {
 			changes: []string{"setvcpus " + uuid + " 4 --config", "setvcpus " + uuid + " 4 --live"},
 		},
 		{
-			name: "live CPU shrink without hotpluggable vCPUs needs a restart",
-			script: running(map[string]string{"vcpus": "4", "cfg-vcpus": "4", "cfg-maxvcpus": "4",
-				"fail-setvcpus-live": ""}),
+			// A clustered domain's vCPUs are never unplugged live, even when
+			// the running domain could take it: the smaller count is
+			// persisted and needs a restart (the manager's confirmation of a
+			// withdrawn resize can arrive after an earlier grow it waited for).
+			name:    "live CPU shrink is persisted only and needs a restart, never unplugged live",
+			script:  running(map[string]string{"vcpus": "4", "cfg-vcpus": "4", "cfg-maxvcpus": "4"}),
 			desired: reconfigureTo(2, 0, 0),
-			changes: []string{"setvcpus " + uuid + " 2 --config", "setvcpus " + uuid + " 2 --live"},
+			changes: []string{"setvcpus " + uuid + " 2 --config"},
 			restart: true,
 		},
 		{
@@ -369,6 +372,17 @@ func TestClustered_Reconfigure_HonestResult(t *testing.T) {
 			script:  running(map[string]string{"maxmem": "4194304", "usedmem": "4194304", "cfg-mem": "4194304", "cfg-maxmem": "4194304"}),
 			desired: reconfigureTo(0, 2048, 0),
 			changes: []string{"setmaxmem " + uuid + " 2097152K --config", "setmem " + uuid + " 2097152K --config"},
+			restart: true,
+		},
+		{
+			// The memory twin of the vCPU case: a running clustered domain
+			// whose balloon is above the target (grown live only) is never
+			// lowered live; its definition already holds the target.
+			name: "live balloon shrink within the maximum is not applied live and needs a restart",
+			script: running(map[string]string{"maxmem": "8388608", "usedmem": "6291456",
+				"cfg-mem": "4194304", "cfg-maxmem": "8388608"}),
+			desired: reconfigureTo(0, 4096, 0),
+			changes: nil,
 			restart: true,
 		},
 		{
