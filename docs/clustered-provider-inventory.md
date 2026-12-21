@@ -1170,9 +1170,21 @@ the reservation:
    live: should the confirmation find the running domain with more vCPUs than
    it asks for (an earlier grow it waited for), the smaller count goes to the
    persistent definition only and the answer is `RestartRequired`, which
-   keeps the reservation; the next `Describe` raises the recorded CPU. The
-   answer is recorded as for any `Reconfigure`; a success sets
-   `Reconfiguring=False/ReconcileSuccess`.
+   keeps the reservation; the next `Describe` raises the recorded CPU. Its
+   balloon is not lowered live either: a running domain that uses more memory
+   than the confirmation asks for keeps it until its next power cycle, the
+   change goes to the persistent definition, and the answer is
+   `RestartRequired`. The answer is recorded as for any `Reconfigure`; a
+   success sets `Reconfiguring=False/ReconcileSuccess`.
+
+   A hot-add VM whose saved memory grew without being recorded (an earlier
+   `Reconfigure` that applied and was never confirmed) has its saved memory
+   maximum lowered to the recorded size by the confirmation (`setmaxmem
+   --config`), as for any shrink below its saved allocation. That is safe for
+   capacity: the VM keeps counting at its larger ceiling and the reservation
+   is held (`RestartRequired`) until its next power cycle. After that power
+   cycle it boots without its hot-add headroom (its maximum is its recorded
+   memory) until a later resize raises it again.
 3. The reservation is then released exactly as in step 4 above: in a later
    reconcile whose `Describe` reported the VM's vCPUs and memory maximum,
    which first raise the recorded size to whatever the VM holds.

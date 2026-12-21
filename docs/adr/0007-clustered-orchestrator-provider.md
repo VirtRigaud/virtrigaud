@@ -1612,7 +1612,12 @@ follows; A2's `pendingHost` is its prerequisite.
 >   provider process, an administrator's `virsh`, or a host command libvirtd
 >   completes after the provider was killed or the call cancelled. The
 >   manager does not gate the confirmation on the provider's version: the
->   clustered Providers are upgraded before the manager.
+>   clustered Providers are upgraded before the manager. The balloon of a
+>   running clustered domain is not lowered live either (`RestartRequired`).
+>   A hot-add VM whose saved memory grew unrecorded has its saved maximum
+>   lowered to the recorded size by the confirmation: safe (it counts at its
+>   ceiling and the reservation is held until its next power cycle), but it
+>   then boots without its hot-add headroom until a later resize.
 > - **Refusals with no reservation.** A refusal recorded before anything was
 >   reserved or sent (`InsufficientHostCapacity`, `PlacementError`,
 >   `ShrinkPendingPowerOff`, `InheritedAdmissionOverCapacity`,

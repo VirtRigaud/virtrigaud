@@ -304,7 +304,7 @@ func (p *Provider) reconfigureOn(ctx context.Context, c libvirtConn, d domainTar
 			}
 		}
 		if desired.Class.MemoryMiB > 0 {
-			pend, err := applyMemory(ctx, vp, d, mode, info, cfg, int64(desired.Class.MemoryMiB)*1024)
+			pend, err := applyMemory(ctx, vp, d, mode, info, cfg, int64(desired.Class.MemoryMiB)*1024, p.clustered())
 			if err != nil {
 				return false, err
 			}
@@ -394,7 +394,13 @@ func applyVCPUs(ctx context.Context, vp *VirshProvider, d domainTarget, mode rec
 // running domain then takes the change live only when its running <memory>
 // already equals the definition's (a grow within the balloon maximum: the
 // balloon target is moved up); otherwise the change needs a restart.
-func applyMemory(ctx context.Context, vp *VirshProvider, d domainTarget, mode reconfigureMode, info map[string]string, cfg domainSize, wantKiB int64) (restartRequired bool, err error) {
+//
+// With noLiveShrink (a clustered provider) the balloon of a running domain is
+// never lowered live, the memory twin of applyVCPUs' noLiveUnplug: when the
+// running domain uses more than wantKiB (or its use cannot be read), the
+// change stays in the persistent definition and restartRequired is reported.
+func applyMemory(ctx context.Context, vp *VirshProvider, d domainTarget, mode reconfigureMode, info map[string]string, cfg domainSize, wantKiB int64,
+	noLiveShrink bool) (restartRequired bool, err error) {
 	arg := fmt.Sprintf("%dK", wantKiB)
 	ceiling := cfg.maxMemKiB
 	if wantKiB > cfg.maxMemKiB || wantKiB < cfg.memKiB {
@@ -427,8 +433,15 @@ func applyMemory(ctx context.Context, vp *VirshProvider, d domainTarget, mode re
 			"it is in the persistent definition and takes effect at the next power cycle", d.name, wantKiB, liveMax, ceiling)
 		return true, nil
 	}
-	if used, err := dominfoKiB(info, "Used memory"); err == nil && used == wantKiB {
+	used, usedErr := dominfoKiB(info, "Used memory")
+	if usedErr == nil && used == wantKiB {
 		return false, nil
+	}
+	if noLiveShrink && (usedErr != nil || used > wantKiB) {
+		log.Printf("INFO Reconfigure of domain %s: memory %d KiB is below what the running VM uses (or its use is unknown); "+
+			"a clustered VM's balloon is not lowered live, so the change is in the persistent definition and takes effect "+
+			"at the next power cycle", d.name, wantKiB)
+		return true, nil
 	}
 	if _, err := vp.runVirshCommand(ctx, "setmem", d.handle, arg, "--live"); err != nil {
 		return liveChangeFailed(ctx, d.name, fmt.Sprintf("set %d MiB of memory", wantKiB/1024), err)

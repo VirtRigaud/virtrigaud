@@ -3699,19 +3699,23 @@ func (r *VirtualMachineReconciler) reconfigureVM(
 	// reservation only when answered synchronously.
 	confirming := ref.Routed() && r.confirmsWithdrawnResize(vm, vmClass)
 	if confirming {
-		req.Class.DiskDefaults = nil
+		req.Class.DiskDefaults, req.Disks = nil, nil
 	}
 
 	// No disk is grown beyond the disk-size limit: a size above it is
 	// withheld from the request (the VM's other changes still go out), and
 	// reported once (disk_size_limit.go). A disk already larger is never
 	// shrunk: every provider resizes grow-only.
-	withheld := withholdDiskGrowthOverLimit(&req, r.MaxDiskSize, providerCR, vmClass)
-	r.warnDiskGrowthWithheld(vm, withheld)
-	// Recorded in its own condition, before the call, so every outcome below
-	// (synchronous, an async task, a change pending a restart, a failure)
-	// keeps it with the status write that ends this reconcile.
-	setDiskSizeWithinLimitCondition(vm, withheld)
+	// A confirmation sends no disk size, so it neither withholds one nor
+	// settles the record of one withheld earlier.
+	if !confirming {
+		withheld := withholdDiskGrowthOverLimit(&req, r.MaxDiskSize, providerCR, vmClass)
+		r.warnDiskGrowthWithheld(vm, withheld)
+		// Recorded in its own condition, before the call, so every outcome below
+		// (synchronous, an async task, a change pending a restart, a failure)
+		// keeps it with the status write that ends this reconcile.
+		setDiskSizeWithinLimitCondition(vm, withheld)
+	}
 
 	// A Provider that requires operation identity gets the Reconfigure as a
 	// signed attempt with exactly this request.

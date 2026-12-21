@@ -230,7 +230,7 @@ func recordedMemoryCeiling(vm *infravirtrigaudiov1beta1.VirtualMachine) *int64 {
 // resize reservation whose outcome is not settled, with no reconfigure task,
 // to the memory maximum its provider reports (desc.MaxMemoryMiB, bounded)
 // when that exceeds both its recorded memory and the memory ceiling recorded
-// before this pass (prevCeiling; nil: none recorded). That is a memory growth
+// before this pass (prevCeiling; nil: none recorded, and nothing is raised). That is a memory growth
 // a Reconfigure sent under the reservation applied, whose outcome was never
 // recorded. syncMemoryCeiling already counts it through the ceiling; raising
 // the recorded memory too makes a withdrawn resize a shrink, which a running
@@ -252,7 +252,11 @@ func (r *VirtualMachineReconciler) syncRecordedMemoryOfHeldResize(
 		return
 	}
 	maxMem := clampReportedMemoryMiB(desc.MaxMemoryMiB)
-	if maxMem <= *cur.MemoryMiB || (prevCeiling != nil && maxMem <= *prevCeiling) {
+	if prevCeiling == nil || maxMem <= *cur.MemoryMiB || maxMem <= *prevCeiling {
+		// No ceiling recorded before this pass (a VM placed before the field
+		// existed): syncMemoryCeiling records it from this Describe, which
+		// already counts the memory, and a hot-add VM's headroom must not be
+		// taken for a growth.
 		return
 	}
 	log.FromContext(ctx).Info("Raised the recorded memory of a VM holding a resize reservation to the memory maximum its provider reports",

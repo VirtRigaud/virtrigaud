@@ -375,6 +375,17 @@ func TestClustered_Reconfigure_HonestResult(t *testing.T) {
 			restart: true,
 		},
 		{
+			// The memory twin of the vCPU case: a running clustered domain
+			// whose balloon is above the target (grown live only) is never
+			// lowered live; its definition already holds the target.
+			name: "live balloon shrink within the maximum is not applied live and needs a restart",
+			script: running(map[string]string{"maxmem": "8388608", "usedmem": "6291456",
+				"cfg-mem": "4194304", "cfg-maxmem": "8388608"}),
+			desired: reconfigureTo(0, 4096, 0),
+			changes: nil,
+			restart: true,
+		},
+		{
 			name:    "a failed --config change is a VM operation failure",
 			script:  running(map[string]string{"cfg-maxvcpus": "8", "fail-setvcpus-config": ""}),
 			desired: reconfigureTo(4, 0, 0),

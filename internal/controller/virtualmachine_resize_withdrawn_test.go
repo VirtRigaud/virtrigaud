@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -222,8 +223,53 @@ func TestWithdrawnResize_ConfirmationCarriesNoDiskSize(t *testing.T) {
 	reconcileApp(t, r, 1)
 	require.Len(t, prov.reconfigureReqs, 1)
 	assert.Nil(t, prov.reconfigureReqs[0].Class.DiskDefaults, "no disk size in a confirmation")
+	assert.Empty(t, prov.reconfigureReqs[0].Disks, "nor any disk")
 	assert.Equal(t, int32(2), prov.reconfigureReqs[0].Class.CPU)
 	assert.Equal(t, int32(4096), prov.reconfigureReqs[0].Class.MemoryMiB)
+}
+
+// TestWithdrawnResize_LegacyCeilingIsNotAGrowth: a VM placed before the
+// memory ceiling was recorded has none; its first Describe records the
+// ceiling (which counts the memory) and does not raise the recorded memory,
+// which could take a hot-add VM's headroom for a growth.
+func TestWithdrawnResize_LegacyCeilingIsNotAGrowth(t *testing.T) {
+	prov := reportingProvider(2, 8192)
+	vm := reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved)
+	vm.Status.Placement.MemoryCeilingMiB = nil
+	r := resizeFixture(t, prov, vm, capVM("newvm"))
+	prov.reconfigureErr = errors.New("confirmation refused")
+	reconcileApp(t, r, 1)
+	got := getVM(t, r, "app")
+	assert.Equal(t, int64(4096), *got.Status.CurrentResources.MemoryMiB, "the recorded memory is not raised")
+	require.NotNil(t, got.Status.Placement.MemoryCeilingMiB)
+	assert.Equal(t, int64(8192), *got.Status.Placement.MemoryCeilingMiB, "the ceiling recorded from the Describe counts it")
+	assert.Equal(t, int64(8192), admittedFootprint(got, smallVMClass(capNS)).MemoryMiB)
+	assert.NotNil(t, got.Status.Placement.ResizeReservation)
+}
+
+// TestWithdrawnResize_ConfirmationKeepsTheDiskLimitWarning: a confirmation
+// sends no disk size, so it must not remove an existing
+// DiskSizeWithinLimit=False warning while the class disk is still over the
+// limit.
+func TestWithdrawnResize_ConfirmationKeepsTheDiskLimitWarning(t *testing.T) {
+	prov := reportingProvider(2, 4096)
+	vm := reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved)
+	meta.SetStatusCondition(&vm.Status.Conditions, metav1.Condition{
+		Type: k8s.ConditionDiskSizeWithinLimit, Status: metav1.ConditionFalse, Reason: "DiskSizeExceedsLimit", Message: "withheld",
+	})
+	r := resizeFixture(t, prov, vm, capVM("newvm"))
+	limit := resource.MustParse("20Gi")
+	r.MaxDiskSize = &limit
+	class := &infravirtrigaudiov1beta1.VMClass{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKey{Namespace: capNS, Name: "test-class"}, class))
+	class.Spec.DiskDefaults = &infravirtrigaudiov1beta1.DiskDefaults{Size: resource.MustParse("40Gi")}
+	require.NoError(t, r.Update(context.Background(), class))
+
+	reconcileApp(t, r, 1)
+	require.Len(t, prov.reconfigureReqs, 1, "confirmed")
+	c := meta.FindStatusCondition(getVM(t, r, "app").Status.Conditions, k8s.ConditionDiskSizeWithinLimit)
+	require.NotNil(t, c, "the warning is kept: the class disk is still over the limit")
+	assert.Equal(t, metav1.ConditionFalse, c.Status)
 }
 
 // withdrawSpecPower sets the VM's spec.powerState in the API server.
