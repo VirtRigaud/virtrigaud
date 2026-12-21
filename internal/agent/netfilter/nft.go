@@ -209,13 +209,21 @@ func rules(s Spec, ff, v4, v6 string) []rule {
 		add("meta protocol ip accept", "ip4-any")
 	}
 	// IPv6.
-	if strict {
+	switch {
+	case strict && len(s.IPv6) == 0:
+		// No IPv6 address is authorised: no IPv6 at all, link-local,
+		// neighbour discovery, router solicitation, duplicate address
+		// detection and multicast listener reports included. Link-local
+		// addresses are not bound to the NIC, so a Strict NIC that may
+		// send them could claim another's on its segment.
+		add("meta protocol ip6 drop", "ip6-other")
+	case strict:
 		add("icmpv6 type nd-neighbor-advert icmpv6 taddr != fe80::/10 icmpv6 taddr != @"+v6+" drop", "na-target")
 		add("ip6 saddr :: icmpv6 type { nd-neighbor-solicit, mld2-listener-report, mld-listener-report } accept", "dad-mld")
 		add("ip6 saddr fe80::/10 accept", "link-local")
 		add("ip6 saddr @"+v6+" accept", "ip6")
 		add("meta protocol ip6 drop", "ip6-other")
-	} else {
+	default:
 		add("meta protocol ip6 accept", "ip6-any")
 	}
 	// Every other ethertype.
@@ -296,7 +304,10 @@ func Probe() string {
 		w("add rule %s %s p_ff %s comment %q", Family, t, r.text(), r.tag)
 	}
 	w("add chain %s %s p", Family, t)
-	s := Spec{Mode: ModeStrict, Active: true, MAC: net.HardwareAddr{0x02, 0, 0, 0, 0, 1}}
+	// With an IPv6 address: the rules of a Strict filter that may send
+	// IPv6 (one without drops all IPv6 with an expression these include).
+	s := Spec{Mode: ModeStrict, Active: true, MAC: net.HardwareAddr{0x02, 0, 0, 0, 0, 1},
+		IPv4: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, IPv6: []netip.Addr{netip.MustParseAddr("2001:db8::1")}}
 	for _, r := range rules(s, "p_ff", "p_v4", "p_v6") {
 		w("add rule %s %s p %s comment %q", Family, t, r.text(), r.tag)
 	}
@@ -313,14 +324,16 @@ const ProbeDevice = "vrfilterprobe22"
 // ProbeSpecs are the filters the start check installs on ProbeDevice, in
 // order, each read back with ReadBack: what the helper installs on a TAP
 // (deny-all, an active Strict filter with addresses of both families, an
-// active MACOnly one), so that an nft or kernel whose listing the read-back
-// cannot judge fails the check rather than every later filter.
+// active IPv4-only Strict one, which drops all IPv6, and an active MACOnly
+// one), so that an nft or kernel whose listing the read-back cannot judge
+// fails the check rather than every later filter.
 func ProbeSpecs() []Spec {
 	m := net.HardwareAddr{0x02, 0, 0, 0, 0, 1}
 	return []Spec{
 		{Device: ProbeDevice, Mode: ModeStrict, MAC: m},
 		{Device: ProbeDevice, Mode: ModeStrict, Active: true, MAC: m,
 			IPv4: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, IPv6: []netip.Addr{netip.MustParseAddr("2001:db8::1")}},
+		{Device: ProbeDevice, Mode: ModeStrict, Active: true, MAC: m, IPv4: []netip.Addr{netip.MustParseAddr("192.0.2.1")}},
 		{Device: ProbeDevice, Mode: ModeMACOnly, Active: true, MAC: m},
 	}
 }
