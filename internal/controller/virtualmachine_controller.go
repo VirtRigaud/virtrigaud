@@ -3719,7 +3719,6 @@ func (r *VirtualMachineReconciler) reconfigureVM(
 		return r.startIdentityReconfigure(ctx, vm, providerCR, provider, ref, vmClass, req)
 	}
 
-
 	// Call provider reconfigure
 	result, err := provider.Reconfigure(ctx, ref, req)
 	taskRef := result.TaskRef
