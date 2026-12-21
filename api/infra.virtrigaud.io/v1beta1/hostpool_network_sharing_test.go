@@ -178,10 +178,17 @@ func TestHostPoolWebhook_StrictIPv6Sharing(t *testing.T) {
 	if _, err := v.ValidateUpdate(ctx, pool(strictShared("dual", v4, nil)), pool(shared)); !apierrors.IsInvalid(err) {
 		t.Fatalf("adding ipv6 prefixes to a shared Strict entry: want Invalid, got %v", err)
 	}
+	// The sibling is an IPv4-only Strict entry: the old segment (all
+	// IPv4-only Strict) is sharable, so the violation is new. (A MACOnly
+	// sibling would already break the rule before the update, next to a
+	// Strict entry, and be ratcheted.)
 	ownV4 := unshared(strictShared("dual", v4, nil))
-	if _, err := v.ValidateUpdate(ctx, pool(ownV4, mac), pool(own, mac)); !apierrors.IsInvalid(err) ||
+	if _, err := v.ValidateUpdate(ctx, pool(ownV4, tenantV4), pool(own, tenantV4)); !apierrors.IsInvalid(err) ||
 		!strings.Contains(err.Error(), "spec.networks[1].consumerNamespaceSelector") {
-		t.Fatalf("adding ipv6 prefixes next to an unchanged shared MACOnly sibling: want Invalid naming it, got %v", err)
+		t.Fatalf("adding ipv6 prefixes next to an unchanged shared Strict IPv4 sibling: want Invalid naming it, got %v", err)
+	}
+	if _, err := v.ValidateUpdate(ctx, pool(ownV4, mac), pool(own, mac)); err != nil {
+		t.Fatalf("a stored mixed-mode violation is ratcheted across an update of its sibling: %v", err)
 	}
 	if _, err := v.ValidateUpdate(ctx, pool(mac), pool(mac, own)); !apierrors.IsInvalid(err) {
 		t.Fatalf("adding a Strict IPv6 entry next to a shared MACOnly one: want Invalid, got %v", err)

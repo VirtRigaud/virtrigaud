@@ -65,7 +65,7 @@ tenants cannot write it (see
 | `antiSpoof` | `None`, `MACOnly` or `Strict` (below). **Immutable.** |
 | `ipv4`, `ipv6` | Address policy of one family: `prefixes` (at most 16 canonical CIDRs a configured address must be inside; absent or empty: no address of that family is permitted) and `reserved` (at most 64 addresses or CIDRs inside the prefixes that no VM may configure: gateways, routers, DHCP servers). The IPv4 network and broadcast addresses of each prefix are always reserved. |
 | `macPolicy.tenantSupplied` | `Deny` (the default: a tenant-supplied `macAddress` is refused and the manager generates a stable MAC) or `Allow` (a locally administered unicast `macAddress` is used once claimed). |
-| `consumerNamespaceSelector` | The namespaces, other than the `HostPool`'s own, whose attachments may name the entry, with the semantics of the Provider's [`spec.consumerNamespaceSelector`](cross-namespace-references.md): unset, only the `HostPool`'s namespace; `{}`, every namespace; otherwise the namespaces whose labels match. Not allowed with `antiSpoof: None`, nor on any entry of a segment (same `physicalNetwork` and `segmentation`) that carries a `Strict` entry with `ipv6` prefixes, that entry included (see [IPv6 link-local: one namespace per segment](#ipv6-link-local-one-namespace-per-segment)). |
+| `consumerNamespaceSelector` | The namespaces, other than the `HostPool`'s own, whose attachments may name the entry, with the semantics of the Provider's [`spec.consumerNamespaceSelector`](cross-namespace-references.md): unset, only the `HostPool`'s namespace; `{}`, every namespace; otherwise the namespaces whose labels match. Not allowed with `antiSpoof: None`, nor on any entry of a segment (same `physicalNetwork` and `segmentation`) that carries a `Strict` entry with `ipv6` prefixes (that entry included) or holds entries of more than one `antiSpoof` mode (see [Sharing a segment between namespaces](#sharing-a-segment-between-namespaces)). |
 
 To change an immutable field, add a new entry and move VMs to it. The address
 policy, MAC policy and namespace grant can be changed; entries can be added
@@ -76,56 +76,78 @@ and removed; a descriptive item can become a catalogue entry.
 | Mode | What the host will enforce on each NIC of the entry |
 |------|-----------------------------------------------------|
 | `None` | Nothing. **It provides no isolation**, not even between VMs of one namespace: a VM can send frames with any source MAC or IP address and impersonate any other VM or host on the segment. Do not use it where isolation matters. Allowed only on an entry with no `consumerNamespaceSelector` (the Provider's namespace only), so it is never granted to tenants. |
-| `MACOnly` | The source MAC and the ARP sender MAC are the NIC's; drops DHCP and DHCPv6 server messages, router advertisements, redirects and router renumbering from the VM, VLAN-tagged frames, and every ethertype other than ARP, IPv4 and IPv6. **IPv4 and IPv6**: IP source addresses are not checked, so a VM can claim any IPv4 or IPv6 address on its segment, link-local included. See [What the host enforces](#what-the-host-enforces). |
+| `MACOnly` | The source MAC and the ARP sender MAC are the NIC's; drops DHCP and DHCPv6 server messages, router advertisements, redirects and router renumbering from the VM, VLAN-tagged frames, and every ethertype other than ARP, IPv4 and IPv6. **IPv4 and IPv6**: IP source addresses are not checked, so a VM can claim any IPv4 or IPv6 address on its segment, link-local included: on a segment shared between namespaces, `MACOnly` gives **no inter-tenant anti-spoofing protection**. See [What the host enforces](#what-the-host-enforces). |
 | `Strict` | `MACOnly` plus IP source addresses. **IPv4**: only the VM's claimed static addresses may be the source of IPv4 packets and the sender address of ARP messages (apart from a DHCPv4 discovery from `0.0.0.0` and an ARP probe). **IPv6, for a NIC with no claimed IPv6 address**: no IPv6 at all passes, link-local, neighbour discovery, router solicitation, duplicate address detection and multicast listener reports included. **IPv6, for a NIC with a claimed IPv6 address**: only its claimed static addresses may be the source of IPv6 packets and the target of neighbour advertisements, **except link-local ones**: any `fe80::/10` source and any `fe80::/10` neighbour-advertisement target passes (and `::` for duplicate address detection and multicast listener reports). Needs at least one `ipv4` or `ipv6` prefix. A VM with no static address cannot send IP traffic other than DHCPv4 discovery. |
 
-### IPv6 link-local: one namespace per segment
+### Sharing a segment between namespaces
 
-`Strict` does not bind IPv6 link-local addresses to the NIC, and `MACOnly`
-checks no IP address. A VM whose NIC may send IPv6 link-local traffic (on a
-`MACOnly` entry, or on a `Strict` entry with a claimed IPv6 address) can
-therefore claim the link-local address of another VM or of the gateway on
-its **layer 2 segment** (a neighbour advertisement for that address, sent
-from its own MAC) and receive their link-local IPv6 traffic, including
-traffic routed through a link-local next hop. This does not depend on which
-catalogue entry each VM is on: the tenant boundary for IPv6 link-local
-addresses is the segment, not the entry. A segment is a `physicalNetwork`
-and `segmentation` (the access VLAN, or the untagged segment); two entries
-with the same ones (another MTU, another `antiSpoof`, other address
-policies) are on the same segment.
+The tenant boundary is the **layer 2 segment**, not the catalogue entry. A
+segment is a `physicalNetwork` and `segmentation` (the access VLAN, or the
+untagged segment); two entries with the same ones (another MTU, another
+`antiSpoof`, other address policies) are on the same segment, and their VMs
+can reach each other and the segment's gateway directly. What a VM can
+impersonate depends on its own NIC's mode, not on its neighbours':
 
-For IPv4, `Strict` binds the IPv4 source and the ARP sender address, so a
-`Strict` NIC cannot claim another's IPv4 address. A `Strict` NIC with no
-claimed IPv6 address sends no IPv6 at all, so it cannot claim a link-local
-address either.
+| A VM on a ... | can claim, on its segment |
+|---|---|
+| `MACOnly` NIC | any IPv4 address (gratuitous ARP) and any IPv6 address, link-local included (neighbour advertisement): another VM's, whatever entry or mode it is on, or the gateway's |
+| `Strict` NIC with no claimed IPv6 address | nothing: IPv4 sources and ARP sender addresses are bound, and it sends no IPv6 |
+| `Strict` NIC with a claimed IPv6 address | no IPv4 or global IPv6 address of another NIC, but **any IPv6 link-local address** (link-local addresses are not bound to the NIC; binding them is planned) |
 
-Until link-local addresses are bound (planned), **every entry of a segment
-that carries a `Strict` entry with `ipv6` prefixes is usable only by VMs of
-the `HostPool`'s own namespace**, `MACOnly` and IPv4-only `Strict` entries
-included:
+So entries of a segment may be granted to other namespaces only when that
+protects them from each other. **Every entry of a segment is usable only by
+VMs of the `HostPool`'s own namespace** when the segment:
+
+1. carries a `Strict` entry with `ipv6` prefixes (that entry included), or
+2. holds entries of more than one `antiSpoof` mode (a `MACOnly` entry next
+   to a `Strict` one, for example: the `MACOnly` VMs could take over the
+   `Strict` VMs' IPv4 addresses, or the gateway's, by gratuitous ARP).
+
+Sharing across namespaces therefore remains possible only on a segment
+whose entries are **all `Strict` without `ipv6` prefixes** (no `ipv6`
+prefixes, or an empty `ipv6` policy), which protects IPv4 between the
+tenants and gives them no IPv6, or **all `MACOnly`**. A segment shared
+between namespaces whose entries are all `MACOnly` gives **no inter-tenant
+anti-spoofing protection at all**: any tenant's VM can claim any other
+tenant's IPv4 or IPv6 addresses, or the gateway's, on that segment. It is
+not refused, but do not use it where tenants must be isolated. For IPv6
+between tenants, give each namespace a segment of its own (an access VLAN of
+its own).
+
+How the rule is enforced:
 
 - the API server (a CEL rule on `spec.networks`) and the `vhostpool.kb.io`
-  webhook refuse a `consumerNamespaceSelector` on any such entry: on the
-  `Strict` entry itself, on a sibling of its segment, when `ipv6` prefixes
-  are added to a `Strict` entry of a segment with a shared entry, and when a
-  `Strict` entry with `ipv6` prefixes is added next to one;
+  webhook refuse a `consumerNamespaceSelector` on an entry of such a
+  segment: on the entry itself, and when an update changes only a sibling
+  (`ipv6` prefixes added to a `Strict` entry, a `Strict` IPv6 entry or an
+  entry of another mode added next to a shared one, an entry moved onto the
+  segment);
 - the manager grants such an entry to no other namespace, whatever selector
   is stored (for an entry stored before the rule existed). A VM of another
   namespace that the selector selects gets `NetworkAuthorized` `False` with
-  reason `StrictIPv6SingleNamespace`, and nothing is placed or sent to a host.
-  A VM that is already running keeps running: it is not stopped, but it is
-  not started or restarted again on that entry. To move it, give its
-  namespace an entry on a segment of its own, or remove the `ipv6` prefixes
-  of the segment's `Strict` entries;
+  reason `SegmentSingleNamespace`, and nothing is placed or sent to a host;
+  the message names only the VM's own entry;
 - the attachment of such a namespace shows `NotGranted`
   ([VMNetworkAttachment status](#vmnetworkattachment-status)).
 
-A segment without a `Strict` entry with `ipv6` prefixes can still be shared
-between namespaces: an IPv4-only `Strict` entry (no `ipv6` prefixes, or an
-empty `ipv6` policy) protects IPv4 between tenants and sends no IPv6; a
-shared `MACOnly` entry protects no IP address between the tenants of its
-segment, IPv4 or IPv6. For IPv6 between tenants, give each namespace its own
-segment (an access VLAN of its own).
+**VMs already running.** A refusal never stops a VM: a VM of another
+namespace that was already running on such a segment before the rule
+reached its manager (an upgrade, or an entry stored before the rule)
+**keeps its exposure until it stops**. Its `SegmentSingleNamespace`
+condition does not end it; it only prevents the VM from being started,
+restarted or created again there. Find these VMs:
+
+```bash
+kubectl get virtualmachines.infra.virtrigaud.io -A -o json | jq -r '
+  .items[]
+  | select(any(.status.conditions[]?; .type == "NetworkAuthorized" and .reason == "SegmentSingleNamespace"))
+  | "\(.metadata.namespace)/\(.metadata.name) \(.status.powerState // "")"'
+```
+
+and stop each one (`spec.powerState: Off`; a power-off is never held), or
+delete it and recreate it on an entry of a segment of its own. Its NIC
+cannot be removed in place: a placed VM's NICs never change
+(`NetworkChangeNeedsRecreate`).
 
 **Residual: segments the manager cannot see.** The manager compares the
 `physicalNetwork` and `segmentation` of the entries of **one** `HostPool`.
@@ -134,12 +156,13 @@ bridge, so it cannot tell whether an entry of another `HostPool` (of
 another Provider, in another namespace), another bridge on the same wire
 (for example an untagged physical network on a host interface that also
 carries the VLAN of an `Access` entry), or a machine outside VirtRigaud
-reaches the same layer 2 segment. None of that is checked. The operator
-rule: **a layer 2 segment (VLAN) that carries a `Strict` entry with `ipv6`
-prefixes must not be reachable from any NIC of another namespace, or from
-any machine that namespace controls, by any path: not through another
-entry, another `HostPool`, another Provider or anything outside
-VirtRigaud.**
+reaches the same layer 2 segment. None of that is checked, for IPv4 or
+IPv6. The operator rule: **a layer 2 segment (VLAN) that carries a
+`Strict` entry must not be reachable, by any path (another entry, another
+`HostPool`, another Provider or anything outside VirtRigaud), from a NIC of
+another namespace unless that NIC is also on an IPv4-only `Strict` entry,
+and a segment that carries a `Strict` entry with `ipv6` prefixes must not be
+reachable from any NIC or machine of another namespace at all.**
 
 ### What the host enforces
 
@@ -179,7 +202,7 @@ What it does **not** do:
   each is on. The neighbour-discovery link-layer address option is not
   checked. This is why no entry of a segment that carries a `Strict` entry
   with `ipv6` prefixes is shared between namespaces (see
-  [IPv6 link-local: one namespace per segment](#ipv6-link-local-one-namespace-per-segment));
+  [Sharing a segment between namespaces](#sharing-a-segment-between-namespaces));
   binding link-local addresses is planned.
 - The allow-set is only what the manager signed (the claimed static
   addresses). Nothing is learned from observed traffic, DHCP leases are not
@@ -429,7 +452,7 @@ mode*; without one it is in *legacy mode*:
 | `EntryInvalid` | the entry fails the webhook's checks (a cluster without the webhook fails closed here) |
 | `EntryChanged` | the VM was placed and the entry now has another physical network, segmentation, MTU or anti-spoofing mode than when the NIC was placed on it (it was removed and re-added under the same name) |
 | `NotGranted` / `GrantRevoked` | the VM's namespace is not the `HostPool`'s and the entry's `consumerNamespaceSelector` does not select it (`GrantRevoked` once the VM was placed). Same semantics as a Provider's selector: unset grants no other namespace, `{}` grants every namespace |
-| `StrictIPv6SingleNamespace` | the VM's namespace is not the `HostPool`'s, the entry's selector selects it, and the entry is on a segment (same `physicalNetwork` and `segmentation`) that carries a `Strict` entry with `ipv6` prefixes, the entry itself or another: every entry of such a segment is usable only by the `HostPool`'s namespace ([why](#ipv6-link-local-one-namespace-per-segment)). The message names only the VM's own entry. A placed VM keeps running and is not started again |
+| `SegmentSingleNamespace` | the VM's namespace is not the `HostPool`'s, the entry's selector selects it, and the entry is on a segment (same `physicalNetwork` and `segmentation`) that carries a `Strict` entry with `ipv6` prefixes or holds entries of more than one `antiSpoof` mode: every entry of such a segment is usable only by the `HostPool`'s namespace ([why](#sharing-a-segment-between-namespaces)). The message names only the VM's own entry. A placed VM keeps running (and keeps its exposure until it stops) and is not started again |
 | `MACNotPermitted` | `macAddress` is set and the entry's `macPolicy.tenantSupplied` is not `Allow`, or the MAC is not a locally administered unicast address, or it starts with `02:` (derived MACs) or `fe:` (host-side TAP MACs) |
 | `ClaimStoreUnavailable` | a tenant `macAddress` or a configured address must be claimed before use, and the manager has no claim store (it was not started with `--dev-network-claims`), or the claim store or its admission policy failed (the manager log has the cause); also when a stored request is about to be delivered again and the VM no longer holds its claims |
 | `AddressInUse` / `MACInUse` | another VM holds the claim of a configured address on its segment, or of the NIC's MAC on its physical network (a derived MAC is first retried with up to three alternate derivations). The first claim wins; a VM is never pre-empted, and the message names no other VM |
@@ -867,7 +890,7 @@ Provider that a VM of the attachment's namespace uses it with,
 | `state` | `available` | Meaning |
 |---|---|---|
 | `Granted` | `true` | The entry exists, is valid and grants this namespace. For an entry with `antiSpoof: None`, the message says it has no anti-spoofing and no isolation. |
-| `NotGranted` | `false` | The Provider or the entry does not grant this namespace (no entry of a segment that carries a `Strict` entry with `ipv6` prefixes is granted to another namespace). A Provider that does not grant the namespace (or, in another namespace, does not exist) is listed `NotGranted` whatever its type: nothing else about it is shown. |
+| `NotGranted` | `false` | The Provider or the entry does not grant this namespace (no entry of a segment that carries a `Strict` entry with `ipv6` prefixes or mixes `antiSpoof` modes is granted to another namespace). A Provider that does not grant the namespace (or, in another namespace, does not exist) is listed `NotGranted` whatever its type: nothing else about it is shown. |
 | `EntryNotFound` | `false` | The Provider's `HostPool` has no catalogue entry of that name. |
 | `EntryInvalid` | `false` | The entry fails validation; the administrator must correct it. |
 
@@ -895,15 +918,17 @@ written.
 - **Existing `VirtualMachine`s**: `ipAddress`/`prefix` keep their meaning for
   every Provider; `addresses` is absent.
 - **A stored entry with a `consumerNamespaceSelector` on a segment that
-  carries a `Strict` entry with `ipv6` prefixes** (admitted before the rule
-  existed; the `Strict` entry itself, or a `MACOnly` or IPv4-only `Strict`
-  sibling): it stays usable by the `HostPool`'s namespace, and by no other
-  one (`StrictIPv6SingleNamespace`; running VMs are not stopped). A write
+  carries a `Strict` entry with `ipv6` prefixes or mixes `antiSpoof` modes**
+  (admitted before the rule existed): it stays usable by the `HostPool`'s
+  namespace, and by no other one (`SegmentSingleNamespace`). Running VMs of
+  other namespaces are not stopped and **keep their exposure until they
+  stop**: find them and stop or recreate them as described in
+  [Sharing a segment between namespaces](#sharing-a-segment-between-namespaces). A write
   that leaves `spec.networks` unchanged (finalizers, labels, status) is
   admitted. The webhook ratchets the entry, but `spec.networks` is one list,
   so the CEL rule can refuse any other change of `spec.networks` until the
-  selectors or the `ipv6` prefixes are removed: remove them in that same
-  change.
+  selectors are removed (or the segment's entries are made sharable): do it
+  in that same change.
 - **Running VMs on an IPv4-only `Strict` entry** (or on a `Strict` NIC with
   no IPv6 address) lose all IPv6, link-local included, when their host's net
   helper is upgraded: the filter an older helper installed reads back as not

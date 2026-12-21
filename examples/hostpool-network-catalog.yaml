@@ -54,7 +54,10 @@ spec:
       # No ipv6 here: Strict does not bind IPv6 link-local addresses to the
       # NIC, so no entry on a segment that carries a Strict entry with ipv6
       # prefixes may be granted to other namespaces (see infra-v130 below).
-      # The VMs of this IPv4-only Strict entry send no IPv6 at all.
+      # The VMs of this IPv4-only Strict entry send no IPv6 at all. It is
+      # shared, so every other entry on datacenter VLAN 120 must be
+      # IPv4-only Strict too: a MACOnly entry there could take over these
+      # VMs' addresses by gratuitous ARP, and is refused.
       macPolicy:
         tenantSupplied: Deny
       consumerNamespaceSelector:
@@ -84,7 +87,9 @@ spec:
         reserved:
           - 2001:db8:130::1
     # A second entry on another physical network (its own bridge on each
-    # host), for a VM's second NIC.
+    # host), for a VM's second NIC. MACOnly checks no IP address: shared
+    # between namespaces, it gives no inter-tenant anti-spoofing protection
+    # on its segment.
     - name: payments-storage
       physicalNetwork: storage
       segmentation:
