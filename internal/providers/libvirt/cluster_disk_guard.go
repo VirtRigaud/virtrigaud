@@ -129,6 +129,9 @@ import (
 const (
 	guardOpCreate = "create"
 	guardOpClone  = "clone"
+	// guardOpReconfigure names a clustered Reconfigure, which takes the
+	// domain's lock (lockDomain) but runs no cluster-wide disk scan.
+	guardOpReconfigure = "reconfigure"
 )
 
 // clusterDiskGuardMargin is kept back from the caller's deadline by the
