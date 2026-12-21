@@ -746,7 +746,7 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 		}
 		return e.ensureBooted(ctx, op)
 	case StepWaitRunning:
-		return e.waitRunning(ctx, op.VMUID)
+		return e.waitRunningStep(ctx, op, step)
 	case StepStop:
 		return e.powerButton(ctx, op.VMUID, false)
 	case StepShutdown:
@@ -1484,7 +1484,34 @@ func (e *Executor) poll(ctx context.Context, wait time.Duration, errTimeout erro
 	}
 }
 
+// errVMMGone reports a wait whose VM has positively no VMM: the VMM
+// interface's Find found the VM's leaf empty or absent (a verified answer,
+// never an unknown one).
+var errVMMGone = errors.New("cloudhypervisor: the VMM is gone")
+
+// waitRunningStep is the wait-running step of op. A Create's wait resumed
+// after an earlier run (step.Resumed: an agent restart or a host power loss
+// since the step's intent) that finds the VM's VMM positively gone boots
+// the VM again, as the boot step does for a VMM whose handle was lost
+// (ensureBooted: under a fresh verification, with the NIC and filtering
+// checks of a respawn), then waits again. Only that positive evidence does:
+// a VMM read that is unknown (an unverified VM scope, a scan that could not
+// complete) fails the wait as before, and nothing is spawned. A wait that
+// was not resumed, or of another kind, never boots.
+func (e *Executor) waitRunningStep(ctx context.Context, op executor.Operation, step executor.Step) error {
+	err := e.waitRunning(ctx, op.VMUID)
+	if !errors.Is(err, errVMMGone) || !step.Resumed || op.Kind != providerv1.OperationKind_OPERATION_KIND_CREATE ||
+		guard.Off(guard.CHResumedWaitBoots) {
+		return err
+	}
+	if err := e.ensureBooted(ctx, op); err != nil {
+		return err
+	}
+	return e.waitRunning(ctx, op.VMUID)
+}
+
 // waitRunning waits, bounded by BootWait, until vm.info reports Running.
+// A VM whose VMM is positively gone fails it with errVMMGone.
 func (e *Executor) waitRunning(ctx context.Context, vm string) error {
 	v, err := e.vmmOnly()
 	if err != nil {
@@ -1496,7 +1523,7 @@ func (e *Executor) waitRunning(ctx context.Context, vm string) error {
 		case err != nil:
 			return false, err
 		case !st.found:
-			return false, errors.New("cloudhypervisor: the VMM is gone")
+			return false, errVMMGone
 		}
 		return st.state == StateRunning, nil
 	})

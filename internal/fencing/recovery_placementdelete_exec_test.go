@@ -68,15 +68,30 @@ type pdExec struct {
 	failCreate error
 	failDelete error
 	probe      error
+	// dirtyCreate gives a Create a second step, settle, that fails and
+	// whose effect is absent: the Create, irreversible after its Once
+	// step, ends FAILED_DIRTY{effect_error} on its own.
+	dirtyCreate bool
 }
 
-func (e *pdExec) Plan(providerv1.OperationKind) ([]executor.Step, error) {
+// stepSettle is the dirty Create's second step (pdExec.dirtyCreate).
+const stepSettle = "settle"
+
+func (e *pdExec) Plan(kind providerv1.OperationKind) ([]executor.Step, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if kind == providerv1.OperationKind_OPERATION_KIND_CREATE && e.dirtyCreate {
+		return []executor.Step{{Name: "effect", Once: true}, {Name: stepSettle}}, nil
+	}
 	return []executor.Step{{Name: "effect", Once: true}}, nil
 }
 
-func (e *pdExec) Run(_ context.Context, op executor.Operation, _ executor.Step) error {
+func (e *pdExec) Run(_ context.Context, op executor.Operation, st executor.Step) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if st.Name == stepSettle {
+		return errors.New("the VMM is gone")
+	}
 	if op.Kind == providerv1.OperationKind_OPERATION_KIND_CREATE && e.failCreate != nil {
 		return e.failCreate
 	}
@@ -90,11 +105,14 @@ func (e *pdExec) Run(_ context.Context, op executor.Operation, _ executor.Step) 
 	return nil
 }
 
-func (e *pdExec) Inspect(_ context.Context, op executor.Operation, _ executor.Step) (executor.Evidence, error) {
+func (e *pdExec) Inspect(_ context.Context, op executor.Operation, st executor.Step) (executor.Evidence, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.probe != nil {
 		return executor.EvidenceUnknown, e.probe
+	}
+	if st.Name == stepSettle {
+		return executor.EvidenceAbsent, nil
 	}
 	if e.effects[hex.EncodeToString(op.OpID)] > 0 {
 		return executor.EvidencePresent, nil
@@ -191,17 +209,33 @@ type storeHost struct {
 // binding) owned by ownerNS/ownerName.
 func newStoreHost(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName string, binding []byte, now func() time.Time) *storeHost {
 	t.Helper()
-	return newStoreHostWith(t, providerUID, name, vmUID, ownerNS, ownerName, binding, now, false)
+	return newStoreHostWith(t, providerUID, name, vmUID, ownerNS, ownerName, binding, now, createCompletes)
 }
 
-// newStoreHostWith is newStoreHost; with held, the Create's step fails in
-// doubt and its inspection fails too, so the store holds the Create
-// OUTCOME_UNKNOWN and the placement CREATING and busy.
+// createEnd is how the placement's Create of a storeHost ends.
+type createEnd int
+
+const (
+	// createCompletes: the Create completes.
+	createCompletes createEnd = iota
+	// createHeldUnknown: the Create's step fails in doubt and its
+	// inspection fails too, so the store holds the Create OUTCOME_UNKNOWN
+	// and the placement CREATING and busy.
+	createHeldUnknown
+	// createFailsDirty: the Create's Once step runs, its next step fails
+	// with its effect absent, so the store ends the Create
+	// FAILED_DIRTY{effect_error} on its own and the placement stays busy
+	// with it.
+	createFailsDirty
+)
+
+// newStoreHostWith is newStoreHost, the Create ending as end says.
 func newStoreHostWith(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName string, binding []byte, now func() time.Time,
-	held bool) *storeHost {
+	end createEnd) *storeHost {
 	t.Helper()
 	ctx := context.Background()
-	h := &storeHost{t: t, name: name, providerUID: providerUID, exec: &pdExec{effects: map[string]int{}}, enrol: rid16(),
+	held := end == createHeldUnknown
+	h := &storeHost{t: t, name: name, providerUID: providerUID, exec: &pdExec{effects: map[string]int{}, dirtyCreate: end == createFailsDirty}, enrol: rid16(),
 		session: rid16(), epoch: opstore.Epoch{Counter: 101, Holder: bytes.Repeat([]byte{1}, 16)}, vmUID: vmUID,
 		binding: bytes.Clone(binding), ownerNS: ownerNS, ownerName: ownerName, now: now}
 	s, err := opstore.Open(ctx, opstore.Options{Journal: journal.Options{Dir: journaltest.FastTempDir(t), FS: journaltest.NewMemFS(),
@@ -242,6 +276,11 @@ func newStoreHostWith(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName
 	v, err := s.Execute(ctx, opstore.OpRef{EnrolmentID: h.enrol, OpID: create.OpID}, []byte("create"))
 	if held {
 		require.Equal(t, opstore.StateOutcomeUnknown, v.State, "%v %s", err, v.Reason)
+		return h
+	}
+	if end == createFailsDirty {
+		require.Equal(t, opstore.StateFailedDirty, v.State, "%v %s", err, v.Reason)
+		require.Equal(t, opstore.ReasonEffectError, v.Reason)
 		return h
 	}
 	require.NoError(t, err)

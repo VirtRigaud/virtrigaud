@@ -59,8 +59,12 @@ const (
 	guardGoneOpRecordFromAnswers mutationGuard = "fencing-gone-op-record-from-answers"
 	// guardPlacementReleasedProof: a placement's busy operation stops
 	// holding it against a placement_delete only on the host's signed
-	// answer that an operation_release ended it.
+	// answer that it ended FAILED_DIRTY.
 	guardPlacementReleasedProof mutationGuard = "fencing-placement-released-proof"
+	// guardPlacementSettlesDirty: a busy operation the host signs
+	// FAILED_DIRTY for a reason other than operation_release (a dirty
+	// failure of its own) stops holding the placement too.
+	guardPlacementSettlesDirty mutationGuard = "fencing-placement-settles-dirty"
 	// guardGoneOpRecordAnswers: an operation action's record names either
 	// all of the signed answers a gone VirtualMachine's operation was read
 	// from (32-byte digests and their times) or none of them.
@@ -76,5 +80,5 @@ func goneOpMutationGuards() []mutationGuard {
 	return []mutationGuard{guardGoneOpVMGone, guardGoneOpVerified, guardGoneOpHost, guardGoneOpFresh, guardGoneOpResidueMeasured,
 		guardGoneOpProvider, guardGoneOpOwner, guardGoneOpBusy, guardGoneOpSameEnrolment, guardGoneOpSameStore, guardGoneOpIdentity,
 		guardGoneOpOutcomeUnknown, guardGoneOpRecordFromAnswers, guardPlacementReleasedProof, guardGoneOpRecordAnswers,
-		guardPlacementRecordReleased}
+		guardPlacementRecordReleased, guardPlacementSettlesDirty}
 }

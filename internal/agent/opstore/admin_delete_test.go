@@ -395,6 +395,51 @@ func TestAdminDelete_Busy(t *testing.T) {
 	}
 }
 
+// TestAdminDelete_DirtyFailureSettles: a VM held by an operation that ended
+// FAILED_DIRTY on its own (here a Delete whose irreversible stop step failed
+// with its goal not reached: effect_error) is not released for anything by
+// that failure, and no operation action applies to it (it is terminal, not
+// OUTCOME_UNKNOWN); a placement delete of it is admitted, since nothing of
+// the dirty operation runs any more.
+func TestAdminDelete_DirtyFailureSettles(t *testing.T) {
+	h, c := fencingHarness(t)
+	atGeneration(t, h, c, 1, 1)
+	e := opstore.Epoch{Counter: testFloor + 1, Holder: holderOf(1)}
+	fenced := func(r opstore.Request) opstore.Request {
+		r.FencingEpoch, r.Session, r.FencingGeneration = &e, c, 1
+		return r
+	}
+	b := rid()
+	h.do(fenced(h.req("vm", b, kCreate, 1)))
+	del := fenced(h.req("vm", b, kDelete, 1))
+	h.mustAccept(del)
+	h.exec.fail["stop"] = errors.New("the VMM is gone")
+	if v := h.run(del); v.State != opstore.StateFailedDirty || v.Reason != opstore.ReasonEffectError {
+		t.Fatalf("setup: the Delete ended %v{%s}, want FailedDirty{effect_error}", v.State, v.Reason)
+	}
+	// The dirty failure holds the VM against an ordinary operation.
+	if d := h.admit(fenced(h.req("vm", b, kDelete, 2))); !d.IsRefusal(opstore.RefusalVMBusy) {
+		t.Fatalf("a new Delete: %+v, want VM_BUSY", d)
+	}
+	// No operation action settles a terminal operation.
+	held := heldOp{h: h, r: del}
+	if res, err := held.apply(t, held.req(opstore.AdminActionOperationRelease, "req-release")); err == nil &&
+		res.Outcome == opstore.OperationAdminApplied {
+		t.Fatalf("a release of a terminal operation applied: %+v", res)
+	}
+	id := h.s.Position().StoreID
+	pd := opstore.AdminDeleteRequest{Admin: opstore.AdminRequest{EnrolmentID: h.enrol, Epoch: e, Generation: 1,
+		Action: opstore.AdminActionPlacementDelete, RequestUID: "req-pd", StoreID: id[:]}, ProviderUID: h.provider, Session: c,
+		OpID: rid(), VMUID: "vm", BindingID: b, RecordDigest: recordDigest("req-pd")}
+	res, err := h.s.AdminDelete(t.Context(), pd)
+	if err != nil || res.Outcome != opstore.AdminDeleteAccepted {
+		t.Fatalf("placement delete after a dirty failure: %+v %v, want accepted", res, err)
+	}
+	if v := h.run(opstore.Request{EnrolmentID: h.enrol, OpID: pd.OpID}); v.State != opstore.StateCompleted {
+		t.Fatalf("the placement's Delete ended %v{%s}", v.State, v.Reason)
+	}
+}
+
 // TestAdminDelete_Running: a VMM found under the VM lock refuses a request
 // that does not allow a running VM (vm_running, nothing recorded); one that
 // allows it is admitted and the Delete plan stops and removes the VM.
