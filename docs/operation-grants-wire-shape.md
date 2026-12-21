@@ -869,7 +869,11 @@ with attestation but without receipts, ledger marks or the ledger gate.
   operation was accepted (from its record); `accepted_head`, the chain head there, is
   set while the operation is accepted and the store holds that head, and
   `awaiting_request` while it is accepted, covered by the mark and waiting for its
-  request bytes. An answer to a request without `ledger_version` sets none of them.
+  request bytes, or while it is executing, resumed after a restart with a step intent
+  whose next step needs the request bytes the restart lost (development builds; see
+  [per-host-agent-development.md](per-host-agent-development.md)). A manager answers
+  `awaiting_request` by delivering the same op_id again from its intent Secret. An
+  answer to a request without `ledger_version` sets none of them.
 - **Ledger loss reasons.** A quarantine the ledger protocol recorded keeps its reason
   (`ledger_store_mismatch`, `ledger_ahead`, `ledger_mismatch`, `ledger_unverifiable`,
   and `unknown_op_trace` from a retirement) only in an answer to a request with

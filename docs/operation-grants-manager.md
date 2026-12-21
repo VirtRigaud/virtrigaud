@@ -1015,6 +1015,22 @@ same plain-delete guidance: delete it without `orphan-on-delete` or `force-delet
 signed Delete removes what the Create left; `orphan-on-delete` and `force-delete` leave it
 on the host and the claims `Orphaned`, as above.
 
+**Any other dirty Create or Delete.** An operation the host ended `FAILED_DIRTY` for any
+other reason (for example `effect_error`: a step failed after an irreversible one began and
+its effect is absent) holds the VM on its host: a plain delete is refused `VM_BUSY` and is
+retired, and neither `operation_release` nor `operation_reinspect` applies (they act only
+on an operation held `OUTCOME_UNKNOWN`; this one is terminal). Nothing of it runs any more,
+so the way out is: check the host by hand, delete the VirtualMachine with
+`orphan-on-delete` (or `force-delete`), then file a `placement_delete` for its placement.
+The host admits that Delete for a placement whose busy operation is a terminal
+`FAILED_DIRTY` of any reason, under the same requester verb, approvals and checks as for any
+placement; the Delete removes what the operation began, and a `claim_release` then releases
+the VM's `Orphaned` claims (see
+[Placements of a gone VirtualMachine](fencing-recovery-requests.md#placements-of-a-gone-virtualmachine)).
+A Create a host power cut interrupted at `wait-running` no longer ends this way: the
+resumed wait boots the VM again when its VMM is positively gone (see
+[per-host-agent-development.md](per-host-agent-development.md)).
+
 A deletion is not delayed by the `OperationFailedDirty` hold's 5-minute re-check: when the
 deletion's reconcile is the one that learns the Create ended `FAILED_DIRTY` with
 `not_performed` or `operation_release` (the Create was still in flight when the VM was

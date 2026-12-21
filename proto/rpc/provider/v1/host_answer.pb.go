@@ -1640,7 +1640,10 @@ type OperationAnswer struct {
 	AcceptedHead []byte `protobuf:"bytes,13,opt,name=accepted_head,json=acceptedHead,proto3" json:"accepted_head,omitempty"`
 	// awaiting_request is to be set for an ACCEPTED operation that the
 	// manager's ledger mark covers but whose request bytes the agent lost in a
-	// restart: the operation waits for the same request to be sent again.
+	// restart, and for an EXECUTING operation that a restart left with a step
+	// intent whose next step needs the request bytes it lost: the operation
+	// waits (an executing one for a bounded time) for the same request to be
+	// sent again.
 	AwaitingRequest bool `protobuf:"varint,14,opt,name=awaiting_request,json=awaitingRequest,proto3" json:"awaiting_request,omitempty"`
 }
 
