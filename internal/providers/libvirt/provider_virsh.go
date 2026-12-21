@@ -61,6 +61,12 @@ func (p *Provider) Create(ctx context.Context, req contracts.CreateRequest) (con
 	}
 	log.Printf("INFO Creating VM with cloud-init support: %s (libvirt domain %s)", req.Name, domainName)
 
+	// Static IP settings the guest cannot be given are refused before any
+	// host is chosen or touched (guest_network.go).
+	if err := validateGuestNetworks(req.Networks); err != nil {
+		return contracts.CreateResponse{}, err
+	}
+
 	if p.clustered() {
 		return p.createClustered(ctx, req)
 	}
@@ -299,6 +305,16 @@ func (p *Provider) createVMWithCloudInit(ctx context.Context, vp *VirshProvider,
 		defer unlock()
 	}
 
+	// The static IP settings travel in the seed's network-config, matched by
+	// MACs chosen here and written into the domain XML too (guest_network.go).
+	// A VM that sets none keeps its networks as they are and gets no
+	// network-config.
+	networks, networkConfig, err := planGuestNetwork(req.Networks, generateRandomMAC)
+	if err != nil {
+		return "", err
+	}
+	req.Networks = networks
+
 	// Initialize providers
 	cloudInitProvider := NewCloudInitProvider(vp)
 	cloudInitProvider.seedDir = p.seedDir()
@@ -440,9 +456,10 @@ func (p *Provider) createVMWithCloudInit(ctx context.Context, vp *VirshProvider,
 		// Prepare cloud-init configuration. The instance ID is the domain name,
 		// unique on the host; the hostname stays the VM name.
 		cloudInitConfig := CloudInitConfig{
-			UserData:   req.UserData.CloudInitData,
-			InstanceID: domainName,
-			Hostname:   hostname,
+			UserData:      req.UserData.CloudInitData,
+			InstanceID:    domainName,
+			Hostname:      hostname,
+			NetworkConfig: networkConfig,
 		}
 
 		var err error
@@ -457,9 +474,10 @@ func (p *Provider) createVMWithCloudInit(ctx context.Context, vp *VirshProvider,
 
 		defaultCloudInit := p.generateDefaultCloudInit(req.Name)
 		cloudInitConfig := CloudInitConfig{
-			UserData:   defaultCloudInit,
-			InstanceID: domainName,
-			Hostname:   req.Name,
+			UserData:      defaultCloudInit,
+			InstanceID:    domainName,
+			Hostname:      req.Name,
+			NetworkConfig: networkConfig,
 		}
 
 		isoPath, err := cloudInitProvider.PrepareCloudInit(ctx, cloudInitConfig)
@@ -468,6 +486,11 @@ func (p *Provider) createVMWithCloudInit(ctx context.Context, vp *VirshProvider,
 			// the operator must see (and fix), not a VM silently created
 			// without its hostname and guest agent.
 			return "", fmt.Errorf("failed to prepare default cloud-init: %w", err)
+		}
+		if err != nil && networkConfig != "" {
+			// The seed carries the VM's static IP settings: a VM created
+			// without it would come up on another address.
+			return "", fmt.Errorf("failed to prepare default cloud-init carrying the VM's network configuration: %w", err)
 		}
 		if err != nil {
 			log.Printf("WARN Failed to prepare default cloud-init: %v", err)

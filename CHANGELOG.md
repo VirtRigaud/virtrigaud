@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 06:30] - libvirt applies a VM's static IP settings (#696)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/providers/libvirt/guest_network.go`, `provider_virsh.go`: Create no longer drops `spec.networks[].ipAddress`, `prefix`, `gateway` and `dns`. When any entry sets one, the provider chooses a MAC for every interface (random, in QEMU's `52:54:00` range, unique within the VM), writes it into the domain XML, and writes a cloud-init NoCloud `network-config` (version 2) into the seed, on both create paths (the VM's user-data and the default). Entry `i` is matched by its MAC and named `eth<i>`: the static address with a default route through the gateway, or DHCP for an entry without `ipAddress`, each with its own DNS servers. Values that cannot be applied are refused as `InvalidSpec` before any host is touched, naming the entry's index and never the value: an invalid address, no prefix, a gateway of the other family, a DNS entry that is not an IP, a `prefix` or `gateway` without `ipAddress`, an invalid or duplicate MAC. A create that needs the `network-config` fails, retryably, when the default seed cannot be built. A VM that sets none of these fields is created as before. The user-data is never edited. The clustered libvirt Provider runs the same path.
+- `internal/providers/libvirt/clone_seed.go`: a clone of a VM whose `network-config` the provider rendered gets DHCP on its own interfaces, matched by its new MACs, instead of the source's static addresses matched by MACs it does not have. Any other `network-config` is carried as before.
+
+### Changed
+- `internal/providers/nocloudnet/`: new package with the static IP validation and the NoCloud `network-config` rendering, moved out of the Proxmox provider (`internal/providers/proxmox/networks.go`, `seed.go`) so both providers use it. The Proxmox output is unchanged byte for byte (pinned by a new test).
+
+### Why
+The API accepted the static IP fields and the manager sent them, but the libvirt provider ignored them without an error, so the same manifest gave a fixed address on vSphere and Proxmox and a DHCP lease on libvirt.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 05:10] - Image cache eviction keeps recently used images (development builds only)
 **Author:** @wrkode (William Rizzo)
 
