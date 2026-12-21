@@ -61,7 +61,7 @@ func untagged(e infrav1beta1.PoolNetworkRef) infrav1beta1.PoolNetworkRef {
 // physical network and segmentation as a Strict entry with IPv6 prefixes
 // (that entry included), or on a segment that mixes antiSpoof modes, is
 // usable only by VMs of the HostPool's own namespace. A VM of another namespace that the entry's
-// selector selects is refused (StrictIPv6SingleNamespace, also once placed:
+// selector selects is refused (SegmentSingleNamespace, also once placed:
 // it keeps running and is not started again), one the selector does not
 // select keeps the ordinary NotGranted / GrantRevoked, and entries on other
 // segments are shared as before.
