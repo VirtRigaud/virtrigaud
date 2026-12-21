@@ -872,7 +872,8 @@ with attestation but without receipts, ledger marks or the ledger gate.
   request bytes, or while it is executing, resumed after a restart with a step intent
   whose next step needs the request bytes the restart lost (development builds; see
   [per-host-agent-development.md](per-host-agent-development.md)). A manager answers
-  `awaiting_request` by delivering the same op_id again from its intent Secret. An
+  `awaiting_request` by delivering the same op_id again from its intent Secret (paced
+  and bounded per attempt). An
   answer to a request without `ledger_version` sets none of them.
 - **Ledger loss reasons.** A quarantine the ledger protocol recorded keeps its reason
   (`ledger_store_mismatch`, `ledger_ahead`, `ledger_mismatch`, `ledger_unverifiable`,

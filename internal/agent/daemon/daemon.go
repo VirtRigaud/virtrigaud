@@ -871,6 +871,12 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		// A development build speaks the host ledger protocol: no accepted
 		// operation starts before the ledger mark covers its acceptance.
 		LedgerGate: config.DevBuild,
+		// A delivery whose request bytes do not fit the parked request
+		// budget is dropped; the operation keeps waiting for them.
+		OnRequestDropped: func(ref opstore.OpRef, size int) {
+			d.log.Info("a delivery's request bytes did not fit the parked request budget; the operation still waits for them",
+				"op_id", hex.EncodeToString(ref.OpID), "bytes", size)
+		},
 		// A development build implements host-scoped fencing: the store
 		// keeps the fencing state of a fencing-mode enrolment (journal
 		// schema 4). A release build cannot load a fencing-mode

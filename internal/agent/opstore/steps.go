@@ -431,6 +431,7 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 	}
 	if rec.GetState() != StateAccepted && rec.GetState() != StateExecuting {
 		s.unpark(k)
+		s.forgetRecovered(ref)
 		return viewOfRecord(rec), nil
 	}
 	if rec.GetState() == StateAccepted {
@@ -479,6 +480,7 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 			return viewOfRecord(rec), fmt.Errorf("execute %s: step %s: %w", ref, st.GetName(), err)
 		}
 		if finished {
+			s.forgetRecovered(ref)
 			return viewOfRecord(rec), nil
 		}
 	}
@@ -488,6 +490,7 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 	if err := s.finish(ctx, rec, StateCompleted, ""); err != nil {
 		return viewOfRecord(rec), fmt.Errorf("execute %s: terminal: %w", ref, err)
 	}
+	s.forgetRecovered(ref)
 	if err := s.j.CrashPoint(PointAfterTerminal); err != nil {
 		return viewOfRecord(rec), err
 	}
@@ -499,8 +502,9 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executor.Operation) (finished bool, err error) {
 	st := rec.GetSteps()[i]
 	step := stepOf(st)
-	// An intent recorded before this step began here is an earlier run's.
-	step.Resumed = st.GetIntent()
+	// Resumed only for a step whose intent an earlier process recorded
+	// (Recover found it), never for a retry in this process.
+	step.Resumed = st.GetIntent() && s.resumedStep(refOf(rec), i)
 	if st.GetIntent() && st.GetIrreversible() && !st.GetOnce() {
 		// An irreversible step that may have started is never run again;
 		// only its goal state decides.

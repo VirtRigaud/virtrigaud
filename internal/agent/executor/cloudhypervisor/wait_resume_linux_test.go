@@ -72,9 +72,30 @@ func TestResumedWaitRunningUnknownEvidenceSpawnsNothing(t *testing.T) {
 	x.vmm.knobs(func(f *fakeVMM) { f.findErr = errors.New("fake: the VM scope is not verified") })
 	x.restart()
 	v := x.view(ref)
-	assert.NotEqual(t, opstore.StateCompleted, v.State)
-	spawns, _, _, _ := x.vmm.counts()
+	assert.Equal(t, opstore.StateOutcomeUnknown, v.State, "held, never decided on unknown evidence")
+	assert.Equal(t, opstore.ReasonProbeError, v.Reason)
+	spawns, _, _, populated := x.vmm.counts()
 	assert.Equal(t, 1, spawns, "nothing spawned on unknown evidence")
+	assert.Zero(t, populated, "never two VMMs of the VM")
+}
+
+// A wait retried in the same agent process (its run ended on a store
+// error, here a stop before the step; the agent did not restart) is not
+// resumed: a VMM gone meanwhile is not booted again, and the Create fails
+// as before.
+func TestWaitRunningRetriedInProcessDoesNotBoot(t *testing.T) {
+	x := newHx(t)
+	vm := "vm-a"
+	ctx := x.crashAt(ch.StepWaitRunning, true)
+	ref := x.admit(vm, rid(), kCreate, payload(t, smallClass))
+	_, _ = x.s.Execute(ctx, ref, payload(t, smallClass))
+	p := x.vmm.proc(vm)
+	require.NotNil(t, p)
+	x.vmm.exit(p)
+	v, _ := x.s.Execute(context.Background(), ref, payload(t, smallClass))
+	assert.Equal(t, opstore.StateFailedDirty, v.State, "reason %s", v.Reason)
+	spawns, _, _, _ := x.vmm.counts()
+	assert.Equal(t, 1, spawns, "no boot on an in-process retry")
 }
 
 // A wait that was not resumed (the VMM ended during this run) never boots:

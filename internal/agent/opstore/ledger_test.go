@@ -561,6 +561,14 @@ func resumedAfterLaunchIntent(t *testing.T, now *time.Time) (*harness, opstore.R
 // adjusting the store's options.
 func resumedAfterLaunchIntentWith(t *testing.T, now *time.Time, mod func(*opstore.Options)) (*harness, opstore.Request, opstore.OpRef) {
 	t.Helper()
+	return resumedAfterCrash(t, now, mod, &journaltest.Crasher{Point: opstore.PointAfterIntent, N: 2}, nil)
+}
+
+// resumedAfterCrash is resumedAfterLaunchIntentWith crashing at crash;
+// beforeRecover, when set, runs right before the restarted store recovers.
+func resumedAfterCrash(t *testing.T, now *time.Time, mod func(*opstore.Options), crash *journaltest.Crasher,
+	beforeRecover func(h *harness)) (*harness, opstore.Request, opstore.OpRef) {
+	t.Helper()
 	h, c := gateHarness(t, func(o *opstore.Options) {
 		o.Now = func() time.Time { return *now }
 		if mod != nil {
@@ -570,13 +578,16 @@ func resumedAfterLaunchIntentWith(t *testing.T, now *time.Time, mod func(*opstor
 	r := withRequest(h.req("vm-1", rid(), kCreate, 1), []byte("req"))
 	d := h.admit(r)
 	mark(t, h, c, d.Acceptance.Position, opstore.LedgerMarkApplied)
-	h.crash = &journaltest.Crasher{Point: opstore.PointAfterIntent, N: 2}
+	h.crash = crash
 	if _, err := h.s.Execute(t.Context(), ref(r), nil); err == nil {
-		t.Fatal("no crash after the second step's intent")
+		t.Fatal("no crash")
 	}
 	_ = h.s.Close()
 	h.mem.Crash()
 	h.crash = nil
+	if beforeRecover != nil {
+		beforeRecover(h)
+	}
 	s := h.open()
 	if err := s.EstablishContinuity(t.Context()); err != nil {
 		t.Fatal(err)
@@ -688,4 +699,55 @@ type stepRequestFree struct{ executor.Executor }
 
 func (stepRequestFree) StepRunsWithoutRequest(_ providerv1.OperationKind, step string) bool {
 	return step == "start"
+}
+
+// TestLedgerGate_ResumedWitnessNotParked: a Once step resumed with its
+// witness (the recovery's probe failed, so the step is still in doubt) is
+// decided by inspection alone and never run again: it does not wait for the
+// request bytes.
+func TestLedgerGate_ResumedWitnessNotParked(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h, r, rf := resumedAfterCrash(t, &now, nil, &journaltest.Crasher{Point: opstore.PointAfterWitness, N: 1}, func(h *harness) {
+		h.exec.mu.Lock()
+		h.exec.probeFailures, h.exec.probeErr = 1, errors.New("probe failed")
+		h.exec.mu.Unlock()
+	})
+	h.exec.mu.Lock()
+	h.exec.present[effKey(r.OpID, "start")] = true // the effect happened before the crash
+	h.exec.mu.Unlock()
+	if v, _ := h.s.AnswerOp(t.Context(), rf, 0); v.Op.State != opstore.StateExecuting {
+		t.Fatalf("after the restart: %+v", v.Op)
+	}
+	v, err := h.s.Execute(t.Context(), rf, nil)
+	if err != nil || v.State != opstore.StateCompleted {
+		t.Fatalf("a witnessed step waited for its request or failed: %+v %v", v, err)
+	}
+	if h.exec.effects(r.OpID, "start") != 0 {
+		t.Fatal("a witnessed Once step ran again")
+	}
+}
+
+// TestLedgerGate_OversizeDepositIsVisible: request bytes that do not fit
+// the parked request budget are dropped visibly (counted and reported), and
+// the operation keeps waiting for them.
+func TestLedgerGate_OversizeDepositIsVisible(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var dropped []int
+	h, _, rf := resumedAfterLaunchIntentWith(t, &now, func(o *opstore.Options) {
+		o.ParkedRequestBudget = 4
+		o.OnRequestDropped = func(_ opstore.OpRef, n int) { dropped = append(dropped, n) }
+	})
+	if _, err := h.s.Execute(t.Context(), rf, nil); !errors.Is(err, opstore.ErrAwaitingRequest) {
+		t.Fatalf("resumed without its request: %v", err)
+	}
+	h.s.DepositRequest(rf, []byte("too large"))
+	if b := h.s.Backlog(); b.DroppedRequestDeposits != 1 || b.ParkedRequestBytes != 0 {
+		t.Fatalf("backlog after an oversize deposit: %+v", b)
+	}
+	if len(dropped) != 1 || dropped[0] != len("too large") {
+		t.Fatalf("reported drops: %v", dropped)
+	}
+	if v, _ := h.s.AnswerOp(t.Context(), rf, 0); !v.AwaitingRequest {
+		t.Fatal("no longer awaiting after a dropped deposit")
+	}
 }

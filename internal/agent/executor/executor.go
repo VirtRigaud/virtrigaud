@@ -54,9 +54,10 @@ type Step struct {
 	// Irreversible marks a step whose effect cannot be undone.
 	Irreversible bool
 	// Resumed is set by the operation store on the step it runs when an
-	// earlier run of the operation (before an agent restart, or a run that
-	// ended on a store error) already recorded the step's intent: the step
-	// may have begun before. A plan never sets it.
+	// earlier agent process (before an agent restart or a host power loss)
+	// recorded the step's intent and the store's recovery found it: the step
+	// may have begun before. A retry in the same process (a run that ended
+	// on a store error) is not resumed. A plan never sets it.
 	Resumed bool
 }
 

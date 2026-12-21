@@ -292,7 +292,9 @@ func (s *Store) Recover(ctx context.Context) ([]OpRef, error) {
 			return nil, fmt.Errorf("recover %x: %w", rec.GetIdentity().GetOpId(), err)
 		}
 		if still && sameBytes(rec.GetIdentity().GetEnrolmentId(), active) {
-			runnable = append(runnable, OpRef{EnrolmentID: rec.GetIdentity().GetEnrolmentId(), OpID: rec.GetIdentity().GetOpId()})
+			ref := OpRef{EnrolmentID: rec.GetIdentity().GetEnrolmentId(), OpID: rec.GetIdentity().GetOpId()}
+			runnable = append(runnable, ref)
+			s.noteRecoveredIntentsLocked(ref, rec)
 		}
 	}
 	s.ready = true
@@ -409,4 +411,43 @@ func (s *Store) recoverUnknown(ctx context.Context, rec *pb.OpRecord, reason str
 	})
 	s.settle(buf, err)
 	return err
+}
+
+// noteRecoveredIntentsLocked records which steps of rec, an operation
+// Recover returns runnable, an earlier process left with an intent: only a
+// run of one of those steps is resumed (resumedStep). s.mu is held.
+func (s *Store) noteRecoveredIntentsLocked(ref OpRef, rec *pb.OpRecord) {
+	var steps map[int]bool
+	for i, st := range rec.GetSteps() {
+		if st.GetIntent() && !st.GetDone() {
+			if steps == nil {
+				steps = map[int]bool{}
+			}
+			steps[i] = true
+		}
+	}
+	if steps == nil {
+		return
+	}
+	if s.recoveredIntents == nil {
+		s.recoveredIntents = map[string]map[int]bool{}
+	}
+	s.recoveredIntents[runKey(ref)] = steps
+}
+
+// resumedStep reports whether step i of the operation ref is resumed after
+// a restart: Recover found its intent, recorded by an earlier process. A
+// step whose intent this process recorded (a run retried in process after a
+// store error) is not.
+func (s *Store) resumedStep(ref OpRef, i int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recoveredIntents[runKey(ref)][i]
+}
+
+// forgetRecovered drops what Recover noted about ref once it is final.
+func (s *Store) forgetRecovered(ref OpRef) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.recoveredIntents, runKey(ref))
 }

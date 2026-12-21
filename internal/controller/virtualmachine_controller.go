@@ -333,6 +333,9 @@ type VirtualMachineReconciler struct {
 	// transientHolds paces the recheck of operation holds whose cause
 	// usually clears within seconds (virtualmachine_operation_hold_wake.go).
 	transientHolds transientHolds
+	// awaitingResends paces and bounds the deliveries of an attempt whose
+	// host signs awaiting_request (virtualmachine_operation_answers.go).
+	awaitingResends awaitingResends
 	// unconfirmedPower keeps the last known power state of a VM while its
 	// per-host agent briefly reports it Unknown (virtualmachine_power_observed.go).
 	unconfirmedPower unconfirmedPower

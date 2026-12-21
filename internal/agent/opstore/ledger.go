@@ -131,6 +131,10 @@ type LedgerBacklog struct {
 	ParkedRequestBytes uint64
 	// ParkedRequestBudgetBytes is the budget of ParkedRequestBytes.
 	ParkedRequestBudgetBytes uint64
+	// DroppedRequestDeposits counts, since the store opened, the deliveries
+	// whose request bytes a parked operation could not take because they
+	// did not fit the parked request budget (DepositRequest).
+	DroppedRequestDeposits uint64
 }
 
 // pendingOp is an accepted operation above the ledger mark.
@@ -180,6 +184,7 @@ func (s *Store) Backlog() LedgerBacklog {
 		PendingReceipts:          uint32(n),              // #nosec G115 -- capped above
 		ParkedRequestBytes:       uint64(s.parkedBytes),  // #nosec G115 -- never negative
 		ParkedRequestBudgetBytes: uint64(s.parkBudget()), // #nosec G115 -- positive
+		DroppedRequestDeposits:   s.droppedDeposits,
 	}
 }
 
@@ -202,19 +207,29 @@ func (s *Store) maxPending() int {
 // DepositRequest gives the store the request bytes of an operation that is
 // parked without them (ErrAwaitingRequest), when they fit the parked request
 // budget, and wakes the parked operations. It does nothing for an operation
-// that is not parked, or that already has its request.
+// that is not parked, or that already has its request. Bytes that do not fit
+// the budget are dropped visibly: counted (LedgerBacklog.
+// DroppedRequestDeposits) and reported to Options.OnRequestDropped; the
+// operation stays parked, and its answer still says awaiting_request.
 func (s *Store) DepositRequest(ref OpRef, payload []byte) {
 	if !s.opts.LedgerGate || payload == nil {
 		return
 	}
 	s.parkMu.Lock()
-	defer s.parkMu.Unlock()
 	k := runKey(ref)
 	if held, ok := s.parked[k]; !ok || held != nil {
+		s.parkMu.Unlock()
 		return
 	}
 	if s.depositLocked(k, payload) {
 		s.wakeParkedLocked()
+		s.parkMu.Unlock()
+		return
+	}
+	s.droppedDeposits++
+	s.parkMu.Unlock()
+	if s.opts.OnRequestDropped != nil {
+		s.opts.OnRequestDropped(ref, len(payload))
 	}
 }
 
@@ -351,11 +366,23 @@ func (s *Store) resumeRequestLocked(k string, rec *pb.OpRecord) ([]byte, error) 
 
 // nextStepNeedsRequest reports whether the first step of rec that is not
 // done needs the request bytes: an executor without
-// executor.StepRequestOptional needs them for every step of kind.
+// executor.StepRequestOptional needs them for every step of kind. A step
+// that is decided by inspection alone, never run again (an irreversible step
+// whose intent is recorded, or a Once step whose witness exists), does not:
+// it is resolved without waiting. A witness that cannot be read is taken to
+// need them (the run then decides, and fails, as without the wait).
 func (s *Store) nextStepNeedsRequest(kind providerv1.OperationKind, rec *pb.OpRecord) bool {
-	for _, st := range rec.GetSteps() {
+	for i, st := range rec.GetSteps() {
 		if st.GetDone() {
 			continue
+		}
+		if st.GetIntent() && st.GetIrreversible() && !st.GetOnce() {
+			return false
+		}
+		if st.GetIntent() && st.GetOnce() {
+			if w, err := s.witnessExists(rec.GetIdentity(), i); err == nil && w {
+				return false
+			}
 		}
 		o, ok := s.exec.(executor.StepRequestOptional)
 		return !ok || !o.StepRunsWithoutRequest(kind, st.GetName())

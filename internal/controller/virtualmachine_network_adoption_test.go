@@ -35,6 +35,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/netcatalog"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // The adoption of an operation the host accepted under an earlier manager
@@ -166,4 +167,29 @@ func TestAdoptionNetworkGate_UnchangedAdopted(t *testing.T) {
 	sends := stub.sent()
 	assert.Equal(t, a.OpID, hex.EncodeToString(sends[len(sends)-1].Identity.OpID), "the same op_id")
 	assert.NotNil(t, sends[len(sends)-1].RequestBytes)
+}
+
+// TestAwaitingRedelivery_NetworkGateHeld: a delivery for a host that awaits
+// the request again is the go-ahead of the operation's next steps: with the
+// stored network authorisation no longer given (the entry was re-added with
+// another MTU) nothing is delivered and the attempt is held.
+func TestAwaitingRedelivery_NetworkGateHeld(t *testing.T) {
+	r, stub, _ := adoptionWorld(t)
+	vm := idVM(t, r)
+	a := findAttempt(vm, contracts.OperationKindPowerOn)
+	setAdoptionCatalogue(t, r)
+	setAdoptionCatalogue(t, r, adoptionEntryDef(9000))
+	prov := providerOf(t, r)
+	prepared, found, err := r.loadIntent(context.Background(), vm, a.OpID, prov.Namespace)
+	require.NoError(t, err)
+	require.True(t, found)
+	sends := len(stub.sent())
+	ia := identityAttempt{providerCR: prov, sender: stub, reader: stub, result: &attemptResult{}}
+	step, _, done, err := r.redeliverAwaiting(context.Background(), vm, ia, a, prepared,
+		awaitingPoll(providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING, true), false, false)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Equal(t, stepHeld, step)
+	assert.Len(t, stub.sent(), sends, "nothing is delivered")
+	assert.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(vm))
 }
