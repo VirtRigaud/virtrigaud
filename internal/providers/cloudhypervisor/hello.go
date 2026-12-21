@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	agentv1 "github.com/projectbeskar/virtrigaud/proto/rpc/agent/v1"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -101,8 +102,9 @@ func signatureInput(bodyType string, body []byte) []byte {
 
 // verifyHostAnswer verifies the answer to a Hello sent with nonce to host
 // over a connection whose agent presented leaf: a HostAnswer, signed by the
-// key of leaf itself (the certificate the TLS handshake verified), that
-// echoes nonce and names host.
+// key of leaf itself (the certificate the TLS handshake verified), or, when
+// leaf's enrolment record binds a host answer key (development builds), by
+// that answer key only, that echoes nonce and names host.
 func verifyHostAnswer(blob *providerv1.SignedBlob, leaf *x509.Certificate, nonce []byte, host string) (*providerv1.HostAnswer, error) {
 	switch {
 	case blob == nil:
@@ -114,9 +116,12 @@ func verifyHostAnswer(blob *providerv1.SignedBlob, leaf *x509.Certificate, nonce
 	case !bytes.Equal(blob.GetSignerCertificate(), leaf.Raw):
 		return nil, errors.New("the answer is not signed with the connection's certificate")
 	}
-	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	pub, err := helloVerificationKey(leaf)
+	if err != nil {
+		return nil, err
+	}
 	digest := sha256.Sum256(signatureInput(blob.GetBodyType(), blob.GetBody()))
-	if !ok || !ecdsa.VerifyASN1(pub, digest[:], blob.GetSignature()) {
+	if !ecdsa.VerifyASN1(pub, digest[:], blob.GetSignature()) {
 		return nil, errors.New("the answer's signature does not verify")
 	}
 	ha := &providerv1.HostAnswer{}
@@ -130,6 +135,33 @@ func verifyHostAnswer(blob *providerv1.SignedBlob, leaf *x509.Certificate, nonce
 		return nil, errors.New("the host answer names another host")
 	}
 	return ha, nil
+}
+
+// helloVerificationKey is the key a Hello answer of leaf's agent is
+// verified under: the host answer key leaf's enrolment record binds, when it
+// binds one (never leaf's own key then), else leaf's key. A release build
+// finds no answer key (hostidentity.AnswerKeyOfCertificate), and its record
+// parsing refuses a certificate that carries one.
+func helloVerificationKey(leaf *x509.Certificate) (*ecdsa.PublicKey, error) {
+	own, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		return nil, errors.New("the answer's signature does not verify")
+	}
+	der, bound, err := hostidentity.AnswerKeyOfCertificate(leaf)
+	if err != nil {
+		return nil, fmt.Errorf("the certificate's host answer key: %w", err)
+	}
+	if !bound {
+		return own, nil
+	}
+	ak, err := hostidentity.ParseAnswerKey(der)
+	if err != nil {
+		return nil, fmt.Errorf("the certificate's host answer key: %w", err)
+	}
+	if ak.Equal(own) {
+		return nil, errors.New("the certificate's host answer key is its own key")
+	}
+	return ak, nil
 }
 
 // helloed returns nil when the host's agent passed its Hello on the
