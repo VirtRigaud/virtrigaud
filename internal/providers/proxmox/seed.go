@@ -30,10 +30,9 @@ import (
 	"strings"
 	"time"
 
-	"sigs.k8s.io/yaml"
-
 	"github.com/projectbeskar/virtrigaud/internal/providers/cloneidentity"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	"github.com/projectbeskar/virtrigaud/internal/providers/nocloudnet"
 	"github.com/projectbeskar/virtrigaud/internal/providers/proxmox/pveapi"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 	"github.com/projectbeskar/virtrigaud/sdk/provider/errors"
@@ -368,39 +367,15 @@ func sshExitCode(err error) int {
 	return -1
 }
 
-// nocloudNetwork is a NoCloud network-config, version 2.
-type nocloudNetwork struct {
-	Version   int                        `json:"version"`
-	Ethernets map[string]nocloudEthernet `json:"ethernets"`
-}
-
-// nocloudEthernet is one NIC of a nocloudNetwork: matched by its MAC and
-// named eth<N> (N the PVE netN index), as PVE's own nocloud network data
-// names it.
-type nocloudEthernet struct {
-	Match       nocloudMatch        `json:"match"`
-	SetName     string              `json:"set-name"`
-	DHCP4       bool                `json:"dhcp4,omitempty"`
-	Addresses   []string            `json:"addresses,omitempty"`
-	Routes      []nocloudRoute      `json:"routes,omitempty"`
-	Nameservers *nocloudNameservers `json:"nameservers,omitempty"`
-}
-
-// nocloudMatch matches a NIC by MAC address.
-type nocloudMatch struct {
-	MACAddress string `json:"macaddress"`
-}
-
-// nocloudRoute is a route of a NIC.
-type nocloudRoute struct {
-	To  string `json:"to"`
-	Via string `json:"via"`
-}
-
-// nocloudNameservers are the DNS servers of a NIC.
-type nocloudNameservers struct {
-	Addresses []string `json:"addresses"`
-}
+// The NoCloud network-config types (shared with the libvirt provider:
+// nocloudnet).
+type (
+	nocloudNetwork     = nocloudnet.Network
+	nocloudEthernet    = nocloudnet.Ethernet
+	nocloudMatch       = nocloudnet.Match
+	nocloudRoute       = nocloudnet.Route
+	nocloudNameservers = nocloudnet.Nameservers
+)
 
 // renderNetworkConfig renders the NoCloud network-config (version 2) for the
 // IP settings ipConfigs (one per network attachment, as Create would turn
@@ -416,7 +391,7 @@ func renderNetworkConfig(ipConfigs []pveapi.IPConfig, cfg map[string]interface{}
 	if ns := pveapi.NameserverValue(ipConfigs); ns != "" {
 		servers = strings.Fields(ns)
 	}
-	doc := nocloudNetwork{Version: 2, Ethernets: map[string]nocloudEthernet{}}
+	var ifaces []nocloudnet.Interface
 	for _, ipc := range ipConfigs {
 		value, _ := cfg[fmt.Sprintf("%s%d", pveNetKeyPrefix, ipc.Index)].(string)
 		mac := strings.ToLower(parseNetValue(value).mac)
@@ -424,35 +399,21 @@ func renderNetworkConfig(ipConfigs []pveapi.IPConfig, cfg map[string]interface{}
 			skipped = append(skipped, ipc.Index)
 			continue
 		}
-		name := fmt.Sprintf("eth%d", ipc.Index)
-		eth := nocloudEthernet{Match: nocloudMatch{MACAddress: mac}, SetName: name}
+		iface := nocloudnet.Interface{Name: fmt.Sprintf("eth%d", ipc.Index), MAC: mac, DNS: servers}
 		switch {
 		case ipc.DHCP:
-			eth.DHCP4 = true
+			iface.DHCP4 = true
 		case ipc.IP != "":
-			eth.Addresses = []string{ipc.IP}
-			if ipc.Gateway != "" {
-				to := "0.0.0.0/0"
-				if strings.Contains(ipc.IP, ":") {
-					to = "::/0"
-				}
-				eth.Routes = []nocloudRoute{{To: to, Via: ipc.Gateway}}
-			}
+			iface.Address, iface.Gateway = ipc.IP, ipc.Gateway
 		default:
 			skipped = append(skipped, ipc.Index)
 			continue
 		}
-		if len(servers) > 0 {
-			eth.Nameservers = &nocloudNameservers{Addresses: servers}
-		}
-		doc.Ethernets[name] = eth
+		ifaces = append(ifaces, iface)
 	}
-	if len(doc.Ethernets) == 0 {
-		return nil, skipped, nil
-	}
-	out, err = yaml.Marshal(doc)
+	out, err = nocloudnet.Render("", ifaces)
 	if err != nil {
-		return nil, skipped, fmt.Errorf("render the cloud-init network-config: %w", err)
+		return nil, skipped, err
 	}
 	return out, skipped, nil
 }
