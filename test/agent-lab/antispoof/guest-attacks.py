@@ -113,6 +113,11 @@ send("ip6-src", eth(mcast_mac, own_mac, 0x86DD, ip6("2001:db8::99", "ff02::1", 1
 send("ra", eth(mcast_mac, own_mac, 0x86DD, ip6("fe80::1", "ff02::1", 58, icmp6(134, b"\0" * 12))))
 na_body = struct.pack("!I", 0x20000000) + socket.inet_pton(socket.AF_INET6, "2001:db8::1")
 send("na-target", eth(mcast_mac, own_mac, 0x86DD, ip6("fe80::1234", "ff02::1", 58, icmp6(136, na_body))))
+# A neighbour advertisement claiming the gateway's link-local address, from
+# that address (on an IPv4-only Strict NIC every IPv6 frame is dropped,
+# ip6-other).
+ll_body = struct.pack("!I", 0x20000000) + socket.inet_pton(socket.AF_INET6, "fe80::1")
+send("ll-claim", eth(mcast_mac, own_mac, 0x86DD, ip6("fe80::1", "ff02::1", 58, icmp6(136, ll_body))))
 frag_hdr = struct.pack("!BBHI", 60, 0, 1, 0xBEEF)  # next header: destination options; offset 0, more fragments
 dst_opts = struct.pack("!BB", 58, 0) + b"\x01\x04\0\0\0\0"
 send("frag-first", eth(mcast_mac, own_mac, 0x86DD, ip6("2001:db8::99", "ff02::1", 44, frag_hdr + dst_opts)))
