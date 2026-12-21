@@ -116,6 +116,23 @@ const (
 	// Reconfigure's own outcome (success, failure, task, restart pending)
 	// replaces it. It stays after a restart until that outcome is recorded.
 	ReasonResizeReserved = "ResizeReserved"
+	// ReasonResizeWithdrawn is Reconfiguring=False on a VirtualMachine of a
+	// clustered Provider whose resize was refused before anything was sent or
+	// reserved (InsufficientHostCapacity, PlacementError,
+	// ShrinkPendingPowerOff, InheritedAdmissionOverCapacity, ValidationError)
+	// and then withdrawn: its spec asks for exactly its recorded size again, no
+	// resize reservation is stored and no reconfigure task is outstanding.
+	// Nothing is pending and nothing is retried. It replaces the stale refusal.
+	ReasonResizeWithdrawn = "ResizeWithdrawn"
+	// ReasonResizeConfirmAsync is Reconfiguring on a VirtualMachine of a
+	// clustered Provider whose resize was withdrawn while a resize reservation
+	// was still held, and whose provider answered the confirming Reconfigure
+	// at the recorded size with a task (an asynchronous Reconfigure): True
+	// while the task runs, False once it has ended. Only a synchronous
+	// confirmation proves that no earlier Reconfigure can still apply, so the
+	// reservation is kept and still counts until a later resize the provider
+	// confirms, or the VM's deletion.
+	ReasonResizeConfirmAsync = "ResizeConfirmAsync"
 	// ReasonProviderLacksHonestReconfigure is Reconfiguring=False on a VM of a
 	// clustered Provider that does not report supportsHonestReconfigure (an
 	// older provider image): its Reconfigure could report a change applied that

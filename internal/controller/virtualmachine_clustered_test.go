@@ -60,6 +60,7 @@ type routingProvider struct {
 	powerErr  error
 
 	reconfigureRefs     []contracts.VMRef
+	reconfigureReqs     []contracts.CreateRequest
 	reconfigureResult   contracts.ReconfigureResult
 	reconfigureUnmarked bool
 	reconfigureErr      error
@@ -67,8 +68,9 @@ type routingProvider struct {
 	onReconfigure func()
 }
 
-func (p *routingProvider) Reconfigure(_ context.Context, vm contracts.VMRef, _ contracts.CreateRequest) (contracts.ReconfigureResult, error) {
+func (p *routingProvider) Reconfigure(_ context.Context, vm contracts.VMRef, req contracts.CreateRequest) (contracts.ReconfigureResult, error) {
 	p.reconfigureRefs = append(p.reconfigureRefs, vm)
+	p.reconfigureReqs = append(p.reconfigureReqs, req)
 	if p.onReconfigure != nil {
 		p.onReconfigure()
 	}
