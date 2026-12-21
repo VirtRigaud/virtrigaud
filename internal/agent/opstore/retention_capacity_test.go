@@ -118,6 +118,17 @@ func TestRetention_PressureRefusalRekeyRecovery(t *testing.T) {
 		}
 		steady = append(steady, s)
 	}
+	// An operation of the predecessor still open when the store fills: a
+	// PowerOn accepted and never run (no step intent). The re-enrolment
+	// freeze retires it on the full store; an open operation with a step
+	// intent becomes OutcomeUnknown instead and keeps its VM
+	// (TestReenrol_FreezeRetiresOrHolds).
+	held := steadyVM{vm: uid(), binding: rid()}
+	heldCreate := h.req(held.vm, held.binding, kCreate, 1)
+	h.do(heldCreate)
+	held.ops = []opstore.Request{heldCreate}
+	openOp := h.req(held.vm, held.binding, kPowerOn, 1)
+	h.mustAccept(openOp)
 
 	// Churn until the store refuses: one lifecycle after another, compacted
 	// and trimmed every compactEveryCycle lifecycles. A refused operation
@@ -220,6 +231,12 @@ churn:
 	// Until the confirmation the predecessor's op_ids are still answered.
 	d := h.admit(done[0].ops[0])
 	require.Equal(t, opstore.OutcomeKnown, d.Outcome, "a frozen predecessor's op_id: %+v", d)
+	v, ok := h.lookup(openOp)
+	require.True(t, ok)
+	assert.Equal(t, opstore.StateRetired, v.State, "the open operation is retired by the freeze on the full store")
+	assert.Equal(t, opstore.ReasonProviderChanged, v.Reason)
+	assert.True(t, h.tombstoned(openOp))
+	assert.Zero(t, h.exec.effects(openOp.OpID, "power"), "the frozen operation never ran")
 
 	// ConfirmFreeze crashes after its first transaction (before the
 	// witnesses go), the compaction that finishes the discard crashes
@@ -275,6 +292,9 @@ churn:
 	if stranded != nil {
 		steady = append(steady, *stranded)
 	}
+	steady = append(steady, held)
+	wantDiscarded(t, h, []opstore.Request{openOp})
+	assert.Zero(t, h.exec.effects(openOp.OpID, "power"), "the discarded open operation ran")
 	for _, s := range steady {
 		for _, r := range s.ops {
 			for step, n := range h.exec.onceEffects(r.OpID, r.Kind) {

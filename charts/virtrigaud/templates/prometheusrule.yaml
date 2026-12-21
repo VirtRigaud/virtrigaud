@@ -68,24 +68,29 @@ spec:
 
     # The per-host agent's operation store (development builds only: the
     # series exist only for Hosts whose agent reports its store capacity in
-    # a verified answer). See docs/per-host-agent-development.md#store-size.
+    # a verified answer; they are removed while heartbeats get no verified
+    # answer, so these alerts then resolve: the Host condition
+    # AgentStorePressure stays True). Each side is reduced with max by
+    # (namespace, host) so that two manager pods exposing the series (a
+    # rollout) do not break the one-to-one match. See
+    # docs/per-host-agent-development.md#store-size.
     - name: virtrigaud.agent-store.rules
       rules:
         - alert: VirtRigaudHostAgentStoreFull
           expr: |-
-            virtrigaud_host_agent_store_live_bytes
-              > on (namespace, host) virtrigaud_host_agent_store_threshold_bytes
+            max by (namespace, host) (virtrigaud_host_agent_store_live_bytes)
+              > on (namespace, host) max by (namespace, host) (virtrigaud_host_agent_store_threshold_bytes)
           for: 1m
           labels:
             severity: critical
           annotations:
             summary: {{ `Agent operation store full on Host {{ $labels.namespace }}/{{ $labels.host }}` | quote }}
-            description: {{ `The agent refuses every new operation on this host, Delete included (STORE_FULL, definitely not performed); its VMs keep running as they are. Resolve the operations that hold their VMs, then re-key the Host (docs/per-host-agent-development.md#store-pressure-procedure).` | quote }}
+            description: {{ `The agent refuses every new operation on this host, Delete included (STORE_FULL, definitely not performed); its VMs keep running as they are. The series go while heartbeats get no verified answer, which resolves this alert although the store may still be full: the Host condition AgentStorePressure stays True until a verified answer lifts it. Resolve the operations that hold their VMs, then re-key the Host (docs/per-host-agent-development.md#store-pressure-procedure).` | quote }}
 
         - alert: VirtRigaudHostAgentStoreNearlyFull
           expr: |-
-            virtrigaud_host_agent_store_live_bytes
-              >= on (namespace, host) (0.75 * virtrigaud_host_agent_store_threshold_bytes)
+            max by (namespace, host) (virtrigaud_host_agent_store_live_bytes)
+              >= on (namespace, host) (0.75 * max by (namespace, host) (virtrigaud_host_agent_store_threshold_bytes))
           for: 15m
           labels:
             severity: warning
@@ -95,8 +100,8 @@ spec:
 
         - alert: VirtRigaudHostAgentStoreFillsWithin14Days
           expr: |-
-            predict_linear(virtrigaud_host_agent_store_live_bytes[1d], 14 * 86400)
-              > on (namespace, host) virtrigaud_host_agent_store_threshold_bytes
+            max by (namespace, host) (predict_linear(virtrigaud_host_agent_store_live_bytes[1d], 14 * 86400))
+              > on (namespace, host) max by (namespace, host) (virtrigaud_host_agent_store_threshold_bytes)
           for: 1h
           labels:
             severity: warning

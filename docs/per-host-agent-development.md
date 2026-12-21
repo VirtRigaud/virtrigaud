@@ -1401,7 +1401,11 @@ The signals, earliest first: the alert `VirtRigaudHostAgentStoreFillsWithin14Day
 `StoreFull` and `VirtRigaudHostAgentStoreFull`. The gauges
 `virtrigaud_host_agent_store_live_bytes` and `virtrigaud_host_agent_store_threshold_bytes`
 carry the sizes ([Host store capacity](clustered-observability.md#host-store-capacity)).
-Act at the first of them; nothing on the host needs to stop.
+Act at the first of them; nothing on the host needs to stop. The gauges, and
+so the alerts, go away while the host's heartbeats get no verified answer: a
+`VirtRigaudHostAgentStoreFull` that resolves then does not mean the store has
+room. The condition `AgentStorePressure` keeps its `True` until a verified
+answer lifts it; check it before treating the store as recovered.
 
 1. **Read what fills the store.** The agent's `store compacted` log line names the
    page bytes of each bucket (`bucketBytes`). Mostly `tombstones` and `attempts`:
@@ -1414,8 +1418,11 @@ Act at the first of them; nothing on the host needs to stop.
    ([Re-keying an enrolled Host](host-agent-enrolment.md#re-keying-an-enrolled-host)).
    The agent freezes the predecessor's open operations (retired when no step intent
    exists, otherwise outcome unknown, still holding their VMs), then activates the
-   new enrolment. This works on a full store: the freeze writes are terminal records,
-   which are always written.
+   new enrolment. This works on a full store, including one with operations still
+   open or of unknown outcome: only admission compares the store with its threshold,
+   so the freeze's writes are always made (an open operation retired on a full store is covered by
+   `TestRetention_PressureRefusalRekeyRecovery`, one with a step intent held as
+   unknown by `TestReenrol_FreezeRetiresOrHolds`).
 3. **Let the manager confirm the freeze** ([Freeze confirmation](#freeze-confirmation)).
    The agent then discards the predecessor's records in chunks of 2,048 (its next
    compactions finish the rest) and removes its witness directory. The live size

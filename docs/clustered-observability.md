@@ -103,7 +103,13 @@ set from. A Host's series are removed when its answer does not measure the store
 verified answer, when the Host is no longer polled for, or cannot be checked
 with, signed answers, and when the Host is deleted: a value is never older than
 the last verified answer, and alerts on them go quiet rather than fire on a
-stale size. The condition is the record of a store whose size is not known.
+stale size. So a `VirtRigaudHostAgentStoreFull` alert resolves when the host's
+heartbeats stop getting verified answers, although its store may still be
+full: the Host condition `AgentStorePressure` keeps a `True` until a verified
+answer lifts it, and is the record to check then (alongside
+`AgentAnswerVerified`). Each side of the alert expressions is reduced with
+`max by (namespace, host)`, so that two manager pods exposing the series during
+a rollout do not break the match.
 
 The chart's `PrometheusRule` (`observability.prometheus.prometheusRule.enabled`)
 has three alerts on them, in the group `virtrigaud.agent-store.rules`:
