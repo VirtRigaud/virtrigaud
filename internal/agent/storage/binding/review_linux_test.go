@@ -366,9 +366,29 @@ func TestLiveDeleteNeedsAReadyPool(t *testing.T) {
 	ref, _ := x.runnable()
 	err := x.m.DeleteBinding(context.Background(), ref, s.VMUID, s.BindingID)
 	require.ErrorIs(t, err, executor.ErrNotPerformed)
+	// Nothing was recorded: the operation store may run the step again
+	// once the pool is ready (guard storage-not-ready-retryable).
+	require.ErrorIs(t, err, executor.ErrHostNotReady)
 	assert.Equal(t, ReasonStorageNotReady, ReasonOf(err))
 	assert.DirExists(t, x.bindingDir(s))
 	assert.False(t, x.tombstoned(s.VMUID, s.BindingID))
+
+	// Once the pool is ready, the same step deletes the binding.
+	x.pools.SetState(true, false)
+	require.NoError(t, x.m.DeleteBinding(context.Background(), ref, s.VMUID, s.BindingID))
+	assert.NoDirExists(t, x.bindingDir(s))
+}
+
+// Only a definite STORAGE_NOT_READY carries executor.ErrHostNotReady: an
+// in-doubt hold, or a definite refusal for another reason, never does, so
+// the operation store never runs such a step again.
+func TestOnlyDefiniteNotReadyIsHostNotReady(t *testing.T) {
+	assert.ErrorIs(t, notPerformed(ReasonStorageNotReady, nil), executor.ErrHostNotReady)
+	assert.ErrorIs(t, notPerformed(ReasonStorageNotReady, errors.New("pool recovering")), executor.ErrHostNotReady)
+	assert.NotErrorIs(t, inDoubt(ReasonStorageNotReady, nil), executor.ErrHostNotReady)
+	assert.NotErrorIs(t, inDoubt(string(HoldVMMEvidenceUnknown), errors.New("no-VMM evidence unknown")), executor.ErrHostNotReady)
+	assert.NotErrorIs(t, notPerformed(ReasonOpNotRunnable, nil), executor.ErrHostNotReady)
+	assert.NotErrorIs(t, notPerformed(ReasonBindingTombstoned, nil), executor.ErrHostNotReady)
 }
 
 // Recovery reads an operation's record again under its binding lock: one

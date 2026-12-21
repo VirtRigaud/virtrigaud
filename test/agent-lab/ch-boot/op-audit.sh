@@ -58,7 +58,13 @@ for line in sys.stdin:
             # operation the host never received) is closed too.
             o["terminal"].append("%s %s%s" % (t, e.get("state", ""), " replayed" if e.get("replayed") else ""))
     elif e.get("msg") == "operation step":
-        s = o["steps"].setdefault(e.get("step", "?"), {"start": [], "end": [], "failed": 0})
+        s = o["steps"].setdefault(e.get("step", "?"), {"start": [], "end": [], "failed": 0, "retries": 0})
+        if e.get("retry", 0):
+            # A run again of a step the executor refused not ready (the
+            # refused run did nothing): counted apart, never as a repeat.
+            if e.get("phase") == "start":
+                s["retries"] += 1
+            continue
         if e.get("phase") == "start":
             s["start"].append(t)
         elif e.get("phase") == "end":
@@ -68,7 +74,8 @@ for line in sys.stdin:
 twice_acc = twice_step = noterm = 0
 repeats = []
 for i, o in ops.items():
-    steps = " ".join("%s:%d/%d%s" % (k, len(v["start"]), len(v["end"]), "!" * v["failed"]) for k, v in o["steps"].items())
+    steps = " ".join("%s:%d/%d%s%s" % (k, len(v["start"]), len(v["end"]), "!" * v["failed"], "+%dr" % v["retries"] if v["retries"] else "")
+                     for k, v in o["steps"].items())
     print("op=%s kind=%s vm=%s accepted=%d replayed=%d steps=[%s] terminal=%s" % (i, o["kind"].replace("OPERATION_KIND_", ""), o["vm"][:8],
           len(o["accepted"]), o["replayed"], steps, "; ".join(o["terminal"]) or "-"))
     if len(o["accepted"]) > 1:

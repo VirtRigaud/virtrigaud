@@ -110,6 +110,17 @@ var ErrNotPerformed = errors.New("step not performed")
 // means nothing: the effect is then in doubt as for any other error.
 var ErrNoCapacity = errors.New("the host has no capacity for the step now")
 
+// ErrHostNotReady is returned (wrapped) by Run, together with
+// ErrNotPerformed, when the step was refused before it changed or recorded
+// anything because something it depends on, on the host, is not ready yet
+// (for example, a storage pool whose start-up recovery has not finished
+// after a power loss). It may succeed later. A step of an operation that
+// already began an earlier Once or Irreversible step is then run again by
+// the operation store, bounded, instead of failing the operation dirty.
+// Without ErrNotPerformed it means nothing: the effect is then in doubt as
+// for any other error.
+var ErrHostNotReady = errors.New("something the step depends on is not ready on the host yet")
+
 // ErrUnsupportedKind is returned (wrapped) by Plan for a kind the executor
 // does not implement.
 var ErrUnsupportedKind = errors.New("operation kind not supported by this executor")

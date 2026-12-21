@@ -90,6 +90,15 @@ type testExec struct {
 	holdErr error
 	// held counts the holds not released.
 	held int
+	// plans, when set, replaces testPlans for its kinds.
+	plans map[providerv1.OperationKind][]executor.Step
+	// refuse, per step name, makes that many next runs of the step return
+	// refuseErr without any effect; refusals counts them, and refuseHook,
+	// when set, is called on each refusal.
+	refuse     map[string]int
+	refuseErr  error
+	refusals   map[string]int
+	refuseHook func(step string, n int)
 }
 
 func newTestExec() *testExec {
@@ -150,7 +159,12 @@ func (e *testExec) HoldVM(_ context.Context, vm string) (func(), bool, error) {
 func effKey(opID []byte, step string) string { return fmt.Sprintf("%x/%s", opID, step) }
 
 func (e *testExec) Plan(k providerv1.OperationKind) ([]executor.Step, error) {
-	p, ok := testPlans[k]
+	e.mu.Lock()
+	p, ok := e.plans[k]
+	e.mu.Unlock()
+	if !ok {
+		p, ok = testPlans[k]
+	}
 	if !ok {
 		return nil, fmt.Errorf("%w: %v", executor.ErrUnsupportedKind, k)
 	}
@@ -160,6 +174,19 @@ func (e *testExec) Plan(k providerv1.OperationKind) ([]executor.Step, error) {
 func (e *testExec) Run(ctx context.Context, op executor.Operation, st executor.Step) error {
 	e.mu.Lock()
 	block, started := e.block, e.started
+	if e.refuse[st.Name] > 0 {
+		e.refuse[st.Name]--
+		if e.refusals == nil {
+			e.refusals = map[string]int{}
+		}
+		e.refusals[st.Name]++
+		n, hook, err := e.refusals[st.Name], e.refuseHook, e.refuseErr
+		e.mu.Unlock()
+		if hook != nil {
+			hook(st.Name, n)
+		}
+		return err
+	}
 	if err, ok := e.fail[st.Name]; ok {
 		delete(e.fail, st.Name)
 		e.mu.Unlock()
