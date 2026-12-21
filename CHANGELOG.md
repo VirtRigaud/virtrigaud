@@ -5,7 +5,7 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2026-12-21 01:16] - Agent store: fuller pages for key-ordered buckets, store capacity metrics and alerts, a tested store pressure procedure (development builds only)
+## [2026-12-21 02:28] - Agent store: fuller pages for key-ordered buckets, store capacity metrics and alerts, a tested store pressure procedure (development builds only)
 **Author:** @wrkode (William Rizzo)
 
 ### Fixed
