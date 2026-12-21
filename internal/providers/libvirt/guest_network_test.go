@@ -326,3 +326,31 @@ func TestSingleHostClone_DoesNotCopyTheSourcesStaticAddress(t *testing.T) {
 		assert.NotEqual(t, src.Ethernets[name].Match.MACAddress, eth.Match.MACAddress, "%s: the clone's own MAC", name)
 	}
 }
+
+// TestCreate_Clustered_StaticIPReachesTheSeed: the routed create (clustered
+// provider, target host host-a) plans the same network-config, and refuses
+// invalid settings before any host is leased.
+func TestCreate_Clustered_StaticIPReachesTheSeed(t *testing.T) {
+	c := newCreateHost(t)
+	c.host("host-a")
+	c.host("host-b")
+	p, _, _ := routedCluster(t)
+	p.imageDirs = []string{c.images}
+	p.hostStagingDir, p.hostSeedDir = c.staging, c.staging
+
+	req := c.createReq(ownerTeamA, c.file(c.images, "ubuntu.qcow2"))
+	req.TargetHostID = "host-a"
+	req.Networks = []contracts.NetworkAttachment{{Name: "lan", Bridge: "br0", StaticIP: "192.0.2.10", Gateway: "192.0.2.1"}}
+	_, err := p.Create(context.Background(), req)
+	require.Error(t, err)
+	assert.True(t, contracts.IsInvalidSpec(err), "%v", err)
+	assert.Empty(t, c.virshCalls("host-a"), "refused before the host is touched")
+	assert.Empty(t, c.virshCalls("host-b"))
+
+	req.Networks = staticNetworks
+	_, err = p.Create(context.Background(), req)
+	require.NoError(t, err)
+	n := c.requireSeedNetworkMatchesDomain("team-a.web")
+	assert.Equal(t, []string{"192.0.2.10/24"}, n.Ethernets["eth0"].Addresses)
+	assert.True(t, n.Ethernets["eth1"].DHCP4)
+}
