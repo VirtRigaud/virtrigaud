@@ -380,8 +380,11 @@ checked again on the slower spec cadence, so a corrected `VMImage` is picked up.
 **`format`.** `spec.source.http.format` admits `raw` and `qcow2` only (the API server
 refuses any other value) and has no default; the `cloudhypervisor` Provider reads an
 unset format as `raw`. The other providers do not read it. The agent's image cache
-accepts `raw` images only for now: a `qcow2` image is refused by the agent with
-`IMAGE_FORMAT_UNSUPPORTED`.
+accepts `raw` images, and `qcow2` images only when the agent runs its host helpers
+(`--dev-host-helper=storage`) with the static qemu-img installed on the host (see
+[qcow2 images](per-host-agent-development.md#image-cache-development-builds)); otherwise a
+`qcow2` image is refused with `IMAGE_FORMAT_UNSUPPORTED`. No release artefact ships that
+qemu-img.
 
 **What the agent checks.** The agent checks the request again and fetches only URLs on
 its image source allow-list (default deny; see the image cache section of

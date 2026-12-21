@@ -46,6 +46,10 @@ jobs:
       tag: ${{ steps.get-tag.outputs.tag }}
       version: ${{ steps.get-tag.outputs.version }}
       sha: ${{ steps.release-commit.outputs.sha }}
+      # "true" for a semver prerelease tag (vX.Y.Z-beta.N, vX.Y.Z-rcN), the
+      # only kind of tag that is: every job reads it from here, so that a
+      # prerelease cannot take a stable alias (hack/release-tag.sh).
+      prerelease: ${{ steps.classify.outputs.prerelease }}
     steps:
       - name: Get tag
         id: get-tag
@@ -123,6 +127,16 @@ jobs:
           TAG: ${{ steps.get-tag.outputs.tag }}
           SHA: ${{ steps.release-commit.outputs.sha }}
         run: bash hack/module-versions.sh preflight "$TAG" --expect-commit "$SHA"
+
+      # Stable or prerelease. A prerelease gets no stable image alias
+      # (latest, X.Y, X), is published as a GitHub pre-release and has a
+      # chart version Helm leaves out unless asked for it.
+      - name: Classify the release tag
+        id: classify
+        env:
+          TAG: ${{ steps.get-tag.outputs.tag }}
+        run: |
+          bash hack/release-tag.sh classify "$TAG" | tee -a "$GITHUB_OUTPUT"
 
       # The image namespace is derived from the repository owner (env above)
       # and lowercased in every job that uses it (GHCR names are lowercase).
@@ -341,16 +355,37 @@ jobs:
             fi
           done
 
+      # Only hack/release-tag.sh is run from it (the image tag check below).
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A prerelease gets only its own tags (X.Y.Z-pre and vX.Y.Z-pre): the
+      # semver X.Y and X patterns already skip a prerelease, and "latest" is
+      # turned off explicitly rather than left to the action's auto mode. A
+      # stable release keeps the auto mode, as before.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_PREFIX }}/${{ matrix.component }}
+          flavor: |
+            latest=${{ needs.prepare.outputs.prerelease == 'true' && 'false' || 'auto' }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
             type=ref,event=tag
+
+      # Before anything is pushed under a tag: a prerelease must not move
+      # latest, X.Y or X (the stable aliases).
+      - name: Check the image tags
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          mapfile -t refs < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          bash hack/release-tag.sh check-image-tags "$TAG" "${refs[@]}"
 
       - name: Create multi-arch manifest from digests
         working-directory: /tmp/digests
@@ -832,6 +867,14 @@ jobs:
           sed -i "${VSPHERE_START},${VSPHERE_END} s|^      repository: .*/provider-vsphere$|      repository: ${{ env.IMAGE_NAME_PREFIX }}/provider-vsphere|" charts/virtrigaud/values.yaml
           sed -i "${PROXMOX_START},${PROXMOX_END} s|^      repository: .*/provider-proxmox$|      repository: ${{ env.IMAGE_NAME_PREFIX }}/provider-proxmox|" charts/virtrigaud/values.yaml
 
+      # The chart version is the tag's version; a prerelease keeps its
+      # suffix, so that Helm installs it only when asked (--devel or
+      # --version) and never as the newest chart.
+      - name: Check the chart version
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: bash hack/release-tag.sh check-chart "$TAG" charts/virtrigaud/Chart.yaml
+
       - name: Generate CRDs for Helm chart
         run: |
           # Generate CRDs directly into Helm chart directory
@@ -1255,7 +1298,7 @@ jobs:
           name: Release ${{ needs.prepare.outputs.tag }}
           body_path: changelog/CHANGELOG.md
           files: release-files/*
-          prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
           fail_on_unmatched_files: true
 
   update-helm-repo:
@@ -1306,18 +1349,50 @@ jobs:
           name: helm-chart
           path: ./charts
 
+      # Only hack/check-helm-index.py is run from it.
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          path: src
+          persist-credentials: false
+
+      # The new chart is indexed on its own and merged into the served
+      # index, so that every published entry (a stable one in particular)
+      # stays exactly as it is: re-indexing the whole directory would rewrite
+      # every entry's created time and URL. A chart archive already on
+      # gh-pages is never replaced, and the merged index is checked to add
+      # this one version and change nothing else.
       - name: Update Helm repository
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           cd gh-pages
 
           # Ensure we're on gh-pages branch
           git checkout gh-pages 2>/dev/null || git checkout -b gh-pages
 
-          # Copy new chart (preserve docs/ directory if it exists)
-          cp ../charts/*.tgz ./
+          rm -rf ../new-chart
+          mkdir ../new-chart
+          for f in ../charts/*.tgz; do
+            name=$(basename "$f")
+            if [ -e "$name" ]; then
+              echo "::error::${name} is already published on gh-pages; a published chart is never replaced"
+              exit 1
+            fi
+            cp "$f" ../new-chart/
+          done
 
-          # Update index
-          helm repo index . --url "${{ env.HELM_REPO_URL }}"
+          # Index the new chart, keeping every entry of the served index
+          if [ -f index.yaml ]; then
+            cp index.yaml ../index.before.yaml
+            helm repo index ../new-chart --url "${{ env.HELM_REPO_URL }}" --merge index.yaml
+          else
+            : > ../index.before.yaml
+            helm repo index ../new-chart --url "${{ env.HELM_REPO_URL }}"
+          fi
+          python3 -I ../src/hack/check-helm-index.py ../index.before.yaml ../new-chart/index.yaml virtrigaud "$VERSION"
+          cp ../new-chart/*.tgz ../new-chart/index.yaml ./
 
           # Configure git
           git config user.name "github-actions[bot]"

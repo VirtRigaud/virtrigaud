@@ -22,9 +22,45 @@ The README had grown to over 500 lines of reference detail and did not help a ne
 
 ### Impact
 - [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+
+### Impact
+- [ ] Breaking change
 - [ ] Requires cluster rollout
 - [ ] Config change only
+- [ ] Documentation only
 - [x] Documentation only
+
+## [2026-12-20 21:00] - Release workflow: a prerelease cannot take a stable alias or rewrite a published chart; v0.5.0-beta.1 preparation
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `.github/workflows/release.yml`: the tag is classified once in Prepare Release (`prerelease` output). For a prerelease the image metadata turns `latest` off explicitly, and a check before the push refuses any image tag other than the version and the tag (no `latest`, `X.Y` or `X`); the chart version is checked to carry the prerelease suffix; the GitHub pre-release flag comes from the same output. The Helm repository update now indexes the new chart alone and merges it into the served `index.yaml` instead of re-indexing the whole `gh-pages` directory, which rewrote the `created` time of every published entry; it refuses to replace an archive already on `gh-pages` and checks that the merged index only adds the new version.
+- `Makefile`: `test-project-scripts` also runs `hack/release-tag_test.sh`.
+
+### Added
+- `hack/release-tag.sh`: tag classification and the image tag and chart version checks used by the release workflow.
+- `hack/check-helm-index.py`: checks that a new Helm index keeps every published entry unchanged and adds exactly one version.
+- `hack/build-dev-preview.sh`: builds the development-build programs of a technology preview (manager, `provider-cloudhypervisor`, `vrtg`, `vrtg-agent`, `vrtg-authority-signer`, linux/amd64) from a prerelease tag on the user's machine, named `-dev`, with checksums; refuses a stable version; builds no qemu-img, Cloud Hypervisor, launcher or host helper. Nothing publishes them.
+- `hack/release-tag_test.sh`: tests of the three scripts above, a real `helm repo index --merge` showing that Helm's default stays the stable chart, and checks that the release workflow uses them and builds no development program.
+- `docs/release-notes/v0.5.0-beta.1.md`, `docs/release-notes/v0.5.0-beta.1-checklist.md`: draft notes of the v0.5.0-beta.1 technology preview (not published) and its release checklist, including the stable-alias checks.
+- `docs/upgrading.md`: upgrading from v0.4.3 to v0.5.0-beta.1, the CRD changes since v0.4.3, and rolling back to v0.4.3.
+- `RELEASING.md`: what a prerelease tag does.
+
+### Fixed
+- `docs/image-preparation.md`: the agent's image cache accepts `qcow2` images with its host helpers and a host-installed qemu-img; the page said raw only.
+
+### Why
+A v0.5.0-beta.1 tag must not move a stable image alias, change a v0.4.3 artefact or the stable chart entry, or mark itself stable. The image tags were already right for a prerelease, by the metadata action's defaults only; the Helm index update rewrote every entry on each release.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
 
 ## [2026-12-20 13:30] - A VM whose Delete Succeeded is released after a claim conflict instead of held for good
 **Author:** @wrkode (William Rizzo)
