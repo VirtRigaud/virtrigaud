@@ -1867,8 +1867,8 @@ func (d *daemon) auditEvent(ev opstore.AuditEvent) {
 // stepEvent logs an executor step's start and end: the trace an operator
 // (or a crash-recovery harness) reads to see which step an operation is in.
 //
-// retry is 0 for a step's first run and n for its n-th run again after the
-// executor refused it not ready (a refused run did nothing).
+// retry is 0 for a step's first run and n for its run after n refusals not
+// ready (a refused run did nothing).
 //
 // A failed step, and a failed inspection of one, are also logged at WARN
 // with the error's redacted, bounded text (opstore.StepErrorText), the cause an

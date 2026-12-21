@@ -421,7 +421,8 @@ once. Whether a repeat is a duplicate execution or an allowed recovery
 replay is for the reader to judge from the timestamps. A run again of a
 Delete step the executor refused not ready (its `operation step` lines carry
 `retry` above 0; the refused run did nothing) is not counted as a start: it
-shows as `+Nr` after the step's counts.
+shows as `+Nr/Me/Kf` after the step's counts (N runs again started, M ended,
+K of them failed).
 
 ## Crash recovery and leaks
 

@@ -33,6 +33,11 @@ limitations under the License.
 // operation's VM busy: clearing it is an operator path that a later change
 // adds.
 //
+// A Delete step the store reports refused not ready (opstore.ErrAwaitingHost,
+// the refusal committed) is not a failure either: the run waits the time the
+// store gives (opstore.NotReadyAfter), counting no resumption and holding no
+// store runner, and calls Execute again; the store bounds those runs.
+//
 // An operation that the store's ledger gate parks (opstore.ErrAwaitingLedger,
 // opstore.ErrAwaitingRequest), or whose next step waits for an adoption
 // under the activated epoch (opstore.ErrAwaitingEpoch, host-scoped fencing),
@@ -260,6 +265,16 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 			}
 			failures, backoff, firstFailure = -1, p.opts.InitialBackoff, time.Time{}
 			continue
+		case errors.Is(err, opstore.ErrAwaitingHost):
+			// A Delete step refused not ready: the store committed the
+			// refusal (the step starts afresh on the next run) and gave
+			// the wait. Not a failure; the run holds nothing meanwhile.
+			after, _ := opstore.NotReadyAfter(err)
+			if !p.wait(ref, after, err) {
+				return
+			}
+			failures, backoff, firstFailure = -1, p.opts.InitialBackoff, time.Time{}
+			continue
 		case err == nil:
 			p.log.V(1).Info("operation run ended", "op_id", hex.EncodeToString(ref.OpID), "state", v.State.String(), "reason", v.Reason)
 			return
@@ -302,6 +317,22 @@ func (p *Pool) park(ref opstore.OpRef, wake <-chan struct{}, why error) bool {
 		p.log.Info("parked operation left to the next start by the drain", "op_id", hex.EncodeToString(ref.OpID))
 		return false
 	case <-wake:
+	case <-t.C:
+	}
+	return true
+}
+
+// wait waits d for the operation ref, whose step waits for the host to be
+// ready (opstore.ErrAwaitingHost); it returns false when the pool's context
+// ended (the next start's recovery runs the step again).
+func (p *Pool) wait(ref opstore.OpRef, d time.Duration, why error) bool {
+	p.log.Info("operation step waits for the host to be ready", "op_id", hex.EncodeToString(ref.OpID), "in", d.String(), "why", why.Error())
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-p.ctx.Done():
+		p.log.Info("waiting operation left to the next start by the drain", "op_id", hex.EncodeToString(ref.OpID))
+		return false
 	case <-t.C:
 	}
 	return true

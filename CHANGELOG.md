@@ -9,13 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Fixed
-- `internal/agent/opstore/steps.go`, `store.go`: a Delete step that the executor refuses definitely not performed because something it depends on is not ready on the host yet (`executor.ErrHostNotReady`), after a once-only or irreversible step of the Delete began, is run again in the same run with a doubling wait (2 s, up to 15 s), bounded by 5 minutes and 40 runs (`Options.NotReadyBudget`, `NotReadyBackoff`, `NotReadyAttempts`). Before each run again the operation is read afresh: it must still be executing, with no freeze, and the activated epoch must allow its step. Otherwise nothing runs and the step is left to the runner or to recovery, which decide an irreversible step by its goal only. A Delete still refused at the bound is recorded `OUTCOME_UNKNOWN{step_not_ready}` (new reason). It keeps holding its VM, and `operation_release` or `operation_reinspect` settles it. Before this change it ended `FAILED_DIRTY{not_performed}`, after which the manager sent no new Delete and `operation_release` refused the terminal operation. Once-only steps, other kinds and refusals before any irreversible step keep their earlier outcome. Mutation guards `step-retry-not-ready-recheck` and `step-retry-not-ready-dirty-delete`.
-- `internal/agent/executor/executor.go`, `internal/agent/storage/binding/api.go`: new `executor.ErrHostNotReady`, carried only by a definite `STORAGE_NOT_READY` storage refusal (nothing was recorded). A refusal held in doubt never carries it (guard `storage-not-ready-retryable`).
-- `internal/agent/daemon/daemon.go`, `test/agent-lab/ch-boot/op-audit.sh`: the `operation step` trace line carries `retry`. `op-audit.sh` counts a run again apart (`+Nr`), not as a repeated start.
+- `internal/agent/opstore/steps.go`, `store.go`, `internal/agent/journal/journalpb/journal.proto`: handling of a Delete step that the executor refuses definitely not performed because something it depends on is not ready on the host yet (`executor.ErrHostNotReady`), once a once-only or irreversible step of the Delete began:
+  - The refusal is committed: the step's intent is cleared (the refused run recorded nothing) and its refused runs are counted in the new `Step.not_ready_runs`. The run then ends with `ErrAwaitingHost` (`*NotReadyWait`), holding no runner.
+  - The next run starts the step afresh under every step-start check. That run is the runner's, after a doubling wait (2 s, 4 s, 8 s, then 15 s), or recovery's, after a restart.
+  - At 24 refused runs in all, counted across restarts (`Options.NotReadyAttempts`, about five minutes of waits by default, plus each run's own step deadline), the Delete is recorded `OUTCOME_UNKNOWN{step_not_ready}` (new reason), with the step recorded not started. It keeps holding its VM, and `operation_release` settles it (a new Delete follows). `operation_reinspect` cannot.
+  - Before this change the Delete ended `FAILED_DIRTY{not_performed}`. After that the manager sent no new Delete, and `operation_release` refused the terminal operation.
+  - Once-only steps, other kinds, and refusals before any irreversible step keep their earlier outcome.
+  - Mutation guards: `step-retry-not-ready-durable`, `step-retry-not-ready-dirty-delete`.
+- `internal/agent/runner/runner.go`: an `ErrAwaitingHost` run waits the time the store gives and runs again, counting no failure.
+- `internal/agent/executor/executor.go`, `internal/agent/storage/binding/api.go`: new `executor.ErrHostNotReady`. Only a definite `STORAGE_NOT_READY` storage refusal carries it (nothing was recorded); a refusal held in doubt never does. Mutation guard `storage-not-ready-retryable`.
+- `internal/agent/daemon/daemon.go`, `test/agent-lab/ch-boot/op-audit.sh`: the `operation step` trace line carries `retry`. `op-audit.sh` counts runs again apart from repeated starts, with their ends and failures (`+Nr/Me/Kf`).
 - `docs/per-host-agent-development.md`, `docs/fencing-recovery-requests.md`, `test/agent-lab/ch-boot/README.md`: document the runs again, the bound, the `step_not_ready` reason and its operator path.
 
 ### Why
-After a power loss on a slow host, a resumed Delete reached its storage-delete step after the kill while the storage pool's recovery was still waiting for the VM scope to verify. The step was refused not ready and the Delete ended dirty, with no new attempt and no way to settle it short of orphan-on-delete or force-delete.
+After a power loss on a slow host, an agent resumed a Delete. It reached the storage-delete step after the kill while the storage pool's recovery was still waiting for the VM scope to verify. The step was refused not ready and the Delete ended dirty, with no new attempt. The only way out was orphan-on-delete or force-delete.
 
 ### Impact
 - [ ] Breaking change

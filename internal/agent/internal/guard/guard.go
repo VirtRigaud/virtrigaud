@@ -1898,8 +1898,8 @@ const (
 	NetFilterLiveOrdered Name = "net-filter-live-ordered"
 	// CHNetStopOnInspection: a stop step resolved by inspection (or one whose VM was stopped already) stops the VM's NICs forwarding, under the VM's lock, before it counts as done.
 	CHNetStopOnInspection Name = "ch-net-stop-on-inspection"
-	// StepRetryNotReadyRecheck: a step run again after a not-ready refusal is run again only while its operation is still executing in the store (no freeze, no other writer moved it on) and the activated epoch allows it, read afresh before each run.
-	StepRetryNotReadyRecheck Name = "step-retry-not-ready-recheck"
+	// StepRetryNotReadyDurable: a Delete step refused not ready is committed with its intent cleared and its refused runs counted, so that a later run (after the wait, a drain or a restart) starts it afresh under every step-start check, instead of deciding it by its goal, and the count bounds its runs across restarts.
+	StepRetryNotReadyDurable Name = "step-retry-not-ready-durable"
 	// StepRetryNotReadyDirtyDelete: only a Delete's step whose failure would be dirty (a Once or Irreversible step of the Delete began) is run again on a not-ready refusal, and never a Once step; any other not-ready refusal fails the operation as before.
 	StepRetryNotReadyDirtyDelete Name = "step-retry-not-ready-dirty-delete"
 	// StorageNotReadyRetryable: a storage step refused because its pool is not ready (definite) carries executor.ErrHostNotReady.
@@ -2518,6 +2518,6 @@ func All() []Name {
 		HelperNetWatchBridgeEvents, HelperNetWatchSetsDown, HelperNetWatchStartSync, HelperNetWatchResyncOnOverflow, HelperNetWatchOwnedOnly,
 		HelperNetForwardingConfiguredBridge, HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
-		StepRetryNotReadyRecheck, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
+		StepRetryNotReadyDurable, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
 	}
 }

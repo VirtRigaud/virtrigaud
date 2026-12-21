@@ -76,10 +76,12 @@ const (
 	// ReasonStepNotReady: a Delete's step was refused, definitely not
 	// performed, because something it depends on is not ready on the host
 	// (executor.ErrHostNotReady), after a Once or Irreversible step of the
-	// Delete began, and it was still refused when its runs again ran out
-	// (Options.NotReadyBudget). The Delete keeps holding its VM
-	// (OutcomeUnknown) for an operator's operation_release or
-	// operation_reinspect, instead of failing dirty for good.
+	// Delete began, and it was still refused when its runs ran out
+	// (Options.NotReadyAttempts). The Delete keeps holding its VM
+	// (OutcomeUnknown) instead of failing dirty for good: an operator's
+	// operation_release settles it (and is followed by a new Delete).
+	// operation_reinspect never does: the refused step is recorded not
+	// started (its intent cleared), so reinspection finds it not started.
 	ReasonStepNotReady = "step_not_ready"
 	// ReasonRunPanicked: the operation's runs panicked repeatedly, each one
 	// stopping the agent, and the operation was given up without running it
@@ -543,24 +545,12 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 		}
 	}
 
-	runErr, deadlineHit, err := s.runOnce(ctx, rec, i, op, 0)
+	runErr, deadlineHit, err := s.runOnce(ctx, rec, i, op, int(st.GetNotReadyRuns()))
 	if err != nil {
 		return false, err
 	}
 	if runErr != nil && ctx.Err() == nil && s.retriesNotReady(rec, i, runErr) {
-		if runErr, deadlineHit, err = s.runAgainWhileNotReady(ctx, rec, i, op, runErr); err != nil {
-			return false, err
-		}
-		if s.retriesNotReady(rec, i, runErr) && ctx.Err() == nil {
-			// Still refused not ready when the bound ran out. The step did
-			// nothing, but the Delete's earlier effects are on the host and
-			// a dirty failure would end the Delete for good (the manager
-			// sends no new Delete after it): the Delete keeps holding its
-			// VM, unknown, which an operator settles with
-			// operation_release (followed by a new Delete) or
-			// operation_reinspect.
-			return true, s.outcomeUnknown(ctx, rec, ReasonStepNotReady)
-		}
+		return s.refusedNotReady(ctx, rec, i)
 	}
 	if runErr == nil {
 		return false, s.markDone(ctx, rec, i, evidenceEffect)
@@ -626,103 +616,93 @@ func (s *Store) retriesNotReady(rec *pb.OpRecord, i int, runErr error) bool {
 		rec.GetIrrev() && !rec.GetSteps()[i].GetOnce()
 }
 
-// runAgainWhileNotReady runs step i of rec again while the executor refuses
-// it not ready (retriesNotReady), with a doubling wait (Options.
-// NotReadyAttempts, NotReadyBackoff, NotReadyBudget), and returns the last
-// run's answer: one that is not such a refusal, or the last refusal when
-// the bound ran out. A refused run did nothing (it is definite), so running
-// the step again is not a second effect; the step's intent stays as the
-// first run committed it, and nothing is committed between the runs.
-//
-// Before each run again the store reads the operation afresh, under its
-// lock: it must still be executing (no freeze, no re-enrolment, no operator
-// action and no other writer moved it on; the store is ready and not
-// quarantined), and the activated epoch must allow its step (host-scoped
-// fencing); an operation minted before a site restore is recorded
-// OutcomeUnknown{site_restore} instead (ErrSiteRestored). Otherwise nothing
-// runs: the error is returned and the run ends, leaving the step to the
-// runner's resumption or to recovery, which decide it by its goal only and
-// never run it again. The waits end when ctx does (ctx's error is returned).
-func (s *Store) runAgainWhileNotReady(ctx context.Context, rec *pb.OpRecord, i int, op executor.Operation,
-	runErr error) (error, bool, error) {
-	attempts, backoff, budget := s.opts.NotReadyAttempts, s.opts.NotReadyBackoff, s.opts.NotReadyBudget
+// ErrAwaitingHost is returned (wrapped in a *NotReadyWait) by Execute when
+// a Delete step was refused not ready and is to run again later
+// (retriesNotReady): the refusal is committed and the run ends, holding no
+// runner, so that a re-enrolment, a freeze or an operator action is never
+// held up by the wait.
+var ErrAwaitingHost = errors.New("a step waits for the host to be ready")
+
+// NotReadyWait is the error Execute returns when a Delete step was refused
+// not ready and runs again after After (the runner parks the operation for
+// that long, counting no failure, and calls Execute again).
+type NotReadyWait struct {
+	// Step is the step's name; Runs the refused runs so far.
+	Step string
+	Runs uint32
+	// After is how long to wait before the next run.
+	After time.Duration
+}
+
+// Error implements error.
+func (w *NotReadyWait) Error() string {
+	return fmt.Sprintf("step %s refused not ready (%d runs); run again in %s", w.Step, w.Runs, w.After)
+}
+
+// Unwrap returns ErrAwaitingHost.
+func (w *NotReadyWait) Unwrap() error { return ErrAwaitingHost }
+
+// NotReadyAfter returns how long a run ended by err waits before Execute is
+// called again, and whether err is such a wait (ErrAwaitingHost).
+func NotReadyAfter(err error) (time.Duration, bool) {
+	var w *NotReadyWait
+	if errors.As(err, &w) {
+		return w.After, true
+	}
+	return 0, false
+}
+
+// refusedNotReady commits a refusal of step i of rec that retriesNotReady
+// accepts. The refused run did nothing and the storage recorded nothing
+// (the refusal is definite), so the step's intent is cleared, honestly, and
+// its refused runs counted, in one commit: a later run of the operation (the
+// runner's after the wait, or recovery's after a restart) starts the step
+// afresh, under every check a step start has (a runnable record, the
+// activated epoch, a site restore), instead of deciding an irreversible
+// step in doubt by its goal. The count bounds the runs across runs of the
+// operation and restarts of the agent: at Options.NotReadyAttempts the
+// Delete is recorded OutcomeUnknown{step_not_ready} instead. Otherwise the
+// run ends with a *NotReadyWait.
+func (s *Store) refusedNotReady(ctx context.Context, rec *pb.OpRecord, i int) (bool, error) {
+	st := rec.GetSteps()[i]
+	st.NotReadyRuns++
+	attempts := s.opts.NotReadyAttempts
 	if attempts <= 0 {
 		attempts = DefaultNotReadyAttempts
 	}
-	if backoff <= 0 {
-		backoff = DefaultNotReadyBackoff
+	if !guard.Off(guard.StepRetryNotReadyDurable) {
+		st.Intent = false
 	}
-	if budget <= 0 {
-		budget = DefaultNotReadyBudget
+	if int(st.GetNotReadyRuns()) >= attempts {
+		// Still refused when the bound ran out. The step did nothing, but
+		// the Delete's earlier effects are on the host and a dirty failure
+		// would end the Delete for good (the manager sends no new Delete
+		// after it): the Delete keeps holding its VM, unknown, which an
+		// operator settles with operation_release (followed by a new
+		// Delete).
+		return true, s.outcomeUnknown(ctx, rec, ReasonStepNotReady)
 	}
-	budgetCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	deadlineHit := false
-	for retry := 1; retry < attempts; retry++ {
-		timer := time.NewTimer(backoff)
-		select {
-		case <-budgetCtx.Done():
-			timer.Stop()
-			if ctx.Err() != nil {
-				return runErr, deadlineHit, ctx.Err()
-			}
-			return runErr, deadlineHit, nil
-		case <-timer.C:
-		}
-		backoff = min(backoff*2, maxNotReadyBackoff)
-		if err := s.recheckBeforeRunAgain(ctx, rec); err != nil {
-			return runErr, deadlineHit, err
-		}
-		var err error
-		if runErr, deadlineHit, err = s.runOnce(ctx, rec, i, op, retry); err != nil {
-			return runErr, deadlineHit, err
-		}
-		if runErr == nil || ctx.Err() != nil || !s.retriesNotReady(rec, i, runErr) {
-			return runErr, deadlineHit, nil
-		}
+	s.mu.Lock()
+	err := s.saveOp(ctx, rec, nil)
+	s.mu.Unlock()
+	if err != nil {
+		return false, err
 	}
-	return runErr, deadlineHit, nil
+	return false, &NotReadyWait{Step: st.GetName(), Runs: st.GetNotReadyRuns(), After: s.notReadyWait(st.GetNotReadyRuns())}
 }
 
-// recheckBeforeRunAgain reads rec's operation afresh before a run again
-// (runAgainWhileNotReady): nil when it is still executing and the activated
-// epoch allows its step.
-func (s *Store) recheckBeforeRunAgain(ctx context.Context, rec *pb.OpRecord) error {
-	if guard.Off(guard.StepRetryNotReadyRecheck) {
-		return nil
+// notReadyWait is the wait after the n-th refused run: Options.
+// NotReadyBackoff doubled for each refusal after the first, at most
+// maxNotReadyBackoff.
+func (s *Store) notReadyWait(n uint32) time.Duration {
+	w := s.opts.NotReadyBackoff
+	if w <= 0 {
+		w = DefaultNotReadyBackoff
 	}
-	ref := refOf(rec)
-	s.mu.Lock()
-	if !s.ready || s.freezing.Load() || s.Lost() {
-		s.mu.Unlock()
-		return fmt.Errorf("run step again: %w", ErrNotReady)
+	for k := uint32(1); k < n && w < maxNotReadyBackoff; k++ {
+		w *= 2
 	}
-	cur := &pb.OpRecord{}
-	var ok, below bool
-	err := s.j.View(ctx, func(tx *journal.Tx) error {
-		var err error
-		if ok, err = get(tx, bucketOps, opKey(ref.EnrolmentID, ref.OpID), cur); err != nil || !ok {
-			return err
-		}
-		below, err = s.siteRestoredBelowTx(tx, cur)
-		return err
-	})
-	switch {
-	case err != nil:
-		s.mu.Unlock()
-		return fmt.Errorf("run step again: %w", err)
-	case !ok || cur.GetState() != StateExecuting:
-		s.mu.Unlock()
-		return fmt.Errorf("run step again: %w", ErrConcurrentChange)
-	case below:
-		// Recorded OutcomeUnknown{site_restore} by the commit.
-		err := s.saveOp(ctx, rec, nil)
-		s.mu.Unlock()
-		return err
-	}
-	rec.AdoptedEpoch = laterAdoption(rec.GetAdoptedEpoch(), cur.GetAdoptedEpoch())
-	s.mu.Unlock()
-	return s.epochAllowsResume(ctx, rec)
+	return min(w, maxNotReadyBackoff)
 }
 
 // resolveByInspection decides a step whose effect is in doubt. onceStep says
@@ -992,18 +972,16 @@ const (
 )
 
 // Defaults of the runs again of a step refused not ready
-// (Options.NotReadyAttempts, NotReadyBackoff and NotReadyBudget).
+// (Options.NotReadyAttempts and NotReadyBackoff).
 const (
-	// DefaultNotReadyAttempts is a safety cap on the runs of one step that
-	// keeps being refused not ready; the budget normally ends them first.
-	DefaultNotReadyAttempts = 40
-	// DefaultNotReadyBackoff is the wait before the second run; it doubles
-	// for each later one.
+	// DefaultNotReadyAttempts bounds the refused runs of one step: with the
+	// default waits (2, 4, 8, then 15 seconds) its 23 waits add up to about
+	// five minutes, longer than a storage pool's first two recovery retries
+	// after a restart.
+	DefaultNotReadyAttempts = 24
+	// DefaultNotReadyBackoff is the wait after the first refused run; it
+	// doubles for each later one.
 	DefaultNotReadyBackoff = 2 * time.Second
-	// DefaultNotReadyBudget bounds the time one step's runs again and their
-	// waits may take: longer than a storage pool's first two recovery
-	// retries after a restart.
-	DefaultNotReadyBudget = 5 * time.Minute
 )
 
 // maxNotReadyBackoff caps the wait between two runs of a step refused not
