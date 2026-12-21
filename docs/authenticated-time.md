@@ -287,7 +287,10 @@ oversized replies, excessive radius and round trip, skew between sources, quorum
 failure, two sources at one address, rollback below the floor, a floor that cannot be
 persisted, a corrupt floor file, a restart with restored state, a manager clock
 rollback, prolonged offline operation, and proofs in both protocols verified by the
-host's verifier. Every safety check has a mutation guard (`hack/agent-mutation.sh`)
+host's verifier. Malformed and oversized replies (empty, lying lengths or tag counts,
+truncated, extended, noise) are refused without a panic by the client, by evidence
+verification and by the host's proof check, and a fuzz target (`FuzzQueryReply`) checks
+that no reply is accepted that the pinned key did not sign for the request's nonce. Every safety check has a mutation guard (`hack/agent-mutation.sh`)
 that a test kills.
 
 `TestPublicRoughtimeSources` queries the public servers of the library's ecosystem

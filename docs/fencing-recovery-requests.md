@@ -960,6 +960,21 @@ names is not two independent sources.
   Roughtime servers with pinned keys, a quorum and a persisted floor, and time proofs
   the host verifies itself (see [Authenticated time](authenticated-time.md)). An HSM
   clock is not implemented.
+- **The reset custody runs alongside the manager.** The reset issuer's key
+  (`--dev-fencing-reset-issuer-file`) is read into the manager process, which mints every
+  RESET grant itself. It is a software key, not hardware-backed and not independent of
+  the manager: whoever controls the manager process, its Pod or node, or can read the key
+  file can sign RESET grants with it, and nothing at the host can tell those apart from
+  the custody's. What still stands between such an attacker and a host's clock floor is
+  what the host checks itself: the grant must carry a reset record signed by the batch
+  generation's authority issuer (which the ceremony principal certifies), naming two
+  distinct approvers, the host's own outstanding RESET challenge and the floor it
+  reported, with a reset floor near the host's wall clock; and the host then stays in
+  clock probation until a time proof from a pinned source independent of the reset's
+  custody sources agrees with it. With the development signer (the anchor key in the
+  manager) the manager can also sign that authority record, and nothing independent is
+  left. A production reset custody is a separate principal with its own key custody (see
+  [Not implemented yet](#not-implemented-yet)).
 - The custody reads its time from the same time sources the reset floor is read from.
 - A new enrolment does not start in probation, and carries no initial floor from
   custody's time: its first corroborated attestation sets the floor as before.
@@ -1598,6 +1613,14 @@ $ vrtg authority certify-approver --anchor-key-file anchor.key --anchor-cert-fil
 $ vrtg authority sign-approval --request tenant-a/delete-web-1-placement \
     --cert-file approver.crt --key-file approver.key --install-id <install id>
 ```
+
+**Anchor rotation.** An approval is verified against the grant anchors configured when
+it is checked, never against those configured when it was signed: at every evaluation
+(the manager's anchors) and at the host when the record arrives (its pinned anchors).
+Keep the old anchor configured beside the new one while approvals it certified are
+outstanding: once it is removed, those approvals stop counting at the next evaluation
+and a host that no longer pins it refuses a record carrying them. A request already
+consumed is not undone.
 
 Revoke a key by adding the SHA-256 digest of its public key to the revocation list
 (this revokes every certificate of that key):
