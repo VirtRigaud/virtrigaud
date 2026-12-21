@@ -1898,6 +1898,12 @@ const (
 	NetFilterLiveOrdered Name = "net-filter-live-ordered"
 	// CHNetStopOnInspection: a stop step resolved by inspection (or one whose VM was stopped already) stops the VM's NICs forwarding, under the VM's lock, before it counts as done.
 	CHNetStopOnInspection Name = "ch-net-stop-on-inspection"
+	// StepRetryNotReadyDurable: a Delete step refused not ready is committed with its intent cleared and its refused runs counted, so that a later run (after the wait, a drain or a restart) starts it afresh under every step-start check, instead of deciding it by its goal, and the count bounds its runs across restarts.
+	StepRetryNotReadyDurable Name = "step-retry-not-ready-durable"
+	// StepRetryNotReadyDirtyDelete: only a Delete's step whose failure would be dirty (a Once or Irreversible step of the Delete began) is run again on a not-ready refusal, and never a Once step; any other not-ready refusal fails the operation as before.
+	StepRetryNotReadyDirtyDelete Name = "step-retry-not-ready-dirty-delete"
+	// StorageNotReadyRetryable: a storage step refused because its pool is not ready (definite) carries executor.ErrHostNotReady.
+	StorageNotReadyRetryable Name = "storage-not-ready-retryable"
 	// CHNetReconcileStopsWithVMs: once the executor stops every VM (StopAll), the network reconcile acts on no VM any more.
 	CHNetReconcileStopsWithVMs Name = "ch-net-reconcile-stops-with-vms"
 	// CHNetNICActiveUnlessDenied: a NIC is reported not active only when its TAP is down or its filter is an intact deny-all.
@@ -2512,5 +2518,6 @@ func All() []Name {
 		HelperNetWatchBridgeEvents, HelperNetWatchSetsDown, HelperNetWatchStartSync, HelperNetWatchResyncOnOverflow, HelperNetWatchOwnedOnly,
 		HelperNetForwardingConfiguredBridge, HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
+		StepRetryNotReadyDurable, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
 	}
 }

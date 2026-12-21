@@ -115,6 +115,24 @@ type Options struct {
 	// InspectBudget is the total time of one probe's attempts (see
 	// InspectAttempts).
 	InspectBudget time.Duration
+	// NotReadyAttempts and NotReadyBackoff bound the runs of a Delete's
+	// step that the executor refuses definitely not performed because
+	// something it depends on is not ready on the host yet
+	// (executor.ErrHostNotReady, for example a storage pool whose recovery
+	// has not finished), once a Once or Irreversible step of the Delete
+	// began. Each refusal is committed (the step's intent cleared, its
+	// refused runs counted) and ends the run with a *NotReadyWait: the
+	// runner calls Execute again after NotReadyBackoff, doubled for each
+	// later refusal up to fifteen seconds, and recovery runs the step again
+	// after a restart. At NotReadyAttempts refused runs in all, counted
+	// across runs and restarts, the Delete is recorded
+	// OutcomeUnknown{step_not_ready}. The bound covers the waits; each run
+	// is bounded by its own step deadline besides. Zero uses
+	// DefaultNotReadyAttempts and DefaultNotReadyBackoff.
+	NotReadyAttempts int
+	// NotReadyBackoff is the wait after the first refused run (see
+	// NotReadyAttempts).
+	NotReadyBackoff time.Duration
 	// MaxStoreBytes is the store size above which new operations are
 	// refused. Zero uses DefaultMaxStoreBytes.
 	MaxStoreBytes int64
@@ -213,6 +231,12 @@ type StepEvent struct {
 	// Evidence is its answer: "present", "absent", "unknown" or "error".
 	Inspection bool
 	Evidence   string
+	// Retry is the number of the step's earlier runs that the executor
+	// refused not ready (executor.ErrHostNotReady; the stored
+	// Step.not_ready_runs): 0 for a step's first run, n for its run after n
+	// refusals. A refused run did nothing, so a run again is not a second
+	// effect.
+	Retry int
 }
 
 // AuditEvent describes one decision or state change. It holds identity fields

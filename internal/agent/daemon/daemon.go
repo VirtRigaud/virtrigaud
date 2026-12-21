@@ -1867,6 +1867,9 @@ func (d *daemon) auditEvent(ev opstore.AuditEvent) {
 // stepEvent logs an executor step's start and end: the trace an operator
 // (or a crash-recovery harness) reads to see which step an operation is in.
 //
+// retry is 0 for a step's first run and n for its run after n refusals not
+// ready (a refused run did nothing).
+//
 // A failed step, and a failed inspection of one, are also logged at WARN
 // with the error's redacted, bounded text (opstore.StepErrorText), the cause an
 // OutcomeUnknown{probe_error} or a failure reason alone does not tell.
@@ -1884,10 +1887,10 @@ func (d *daemon) stepEvent(ev opstore.StepEvent) {
 		phase = "end"
 	}
 	d.log.Info("operation step", "op_id", op, "vm", ev.VMUID, "kind", ev.Kind.String(),
-		"step", ev.Step, "index", ev.Index, "phase", phase, "failed", ev.Failed)
+		"step", ev.Step, "index", ev.Index, "phase", phase, "failed", ev.Failed, "retry", ev.Retry)
 	if ev.End && ev.Failed {
 		slog.New(logr.ToSlogHandler(d.log)).Warn("operation step failed", "op_id", op, "vm", ev.VMUID,
-			"kind", ev.Kind.String(), "step", ev.Step, "index", ev.Index, "error", ev.Err)
+			"kind", ev.Kind.String(), "step", ev.Step, "index", ev.Index, "retry", ev.Retry, "error", ev.Err)
 	}
 }
 

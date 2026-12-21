@@ -29,6 +29,7 @@ import (
 	"github.com/go-logr/logr"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
@@ -291,16 +292,23 @@ func (e *Error) Error() string {
 }
 
 // Unwrap returns executor.ErrNotPerformed (definite) or ErrInDoubt, and the
-// cause.
+// cause. A definite STORAGE_NOT_READY refusal (the pool is not ready: its
+// recovery has not finished, or it is not configured) also returns
+// executor.ErrHostNotReady: nothing was recorded, and the step may succeed
+// once the pool is ready.
 func (e *Error) Unwrap() []error {
 	head := ErrInDoubt
 	if e.Definite {
 		head = executor.ErrNotPerformed
 	}
-	if e.Err == nil {
-		return []error{head}
+	errs := []error{head}
+	if e.Definite && e.Reason == ReasonStorageNotReady && !guard.Off(guard.StorageNotReadyRetryable) {
+		errs = append(errs, executor.ErrHostNotReady)
 	}
-	return []error{head, e.Err}
+	if e.Err != nil {
+		errs = append(errs, e.Err)
+	}
+	return errs
 }
 
 // ReasonOf returns the closed reason of a step error, or "".

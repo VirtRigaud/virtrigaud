@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,6 +53,14 @@ type stubStore struct {
 	wake     chan struct{}
 	deposits [][]byte
 	payloads [][]byte
+	// notReady is how many calls (after the parks) return a NotReadyWait
+	// before the others; notReadyAfter is its wait (1 ms when zero).
+	notReady      int
+	notReadyAfter time.Duration
+	// returned, when set, receives a value each time a NotReadyWait is
+	// returned; completed, when set, is closed when Execute completes.
+	returned  chan struct{}
+	completed chan struct{}
 }
 
 func (s *stubStore) Execute(ctx context.Context, _ opstore.OpRef, payload []byte) (opstore.OpView, error) {
@@ -62,7 +71,19 @@ func (s *stubStore) Execute(ctx context.Context, _ opstore.OpRef, payload []byte
 		s.mu.Unlock()
 		return opstore.OpView{}, opstore.ErrAwaitingLedger
 	}
-	fail, panics, block := s.calls-s.parks <= s.fails, s.panics, s.block
+	if s.calls <= s.parks+s.notReady {
+		after, returned := s.notReadyAfter, s.returned
+		s.mu.Unlock()
+		if after == 0 {
+			after = time.Millisecond
+		}
+		if returned != nil {
+			defer func() { returned <- struct{}{} }()
+		}
+		return opstore.OpView{}, fmt.Errorf("execute: step storage-delete: %w",
+			&opstore.NotReadyWait{Step: "storage-delete", Runs: 1, After: after})
+	}
+	fail, panics, block := s.calls-s.parks-s.notReady <= s.fails, s.panics, s.block
 	s.mu.Unlock()
 	if panics {
 		panic("executor bug")
@@ -72,6 +93,9 @@ func (s *stubStore) Execute(ctx context.Context, _ opstore.OpRef, payload []byte
 	}
 	if fail {
 		return opstore.OpView{}, errors.New("store hiccup")
+	}
+	if s.completed != nil {
+		close(s.completed)
 	}
 	return opstore.OpView{State: opstore.StateCompleted}, nil
 }
@@ -155,6 +179,47 @@ func TestRunResumesThenSucceeds(t *testing.T) {
 	drain(t, p)
 	if calls, resolved := s.snapshot(); calls != 3 || resolved != "" {
 		t.Fatalf("calls %d, resolved %q", calls, resolved)
+	}
+}
+
+// TestRunWaitsOnHostNotReadyWithoutGivingUp: a step the store reports
+// refused not ready (ErrAwaitingHost) is waited for and run again, as often
+// as the store says, without counting a failure: the store bounds those
+// runs, never the runner's give-up.
+func TestRunWaitsOnHostNotReadyWithoutGivingUp(t *testing.T) {
+	s := &stubStore{notReady: 6, completed: make(chan struct{})}
+	p := runner.New(context.Background(), s, logr.Discard(), fast)
+	if err := p.Start(opstore.OpRef{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.completed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run did not complete")
+	}
+	drain(t, p)
+	if calls, resolved := s.snapshot(); calls != 7 || resolved != "" {
+		t.Fatalf("calls %d, resolved %q", calls, resolved)
+	}
+}
+
+// TestDrainEndsAHostNotReadyWait: a drain ends a run waiting for the host at
+// once (the pool's context is not cancelled): the drain does not wait out
+// the wait, and the step is not run again during it.
+func TestDrainEndsAHostNotReadyWait(t *testing.T) {
+	s := &stubStore{notReady: 100, notReadyAfter: time.Hour, returned: make(chan struct{}, 1)}
+	p := runner.New(context.Background(), s, logr.Discard(), fast)
+	if err := p.Start(opstore.OpRef{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-s.returned // the first run was refused; the run waits an hour
+	start := time.Now()
+	drain(t, p)
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("the drain waited out the wait")
+	}
+	if calls, resolved := s.snapshot(); calls != 1 || resolved != "" {
+		t.Fatalf("calls %d, resolved %q: the step ran again during the drain", calls, resolved)
 	}
 }
 

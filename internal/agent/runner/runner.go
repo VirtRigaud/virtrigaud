@@ -33,6 +33,11 @@ limitations under the License.
 // operation's VM busy: clearing it is an operator path that a later change
 // adds.
 //
+// A Delete step the store reports refused not ready (opstore.ErrAwaitingHost,
+// the refusal committed) is not a failure either: the run waits the time the
+// store gives (opstore.NotReadyAfter), counting no resumption and holding no
+// store runner, and calls Execute again; the store bounds those runs.
+//
 // An operation that the store's ledger gate parks (opstore.ErrAwaitingLedger,
 // opstore.ErrAwaitingRequest), or whose next step waits for an adoption
 // under the activated epoch (opstore.ErrAwaitingEpoch, host-scoped fencing),
@@ -147,6 +152,9 @@ type Pool struct {
 
 	mu       sync.Mutex
 	draining bool
+	// drained is closed when Drain is first called: a run waiting for the
+	// host (ErrAwaitingHost) ends at once instead of running again.
+	drained chan struct{}
 	// active holds the operations that have a run, so that a second start
 	// of one adds no run (and no parked goroutine) but only hands its
 	// request bytes to the store.
@@ -174,7 +182,7 @@ func New(ctx context.Context, store Store, log logr.Logger, opts Options) *Pool 
 	if opts.ParkRecheck <= 0 {
 		opts.ParkRecheck = DefaultParkRecheck
 	}
-	return &Pool{ctx: ctx, store: store, log: log, opts: opts, active: map[string]bool{}}
+	return &Pool{ctx: ctx, store: store, log: log, opts: opts, active: map[string]bool{}, drained: make(chan struct{})}
 }
 
 // runKey names ref in active.
@@ -260,6 +268,16 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 			}
 			failures, backoff, firstFailure = -1, p.opts.InitialBackoff, time.Time{}
 			continue
+		case errors.Is(err, opstore.ErrAwaitingHost):
+			// A Delete step refused not ready: the store committed the
+			// refusal (the step starts afresh on the next run) and gave
+			// the wait. Not a failure; the run holds nothing meanwhile.
+			after, _ := opstore.NotReadyAfter(err)
+			if !p.wait(ref, after, err) {
+				return
+			}
+			failures, backoff, firstFailure = -1, p.opts.InitialBackoff, time.Time{}
+			continue
 		case err == nil:
 			p.log.V(1).Info("operation run ended", "op_id", hex.EncodeToString(ref.OpID), "state", v.State.String(), "reason", v.Reason)
 			return
@@ -307,6 +325,25 @@ func (p *Pool) park(ref opstore.OpRef, wake <-chan struct{}, why error) bool {
 	return true
 }
 
+// wait waits d for the operation ref, whose step waits for the host to be
+// ready (opstore.ErrAwaitingHost); it returns false when the pool's context
+// ended or the pool drains (the refusal is committed: the next start's
+// recovery runs the step again), so a drain never waits for, nor runs, the
+// step.
+func (p *Pool) wait(ref opstore.OpRef, d time.Duration, why error) bool {
+	p.log.Info("operation step waits for the host to be ready", "op_id", hex.EncodeToString(ref.OpID), "in", d.String(), "why", why.Error())
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-p.ctx.Done():
+	case <-p.drained:
+	case <-t.C:
+		return true
+	}
+	p.log.Info("waiting operation left to the next start by the drain", "op_id", hex.EncodeToString(ref.OpID))
+	return false
+}
+
 // giveUp records the operation's outcome as unknown after its last failed
 // resumption.
 func (p *Pool) giveUp(ref opstore.OpRef, last error) {
@@ -324,6 +361,9 @@ func (p *Pool) giveUp(ref opstore.OpRef, last error) {
 // abandoned (the next start's recovery resolves its operation).
 func (p *Pool) Drain(ctx context.Context) bool {
 	p.mu.Lock()
+	if !p.draining {
+		close(p.drained)
+	}
 	p.draining = true
 	p.mu.Unlock()
 	done := make(chan struct{})

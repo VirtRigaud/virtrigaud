@@ -217,6 +217,15 @@ message Step {
   // the step returned (the cause of a probe_error outcome), bounded and
   // printable like error. Read by no decision.
   string inspect_error = 8;
+  // not_ready_runs counts the runs of the step that the executor refused
+  // definitely not performed because something the step depends on was not
+  // ready on the host yet (executor.ErrHostNotReady), for a Delete step run
+  // again on such a refusal. Each refusal is committed with the step's
+  // intent cleared (the refused run recorded nothing), so a resumption runs
+  // the step again, under the same checks as any step start, instead of
+  // deciding it by its goal; the count bounds those runs across runs of the
+  // operation and restarts of the agent.
+  uint32 not_ready_runs = 9;
 }
 
 // OpIdentity holds the identity fields of an operation, taken from its
