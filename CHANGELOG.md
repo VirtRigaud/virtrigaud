@@ -5,6 +5,22 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 13:55] - A Delete step refused while the host's storage is not ready is run again, not failed dirty for good (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/opstore/steps.go`, `store.go`: a Delete step that the executor refuses definitely not performed because something it depends on is not ready on the host yet (`executor.ErrHostNotReady`), after a once-only or irreversible step of the Delete began, is run again in the same run with a doubling wait (2 s, up to 15 s), bounded by 5 minutes and 40 runs (`Options.NotReadyBudget`, `NotReadyBackoff`, `NotReadyAttempts`). Before each run again the operation is read afresh: it must still be executing, with no freeze, and the activated epoch must allow its step. Otherwise nothing runs and the step is left to the runner or to recovery, which decide an irreversible step by its goal only. A Delete still refused at the bound is recorded `OUTCOME_UNKNOWN{step_not_ready}` (new reason). It keeps holding its VM, and `operation_release` or `operation_reinspect` settles it. Before this change it ended `FAILED_DIRTY{not_performed}`, after which the manager sent no new Delete and `operation_release` refused the terminal operation. Once-only steps, other kinds and refusals before any irreversible step keep their earlier outcome. Mutation guards `step-retry-not-ready-recheck` and `step-retry-not-ready-dirty-delete`.
+- `internal/agent/executor/executor.go`, `internal/agent/storage/binding/api.go`: new `executor.ErrHostNotReady`, carried only by a definite `STORAGE_NOT_READY` storage refusal (nothing was recorded). A refusal held in doubt never carries it (guard `storage-not-ready-retryable`).
+- `internal/agent/daemon/daemon.go`, `test/agent-lab/ch-boot/op-audit.sh`: the `operation step` trace line carries `retry`. `op-audit.sh` counts a run again apart (`+Nr`), not as a repeated start.
+- `docs/per-host-agent-development.md`, `docs/fencing-recovery-requests.md`, `test/agent-lab/ch-boot/README.md`: document the runs again, the bound, the `step_not_ready` reason and its operator path.
+
+### Why
+After a power loss on a slow host, a resumed Delete reached its storage-delete step after the kill while the storage pool's recovery was still waiting for the VM scope to verify. The step was refused not ready and the Delete ended dirty, with no new attempt and no way to settle it short of orphan-on-delete or force-delete.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+
 ## [2026-12-21 06:30] - libvirt applies a VM's static IP settings (#696)
 **Author:** @wrkode (William Rizzo)
 

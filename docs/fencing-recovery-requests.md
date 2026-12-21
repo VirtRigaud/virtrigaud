@@ -984,7 +984,9 @@ names is not two independent sources.
 
 A VM operation that a host in fencing mode cannot prove done or not done (a power loss or
 crash in the middle of a step whose effect inspection could not establish, a step past its
-deadline, a run given up, a site restore) is recorded `OutcomeUnknown` at the host. The
+deadline, a run given up, a site restore, or a Delete whose step after its kill was refused
+because the host's storage was still not ready after five minutes of runs again,
+`step_not_ready`) is recorded `OutcomeUnknown` at the host. The
 record keeps the VM busy at the host: every later operation of the VM, a Delete included,
 is refused `VM_BUSY`. The manager holds the VM with `Ready=False/OperationOutcomeUnknown`
 and the reason the host signed (for example `witness_no_effect`), and asks the host about

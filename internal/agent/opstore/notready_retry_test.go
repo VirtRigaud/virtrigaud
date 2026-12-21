@@ -57,6 +57,7 @@ func newNotReadyHarness(t *testing.T, backoff, budget time.Duration, attempts in
 		o.NotReadyBackoff = backoff
 		o.NotReadyBudget = budget
 		o.NotReadyAttempts = attempts
+		o.InspectBackoff = time.Millisecond
 		o.StepTrace = func(ev opstore.StepEvent) {
 			h.mu.Lock()
 			h.events = append(h.events, ev)
@@ -117,6 +118,47 @@ func TestExecute_DeleteStepRefusedNotReadyIsRunAgain(t *testing.T) {
 	}
 	if got := h.starts("kill"); got[0] != 1 || len(got) != 1 {
 		t.Fatalf("kill starts %v, want one first run", got)
+	}
+}
+
+// The resumed Delete after a power loss on a slow host: the stop step's
+// run fails in doubt because the VM scope is not verified yet, its
+// inspection fails the same way and then reads the VM stopped, the kill
+// runs (on verified evidence), and the storage-delete is refused not ready
+// until the pool's recovery finishes. The Delete completes; nothing runs
+// on unverified evidence and nothing has an effect twice.
+func TestExecute_ResumedDeleteOnASlowHostCompletes(t *testing.T) {
+	h := newNotReadyHarness(t, time.Millisecond, 10*time.Second, 0)
+	r := h.deleteOf()
+	h.exec.fail["stop"] = errors.New("vmmfence: no-VMM evidence unknown: the VM scope is not verified")
+	h.exec.probeFailures, h.exec.probeErr = 2, errors.New("vmmfence: no-VMM evidence unknown: the VM scope is not verified")
+	h.exec.present[effKey(r.OpID, "stop")] = true // the VM is found stopped once the scope is verified
+	h.exec.refuse["storage-delete"] = 2
+	v := h.run(r)
+	if v.State != opstore.StateCompleted {
+		t.Fatalf("state %v{%s}, want completed", v.State, v.Reason)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var order []string
+	for _, ev := range h.events {
+		switch {
+		case ev.Kind != kDelete:
+		case ev.Inspection:
+			order = append(order, ev.Step+":inspection:"+ev.Evidence)
+		case !ev.End:
+			order = append(order, fmt.Sprintf("%s:start:%d", ev.Step, ev.Retry))
+		}
+	}
+	want := []string{"stop:start:0", "stop:inspection:present", "kill:start:0", "storage-delete:start:0",
+		"storage-delete:start:1", "storage-delete:start:2"}
+	if fmt.Sprint(order) != fmt.Sprint(want) {
+		t.Fatalf("trace %v, want %v", order, want)
+	}
+	for _, st := range []string{"kill", "storage-delete"} {
+		if n := h.exec.runs[effKey(r.OpID, st)]; n != 1 {
+			t.Fatalf("step %s performed %d times, want 1", st, n)
+		}
 	}
 }
 

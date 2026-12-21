@@ -1093,8 +1093,10 @@ store, the anchor log, the logs, an error or an answer.
 
 Each step the executor runs is logged when it starts and when the executor
 returns (`operation step`: `op`, `vm`, `kind`, `step`, `index`, `phase`
-`start` or `end`, and `failed`). The line is a trace for operators and test
-harnesses only: it is not stored and decides nothing.
+`start` or `end`, `failed`, and `retry`: 0 for the step's first run, `n` for
+its `n`-th run again after a not-ready refusal, see below). The line is a
+trace for operators and test harnesses only: it is not stored and decides
+nothing.
 
 A step that fails is also logged at WARN (`operation step failed`, with
 `error`), and so is a failed inspection or goal check of a step (`operation
@@ -1144,6 +1146,41 @@ backoff for at least the longest step deadline; only then is its outcome
 recorded unknown (`run_failed`). A run that panics is counted durably, and
 the agent stops so that its next start's recovery resolves the step; after
 three panicked runs the operation is not run again (`run_panicked`).
+
+**A Delete step refused not ready.** After a power loss a host can resume a
+Delete before something its steps depend on is ready again: a storage pool
+whose start-up recovery has not finished (on a slow host, for example while
+the VM scope's no-VMM evidence cannot be read yet, the bindings' recovery
+fails and is retried a minute later). The storage-delete step is then
+refused definitely not performed (`STORAGE_NOT_READY`, which carries
+`executor.ErrHostNotReady`; nothing was recorded). When such a refusal comes
+after a once-only or irreversible step of the Delete began (the kill), so
+that failing now would end the Delete dirty, the store runs the same step
+again in the same run, with a doubling wait (2 seconds, then up to 15), for
+at most 5 minutes and 40 runs (`Options.NotReadyBudget`,
+`NotReadyBackoff`, `NotReadyAttempts`). Before each run again it reads the
+operation afresh: it must still be executing (no freeze, no re-enrolment,
+nothing else moved it on) and the activated epoch must allow its step;
+otherwise nothing runs and the step is left to the runner's resumption or
+to recovery, which decide an irreversible step by its goal only and never
+run it again (guard `step-retry-not-ready-recheck`). A refused run did
+nothing, so a run again is not a second effect, and each run's own checks
+still apply (the storage delete still needs positive no-VMM evidence and
+the kill confirmed). A step that succeeds ends the Delete as usual. A step
+still refused when the bound runs out ends the Delete
+`OUTCOME_UNKNOWN{step_not_ready}`: it keeps holding the VM, and an approved
+`operation_release` (after which the manager sends a new Delete) or
+`operation_reinspect` settles it (see
+[fencing-recovery-requests.md](fencing-recovery-requests.md#operations-held-with-their-outcome-unknown)).
+Only a Delete is run again this way, never a once-only step (guard
+`step-retry-not-ready-dirty-delete`): any other not-ready refusal ends its
+operation as before, clean when no once-only or irreversible step began
+(the manager sends a new attempt), dirty with `not_performed` otherwise.
+A step whose run fails in doubt on evidence that cannot be read yet (a stop
+or kill whose VMM scan reports the VM scope not verified) is not run again:
+it is decided by its inspection or goal check, which is itself retried for up
+to a minute while it cannot read its evidence, and ends `probe_error` when
+it never can.
 
 **Which outcomes hold the VM.** An operation that is not over, an unknown
 outcome, and a dirty failure whose effect was in doubt hold their VM: any
@@ -1195,6 +1232,7 @@ secret, a path or an address.
 | `provider_changed` | `RETIRED` or `OUTCOME_UNKNOWN` | A re-enrolment froze the operation. |
 | `run_failed` | `OUTCOME_UNKNOWN` | Its runs failed on store errors for longer than the longest step deadline. |
 | `run_panicked` | `OUTCOME_UNKNOWN` | Its runs panicked three times, each stopping the agent; it is not run again. |
+| `step_not_ready` | `OUTCOME_UNKNOWN` | A Delete's step after its kill (or another once-only or irreversible step) was refused definitely not performed because something it depends on was not ready on the host (a storage pool still recovering), and was still refused when its runs again ran out (5 minutes by default). Settled by `operation_release` or `operation_reinspect`. |
 
 An `OUTCOME_UNKNOWN` operation keeps its VM busy. Clearing it, once an operator
 has established what happened, is an operator path that a later change adds.
