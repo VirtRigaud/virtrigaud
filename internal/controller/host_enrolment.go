@@ -879,7 +879,11 @@ func (e enrolmentRecord) withAnswerKeyOf(rec hostidentity.Record) enrolmentRecor
 // enrolment state is st must bind a host answer key: the manager requires
 // one for every host, or the Host's current enrolment binds one, which a
 // re-enrolment may not drop (no silent downgrade to answers signed with the
-// host key).
+// host key). The second rule lives in the Host's enrolment state only: it is
+// lost when the Host is replaced (a new uid starts with no state), and a
+// manager from before this change neither keeps nor enforces it during a
+// mixed-version rollout. A deployment that relies on the answer key sets
+// --dev-host-enrolment-require-answer-key.
 func requireAnswerKey(cfg *HostEnrolmentConfig, st *hostEnrolmentState) bool {
 	if cfg != nil && cfg.RequireAnswerKey {
 		return true

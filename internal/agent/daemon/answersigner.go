@@ -54,10 +54,9 @@ func (d *daemon) bindAnswerSigner(ctx, run context.Context, id *trust.Identity, 
 	if !config.DevBuild || cfg.AnswerSignerSocket == "" {
 		return errAnswerSignerNotConfigured
 	}
-	if cfg.AnswerSignerKeyFile != "" {
-		if err := hostcheck.CheckHostKeyUnreadable(d.o.Probe, cfg.PKIDir(), cfg.AnswerSignerKeyFile); err != nil {
-			return fmt.Errorf("host answer key: %w", err)
-		}
+	// Never skipped: an empty key file is refused by the check itself.
+	if err := hostcheck.CheckHostKeyUnreadable(d.o.Probe, cfg.PKIDir(), cfg.AnswerSignerKeyFile); err != nil {
+		return fmt.Errorf("host answer key: %w", err)
 	}
 	uid := d.answerSignerUID
 	if uid == nil {

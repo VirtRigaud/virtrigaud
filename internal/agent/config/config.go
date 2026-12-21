@@ -278,6 +278,12 @@ func (c *Config) Validate() error {
 	if c.AnswerSignerSocket != "" && c.AnswerSignerUser == "" {
 		return fmt.Errorf("--%s is empty", FlagAnswerSignerUser)
 	}
+	if c.AnswerSignerSocket != "" && c.AnswerSignerKeyFile == "" {
+		// The agent refuses to start when it can read the answer key; with no
+		// file named, that check cannot run.
+		return fmt.Errorf("--%s is empty: with --%s, the agent must check that it cannot read the host answer key",
+			FlagAnswerSignerKeyFile, FlagAnswerSignerSocket)
+	}
 	if c.DrainTimeout <= 0 {
 		return fmt.Errorf("--%s must be positive", FlagDrainTimeout)
 	}

@@ -6388,7 +6388,17 @@ The re-key retires the old enrolment through the existing re-key flow (its
 keys become previous pins and are never accepted again). Once a Host's current
 enrolment binds an answer key, the manager refuses a later certificate
 request for it that binds none, so a re-enrolment cannot drop it silently;
-`--dev-host-enrolment-require-answer-key` refuses one for every host.
+`--dev-host-enrolment-require-answer-key` refuses one for every host. The
+per-Host rule is kept in the Host's enrolment state only: a replaced Host (a
+new uid) starts without it, and a manager from before this change does not
+enforce it during a mixed-version rollout. **A deployment that relies on the
+answer key sets `--dev-host-enrolment-require-answer-key`.**
+
+`--answer-signer-socket` needs `--answer-signer-key-file` (an empty value is a
+configuration error): the agent refuses to start when it can read that file.
+`vrtg-agent.service` is ordered after `vrtg-agent-answer-signer.service` but
+does not want it; enable the answer signer's unit on the hosts enrolled with an
+answer key.
 
 **What it does and does not protect against.** A root compromise of the host,
 or of the answer signer's user, still wins: either can read the key or ask
