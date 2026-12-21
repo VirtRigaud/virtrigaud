@@ -41,6 +41,21 @@ const (
 	compactEveryCycle = 40
 )
 
+// evidenceKeys returns the number of op_id tombstones, attempt marks and VM
+// tombstones the store holds: the evidence compaction must never drop.
+func evidenceKeys(h *harness) map[string]int {
+	st := h.s.Journal().BucketStats()
+	return map[string]int{"tombstones": st["tombstones"].Keys, "attempts": st["attempts"].Keys,
+		"vm_tombstones": st["vm_tombstones"].Keys}
+}
+
+// The live size admission compares with the threshold counts bbolt pages, and
+// any commit can move it by a page either way as pages split, merge or are
+// freed, whatever records it writes. The store is "full" by a page or two
+// when the churn stops, so the test asserts Full() only where nothing has
+// been committed since admission refused for it, and asserts what must be
+// kept (records) everywhere else.
+
 // totalRuns is the number of successful executor runs of every step of every
 // operation so far: what the "world" saw happen.
 func totalRuns(h *harness) int {
@@ -170,12 +185,13 @@ churn:
 		}
 	}
 	require.NotZero(t, refusedAt, "the store never reached its threshold in %d lifecycles", capacityMaxCycles)
-	compactAll(t, h)
+	// Admission refused right after a compaction and a trim, and nothing has
+	// been committed since: the store is above its threshold now.
 	full := h.s.Journal().LiveSize()
 	perLifecycle := float64(full-live0) / float64(len(done))
 	t.Logf("store full after %d lifecycles (%d operations): live size %d B of a %d B threshold, %.0f B per lifecycle kept",
 		len(done), ops, full, capacityLimit, perLifecycle)
-	require.True(t, h.s.Capacity().Full(), "compaction brought the store below its threshold: it dropped evidence it must keep")
+	require.True(t, h.s.Capacity().Full(), "admission refused STORE_FULL for a store below its threshold")
 	stats := h.s.Journal().BucketStats()
 	assert.LessOrEqual(t, stats["audit"].Keys, capacityAudit, "the audit window is bounded")
 	assert.LessOrEqual(t, stats["journal.chain"].Keys, 2*int(journal.DefaultCheckpointEvery)+1, "the chain is bounded")
@@ -208,13 +224,16 @@ churn:
 			wantRefusal(t, h.admit(conflict), opstore.RefusalOpIDConflict)
 		}
 	}
-	compactAll(t, h)
-	assert.True(t, h.s.Capacity().Full(), "still full: compaction never drops tombstones")
 	assert.Equal(t, runs, totalRuns(h), "nothing ran while the store was full")
+	// Compaction never drops the evidence that fills the store.
+	evidence := evidenceKeys(h)
+	compactAll(t, h)
+	assert.Equal(t, evidence, evidenceKeys(h), "compaction dropped op_id tombstones, attempt marks or VM tombstones")
 
 	// Maintenance, at the threshold: re-key. Reenrol crashes between the
 	// freeze and the activation, and is called again after the restart.
 	prev := h.enrol
+	prevBefore, _, _ := rawRecords(t, h, prev)
 	next := opstore.Enrolment{HostID: "host-1", ID: rid(), ProviderUID: h.provider, StartEpoch: h.start + 1}
 	h.crash = &journaltest.Crasher{Point: opstore.PointMidReenrolment, N: 1}
 	require.ErrorIs(t, h.s.Reenrol(ctx, next), journal.ErrCrashed)
@@ -227,10 +246,18 @@ churn:
 	assert.Equal(t, runs, totalRuns(h), "nothing ran after the interrupted re-enrolment")
 	require.NoError(t, h.s.Reenrol(ctx, next), "re-enrolment of a full store")
 	h.enrol, h.start = next.ID, next.StartEpoch
-	assert.True(t, h.s.Capacity().Full(), "the predecessor's records are kept until the freeze is confirmed")
-	// Until the confirmation the predecessor's op_ids are still answered.
-	d := h.admit(done[0].ops[0])
-	require.Equal(t, opstore.OutcomeKnown, d.Outcome, "a frozen predecessor's op_id: %+v", d)
+	// The predecessor's records are kept until the freeze is confirmed: the
+	// freeze removes none of them (it adds the retired operation's
+	// tombstone). Its op_ids are still answered from them.
+	prevAfter, _, _ := rawRecords(t, h, prev)
+	assert.GreaterOrEqual(t, prevAfter, prevBefore, "the re-enrolment removed records of the predecessor before its freeze was confirmed")
+	for _, lc := range []lifecycle{done[0], done[len(done)/2], done[len(done)-1]} {
+		for _, r := range lc.ops {
+			d := h.admit(r)
+			require.Equal(t, opstore.OutcomeKnown, d.Outcome, "a frozen predecessor's op_id: %+v", d)
+			assert.True(t, d.Op.Tombstoned, "answered from its tombstone")
+		}
+	}
 	v, ok := h.lookup(openOp)
 	require.True(t, ok)
 	assert.Equal(t, opstore.StateRetired, v.State, "the open operation is retired by the freeze on the full store")

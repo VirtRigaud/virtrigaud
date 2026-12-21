@@ -5,6 +5,21 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 04:02] - Deterministic agent store capacity test (test only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/opstore/retention_capacity_test.go`: `TestRetention_PressureRefusalRekeyRecovery` asserted that the store was still above its size threshold after later commits: a compaction with an audit trim, and the re-enrolment freeze, neither of which removes the evidence that fills the store. The live size counts bbolt pages, and the churn stops with the store one page above the threshold. Any commit can move that size by a page either way, as pages split, merge or are freed, so with the random ids the assertion failed in about one run in many. The test now asserts `Full()` only where no commit has been made since admission refused `STORE_FULL`. Elsewhere it asserts the guarantee itself: compaction keeps every op_id tombstone, attempt mark and VM tombstone; the re-enrolment removes no record of the predecessor before its freeze is confirmed; and the predecessor's op_ids are still answered from their tombstones. No product code changes.
+
+### Why
+The test failed once in a full package run, although nothing dropped a record: the store had fallen below its threshold by one page.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 03:35] - A separate host answer key, signed by a process that never terminates TLS (development builds only)
 **Author:** @wrkode (William Rizzo)
 
