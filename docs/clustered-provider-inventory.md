@@ -1074,7 +1074,10 @@ resizing to 8 vCPU and 8192 MiB exceeds the free capacity of its host kvm-01; th
 4 vCPU and 8192 MiB and the resize is retried (next check in 30s)
 ```
 
-The resize is retried after 30 s, 1 min, then every 2 min. Only the resources
+The resize is retried after 30 s, 1 min, then every 2 min, for as long as the
+spec asks for it; once it is withdrawn the condition becomes
+`Reconfiguring=False/ResizeWithdrawn` and nothing is retried (see
+[A withdrawn resize](#a-withdrawn-resize)). Only the resources
 that grow are checked. The host's health and cordon do not matter, because a
 resize does not move the VM. A VM whose host is not registered as a `Host`, or
 whose `HostPool` is missing or belongs to another Provider, cannot be resized
@@ -1120,7 +1123,9 @@ counted nowhere:
    manager stopped after sending the `Reconfigure`), a resize refused before
    it was sent (such as `InheritedAdmissionOverCapacity`, whose refusal may
    have replaced an earlier attempt's open outcome), no condition at all, or a
-   reason this release does not know.
+   reason this release does not know. When the resize has been withdrawn, the
+   manager obtains that confirmation itself (see
+   [A withdrawn resize](#a-withdrawn-resize)).
 
 **What this guarantees, and what it does not.** A `Reconfigure` is never sent
 without a stored reservation, and a reservation is released only on a
@@ -1129,33 +1134,92 @@ fence the provider: a paused previous leader can send a `Reconfigure` it
 admitted before it notices it lost its lease (see
 [Admissions inherited from an earlier manager](#admissions-inherited-from-an-earlier-manager)).
 
-##### A withdrawn resize can keep its reservation indefinitely
+<a id="a-withdrawn-resize-can-keep-its-reservation-indefinitely"></a>
 
-Setting the VM's size back in its spec withdraws a resize but does **not**
-necessarily release its reservation. With the spec back at the recorded size
-nothing is sent, so nothing can confirm the reservation's outcome. It then
-stays, and keeps counting against the host, when the last `Reconfiguring`
-reason is one the manager does not retry by itself:
+##### A withdrawn resize
 
-- `ValidationError`, `InsufficientHostCapacity` or
-  `InheritedAdmissionOverCapacity` (a later step was refused after the
-  reservation was stored);
-- `ResizeReserved` (the manager stopped before recording the outcome, and a
-  new manager found the resize already withdrawn).
+Setting the VM's size back in its spec withdraws a resize. With the spec back
+at the recorded size (`status.currentResources`) there is nothing left to
+resize, but a `Reconfigure` sent under the reservation may still have been
+sent and its outcome never recorded: the `Reconfiguring` condition records
+only the latest outcome, so a later refusal (`ValidationError`,
+`InsufficientHostCapacity`, `InheritedAdmissionOverCapacity`, ...) or a
+manager restart (`ResizeReserved`) can hide it. Neither a timer nor a
+`Describe` at the recorded size proves that nothing can still apply. So the
+manager **confirms the recorded size with the provider** before it releases
+the reservation:
 
-After `ProviderError` or `ResizePendingPowerOff` the manager sends the
-`Reconfigure` again by itself, so a confirmed result still releases it.
+1. In a reconcile in which the VM needs no reconfigure, no reconfigure task is
+   outstanding and the reservation is not already settled, the manager sends a
+   `Reconfigure` at the recorded size, under the reservation. It asks for
+   nothing beyond the recorded size, which counts on its own, so it needs no
+   capacity admission, and an inherited reservation is not re-checked for it.
+   It is held like any other resize: while the provider does not report
+   `supportsHonestReconfigure`, and while the VM runs with a recorded size
+   above its spec (`ShrinkPendingPowerOff`, below).
+2. The libvirt provider's `Reconfigure` is synchronous and declarative, and a
+   clustered one runs one at a time per domain in the provider process: once
+   the confirmation has answered, every earlier `Reconfigure` that process
+   accepted for the VM has ended, and the domain is at the recorded size. The
+   answer is recorded as for any `Reconfigure`; a success sets
+   `Reconfiguring=False/ReconcileSuccess`.
+3. The reservation is then released exactly as in step 4 above: in a later
+   reconcile whose `Describe` reported the VM's vCPUs and memory maximum,
+   which first raise the recorded size to whatever the VM holds.
 
-No timer releases a reservation whose outcome is unresolved: expiring it
-could free room that a `Reconfigure` sent earlier may still use. It is
-released by the next resize the provider confirms, or when the VM is
-deleted. Until a recovery mechanism exists (one that can prove no
-`Reconfigure` sent under the reservation can still execute), **do not remove
-it by hand** unless you have established, exactly as for a held admission
-below, that every manager and provider process that might have sent or
-received a `Reconfigure` for the VM has exited, that nothing for the VM still
-runs on its host, and that the domain's vCPUs and maximum memory are no more
-than its recorded size. VirtRigaud cannot check any of this for you.
+Anything less keeps the reservation, and it keeps counting:
+
+- The confirmation fails, or its answer is lost (`ProviderError`): it is sent
+  again on the failure backoff (5 s doubling to 5 min). A provider busy with
+  an earlier operation on the same domain answers that it did not perform the
+  call, which is retried the same way.
+- The reconfigure request cannot be built (`ValidationError`, for example an
+  invalid `VMClass`): nothing is sent, so nothing confirms. Fix the
+  request; the confirmation then goes out.
+- `Describe` shows the VM holds more than its spec (an earlier `Reconfigure`
+  did apply): the recorded size is raised to it, the VM now asks for a
+  shrink, and a running VM is not shrunk (`ShrinkPendingPowerOff`). The
+  reservation stays until the VM is powered off and the shrink is confirmed.
+- The provider answers the confirmation with a task (an asynchronous
+  `Reconfigure`): an asynchronous answer proves nothing about an earlier
+  operation the provider may still complete. The task is followed to its end
+  and the VM gets `Reconfiguring=False/ResizeConfirmAsync`; the reservation
+  stays until a later resize the provider confirms, or the VM's deletion, and
+  the confirmation is not sent again by itself. No built-in clustered provider
+  answers this way.
+- A Provider that requires operation identity (the development-only
+  `cloudhypervisor` type) is not offered this recovery: its reservation
+  stays as before.
+
+No timer releases a reservation, and **do not remove one by hand** unless you
+have established, exactly as for a held admission below, that every manager
+and provider process that might have sent or received a `Reconfigure` for the
+VM has exited, that nothing for the VM still runs on its host, and that the
+domain's vCPUs and maximum memory are no more than its recorded size.
+VirtRigaud cannot check any of this for you.
+
+**What the confirmation does not cover.** The ordering in step 2 holds within
+one provider process; it does not fence a paused previous leader, which can
+still send a `Reconfigure` it admitted before it noticed it lost its lease
+(the same limit as every other release, see
+[What this guarantees, and what it does not](#durable-resize-reservation)).
+Should such a call apply after the release, the next `Describe` raises the
+VM's recorded CPU and memory ceiling to what it holds, so it counts again from
+then on; until that `Describe`, its host can be over-committed by that growth.
+A provider image older than this release does not serialize its
+`Reconfigure`s per domain, so a confirmation is not ordered after an earlier
+call that provider process is still running.
+
+A refusal of a resize that reserved nothing (no `resizeReservation` stored:
+`InsufficientHostCapacity`, `PlacementError`, `ShrinkPendingPowerOff`,
+`InheritedAdmissionOverCapacity` or `ValidationError`) needs no confirmation:
+nothing was sent. Once the resize is withdrawn, the next reconcile replaces it
+with `Reconfiguring=False`, reason `ResizeWithdrawn` ("the resize was
+withdrawn: ... nothing is pending or retried"), without a provider call, a
+reservation or a capacity assumption; the VM's phase and `Ready` do not
+change. An unresolved outcome (`ProviderError`, `ResizePendingPowerOff`,
+`RestartRequired`, `ProviderLacksHonestReconfigure`, `ResizeReserved`,
+`ResizeConfirmAsync`, any `Reconfiguring=True`) is never replaced this way.
 
 After a restart, a VM whose reservation covers its requested size has its
 `Reconfigure` sent (again) under it without a new admission: the libvirt
@@ -1220,9 +1284,10 @@ that a `Create` or `Clone` sent by an earlier manager cannot still complete.
    `status.placement.pendingHost` (the VM is then scheduled again), for example
    `kubectl patch vm <name> -n <ns> --subresource=status --type=json -p '[{"op":"remove","path":"/status/placement/pendingHost"}]'`,
    and check the old host once more afterwards. A held resize is withdrawn by
-   setting the VM's size back in its spec, which sends nothing; it does not
-   release the reservation, which keeps counting
-   ([A withdrawn resize can keep its reservation indefinitely](#a-withdrawn-resize-can-keep-its-reservation-indefinitely)).
+   setting the VM's size back in its spec: the manager then confirms the
+   recorded size with the provider and releases the reservation only on that
+   confirmation ([A withdrawn resize](#a-withdrawn-resize)); do not clear it
+   yourself.
 4. If the outcome stays uncertain, keep the record: it only over-reserves.
    Investigate, or isolate the execution path (cordon the host, stop the
    provider for it) until the outcome is known.

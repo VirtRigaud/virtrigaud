@@ -195,6 +195,12 @@ kept. Per outcome above:
 - **RestartRequired**, **Failed**, a reconfigure task in flight, or a result
   without the honest marker: the reservation stays, whatever the backoff or a
   restart of the manager, until a later `Reconfigure` is applied and confirmed.
+- **Withdrawn** (the spec is set back to the recorded size while the
+  reservation is held): the manager sends a `Reconfigure` at the recorded size
+  and releases the reservation once it is applied and a `Describe` reported
+  the VM's size, as above. A confirmation answered with a task keeps the
+  reservation (`Reconfiguring=False/ResizeConfirmAsync`). See
+  [A withdrawn resize](clustered-provider-inventory.md#a-withdrawn-resize).
 
 ## Providers without the honest result
 

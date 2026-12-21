@@ -1546,7 +1546,8 @@ follows; A2's `pendingHost` is its prerequisite.
 >   which the `Reconfigure` was sent and its outcome never recorded. A
 >   reservation whose `Reconfigure` was confirmed authorizes nothing more: a
 >   further growth is admitted again and written again before it is sent.
-> - **A withdrawn resize can keep its reservation indefinitely.** With the
+> - **A withdrawn resize can keep its reservation indefinitely** *(superseded by
+>   the amendment of 2026-12-21 below)*. With the
 >   spec set back to the recorded size nothing is sent, so a reservation whose
 >   last reason is `ValidationError`, `InsufficientHostCapacity`,
 >   `InheritedAdmissionOverCapacity` or `ResizeReserved` is never confirmed
@@ -1563,6 +1564,49 @@ follows; A2's `pendingHost` is its prerequisite.
 >   recorded after it. It does not fence a paused previous leader, which can
 >   still send a `Reconfigure` it admitted before noticing it lost its lease
 >   (provider-side fencing, not implemented).
+>
+> *(Amended 2026-12-21, withdrawn resize recovery.)* A reservation whose resize
+> was withdrawn (the spec asks for the recorded size again) is recovered by a
+> confirming `Reconfigure` at the recorded size, not by a TTL, a `Describe`
+> alone or a new status field. No API field or gRPC message changes.
+>
+> - **Release rule unchanged.** The confirmation is sent under the reservation
+>   when the VM needs no reconfigure, no reconfigure task is outstanding and
+>   the outcome is not already settled; the reservation is then released by the
+>   existing settlement rule: `Reconfiguring=False/ReconcileSuccess` recorded
+>   after the reservation (here, by the confirmation), no task, and a
+>   `Describe` that reported the vCPUs and memory maximum. Every reason that
+>   used to strand a reservation (`ValidationError`,
+>   `InsufficientHostCapacity`, `InheritedAdmissionOverCapacity`,
+>   `ResizeReserved`, no condition, an unknown reason) is recovered this way.
+> - **Why a confirmation is evidence.** It asks for nothing beyond the
+>   recorded size, which counts on its own, so it needs no admission and an
+>   inherited reservation is not revalidated for it (C1 concerns acting on a
+>   reservation's growth). The libvirt `Reconfigure` is synchronous and
+>   declarative, and a clustered one now runs one at a time per domain in the
+>   provider process (with the domain's `Create`, `Clone` and `Delete`): when
+>   the confirmation answers, every earlier `Reconfigure` that process
+>   accepted for the domain has ended and the domain is at the recorded size.
+>   A failed or lost confirmation keeps the reservation and is retried on the
+>   failure backoff. A `Describe` showing more than the spec raises the
+>   recorded size, which turns the withdrawal into a shrink that a running VM
+>   defers (`ShrinkPendingPowerOff`), reservation kept.
+> - **Asynchronous answers.** A confirmation answered with a task does not
+>   settle the reservation: the task is followed to its end and the VM gets
+>   `Reconfiguring=False/ResizeConfirmAsync`, reservation kept, not re-sent by
+>   itself. A future asynchronous clustered provider needs a recoverable
+>   operation identity before such reservations can be recovered.
+> - **Not offered** to Providers that require operation identity
+>   (development builds); their reservations stay as before.
+> - **Residual.** As for every release under G3, a paused previous leader is
+>   not fenced: a `Reconfigure` it sends after the release can grow the VM
+>   until the next `Describe` raises its recorded size again.
+> - **Refusals with no reservation.** A refusal recorded before anything was
+>   reserved or sent (`InsufficientHostCapacity`, `PlacementError`,
+>   `ShrinkPendingPowerOff`, `InheritedAdmissionOverCapacity`,
+>   `ValidationError`) is replaced by `Reconfiguring=False/ResizeWithdrawn`
+>   once the resize is withdrawn, without a provider call; unresolved outcomes
+>   are never replaced.
 >
 > **Resizes are admitted too** (a decision of this review round). A
 > `Reconfigure` that grows the CPU or memory of a VM on a clustered Provider is
