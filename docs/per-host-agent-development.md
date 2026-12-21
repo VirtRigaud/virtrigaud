@@ -559,11 +559,12 @@ it and holds the host.
   record) is not run without them: it commits nothing, waits, and its signed answer
   sets `awaiting_request` (state `EXECUTING`). A step decided by inspection alone (a
   Once step whose witness exists, an irreversible step whose intent is recorded) does
-  not wait. The manager answers by delivering the same op_id again from its intent
+  not wait: the first step that will actually run decides. The manager answers by delivering the same op_id again from its intent
   Secret, under the same gates as an adoption (the network gate and, for a Create, the
   Host-Ready gate). It delivers at most once a minute and at most 10 times per manager
   process, and never more than 6 hours after the attempt was sent (its marker's Sent
-  time, which survives a manager restart); past those bounds the attempt is held
+  time, which survives a manager restart; a Sent time in the future counts as past
+  the window); past those bounds the attempt is held
   `OperationOutcomeUnknown` and still asked about. A Create of a VirtualMachine being
   deleted is not delivered again: the agent's bounded wait ends it. A delivery whose
   request bytes do not fit the parked request budget is dropped visibly (counted in
