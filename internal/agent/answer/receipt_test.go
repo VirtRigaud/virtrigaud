@@ -150,6 +150,17 @@ func TestOperationAnswer_LedgerFields(t *testing.T) {
 	if a := build(h, done); a.GetAcceptedSeq() != 9 || a.GetAcceptedHead() != nil || a.GetAwaitingRequest() {
 		t.Fatalf("asked, completed: %v", a)
 	}
+	// An operation resumed after a restart without the request bytes its
+	// next step needs says so too, without an accepted head.
+	running := v
+	running.Op.State = opstore.StateExecuting
+	if a := build(h, running); a.GetAcceptedSeq() != 9 || a.GetAcceptedHead() != nil || !a.GetAwaitingRequest() {
+		t.Fatalf("asked, executing and awaiting: %v", a)
+	}
+	running.AwaitingRequest = false
+	if a := build(h, running); a.GetAwaitingRequest() {
+		t.Fatalf("asked, executing with its request: %v", a)
+	}
 }
 
 // TestHostLedgerState_Backlog: the ledger state reports what the gate holds

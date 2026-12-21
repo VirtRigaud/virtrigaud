@@ -125,11 +125,12 @@ type Executor struct {
 }
 
 var (
-	_ executor.Executor        = (*Executor)(nil)
-	_ executor.Stopper         = (*Executor)(nil)
-	_ executor.Describer       = (*Executor)(nil)
-	_ executor.RequestOptional = (*Executor)(nil)
-	_ executor.TraceScanner    = (*Executor)(nil)
+	_ executor.Executor            = (*Executor)(nil)
+	_ executor.Stopper             = (*Executor)(nil)
+	_ executor.Describer           = (*Executor)(nil)
+	_ executor.RequestOptional     = (*Executor)(nil)
+	_ executor.StepRequestOptional = (*Executor)(nil)
+	_ executor.TraceScanner        = (*Executor)(nil)
 )
 
 // New returns the executor; its storage steps answer unknown until Attach.
@@ -190,6 +191,18 @@ func (e *Executor) Plan(kind providerv1.OperationKind) ([]executor.Step, error) 
 // the operation alone.
 func (e *Executor) RunsWithoutRequest(kind providerv1.OperationKind) bool {
 	return kind != providerv1.OperationKind_OPERATION_KIND_CREATE && kind != providerv1.OperationKind_OPERATION_KIND_RECONFIGURE
+}
+
+// StepRunsWithoutRequest implements executor.StepRequestOptional: only a
+// Create's storage preparation and a Reconfigure's grow read the request.
+func (e *Executor) StepRunsWithoutRequest(kind providerv1.OperationKind, step string) bool {
+	switch kind {
+	case providerv1.OperationKind_OPERATION_KIND_CREATE:
+		return step != StepPrepareStorage
+	case providerv1.OperationKind_OPERATION_KIND_RECONFIGURE:
+		return step != StepStorageGrow
+	}
+	return true
 }
 
 // stepRef returns the storage reference of op's step: the step's index in

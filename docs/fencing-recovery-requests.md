@@ -1160,7 +1160,20 @@ After an `operation_release`, the host signs the operation `FAILED_DIRTY` with t
 the host about the busy operation and counts the placement settled only on that signed
 answer (fresh, verified, same enrolment and store, the placement's VM uid and binding). The
 `placement_delete` record then names that operation and the digest of that answer
-(`released_op_id`, `released_answer_digest`), and so does its finished record. A
+(`released_op_id`, `released_answer_digest`), and so does its finished record.
+
+The same holds for an operation the host ended `FAILED_DIRTY` on its own, for any other
+reason (for example a Create whose step failed after its launch, `effect_error`, or a
+`placement_delete`'s own Delete that failed dirty). Such an operation is terminal, so
+neither `operation_release` nor `operation_reinspect` applies to it (the host acts only on
+an operation it holds `OUTCOME_UNKNOWN`, and the manager refuses a request about an attempt
+that ended `FailedDirty`). Nothing of it runs any more: the host admits a placement
+delete of its VM (and still refuses every ordinary operation of it `VM_BUSY`), and the
+manager counts the placement settled on the host's signed `FAILED_DIRTY` answer as above.
+The requester's verb, the approvals, the regulated profile's count and every other check of
+a `placement_delete` are unchanged. For a VirtualMachine that still exists, delete it with
+`orphan-on-delete` first (after checking its host by hand), then file the
+`placement_delete`, then `claim_release`. A
 placement left `CREATING` by a released launch is deleted like any other. The usual
 sequence for a launch held `OUTCOME_UNKNOWN` whose VirtualMachine was force-deleted is
 therefore `operation_release` (gone-VM form), then `placement_delete`, then `claim_release`.
@@ -1378,7 +1391,7 @@ checks, in this order, failing closed:
 | The host's residue report, in a verified host answer signed under the same enrolment, fresh, **measured**, from a snapshot at most 3 minutes old, and listing the placement | waits (`PlacementResidueUnreported`): a host whose agent sends no measured report is never acted on |
 | The report records the placement for the request's Provider | `Rejected` (`ProviderMismatch`): a record of another Provider, or of none, is never touched through this one |
 | When the report names the placement's owner, it is the request's VirtualMachine (namespace and name) | `Rejected` (`PlacementOwnerMismatch`); the recorded owner is never named |
-| No operation holds the placement: the report names no busy operation, and neither the report nor the answer says `CREATING`, unless the busy operation is one the host signs released (`FAILED_DIRTY`, reason `operation_release`, asked about under its active enrolment, fresh, same enrolment and store) | waits (`PlacementBusy`): settle the operation first (`operation_reinspect` or `operation_release`, in the [gone-VM form](#when-the-virtualmachine-is-gone)); a busy placement never reads `PlacementDeletePending` |
+| No operation holds the placement: the report names no busy operation, and neither the report nor the answer says `CREATING`, unless the busy operation is one the host signs terminal `FAILED_DIRTY` (of any reason: `operation_release`, or a dirty failure of its own such as `effect_error`; asked about under its active enrolment, fresh, same enrolment and store) | waits (`PlacementBusy`): settle the operation first (`operation_reinspect` or `operation_release`, in the [gone-VM form](#when-the-virtualmachine-is-gone), for one held `OUTCOME_UNKNOWN`); a busy placement never reads `PlacementDeletePending` |
 | The report shows the VMM running only if the request says `whenRunning: Stop` | waits (`PlacementVMRunning`) |
 
 All of them hold: the request is consumed (see below). A refusal never consumes the

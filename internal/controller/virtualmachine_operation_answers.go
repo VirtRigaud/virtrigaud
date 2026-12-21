@@ -23,6 +23,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -350,6 +352,9 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			}
 			cur = m
 		}
+		if step, res, done, err := r.redeliverAwaiting(ctx, vm, ia, cur, prepared, poll, pre, sent); done || err != nil {
+			return step, res, err
+		}
 		if r.runningPastDeadline(cur) {
 			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(
 				"%s attempt %d has been reported running for more than %s; its outcome is treated as unknown (it is still asked "+
@@ -455,6 +460,132 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			fmt.Sprintf(msgOperationOutcomeUnknownSigned, a.Kind, a.Attempt, poll.v.Operation.GetOutcomeReason()),
 			operationHoldRecheckInterval), nil
 	}
+}
+
+// Bounds of the deliveries of an attempt whose host signs awaiting_request.
+const (
+	// awaitingResendInterval is the least time between two deliveries of
+	// one attempt.
+	awaitingResendInterval = time.Minute
+	// awaitingResendMax is how many deliveries one attempt gets from one
+	// manager process.
+	awaitingResendMax = 10
+	// awaitingResendWindow bounds, from the attempt's last transition (its
+	// Sent time, kept on its marker: a re-send does not move it), how long
+	// it is delivered again at all. It is durable across manager restarts.
+	awaitingResendWindow = 6 * time.Hour
+)
+
+// awaitingResends records the deliveries of attempts whose host signs
+// awaiting_request, by op_id. The zero value is ready and it is safe for
+// concurrent use. In-process state paces and caps the deliveries; the
+// attempt's marker bounds them across restarts (awaitingResendWindow).
+type awaitingResends struct {
+	mu   sync.Mutex
+	byOp map[string]awaitingResend
+}
+
+// awaitingResend is one attempt's record.
+type awaitingResend struct {
+	n    int
+	last time.Time
+}
+
+// verdict decides a delivery of opID at now: send it (and count it), wait
+// (paced), or stop (the cap is spent).
+func (t *awaitingResends) verdict(opID string, now time.Time) (send, spent bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.byOp == nil {
+		t.byOp = map[string]awaitingResend{}
+	}
+	e := t.byOp[opID]
+	switch {
+	case e.n >= awaitingResendMax:
+		return false, true
+	case e.n > 0 && now.Sub(e.last) < awaitingResendInterval:
+		return false, false
+	}
+	t.byOp[opID] = awaitingResend{n: e.n + 1, last: now}
+	return true, false
+}
+
+// forget drops opID's record (its host holds the request again, or the
+// attempt moved on).
+func (t *awaitingResends) forget(opID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.byOp, opID)
+}
+
+// msgAwaitingResendSpent is the hold of an attempt whose host keeps waiting
+// for its request after every bounded delivery.
+const msgAwaitingResendSpent = "%s attempt %d: its host keeps waiting for the operation's request after it was delivered again " +
+	"%d times (or for more than %s since it was sent); it is not delivered again: the host's own bounded wait ends the " +
+	"operation not performed, or check the host's agent log (a request larger than its parked request budget is " +
+	"reported there); %s"
+
+// redeliverAwaiting delivers the in-flight attempt a (its stored request
+// prepared) again when the host's signed answer poll says that the
+// operation waits for its request bytes (awaitingRedelivery): accepted
+// without them, or resumed after an agent restart that lost them with a
+// step intent whose next step needs them. The same op_id is delivered with
+// the request and salt of its intent Secret, so the host verifies the bytes
+// against the intent digest it recorded at the acceptance and resumes the
+// operation (it never runs a done step again). The delivery is the go-ahead
+// of the operation's next steps, so the network gate of an adoption and, for
+// a Create, the host-ready gate apply first. A Create of a VirtualMachine
+// being deleted is not delivered again: the host's bounded wait ends it not
+// performed, and the Delete follows. Deliveries are paced
+// (awaitingResendInterval) and bounded, per manager process
+// (awaitingResendMax) and from the attempt's Sent time on its marker
+// (awaitingResendWindow, a Sent time in the future counting as past it);
+// past either bound the attempt is held as
+// OperationOutcomeUnknown (still asked about, so the host's own outcome
+// closes it). done is false when nothing was delivered or held and the
+// caller goes on.
+func (r *VirtualMachineReconciler) redeliverAwaiting(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
+	a *infravirtrigaudiov1beta1.OperationAttempt, prepared contracts.PreparedOperation, poll opPoll, pre, sent bool) (attemptStep, ctrl.Result, bool, error) {
+	if !awaitingRedelivery(poll, pre, sent) {
+		if !sent {
+			r.awaitingResends.forget(a.OpID)
+		}
+		return stepWaiting, ctrl.Result{}, false, nil
+	}
+	if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate && !vm.DeletionTimestamp.IsZero() {
+		return stepWaiting, ctrl.Result{}, false, nil
+	}
+	if step, res, done, err := r.adoptionNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+		return step, res, true, err
+	}
+	if step, res, done, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); done || err != nil {
+		return step, res, true, err
+	}
+	send, spent := r.awaitingResends.verdict(a.OpID, r.now())
+	// A Sent time in the future (a status write can set it) never opens the
+	// window: it counts as past it.
+	age := r.now().Sub(a.LastTransitionTime.Time)
+	if spent || age < 0 || age > awaitingResendWindow {
+		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(msgAwaitingResendSpent,
+			a.Kind, a.Attempt, awaitingResendMax, awaitingResendWindow, operationHoldRecovery), operationHoldRecheckInterval), true, nil
+	}
+	if !send {
+		return stepWaiting, ctrl.Result{}, false, nil
+	}
+	log.FromContext(ctx).Info("The host awaits the operation's request again; delivering the same op_id",
+		append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)...)
+	step, res, err := r.sendAttempt(ctx, vm, ia, a, prepared, false)
+	return step, res, true, err
+}
+
+// awaitingRedelivery reports whether poll is the host's signed answer, from
+// a host the host ledger drives, that an operation of its current enrolment
+// (pre false) waits for its request bytes (awaiting_request): accepted
+// without them, or resumed after an agent restart with a step intent whose
+// next step needs them. sent is true when this reconcile already delivered
+// the attempt: it is delivered once per reconcile at most.
+func awaitingRedelivery(poll opPoll, pre, sent bool) bool {
+	return !pre && !sent && poll.ledger && poll.v.Operation.GetAwaitingRequest()
 }
 
 // learnCreateID handles a Create the host signed COMPLETED whose provider id

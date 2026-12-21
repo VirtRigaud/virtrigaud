@@ -489,16 +489,19 @@ func vmWithUID(ctx context.Context, r client.Reader, page int64, ref infrav1alph
 }
 
 // releasedBusy returns the op_id of the operation that holds t's placement
-// when the host signs that an operation_release ended it, with the digest of
-// that signed answer (nil otherwise): a
-// released operation lets a Delete of its VM in, and nothing else, so it
-// does not hold the placement against a placement_delete. The residue
-// report must list the placement busy with an operation other than ownOp
-// in state FAILED_DIRTY, and the host's fresh, verified answer about that
-// operation under its active enrolment (asked only when the prover can ask
-// it), signed under the enrolment and store of the residue answer and the
-// answer about the placement, must record it FAILED_DIRTY with the release's
-// reason for t's VM uid and binding. Anything else keeps the placement busy.
+// when the host signs that it ended in a dirty failure, with the digest of
+// that signed answer (nil otherwise): an operation an operation_release
+// ended, or one that failed dirty on its own (for example a Create whose
+// VMM a host power loss ended), is terminal, nothing of it runs any more,
+// and the host admits a placement delete of its VM, so it does not hold the
+// placement against a placement_delete. The residue report must list the
+// placement busy with an operation other than ownOp in state FAILED_DIRTY,
+// and the host's fresh, verified answer about that operation under its
+// active enrolment (asked only when the prover can ask it), signed under the
+// enrolment and store of the residue answer and the answer about the
+// placement, must record it FAILED_DIRTY for t's VM uid and binding.
+// Anything else (an operation accepted, executing or held OUTCOME_UNKNOWN)
+// keeps the placement busy.
 func (x *PlacementDeleteEvaluator) releasedBusy(ctx context.Context, t placementTarget, res PlacementResidueAnswer,
 	a ClaimPlacementAnswer, readAt time.Time, ownOp []byte) (op, digest []byte) {
 	var busy []byte
@@ -526,7 +529,8 @@ func (x *PlacementDeleteEvaluator) releasedBusy(ctx context.Context, t placement
 	case err != nil, !o.Verified, o.HostID != t.host, !fresh(o.VerifiedAt, readAt, x.now()),
 		!bytes.Equal(o.EnrolmentID, res.EnrolmentID), !bytes.Equal(o.EnrolmentID, a.EnrolmentID),
 		!bytes.Equal(o.OpEnrolmentID, o.EnrolmentID), !bytes.Equal(o.StoreID, res.StoreID), !bytes.Equal(o.OpID, busy),
-		o.State != providerv1.OperationRecordState_OPERATION_RECORD_STATE_FAILED_DIRTY, o.OutcomeReason != OperationReasonReleased,
+		o.State != providerv1.OperationRecordState_OPERATION_RECORD_STATE_FAILED_DIRTY,
+		o.OutcomeReason != OperationReasonReleased && mutationOff(guardPlacementSettlesDirty),
 		o.VMUID != t.vm.UID, !bytes.Equal(o.BindingID, t.bindingID), len(o.AnswerDigest) != 32:
 		return nil, nil
 	}

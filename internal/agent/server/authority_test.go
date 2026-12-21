@@ -135,6 +135,8 @@ func (c *rawClock) Now() time.Duration { return time.Duration(c.now.Load()) }
 // authEnv is an operation environment whose server serves HostAuthority.
 type authEnv struct {
 	*opsEnv
+	// auth is the server's view of the store's attestation.
+	auth  *authProxy
 	clock *rawClock
 	ha    providerv1.HostAuthorityClient
 	// floor is the clock floor under the corroborated rules of a host in
@@ -172,7 +174,7 @@ func newAuthEnvPKI(t *testing.T, p *trusttest.PKI, storeMod func(*opstore.Option
 	proxy.mu.Lock()
 	proxy.st = e.store
 	proxy.mu.Unlock()
-	a := &authEnv{opsEnv: e, clock: clock, ha: providerv1.NewHostAuthorityClient(e.cc()), floor: nil, wallOff: &atomic.Int64{}}
+	a := &authEnv{opsEnv: e, auth: proxy, clock: clock, ha: providerv1.NewHostAuthorityClient(e.cc()), floor: nil, wallOff: &atomic.Int64{}}
 	a.syncView()
 	return a
 }

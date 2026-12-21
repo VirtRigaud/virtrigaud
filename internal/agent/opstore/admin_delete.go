@@ -472,7 +472,7 @@ func (s *Store) adminDeleteCheck(tx *journal.Tx, storeID [16]byte, r AdminDelete
 		return decided(adminDeleteRefused(RefusalProviderMismatch))
 	}
 	if len(vm.GetBusyOpId()) > 0 && !guard.Off(guard.AdminDeleteBusy) {
-		released, err := busyReleased(tx, vm, providerv1.OperationKind_OPERATION_KIND_DELETE)
+		released, err := busySettledForAdminDelete(tx, vm)
 		if err != nil {
 			return adminDeleteVerdict{}, err
 		}
@@ -606,4 +606,26 @@ func requestIndexed(tx *journal.Tx, enrolment []byte, uid string) (bool, error) 
 		return false, nil
 	}
 	return has(tx, bucketAdminOps, adminOpKey(enrolment, uid))
+}
+
+// busySettledForAdminDelete reports whether vm's busy mark lets a placement
+// delete in: the busy operation released its VM for a Delete
+// (busyReleased), or it is over with a dirty failure of any reason (a
+// FAILED_DIRTY tombstone). Such an operation is terminal: no step of it runs
+// any more and nothing re-runs it, so the placement delete (an approved
+// recovery request, under the same authorisation and approvals as an
+// operation_release) is the documented way to remove what it began. An
+// operation without a tombstone (accepted, executing or held OUTCOME_UNKNOWN)
+// still holds the VM.
+func busySettledForAdminDelete(tx *journal.Tx, vm *pb.VMRecord) (bool, error) {
+	released, err := busyReleased(tx, vm, providerv1.OperationKind_OPERATION_KIND_DELETE)
+	if err != nil || released || guard.Off(guard.AdminDeleteSettlesDirty) {
+		return released, err
+	}
+	t := &pb.Tombstone{}
+	ok, err := get(tx, bucketTombstones, opKey(vm.GetBusyEnrolmentId(), vm.GetBusyOpId()), t)
+	if err != nil {
+		return false, err
+	}
+	return ok && t.GetState() == StateFailedDirty, nil
 }

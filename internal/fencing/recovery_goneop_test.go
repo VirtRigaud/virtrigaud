@@ -53,10 +53,21 @@ type goneOpFixture struct {
 // newGoneOpFixture builds the fixture.
 func newGoneOpFixture(t *testing.T, held bool) *goneOpFixture {
 	t.Helper()
+	end := createCompletes
+	if held {
+		end = createHeldUnknown
+	}
+	return newGoneOpFixtureEnd(t, end)
+}
+
+// newGoneOpFixtureEnd is newGoneOpFixture with the placement's Create
+// ending as end says.
+func newGoneOpFixtureEnd(t *testing.T, end createEnd) *goneOpFixture {
+	t.Helper()
 	f := &pdExecFixture{claimFixture: newClaimFixture(t), vmName: "gone-vm"}
 	b, err := hex.DecodeString(f.binding)
 	require.NoError(t, err)
-	f.host = newStoreHostWith(t, string(f.provider.UID), "h1", string(f.owner), f.ns, f.vmName, b, func() time.Time { return f.now }, held)
+	f.host = newStoreHostWith(t, string(f.provider.UID), "h1", string(f.owner), f.ns, f.vmName, b, func() time.Time { return f.now }, end)
 	f.px = &PlacementDeleteEvaluator{Authority: f.auth, Reader: f.cl, Prover: f.host, Now: func() time.Time { return f.now }}
 	f.events = krecord.NewFakeRecorder(100)
 	f.r.Recorder = f.events
@@ -248,12 +259,12 @@ func TestGoneVMOperation_ReleaseThenPlacementDelete(t *testing.T) {
 	assert.Equal(t, opstore.StateFailedDirty, st)
 	assert.Equal(t, OperationReasonReleased, why)
 
-	// Without the host's signed answer that the release ended it, the busy
-	// operation still holds the placement.
+	// Without the host's signed answer that the operation ended dirty, the
+	// busy operation still holds the placement.
 	g.host.set(func() {
 		g.host.editOp = func(a *PlacementOperationAnswer) {
 			if bytes.Equal(a.OpID, g.host.createOp) {
-				a.OutcomeReason = "witness_no_effect"
+				a.State, a.OutcomeReason = providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN, "witness_no_effect"
 			}
 		}
 	})
@@ -278,6 +289,34 @@ func TestGoneVMOperation_ReleaseThenPlacementDelete(t *testing.T) {
 	for _, cl := range claims {
 		assert.True(t, g.claimGone(cl), "claim %s is released", cl.Name)
 	}
+}
+
+// A Create that ended FAILED_DIRTY on its own (its VMM gone after a host
+// power loss, say), not released: nothing of it runs any more, and neither
+// operation_release nor operation_reinspect applies to it (the host holds it
+// terminal, not OUTCOME_UNKNOWN). The placement_delete of its gone
+// VirtualMachine is not held PlacementBusy for ever: on the host's signed
+// answer that the busy operation is FAILED_DIRTY, the host admits the
+// placement's Delete, which removes it (DELETED), and the record names the
+// settled operation (guard fencing-placement-settles-dirty on the manager,
+// admin-delete-settles-dirty on the host).
+func TestGoneVMOperation_DirtyCreateThenPlacementDelete(t *testing.T) {
+	ctx := context.Background()
+	g := newGoneOpFixtureEnd(t, createFailsDirty)
+	st, why := g.opState(g.host.createOp)
+	require.Equal(t, opstore.StateFailedDirty, st)
+	require.Equal(t, opstore.ReasonEffectError, why)
+
+	pd := g.run(g.filePD("pd", false))
+	requirePD(t, pd, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	require.Len(t, g.host.admitted, 1, "the host admits the Delete of the placement")
+	g.host.runAll()
+	pd = g.reconcile(pd)
+	requirePD(t, pd, infrav1alpha1.PhaseCompleted, ReasonPlacementDeleted)
+	g.requireReleasedIn(pd, g.host.createOp)
+	v, err := g.host.s.AnswerVM(ctx, string(g.owner), g.host.binding, 0)
+	require.NoError(t, err)
+	assert.Equal(t, opstore.VMDeletedPresence, v.Presence)
 }
 
 // A reinspection in the gone-VM form naming the op_id: the host proves

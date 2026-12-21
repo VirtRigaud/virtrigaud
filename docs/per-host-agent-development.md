@@ -553,6 +553,32 @@ it and holds the host.
   meanwhile. After a restart, an operation accepted above the new attestation's
   position is held back again, and one whose request bytes the restart lost waits
   for a delivery of the same op_id (the fake executor needs none).
+- An operation that a restart left with a step intent (it had begun) whose next step
+  needs the request bytes the restart lost (a Cloud Hypervisor Create resumed at
+  `prepare-storage` or `launch`; the `boot` and `wait-running` steps run from the VM
+  record) is not run without them: it commits nothing, waits, and its signed answer
+  sets `awaiting_request` (state `EXECUTING`). A step decided by inspection alone (a
+  Once step whose witness exists, an irreversible step whose intent is recorded) does
+  not wait: the first step that will actually run decides. The manager answers by delivering the same op_id again from its intent
+  Secret, under the same gates as an adoption (the network gate and, for a Create, the
+  Host-Ready gate). It delivers at most once a minute and at most 10 times per manager
+  process, and never more than 6 hours after the attempt was sent (its marker's Sent
+  time, which survives a manager restart; a Sent time in the future counts as past
+  the window); past those bounds the attempt is held
+  `OperationOutcomeUnknown` and still asked about. A Create of a VirtualMachine being
+  deleted is not delivered again: the agent's bounded wait ends it. A delivery whose
+  request bytes do not fit the parked request budget is dropped visibly (counted in
+  the store's backlog and logged by the agent with the op_id and size, never the
+  bytes); the operation keeps waiting. The host verifies the delivered
+  request against the grant's intent digest, and admits it only as the same operation:
+  every identity field, the intent digest recorded at the acceptance included, must
+  equal its record, so another request under the op_id is `OP_ID_CONFLICT` and never
+  resumes it. The request bytes, which can carry cloud-init user data, are still held
+  in memory only and never written. The wait is bounded (15 minutes from the first
+  time the restarted agent parked the operation): after it, the step runs without the
+  request, the executor refuses it not performed, and the operation fails as it did
+  before this wait existed (`not_performed`; a dirty `not_performed` failure does not
+  hold the VM, and deleting the VM removes what the Create began).
 - A ledger mark is checked against the chain like an attestation (another store, a
   position beyond the chain, another head, or a head above the mark the store no
   longer holds quarantine it); a mark for another session is refused and changes
@@ -3411,6 +3437,17 @@ above 256 KiB.
   (the net helper is down) fails `not_performed` with nothing started and
   the NIC still recorded, and succeeds with it once the helper is back.
 - `wait-running` waits, up to one minute, until `vm.info` reports `Running`.
+  A Create's `wait-running` resumed after an agent restart or a host power loss
+  (the store's recovery found the step's intent, recorded by an earlier agent
+  process) that finds the VM's VMM positively gone
+  (the VMM interface finds the VM's leaf empty or absent in the verified VM scope)
+  boots the VM again exactly as `boot` does for a VMM whose handle was lost (a fresh
+  verification of the binding, the NIC and filtering checks of a respawn), then
+  waits again (guard `ch-resumed-wait-boots`). The launch is never run again. A VMM
+  read that is unknown (an unverified scope, a scan that could not complete) spawns
+  nothing and fails the wait as before, and a wait that was not resumed (including a
+  retry in the same agent process after a store error), or of a power-on or reboot,
+  never boots.
 - `stop` presses the power button and waits up to one minute; a guest that
   does not stop is left to `kill`. `shutdown` does the same and fails when
   the guest does not stop: a graceful shutdown never forces.

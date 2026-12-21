@@ -375,6 +375,11 @@ const (
 	// without its request bytes only when the executor runs its kind without
 	// them.
 	AwaitRequest Name = "await-request"
+	// ResumeAwaitsRequest: an operation a restart left with a step intent
+	// whose next step needs its request bytes waits, bounded, for a delivery
+	// of the same op_id to bring them, and its answer says so
+	// (awaiting_request).
+	ResumeAwaitsRequest Name = "resume-awaits-request"
 	// LedgerBehindCount: a new operation is refused while the accepted
 	// operations above the ledger mark are at their bound.
 	LedgerBehindCount Name = "ledger-behind-count"
@@ -1789,6 +1794,11 @@ const (
 	CHSpawnLostClassified Name = "ch-spawn-lost-classified"
 	// CHBootReadSettles: a boot step reads the VMM again, within a bounded wait, while the read is unknown, and never decides on one unknown read.
 	CHBootReadSettles Name = "ch-boot-read-settles"
+	// CHResumedWaitBoots: a Create's wait-running step resumed after an
+	// earlier run (an agent restart, a host power loss) that finds the VM's
+	// VMM positively gone boots the VM again, as the boot step does for a
+	// VMM whose handle was lost, instead of failing the Create dirty.
+	CHResumedWaitBoots Name = "ch-resumed-wait-boots"
 	// StepErrorBounded: a step's recorded and logged error text is one printable line of at most 512 bytes.
 	StepErrorBounded Name = "step-error-bounded"
 	// StepErrorRedacted: a step's recorded and logged error text is redacted (internal/redact) before it is bounded.
@@ -2231,6 +2241,10 @@ const (
 	// AdminDeleteBusy: a VM held by an operation that does not release it
 	// for a Delete is VM_BUSY.
 	AdminDeleteBusy Name = "admin-delete-busy"
+	// AdminDeleteSettlesDirty: a placement delete is admitted for a VM whose
+	// busy operation ended in a dirty failure (a terminal FAILED_DIRTY
+	// tombstone: nothing of it runs any more), whatever its reason.
+	AdminDeleteSettlesDirty Name = "admin-delete-settles-dirty"
 	// AdminDeleteVMHold: a placement delete is admitted only under the
 	// executor's VM lock (executor.VMHolder); an executor without one gives
 	// none.
@@ -2278,7 +2292,7 @@ func All() []Name {
 		LedgerFieldsOnlyWhenAsked, LedgerReasonsGated, OriginOnlyFirstEnrolment, OriginNeverRewritten,
 		LedgerRetentionFloor, AttestStoreMatch, AttestNotAhead, AttestHeadCompare, AttestMarkMax,
 		ChallengeSingleUse, ChallengePurpose, ChallengeExpiry, MutationsAfterAttestation, NoCommitBeforeAttest,
-		LedgerGate, AwaitRequest, LedgerBehindCount, LedgerBehindBytes, LedgerMarkSession, LedgerMarkStoreMatch,
+		LedgerGate, AwaitRequest, ResumeAwaitsRequest, LedgerBehindCount, LedgerBehindBytes, LedgerMarkSession, LedgerMarkStoreMatch,
 		LedgerMarkNotAhead, LedgerMarkHeadCompare, ExpectKnownRefused, ReceiptOnlyAccepted,
 		AttestRecordFirst, AttestRecordNeverRewritten, AttestRecordReported,
 		RetireTraceScan, RetireRecordLookup, RetireWitnessCheck, RetireSession, RetireEnrolmentActive, RetireAttemptMark,
@@ -2458,7 +2472,7 @@ func All() []Name {
 		CHStopNoNetworkDone, CHStopAllShutdownEveryVMM,
 		CapacityReasonCleanOnly, CHPrepareReservesLeaf, CHPrepareRemovesOwnLeaf, CHSpawnRetryConfirmedEmpty,
 		CHSpawnRetryHelperLost, CHSpawnRetryAwaitsHelper, CHLeafCapIsCapacity, CHSpawnLostClassified,
-		CHBootReadSettles, CHBootUnreadDiscarded, StepErrorBounded, StepErrorRedacted,
+		CHBootReadSettles, CHResumedWaitBoots, CHBootUnreadDiscarded, StepErrorBounded, StepErrorRedacted,
 		CHVMMRequired, CHSocketPathChecked, CHResponseBounded, CHLaunchRefusesLive, CHRelaunchKillConfirmed, CHSerialBounded,
 		CHUIDClaimExclusive, CHHeldBootUnknown, CHLaunchHeldAbsentUnknown, CHBootHeldFilterChecked, CHPrepareInspectClaim, CHAPIPeerChecked, CHFirmwareRootOwned, CHRebootConfirmsHeld, CHPathParentsPrivate,
 		CHLeafUIDBound, CHSpawnPoolGated, CHFindPopulatedUnknown, CHFirmwareProfilePath,
@@ -2513,7 +2527,7 @@ func All() []Name {
 		CHForgetUnlistedTAPs, ResidueCollectIntent,
 		AdminDeleteSession, AdminDeleteGrantState, AdminDeletePrecondition, AdminDeleteIndexed, AdminDeleteReplay,
 		AdminDeleteConsumedJournal, AdminDeleteIndexBound, AdminDeleteOpIDConflict, AdminDeleteVMOwned, AdminDeleteBinding,
-		AdminDeleteProvider, AdminDeleteBusy, AdminDeleteVMHold, AdminDeleteRunning, AdminDeleteRecheck, AdminDeleteStoreFull,
+		AdminDeleteProvider, AdminDeleteBusy, AdminDeleteSettlesDirty, AdminDeleteVMHold, AdminDeleteRunning, AdminDeleteRecheck, AdminDeleteStoreFull,
 		AdminRequestIndexReserved, AdminOpsDiscarded, AdminDeleteRunningAudited,
 		HelperNetWatchBridgeEvents, HelperNetWatchSetsDown, HelperNetWatchStartSync, HelperNetWatchResyncOnOverflow, HelperNetWatchOwnedOnly,
 		HelperNetForwardingConfiguredBridge, HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,

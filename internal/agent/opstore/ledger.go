@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
@@ -48,6 +49,12 @@ const (
 	// MaxReportedPendingReceipts caps the pending receipt count a host
 	// answer reports.
 	MaxReportedPendingReceipts = 65535
+	// DefaultRequestRedeliveryWait is the default bound on how long an
+	// operation resumed with a step intent waits for its request bytes
+	// (Options.RequestRedeliveryWait): long enough for the manager to see
+	// the signed awaiting_request and deliver the same op_id again after an
+	// agent restart.
+	DefaultRequestRedeliveryWait = 15 * time.Minute
 )
 
 // ErrAwaitingLedger is returned by Execute for an accepted operation whose
@@ -60,7 +67,10 @@ var ErrAwaitingLedger = errors.New("the operation's acceptance is not covered by
 // acceptance the ledger mark covers but whose request bytes the agent does
 // not hold (they were lost by a restart, or did not fit the parked request
 // budget): nothing is committed, and the operation runs once a delivery of
-// the same op_id brings its request again (DepositRequest).
+// the same op_id brings its request again (DepositRequest). It is also
+// returned, for at most Options.RequestRedeliveryWait, for an operation that
+// a restart left with a step intent whose next step needs the request bytes
+// (resumeRequestLocked).
 var ErrAwaitingRequest = errors.New("the operation's request bytes are not held; awaiting a delivery of the same op_id")
 
 // ErrStaleAttestation is returned by LedgerMark for a mark that names
@@ -121,6 +131,10 @@ type LedgerBacklog struct {
 	ParkedRequestBytes uint64
 	// ParkedRequestBudgetBytes is the budget of ParkedRequestBytes.
 	ParkedRequestBudgetBytes uint64
+	// DroppedRequestDeposits counts, since the store opened, the deliveries
+	// whose request bytes a parked operation could not take because they
+	// did not fit the parked request budget (DepositRequest).
+	DroppedRequestDeposits uint64
 }
 
 // pendingOp is an accepted operation above the ledger mark.
@@ -170,6 +184,7 @@ func (s *Store) Backlog() LedgerBacklog {
 		PendingReceipts:          uint32(n),              // #nosec G115 -- capped above
 		ParkedRequestBytes:       uint64(s.parkedBytes),  // #nosec G115 -- never negative
 		ParkedRequestBudgetBytes: uint64(s.parkBudget()), // #nosec G115 -- positive
+		DroppedRequestDeposits:   s.droppedDeposits,
 	}
 }
 
@@ -192,19 +207,29 @@ func (s *Store) maxPending() int {
 // DepositRequest gives the store the request bytes of an operation that is
 // parked without them (ErrAwaitingRequest), when they fit the parked request
 // budget, and wakes the parked operations. It does nothing for an operation
-// that is not parked, or that already has its request.
+// that is not parked, or that already has its request. Bytes that do not fit
+// the budget are dropped visibly: counted (LedgerBacklog.
+// DroppedRequestDeposits) and reported to Options.OnRequestDropped; the
+// operation stays parked, and its answer still says awaiting_request.
 func (s *Store) DepositRequest(ref OpRef, payload []byte) {
 	if !s.opts.LedgerGate || payload == nil {
 		return
 	}
 	s.parkMu.Lock()
-	defer s.parkMu.Unlock()
 	k := runKey(ref)
 	if held, ok := s.parked[k]; !ok || held != nil {
+		s.parkMu.Unlock()
 		return
 	}
 	if s.depositLocked(k, payload) {
 		s.wakeParkedLocked()
+		s.parkMu.Unlock()
+		return
+	}
+	s.droppedDeposits++
+	s.parkMu.Unlock()
+	if s.opts.OnRequestDropped != nil {
+		s.opts.OnRequestDropped(ref, len(payload))
 	}
 }
 
@@ -228,6 +253,7 @@ func (s *Store) unparkLocked(k string) {
 		s.parkedBytes -= int64(len(held))
 		delete(s.parked, k)
 	}
+	delete(s.awaitSince, k)
 }
 
 // unpark is unparkLocked, taking s.parkMu.
@@ -289,6 +315,102 @@ func (s *Store) gateLocked(k string, rec *pb.OpRecord, payload []byte) ([]byte, 
 	return payload, nil
 }
 
+// resumeRequestLocked returns the request bytes to resume rec (key k), an
+// operation with a step intent whose run brought none (payload nil: it was
+// resumed by recovery after a restart, which lost them, or by a run that
+// parked before). s.mu is held.
+//
+// Without the ledger gate, for a kind the executor runs without its request,
+// or when the operation's next step runs without it
+// (executor.StepRequestOptional), it returns nil and no error: the step runs
+// as before. Otherwise it returns the bytes a delivery of the same op_id
+// deposited (DepositRequest), which the store then forgets; without them the
+// operation is parked and the error is ErrAwaitingRequest, which commits
+// nothing. A delivery reaches DepositRequest only after the server verified
+// the request against the grant's intent digest and the store admitted the
+// grant as the same operation (every identity field, the intent digest
+// included, equal to its record): bytes of another request never resume it.
+// The wait is bounded: once Options.RequestRedeliveryWait has passed since
+// this process first parked the operation, it returns nil and no error, and
+// the step runs without the bytes, which an executor refuses (not
+// performed), so the operation fails as it did before the wait existed.
+func (s *Store) resumeRequestLocked(k string, rec *pb.OpRecord) ([]byte, error) {
+	if !s.gated() || guard.Off(guard.ResumeAwaitsRequest) {
+		return nil, nil
+	}
+	kind := providerv1.OperationKind(rec.GetIdentity().GetKind())
+	if s.runsWithoutRequest(kind) || !s.nextStepNeedsRequest(kind, rec) {
+		return nil, nil
+	}
+	s.parkMu.Lock()
+	defer s.parkMu.Unlock()
+	if held := s.parked[k]; held != nil {
+		s.unparkLocked(k)
+		return held, nil
+	}
+	now := s.now()
+	since, ok := s.awaitSince[k]
+	if !ok {
+		since = now
+	}
+	if now.Sub(since) >= s.redeliveryWait() {
+		s.unparkLocked(k)
+		return nil, nil
+	}
+	if _, ok := s.parked[k]; !ok {
+		s.parked[k] = nil
+	}
+	s.awaitSince[k] = since
+	return nil, ErrAwaitingRequest
+}
+
+// nextStepNeedsRequest reports whether the first step of rec that will
+// actually run needs the request bytes: an executor without
+// executor.StepRequestOptional needs them for every step of kind. Steps that
+// are decided by inspection alone, never run again (an irreversible step
+// whose intent is recorded, or a Once step whose witness exists), are looked
+// past: they are resolved without the request, and the step after them
+// decides. A witness that cannot be read is taken to need them (the run then
+// decides, and fails, as without the wait).
+func (s *Store) nextStepNeedsRequest(kind providerv1.OperationKind, rec *pb.OpRecord) bool {
+	for i, st := range rec.GetSteps() {
+		if st.GetDone() {
+			continue
+		}
+		if st.GetIntent() && st.GetIrreversible() && !st.GetOnce() {
+			continue
+		}
+		if st.GetIntent() && st.GetOnce() {
+			w, err := s.witnessExists(rec.GetIdentity(), i)
+			if err != nil {
+				return true
+			}
+			if w {
+				continue
+			}
+		}
+		o, ok := s.exec.(executor.StepRequestOptional)
+		return !ok || !o.StepRunsWithoutRequest(kind, st.GetName())
+	}
+	return false
+}
+
+// redeliveryWait is Options.RequestRedeliveryWait or its default.
+func (s *Store) redeliveryWait() time.Duration {
+	if s.opts.RequestRedeliveryWait > 0 {
+		return s.opts.RequestRedeliveryWait
+	}
+	return DefaultRequestRedeliveryWait
+}
+
+// now reads the store's clock.
+func (s *Store) now() time.Time {
+	if s.opts.Now != nil {
+		return s.opts.Now()
+	}
+	return time.Now()
+}
+
 // runsWithoutRequest reports whether the executor runs operations of kind
 // without their request bytes (executor.RequestOptional).
 func (s *Store) runsWithoutRequest(kind providerv1.OperationKind) bool {
@@ -298,9 +420,23 @@ func (s *Store) runsWithoutRequest(kind providerv1.OperationKind) bool {
 
 // awaitingRequest reports whether the accepted operation ref, whose
 // acceptance the ledger mark covers, cannot start because the agent holds no
-// request bytes for it (op is its record as the caller read it).
+// request bytes for it, or whether the executing operation ref is parked
+// waiting for its request bytes (resumeRequestLocked); op is its record as
+// the caller read it.
 func (s *Store) awaitingRequest(ref OpRef, op OpView) bool {
-	if !s.opts.LedgerGate || op.State != StateAccepted || op.Tombstoned {
+	if !s.opts.LedgerGate || op.Tombstoned {
+		return false
+	}
+	if op.State == StateExecuting && !guard.Off(guard.ResumeAwaitsRequest) {
+		if op.AcceptedSeq == 0 {
+			return false
+		}
+		s.parkMu.Lock()
+		defer s.parkMu.Unlock()
+		held, parked := s.parked[runKey(ref)]
+		return parked && held == nil
+	}
+	if op.State != StateAccepted {
 		return false
 	}
 	a := s.attestation.Load()
@@ -370,10 +506,16 @@ func (s *Store) rebuildBacklogLocked(ctx context.Context, mark uint64) error {
 			if err := unmarshalRecord(raw, rec); err != nil {
 				return err
 			}
+			k := runKey(OpRef{EnrolmentID: rec.GetIdentity().GetEnrolmentId(), OpID: rec.GetIdentity().GetOpId()})
+			if rec.GetState() == StateExecuting {
+				// An executing operation parked for its request bytes
+				// (resumeRequestLocked) keeps its place.
+				accepted[k] = true
+				return nil
+			}
 			if rec.GetState() != StateAccepted {
 				return nil
 			}
-			k := runKey(OpRef{EnrolmentID: rec.GetIdentity().GetEnrolmentId(), OpID: rec.GetIdentity().GetOpId()})
 			accepted[k] = true
 			if rec.GetAcceptedSeq() == 0 || rec.GetAcceptedSeq() > mark {
 				pending = append(pending, pendingOp{key: k, seq: rec.GetAcceptedSeq()})

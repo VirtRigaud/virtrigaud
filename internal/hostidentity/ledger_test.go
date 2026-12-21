@@ -195,6 +195,17 @@ func TestVerifyAnswer_LedgerOperationAnswer(t *testing.T) {
 	if _, err := hostidentity.VerifyAnswer(f.signBody(t, a), f.ledgerExp(hostidentity.BodyTypeOperationAnswer)); err == nil {
 		t.Fatal("an accepted head of an operation that is not accepted verified")
 	}
+	// awaiting_request: for an accepted operation, and for an executing one
+	// resumed without its request bytes; never for a completed one.
+	a.AcceptedHead, a.AwaitingRequest = nil, true
+	if _, err := hostidentity.VerifyAnswer(f.signBody(t, a), f.ledgerExp(hostidentity.BodyTypeOperationAnswer)); err != nil {
+		t.Fatalf("awaiting_request of an executing operation: VerifyAnswer = %v", err)
+	}
+	a.State, a.Tombstoned = providerv1.OperationRecordState_OPERATION_RECORD_STATE_COMPLETED, true
+	if _, err := hostidentity.VerifyAnswer(f.signBody(t, a), f.ledgerExp(hostidentity.BodyTypeOperationAnswer)); err == nil {
+		t.Fatal("awaiting_request of a completed operation verified")
+	}
+	a.Tombstoned, a.AwaitingRequest, a.AcceptedHead = false, false, testHead
 	a.State = providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED
 	a.AcceptedSeq = 8 // the chain position is 7
 	if _, err := hostidentity.VerifyAnswer(f.signBody(t, a), f.ledgerExp(hostidentity.BodyTypeOperationAnswer)); err == nil {

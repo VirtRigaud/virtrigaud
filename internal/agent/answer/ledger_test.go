@@ -371,6 +371,11 @@ func TestSign_LedgerFieldRules(t *testing.T) {
 		"authority":          func() proto.Message { return au() },
 		"challenge+id":       func() proto.Message { a := ch(); a.Context.AttestationId = testSession; return a },
 		"op asked, accepted": func() proto.Message { return accepted() },
+		"op asked, executing and awaiting": func() proto.Message {
+			a := accepted()
+			a.State, a.AcceptedHead = providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING, nil
+			return a
+		},
 		"op asked, seq only": func() proto.Message {
 			a := accepted()
 			a.State, a.AcceptedHead, a.AwaitingRequest = providerv1.OperationRecordState_OPERATION_RECORD_STATE_COMPLETED, nil, false

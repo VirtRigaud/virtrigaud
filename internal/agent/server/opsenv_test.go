@@ -227,15 +227,20 @@ func newGrantSigner(t testing.TB, anchor *x509.Certificate, anchorKey crypto.Sig
 // opsEnv is an agent server with a real operation store and runners.
 type opsEnv struct {
 	*env
-	ops    *opsProxy
-	exec   *testExec
-	store  *opstore.Store
-	dir    string
-	grants *grantSigner
-	epoch  operation.Epoch
-	logs   *logLines
-	connMu sync.Mutex
-	conn   *grpc.ClientConn
+	// storeOpts are the store's options, pool its runner pool and stopPool
+	// stops that pool and waits for its runs (restart).
+	storeOpts opstore.Options
+	pool      *runner.Pool
+	stopPool  func()
+	ops       *opsProxy
+	exec      *testExec
+	store     *opstore.Store
+	dir       string
+	grants    *grantSigner
+	epoch     operation.Epoch
+	logs      *logLines
+	connMu    sync.Mutex
+	conn      *grpc.ClientConn
 }
 
 // cc is one shared Provider connection: a new connection per call would meet
@@ -359,19 +364,21 @@ func newOpsEnvStorePKI(t testing.TB, p *trusttest.PKI, enrolment []byte, storeMo
 	}
 	poolCtx, stop := context.WithCancel(ctx)
 	pool := runner.New(poolCtx, st, logr.Discard(), runner.Options{})
+	oe := &opsEnv{}
 	t.Cleanup(func() {
-		stop()
-		pool.Drain(context.Background())
-		_ = st.Close()
+		oe.stopPool()
+		_ = oe.store.Close()
 	})
 	proxy.mu.Lock()
 	proxy.store, proxy.pool = st, pool
 	proxy.mu.Unlock()
 	holder := make([]byte, 16)
 	_, _ = rand.Read(holder)
-	return &opsEnv{env: e, ops: proxy, exec: x, store: st, dir: dir, logs: logs,
-		grants: newGrantSigner(t, e.pki.GrantCA.Cert, e.pki.GrantCA.Key, e.pki.Record.InstallID),
-		epoch:  operation.Epoch{Counter: startEpoch, Holder: holder}}
+	*oe = opsEnv{env: e, ops: proxy, exec: x, store: st, dir: dir, logs: logs, storeOpts: so, pool: pool,
+		stopPool: func() { stop(); pool.Drain(context.Background()) },
+		grants:   newGrantSigner(t, e.pki.GrantCA.Cert, e.pki.GrantCA.Key, e.pki.Record.InstallID),
+		epoch:    operation.Epoch{Counter: startEpoch, Holder: holder}}
+	return oe
 }
 
 // op is one signed operation attempt.

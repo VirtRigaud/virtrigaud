@@ -394,7 +394,10 @@ func (s *Store) markSiteRestoredOnExit(ctx context.Context, ref OpRef) {
 // budget) for a later call. It also starts only with its request bytes,
 // payload or those the store holds, unless the executor runs its kind
 // without them: otherwise ErrAwaitingRequest. A later call may pass a nil
-// payload. An operation with a step intent is never gated.
+// payload. An operation with a step intent is never gated by the ledger
+// mark; one resumed without its request bytes whose next step needs them
+// waits for them, for at most Options.RequestRedeliveryWait, also with
+// ErrAwaitingRequest (resumeRequestLocked).
 //
 // Under host-scoped fencing (Options.Fencing, a fencing-mode enrolment) each
 // step starts only while the operation was accepted or adopted at the epoch
@@ -428,11 +431,22 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 	}
 	if rec.GetState() != StateAccepted && rec.GetState() != StateExecuting {
 		s.unpark(k)
+		s.forgetRecovered(ref)
 		return viewOfRecord(rec), nil
 	}
 	if rec.GetState() == StateAccepted {
 		s.mu.Lock()
 		payload, err = s.gateLocked(k, rec, payload)
+		s.mu.Unlock()
+		if err != nil {
+			return viewOfRecord(rec), fmt.Errorf("execute %s: %w", ref, err)
+		}
+	} else if payload == nil {
+		// Resumed with a step intent and no request bytes (lost by a
+		// restart): a next step that needs them waits, bounded, for a
+		// delivery of the same op_id (resumeRequestLocked).
+		s.mu.Lock()
+		payload, err = s.resumeRequestLocked(k, rec)
 		s.mu.Unlock()
 		if err != nil {
 			return viewOfRecord(rec), fmt.Errorf("execute %s: %w", ref, err)
@@ -466,6 +480,7 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 			return viewOfRecord(rec), fmt.Errorf("execute %s: step %s: %w", ref, st.GetName(), err)
 		}
 		if finished {
+			s.forgetRecovered(ref)
 			return viewOfRecord(rec), nil
 		}
 	}
@@ -475,6 +490,7 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 	if err := s.finish(ctx, rec, StateCompleted, ""); err != nil {
 		return viewOfRecord(rec), fmt.Errorf("execute %s: terminal: %w", ref, err)
 	}
+	s.forgetRecovered(ref)
 	if err := s.j.CrashPoint(PointAfterTerminal); err != nil {
 		return viewOfRecord(rec), err
 	}
@@ -577,10 +593,15 @@ func (s *Store) runOnce(ctx context.Context, rec *pb.OpRecord, i int, op executo
 	deadlineHit bool, err error) {
 	st := rec.GetSteps()[i]
 	step := stepOf(st)
+	// Resumed only on the first run, in this process, of a step whose intent
+	// an earlier process recorded (Recover found it); never on a retry here.
+	step.Resumed = st.GetIntent() && s.resumedStep(refOf(rec), i)
 	trace := StepEvent{Ref: refOf(rec), VMUID: op.VMUID, Kind: op.Kind, Step: step.Name, Index: i, Retry: retry}
 	s.traceStep(trace)
 	stepCtx, cancel := context.WithTimeout(ctx, s.deadline(op.Kind))
 	runErr = s.exec.Run(stepCtx, op, step)
+	// The step ran in this process: a retry of it here is not resumed.
+	s.clearResumedStep(refOf(rec), i)
 	deadlineHit = stepCtx.Err() != nil && ctx.Err() == nil
 	cancel()
 	trace.End, trace.Failed = true, runErr != nil
