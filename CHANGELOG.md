@@ -5,6 +5,23 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 05:10] - Image cache eviction keeps recently used images (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/storage/cache/{cache,publish,maint}_linux.go`: eviction ordered entries by the persisted last use, which a hit refreshes only hourly. When a pool ran out of space, a refused create could therefore see the image it had just requested evicted ahead of images nobody used. Every hit now also records, in memory, when the image was handed out, and eviction orders by the later of the two times. No journal write is added; the in-memory time is dropped when the entry is evicted and is not kept across an agent restart. Pinned entries are still never evicted.
+- `internal/agent/storage/cache/cache_test.go`: `TestEvictForSpaceKeepsRecentlyUsed` fails without the change.
+- `docs/per-host-agent-development.md`: describes the eviction order.
+
+### Why
+A create refused for lack of space triggers an eviction; evicting the image that create needs makes the retry download it again.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 04:02] - Deterministic agent store capacity test (test only)
 **Author:** @wrkode (William Rizzo)
 
