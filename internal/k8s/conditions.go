@@ -886,6 +886,15 @@ const (
 	// the entry it was placed on. The VM keeps running; it is not started
 	// again until the grant is restored.
 	ReasonNetworkGrantRevoked = "GrantRevoked"
+	// ReasonNetworkSegmentSingleNamespace: the entry is on a segment
+	// (physical network and segmentation) whose entries may not be shared
+	// between namespaces (a Strict entry with IPv6 prefixes on it, or entries
+	// of more than one antiSpoof mode), and the VM's namespace is not the
+	// HostPool's. Strict does not bind IPv6 link-local addresses to the NIC
+	// and MACOnly binds no IP address, so no entry of such a segment is
+	// shared, whatever its consumerNamespaceSelector. A placed VM keeps
+	// running and is not started again.
+	ReasonNetworkSegmentSingleNamespace = "SegmentSingleNamespace"
 	// ReasonNetworkAddressOutsidePolicy: a configured address does not
 	// parse, or is not permitted by the entry's address policy, or the
 	// guest MTU exceeds the entry's.

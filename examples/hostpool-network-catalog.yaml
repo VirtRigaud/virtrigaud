@@ -51,18 +51,45 @@ spec:
         reserved:
           - 10.120.0.1
           - 10.120.0.240/28
-      ipv6:
-        prefixes:
-          - 2001:db8:120::/64
-        reserved:
-          - 2001:db8:120::1
+      # No ipv6 here: Strict does not bind IPv6 link-local addresses to the
+      # NIC, so no entry on a segment that carries a Strict entry with ipv6
+      # prefixes may be granted to other namespaces (see infra-v130 below).
+      # The VMs of this IPv4-only Strict entry send no IPv6 at all. It is
+      # shared, so every other entry on datacenter VLAN 120 must be
+      # IPv4-only Strict too: a MACOnly entry there could take over these
+      # VMs' addresses by gratuitous ARP, and is refused.
       macPolicy:
         tenantSupplied: Deny
       consumerNamespaceSelector:
         matchLabels:
           team: payments
+    # A dual-stack Strict entry, on a segment of its own (VLAN 130). It has no
+    # consumerNamespaceSelector, and neither may any other entry on
+    # datacenter VLAN 130: every entry on that segment is usable only by VMs
+    # of the HostPool's own namespace (here virtrigaud-system). Do not carry
+    # VLAN 130 to other tenants' VMs by any other path either (another
+    # HostPool, another Provider, a host outside VirtRigaud).
+    - name: infra-v130
+      physicalNetwork: datacenter
+      segmentation:
+        mode: Access
+        vlanID: 130
+      mtu: 1500
+      antiSpoof: Strict
+      ipv4:
+        prefixes:
+          - 10.130.0.0/24
+        reserved:
+          - 10.130.0.1
+      ipv6:
+        prefixes:
+          - 2001:db8:130::/64
+        reserved:
+          - 2001:db8:130::1
     # A second entry on another physical network (its own bridge on each
-    # host), for a VM's second NIC.
+    # host), for a VM's second NIC. MACOnly checks no IP address: shared
+    # between namespaces, it gives no inter-tenant anti-spoofing protection
+    # on its segment.
     - name: payments-storage
       physicalNetwork: storage
       segmentation:
@@ -96,8 +123,9 @@ spec:
       catalogEntry: payments-v120
       mtu: 1500
 ---
-# A VM NIC with static IPv4 and IPv6 addresses. addresses and ipAddress are
-# mutually exclusive; other Provider types read ipAddress/prefix only.
+# A VM NIC with static addresses (an entry with ipv6 prefixes also takes IPv6
+# ones). addresses and ipAddress are mutually exclusive; other Provider types
+# read ipAddress/prefix only.
 apiVersion: infra.virtrigaud.io/v1beta1
 kind: VirtualMachine
 metadata:
@@ -118,8 +146,6 @@ spec:
       addresses:
         - address: 10.120.0.10
           prefix: 24
-        - address: 2001:db8:120::10
-          prefix: 64
 ---
 # The attachment of the second entry.
 apiVersion: infra.virtrigaud.io/v1beta1

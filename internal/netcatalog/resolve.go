@@ -130,14 +130,32 @@ type Grant struct {
 	NamespaceFound bool
 }
 
-// Granted reports whether g's namespace may use entry e, with exactly the
-// semantics of a Provider's spec.consumerNamespaceSelector: the HostPool's
-// own namespace always; otherwise an unset selector refuses, a selector
-// that does not parse refuses, an empty selector grants every existing
-// namespace, and any other selector grants the namespaces whose labels
-// match.
-func Granted(e *infrav1beta1.PoolNetworkRef, g Grant) bool {
-	if g.Namespace != "" && g.Namespace == g.PoolNamespace {
+// Granted reports whether g's namespace may use entry e of networks (its
+// HostPool's spec.networks), with exactly the semantics of a Provider's
+// spec.consumerNamespaceSelector (SelectorGrants), except that an entry of
+// a segment whose entries may not be shared (infrav1beta1.UnsharableSegment:
+// a Strict entry with IPv6 prefixes on it, or entries of more than one
+// antiSpoof mode) grants only the HostPool's own namespace, whatever
+// selector it carries: Strict does not bind IPv6 link-local addresses to the
+// NIC and MACOnly binds no IP address, so a VM on such a segment could claim
+// an address of another namespace's VM or of the gateway (fail closed for a
+// selector stored before the HostPool admission rules refused it).
+func Granted(networks []infrav1beta1.PoolNetworkRef, e *infrav1beta1.PoolNetworkRef, g Grant) bool {
+	if ownNamespace(g) {
+		return true
+	}
+	return infrav1beta1.UnsharableSegment(networks, e) == infrav1beta1.SegmentSharable && SelectorGrants(e, g)
+}
+
+// SelectorGrants reports whether entry e's grant selects g's namespace,
+// with exactly the semantics of a Provider's spec.consumerNamespaceSelector:
+// the HostPool's own namespace always; otherwise an unset selector refuses,
+// a selector that does not parse refuses, an empty selector grants every
+// existing namespace, and any other selector grants the namespaces whose
+// labels match. It ignores the per-segment single-namespace rule
+// (infrav1beta1.UnsharableSegment): Granted is the grant.
+func SelectorGrants(e *infrav1beta1.PoolNetworkRef, g Grant) bool {
+	if ownNamespace(g) {
 		return true
 	}
 	if e.ConsumerNamespaceSelector == nil || g.Namespace == "" || !g.NamespaceFound {
@@ -148,6 +166,11 @@ func Granted(e *infrav1beta1.PoolNetworkRef, g Grant) bool {
 		return false
 	}
 	return sel.Empty() || sel.Matches(labels.Set(g.Labels))
+}
+
+// ownNamespace reports whether g's namespace is the HostPool's.
+func ownNamespace(g Grant) bool {
+	return g.Namespace != "" && g.Namespace == g.PoolNamespace
 }
 
 // NIC is one spec.networks item of a VM and its resolved
@@ -246,7 +269,9 @@ func refuse(catalogue bool, reason, format string, args ...any) Decision {
 //     (EntryInvalid); a placed VM's NICs must be the ones recorded (same
 //     names, order and entries: NetworkChangeNeedsRecreate) on entries with
 //     the recorded identity (EntryChanged); the VM's namespace must be
-//     granted each entry (NotGranted, or GrantRevoked once placed); a
+//     granted each entry (NotGranted, or GrantRevoked once placed; an entry
+//     of an unsharable segment that its selector would share with another
+//     namespace is SegmentSingleNamespace, see Granted); a
 //     tenant MAC is refused unless the entry allows it (MACNotPermitted);
 //     every configured address must parse canonically and be permitted by
 //     the entry's address policy, and the guest MTU must not exceed the
@@ -322,7 +347,13 @@ func Resolve(req Request) Decision {
 				"catalogue entry %q (spec.networks[%d], %s) changed since the NIC was placed on it; the NIC is never "+
 					"moved to the new definition: recreate the VM, or restore the entry", e.Name, i, n.Ref.Name)
 		}
-		if !Granted(e, req.Grant) {
+		if !Granted(req.Networks, e, req.Grant) {
+			if why := infrav1beta1.UnsharableSegment(req.Networks, e); why != infrav1beta1.SegmentSharable &&
+				SelectorGrants(e, req.Grant) {
+				// Selected, but no entry of an unsharable segment is shared
+				// between namespaces (Granted).
+				return refuseSegmentShared(e, n, i, req.Placed, why)
+			}
 			if req.Placed {
 				return refuse(true, k8s.ReasonNetworkGrantRevoked,
 					"the namespace is no longer granted catalogue entry %q (spec.networks[%d], %s); the VM keeps running "+
@@ -367,6 +398,32 @@ func Resolve(req Request) Decision {
 	d.Reason = k8s.ReasonNetworkAuthorized
 	d.Message = authorizedMessage(d.NICs)
 	return d
+}
+
+// refuseSegmentShared is the refusal of NIC i (n) of a VM of another
+// namespace than the HostPool's on entry e, which its
+// consumerNamespaceSelector selects, of a segment whose entries may not be
+// shared (why): every entry of such a segment is usable only by the
+// HostPool's namespace. The message names only e, never another entry. A
+// placed VM keeps running (a refusal never stops a VM) and is not started
+// again on it.
+func refuseSegmentShared(e *infrav1beta1.PoolNetworkRef, n NIC, i int, placed bool, why infrav1beta1.SegmentSharing) Decision {
+	cause := "it is on a network segment that carries an antiSpoof Strict entry with IPv6 prefixes, and Strict does " +
+		"not bind IPv6 link-local addresses to the NIC"
+	if why == infrav1beta1.SegmentMixedModes {
+		cause = "it is on a network segment that holds entries of more than one antiSpoof mode, and a MACOnly NIC is " +
+			"checked for no IP address, so it can claim the addresses of a Strict NIC or of the gateway"
+	}
+	const rule = "every entry of such a segment is usable only by VMs of the HostPool's own namespace"
+	if placed {
+		return refuse(true, k8s.ReasonNetworkSegmentSingleNamespace,
+			"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s, so %s; the VM keeps "+
+				"running and is not started again until the administrator gives it an entry on a segment of its own",
+			e.Name, i, n.Ref.Name, cause, rule)
+	}
+	return refuse(true, k8s.ReasonNetworkSegmentSingleNamespace,
+		"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s, so %s; use an entry on "+
+			"another segment", e.Name, i, n.Ref.Name, cause, rule)
 }
 
 // authorizedMessage is the NetworkAuthorized message of an authorised

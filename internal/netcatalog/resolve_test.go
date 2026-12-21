@@ -84,7 +84,7 @@ func TestGranted(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Granted(tc.entry, tc.grant); got != tc.want {
+			if got := Granted([]infrav1beta1.PoolNetworkRef{*tc.entry}, tc.entry, tc.grant); got != tc.want {
 				t.Fatalf("Granted = %v, want %v", got, tc.want)
 			}
 		})

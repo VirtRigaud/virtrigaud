@@ -34,6 +34,13 @@ package netfilter_test
 //     chains have "dev".
 //   - testdata/nft-1.1.7-table.txt: "nft list table netdev vrtg" (text,
 //     without handles) from nft 1.1.7.
+//
+// Every capture holds IPv4-only Strict filters made by a helper that still
+// accepted link-local IPv6 on them. The tests below read the captures as
+// the current helper renders those filters (upgraded: the IPv6 accepts it
+// no longer renders left out, every other rule as nft printed it); the
+// captures as they are read back not intact
+// (TestReadBackPreUpgradeStrictIPv4).
 
 import (
 	"bytes"
@@ -96,7 +103,7 @@ func nft109Captures() map[string]map[string]netfilter.Spec {
 func TestReadBackNft109(t *testing.T) {
 	for name, want := range nft109Captures() {
 		t.Run(name, func(t *testing.T) {
-			js := fixture(t, "nft-1.0.9-"+name+".json")
+			js := upgraded(t, fixture(t, "nft-1.0.9-"+name+".json"))
 			txt := fixture(t, "nft-1.0.9-"+name+".txt")
 			if need, err := netfilter.NeedsText(js); err != nil || !need {
 				t.Fatalf("NeedsText = %v, %v; want true", need, err)
@@ -132,7 +139,7 @@ func TestReadBackNft109(t *testing.T) {
 // concerns not intact (one TAP's chain: that TAP only; the table: every
 // TAP).
 func TestReadBackNft109TextDisagrees(t *testing.T) {
-	js := fixture(t, "nft-1.0.9-active.json")
+	js := upgraded(t, fixture(t, "nft-1.0.9-active.json"))
 	s := string(fixture(t, "nft-1.0.9-active.txt"))
 	hookA := `device "` + tapA + `"`
 	headA := "chain a_" + tapA + " { # handle 166"
@@ -190,7 +197,7 @@ func TestReadBackNft109Tampered(t *testing.T) {
 	if bytes.Equal(bad, js) {
 		t.Fatal("the capture changed shape")
 	}
-	in, _, err := netfilter.ReadBackWithText(bad, fixture(t, "nft-1.0.9-active.txt"))
+	in, _, err := netfilter.ReadBackWithText(upgraded(t, bad), fixture(t, "nft-1.0.9-active.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +218,7 @@ func TestReadBackNft109Tampered(t *testing.T) {
 // text listing without handles, as plain "nft list" prints it) leaves the
 // filter not intact.
 func TestReadBackNft117(t *testing.T) {
-	js := fixture(t, "nft-1.1.7-table.json")
+	js := upgraded(t, fixture(t, "nft-1.1.7-table.json"))
 	if need, err := netfilter.NeedsText(js); err != nil || need {
 		t.Fatalf("NeedsText = %v, %v; want false", need, err)
 	}
@@ -241,7 +248,11 @@ func TestReadBackNft117(t *testing.T) {
 	}
 
 	// The device changed in the JSON listing.
-	moved := bytes.Replace(js, []byte(`"dev": "vrccccccccccccc"`), []byte(`"dev": "vrddddddddddddd"`), 1)
+	// (upgraded re-encodes the listing without spaces.)
+	moved := bytes.Replace(js, []byte(`"dev":"vrccccccccccccc"`), []byte(`"dev":"vrddddddddddddd"`), 1)
+	if bytes.Equal(moved, js) {
+		t.Fatal("the capture changed shape")
+	}
 	if in, _, _ := netfilter.ReadBack(moved); in["vrccccccccccccc"].Intact {
 		t.Error("a base chain on another device read back intact")
 	}

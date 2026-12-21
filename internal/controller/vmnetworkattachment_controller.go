@@ -260,7 +260,7 @@ func (r *VMNetworkAttachmentReconciler) entryState(ctx context.Context, p *infra
 			return attachmentProviderState{}, fmt.Errorf("get namespace %s: %w", ns, err)
 		}
 	}
-	if !netcatalog.Granted(e, g) {
+	if !netcatalog.Granted(pool.Spec.Networks, e, g) {
 		return attachmentProviderState{state: infravirtrigaudiov1beta1.AttachmentEntryNotGranted}, nil
 	}
 	return attachmentProviderState{state: infravirtrigaudiov1beta1.AttachmentEntryGranted,

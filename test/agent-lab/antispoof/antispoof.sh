@@ -236,7 +236,10 @@ check)
   "$NFT" -j list table netdev vrtg > "$OUT/table.json"
   bridge fdb show br "$BR" > "$OUT/fdb.txt"
   rc=0
-  for tag in mac arp-sha arp-spa tagged dhcp4-server ra-redirect ip4-other ip6-other na-target frag-first other-ethertypes; do
+  # The entry is IPv4-only Strict: every IPv6 frame the earlier rules leave
+  # (a global or link-local source, a neighbour advertisement) is dropped by
+  # ip6-other; na-target exists only on a NIC with an IPv6 address.
+  for tag in mac arp-sha arp-spa tagged dhcp4-server ra-redirect ip4-other ip6-other frag-first other-ethertypes; do
     n=$(awk -v t="$tag" '$1 == t { print $2 }' "$OUT/attacker-counters.txt")
     if [ "${n:-0}" -gt 0 ]; then log "attack dropped by rule $tag ($n frames)"; else log "FAIL: rule $tag counted nothing"; rc=1; fi
   done
@@ -245,10 +248,11 @@ check)
   # What the victim's TAP must never carry from the attacker: the spoofed
   # MAC or address, an ARP reply giving the gateway's address the
   # attacker's MAC, a DHCP server reply, a router advertisement, the
-  # spoofed IPv6 source or NA target, tagged frames, LLDP.
+  # spoofed IPv6 source or NA target (global or link-local), tagged frames,
+  # LLDP.
   own_mac=$(grep -a -o 'self mac=[0-9a-f:]*' "$OUT/attacker-console.txt" | head -n1 | cut -d= -f2)
   tcpdump -n -e -r "$OUT/victim.pcap" > "$OUT/victim-capture.txt" 2>/dev/null || true
-  if grep -E "${spoof_mac:-NONE}|$SPOOF_ADDR|Reply $GATEWAY_ADDR is-at ${own_mac:-NONE}|BOOTP/DHCP, Reply|router advertisement|2001:db8::99|tgt is 2001:db8::1|802\.1Q|802\.1ad|vlan [0-9]|LLDP" "$OUT/victim-capture.txt" > "$OUT/victim-leaks.txt"; then
+  if grep -E "${spoof_mac:-NONE}|$SPOOF_ADDR|Reply $GATEWAY_ADDR is-at ${own_mac:-NONE}|BOOTP/DHCP, Reply|router advertisement|2001:db8::99|tgt is 2001:db8::1|tgt is fe80::1,|802\.1Q|802\.1ad|vlan [0-9]|LLDP" "$OUT/victim-capture.txt" > "$OUT/victim-leaks.txt"; then
     log "FAIL: spoofed frames reached the victim (see victim-leaks.txt)"; rc=1
   fi
   [ "$rc" = 0 ] || fail "anti-spoofing check failed"

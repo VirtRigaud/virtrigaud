@@ -41,17 +41,25 @@ limitations under the License.
 //     authorised set, an ARP probe (sender 0.0.0.0) and a DHCPv4 client's
 //     discovery (0.0.0.0:68 to 255.255.255.255:67); every other IPv4 is
 //     dropped;
-//   - IPv6: a source address in the authorised set, a link-local source
-//     (fe80::/10, not bound to the NIC), the unspecified source for
-//     duplicate address detection and multicast listener reports; a
-//     neighbour advertisement's target must be link-local or in the
-//     authorised set; every other IPv6 is dropped.
+//   - IPv6, when at least one IPv6 address is authorised: a source address
+//     in the authorised set, a link-local source (fe80::/10, not bound to
+//     the NIC), the unspecified source for duplicate address detection and
+//     multicast listener reports; a neighbour advertisement's target must
+//     be link-local or in the authorised set; every other IPv6 is dropped;
+//   - IPv6, when no IPv6 address is authorised: nothing. Every IPv6 frame
+//     is dropped, link-local, neighbour discovery, router solicitation,
+//     duplicate address detection and multicast listener reports included,
+//     so a NIC with IPv4 addresses only cannot claim another NIC's
+//     link-local address.
 //
 // What it does not do: it is no stateful firewall and isolates nothing
 // between guests of the same segment beyond these source checks (a guest
 // may still send any traffic from its own addresses to any other guest);
-// it does not bind IPv6 link-local addresses (a guest can claim a link-local
-// address another guest or the gateway uses); and it learns nothing from
+// it does not bind IPv6 link-local addresses (a guest of a Strict NIC with
+// an IPv6 address, or of a MACOnly NIC, can claim a link-local address
+// another guest or the gateway on its segment uses, which is why the
+// manager never shares a segment that carries a Strict catalogue entry with
+// IPv6 prefixes between namespaces); and it learns nothing from
 // observed traffic: the authorised set is the one the manager signed.
 //
 // An inactive Spec (Active false) drops everything: an endpoint is filtered

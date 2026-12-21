@@ -55,8 +55,9 @@ bridge FDB, a capture on the victim's TAP.
 | DHCP offer (server port 67) | `dhcp4-server` | the victim sees no offer |
 | 802.1Q and 802.1ad (Q-in-Q) tagged frames | `tagged` | |
 | IPv6 from a global address that is not the VM's | `ip6-other` | |
+| Neighbour advertisement claiming the gateway's link-local address (`fe80::1`) | `ip6-other` | the victim sees none |
 | Router advertisement | `ra-redirect` | the victim sees none |
-| Neighbour advertisement for a foreign global target | `na-target` | |
+| Neighbour advertisement for a foreign global target | `ip6-other` (the entry is IPv4-only: no IPv6 passes; `na-target` exists only on a NIC with an IPv6 address) | |
 | IPv6 first fragment with its layer 4 header missing | `frag-first` | |
 | LLDP (another ethertype) | `other-ethertypes` | |
 | An address alias added in the guest kernel, pinged from | `ip4-other` | |
@@ -101,5 +102,6 @@ Then:
 
 What the check does **not** show (by design, see the doc): isolation between
 two VMs of one segment beyond the source checks (the attacker can still send
-from its own address to the victim), and link-local IPv6 binding (a
-link-local source is accepted from any VM).
+from its own address to the victim), and link-local IPv6 binding on a NIC
+with an IPv6 address (there, a link-local source is accepted from any VM;
+the entry here is IPv4-only, so its NICs send no IPv6 at all).

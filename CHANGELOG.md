@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 03:02] - Catalogue segments are shared between tenants only where anti-spoofing separates them (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `internal/agent/netfilter/nft.go`: the host's `Strict` anti-spoofing filter does not bind IPv6 link-local addresses to the NIC, and it accepted any link-local source and neighbour-advertisement target on every `Strict` NIC, including one with no IPv6 address. A `Strict` NIC whose authorisation carries no IPv6 address now drops every IPv6 frame (link-local, neighbour discovery, router solicitation, duplicate address detection and multicast listener reports included). A filter installed by an older net helper reads back as not intact and is installed again at the helper's start, or its TAP is set down until the agent's next reconcile: running VMs on IPv4-only `Strict` entries lose all IPv6 on upgrade. The start check also installs and reads back an IPv4-only `Strict` filter. Development builds only.
+- `internal/netcatalog/resolve.go`, `internal/k8s/conditions.go`, `internal/controller/vmnetworkattachment_controller.go`: the tenant boundary is the layer 2 segment (`physicalNetwork` and `segmentation`), not the catalogue entry. When a segment carries a `Strict` entry with `ipv6` prefixes, or holds entries of more than one `antiSpoof` mode, the manager grants every entry on it only to the `HostPool`'s own namespace, whatever `consumerNamespaceSelector` is stored. In the mixed case a `MACOnly` VM could take over a `Strict` VM's or the gateway's IPv4 addresses by gratuitous ARP. A VM of another namespace gets `NetworkAuthorized=False` with the new reason `SegmentSingleNamespace`, and nothing is placed or sent to a host. A VM that is already running is not stopped and keeps its exposure until it stops; the docs give the command to find such VMs. The `VMNetworkAttachment` status shows such a namespace `NotGranted`. A segment of only IPv4-only `Strict` entries, or only `MACOnly` entries, can still be shared; the docs state that `MACOnly` gives no inter-tenant protection. Development builds only.
+- `api/infra.virtrigaud.io/v1beta1/hostpool_types.go`, `api/infra.virtrigaud.io/v1beta1/hostpool_network_catalog.go`, `api/infra.virtrigaud.io/v1beta1/hostpool_webhook.go`, `config/crd/bases/infra.virtrigaud.io_hostpools.yaml`: a CEL rule on `spec.networks` and the `vhostpool.kb.io` webhook refuse a `consumerNamespaceSelector` on any entry of such a segment. This includes an update that changes only a sibling entry. The webhook leaves stored violations as they are while an update does not change them.
+
+### Fixed
+- `api/infra.virtrigaud.io/v1beta1/hostpool_types.go`: the GoDoc of `NetworkAntiSpoofMACOnly` and `NetworkAntiSpoofStrict` claimed checks of the neighbour-discovery link-layer options and binding of the IPv6 link-local address, which the filter does not do. It now states what each mode enforces for IPv4 and for IPv6.
+
+### Changed
+- `docs/network-catalogue.md`, `examples/hostpool-network-catalog.yaml`, `internal/agent/netfilter/filter.go`, `test/agent-lab/antispoof/`:
+  - what each mode protects per family, and the per-segment sharing rule with the new reason;
+  - the operator step for VMs that were already running, and that binding link-local addresses is planned;
+  - the residual the manager cannot check, for IPv4 and IPv6 (a segment reached through another `HostPool`, another bridge on the same wire, or a machine outside VirtRigaud), with the operator rule;
+  - the lab check now expects all IPv6 to be dropped on its IPv4-only `Strict` entry and adds a link-local claim attack.
+
+### Why
+Fail closed for the technology preview: an anti-spoofing mode must not be offered to several tenants of one segment where it does not stop one tenant from impersonating another.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
 ## [2026-12-21 02:28] - Agent store: fuller pages for key-ordered buckets, store capacity metrics and alerts, a tested store pressure procedure (development builds only)
 **Author:** @wrkode (William Rizzo)
 
