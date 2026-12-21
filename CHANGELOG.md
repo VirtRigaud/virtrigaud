@@ -27,6 +27,8 @@ After a power loss on a slow host, an agent resumed a Delete. It reached the sto
 ### Impact
 - [ ] Breaking change
 - [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
 
 ## [2026-12-21 06:30] - libvirt applies a VM's static IP settings (#696)
 **Author:** @wrkode (William Rizzo)
