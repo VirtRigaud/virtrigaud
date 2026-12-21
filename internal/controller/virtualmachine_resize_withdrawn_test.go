@@ -51,8 +51,8 @@ func reconcileApp(t *testing.T, r *VirtualMachineReconciler, n int) {
 	}
 }
 
-// failingStatusWrites makes r's status writes of app fail while *fail is set.
-func failingStatusWrites(t *testing.T, r *VirtualMachineReconciler, fail *atomic.Bool) {
+// failingAppStatusWrites makes r's status writes of app fail while *fail is set.
+func failingAppStatusWrites(t *testing.T, r *VirtualMachineReconciler, fail *atomic.Bool) {
 	t.Helper()
 	deny := func(obj client.Object) error {
 		if fail.Load() && obj.GetName() == "app" {
@@ -128,13 +128,14 @@ func TestWithdrawnResize_NotReleasedByTimeAlone(t *testing.T) {
 	r.clock = func() time.Time { return now }
 
 	for range 6 {
-		reconcileApp(t, r, 1)
 		now = now.Add(24 * time.Hour)
+		reconcileApp(t, r, 1)
 		require.NotNil(t, reservationOf(t, r, "app"), "kept while unconfirmed")
 		assert.False(t, newVMFits(t, r))
 	}
 	assert.Equal(t, k8s.ReasonProviderError, reconfiguringCondition(getVM(t, r, "app")).Reason)
 	sent := len(prov.reconfigureRefs)
+	assert.Equal(t, 6, sent, "one confirmation per pass once its backoff has passed")
 	reconcileApp(t, r, 1)
 	assert.Len(t, prov.reconfigureRefs, sent, "not re-sent within the failure backoff")
 
@@ -230,10 +231,15 @@ func TestWithdrawnResize_InsufficientCapacityFlow(t *testing.T) {
 // the host then counts 4 + 2 + 2 of 8.
 func TestWithdrawnResize_InheritedOverCapacityFlow(t *testing.T) {
 	prov := reportingProvider(2, 4096)
-	r := resizeFixture(t, prov, wantsCPU(sized("app", 2), 4), sized("late", 2), capVM("newvm"))
+	r := resizeFixture(t, prov, wantsCPU(sized("app", 2), 4), capVM("newvm"))
 	admitted, err := admitApp(t, r, getVM(t, r, "app"))
 	require.NoError(t, err)
 	require.True(t, admitted)
+	// Another VM bound on the host meanwhile (a deposed leader's late write).
+	require.NoError(t, r.Create(context.Background(), sized("late", 2)))
+	late := getVM(t, r, "late")
+	late.Status = sized("late", 2).Status
+	require.NoError(t, r.Status().Update(context.Background(), late))
 
 	r2 := restartedVM(r)
 	admitted, err = admitApp(t, r2, getVM(t, r2, "app"))
@@ -317,7 +323,7 @@ func TestWithdrawnResize_LostOutcomeWriteConfirmsAgain(t *testing.T) {
 	prov := reportingProvider(2, 4096)
 	r := resizeFixture(t, prov, reservedSteadyVM(metav1.ConditionFalse, k8s.ReasonInsufficientHostCapacity), capVM("newvm"))
 	var fail atomic.Bool
-	failingStatusWrites(t, r, &fail)
+	failingAppStatusWrites(t, r, &fail)
 	prov.onReconfigure = func() { fail.Store(true) }
 	reconcileApp(t, r, 1)
 	stored := getVM(t, r, "app")
@@ -337,7 +343,7 @@ func TestWithdrawnResize_FailedReleaseWriteKeepsIt(t *testing.T) {
 	prov := reportingProvider(2, 4096)
 	r := resizeFixture(t, prov, reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved), capVM("newvm"))
 	var fail atomic.Bool
-	failingStatusWrites(t, r, &fail)
+	failingAppStatusWrites(t, r, &fail)
 	reconcileApp(t, r, 1) // confirmed and stored
 	require.Equal(t, k8s.ReasonReconcileSuccess, reconfiguringCondition(getVM(t, r, "app")).Reason)
 
@@ -434,7 +440,7 @@ func TestWithdrawnRefusal_RetiredWithoutProviderCall(t *testing.T) {
 	assert.Empty(t, assumedUIDs(r), "no assumption")
 	assert.False(t, waitingForCapacity(got), "no longer woken for capacity")
 	assert.Equal(t, refused.Status.Phase, got.Status.Phase)
-	assert.Equal(t, readyStatus(refused), readyStatus(got))
+	assert.Equal(t, metav1.ConditionTrue, readyStatus(got), "the VM stays Ready (the steady state)")
 
 	reconcileApp(t, r, 2)
 	assert.Empty(t, prov.reconfigureRefs)
