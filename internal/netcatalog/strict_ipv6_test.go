@@ -57,10 +57,10 @@ func untagged(e infrav1beta1.PoolNetworkRef) infrav1beta1.PoolNetworkRef {
 	return e
 }
 
-// The tenant boundary for IPv6 link-local addresses is the layer 2 segment:
-// every entry on the same physical network and segmentation as a Strict
-// entry with IPv6 prefixes (that entry included) is usable only by VMs of
-// the HostPool's own namespace. A VM of another namespace that the entry's
+// The tenant boundary is the layer 2 segment: every entry on the same
+// physical network and segmentation as a Strict entry with IPv6 prefixes
+// (that entry included), or on a segment that mixes antiSpoof modes, is
+// usable only by VMs of the HostPool's own namespace. A VM of another namespace that the entry's
 // selector selects is refused (StrictIPv6SingleNamespace, also once placed:
 // it keeps running and is not started again), one the selector does not
 // select keeps the ordinary NotGranted / GrantRevoked, and entries on other
@@ -85,7 +85,19 @@ func TestResolve_StrictIPv6SingleNamespace(t *testing.T) {
 	infraV6.ConsumerNamespaceSelector = nil
 	tenantV4 := untagged(strictEntry("tenant-v4", 1, []string{"192.0.2.0/24"}, nil))
 	tenantV4.ConsumerNamespaceSelector = &metav1.LabelSelector{}
-	entries := []infrav1beta1.PoolNetworkRef{dual, v6, v4, everyone, sibV4, sibMAC, mac, infraV6, tenantV4}
+	// The gratuitous-ARP scenario: an IPv4-only Strict entry and a MACOnly
+	// entry on one segment (VLAN 160), both shared. A VM of the MACOnly entry
+	// is checked for no IP address and could take over the Strict VMs'
+	// addresses (or the gateway's) by gratuitous ARP.
+	arpStrict := strictEntry("arp-strict", 160, []string{"192.0.2.0/24"}, nil)
+	arpMAC := macOnlyEntry("arp-mac", 160)
+	// Segments whose entries are all of one mode: two IPv4-only Strict
+	// entries (VLAN 161), two MACOnly entries (VLAN 162).
+	pairV4a := strictEntry("pair-v4a", 161, []string{"198.51.100.0/25"}, nil)
+	pairV4b := strictEntry("pair-v4b", 161, []string{"198.51.100.128/25"}, nil)
+	pairMACa, pairMACb := macOnlyEntry("pair-maca", 162), macOnlyEntry("pair-macb", 162)
+	entries := []infrav1beta1.PoolNetworkRef{dual, v6, v4, everyone, sibV4, sibMAC, mac, infraV6, tenantV4,
+		arpStrict, arpMAC, pairV4a, pairV4b, pairMACa, pairMACb}
 	teamA := tenantGrant(map[string]string{"team": "a"})
 	teamB := tenantGrant(map[string]string{"team": "b"})
 	own := Grant{PoolNamespace: poolNS, Namespace: poolNS}
@@ -98,21 +110,21 @@ func TestResolve_StrictIPv6SingleNamespace(t *testing.T) {
 		reason string
 	}{
 		{"second namespace, dual-stack entry", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "dual")}},
-			k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, IPv6-only entry", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "v6")}},
-			k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, entry granted to every namespace", Request{Networks: entries, Grant: teamB,
-			NICs: []NIC{nic("eth0", "everyone")}}, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			NICs: []NIC{nic("eth0", "everyone")}}, k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, already placed", Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "dual")},
-			Placed: true, Recorded: recorded(&dual)}, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			Placed: true, Recorded: recorded(&dual)}, k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, IPv4-only Strict sibling on the segment", Request{Networks: entries, Grant: teamA,
-			NICs: []NIC{nic("eth0", "sib-v4")}}, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			NICs: []NIC{nic("eth0", "sib-v4")}}, k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, MACOnly sibling on the segment", Request{Networks: entries, Grant: teamA,
-			NICs: []NIC{nic("eth0", "sib-mac")}}, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			NICs: []NIC{nic("eth0", "sib-mac")}}, k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, MACOnly sibling, placed", Request{Networks: entries, Grant: teamA,
-			NICs: []NIC{nic("eth0", "sib-mac")}, Placed: true, Recorded: recorded(&sibMAC)}, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			NICs: []NIC{nic("eth0", "sib-mac")}, Placed: true, Recorded: recorded(&sibMAC)}, k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, untagged IPv4-only sibling of the HostPool's Strict IPv6 entry", Request{Networks: entries,
-			Grant: teamB, NICs: []NIC{nic("eth0", "tenant-v4")}}, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			Grant: teamB, NICs: []NIC{nic("eth0", "tenant-v4")}}, k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, not selected", Request{Networks: entries, Grant: teamB, NICs: []NIC{nic("eth0", "dual")}},
 			k8s.ReasonNetworkNotGranted},
 		{"second namespace, not selected, placed", Request{Networks: entries, Grant: teamB, NICs: []NIC{nic("eth0", "sib-mac")},
@@ -129,8 +141,20 @@ func TestResolve_StrictIPv6SingleNamespace(t *testing.T) {
 			NICs: []NIC{nic("eth0", "v4")}, Placed: true, Recorded: recorded(&v4)}, k8s.ReasonNetworkAuthorized},
 		{"second namespace, MACOnly entry on its own segment", Request{Networks: entries, Grant: teamA,
 			NICs: []NIC{nic("eth0", "mac")}}, k8s.ReasonNetworkAuthorized},
+		{"gratuitous ARP: second namespace, MACOnly entry next to a Strict IPv4 one", Request{Networks: entries,
+			Grant: teamA, NICs: []NIC{nic("eth0", "arp-mac")}}, k8s.ReasonNetworkSegmentSingleNamespace},
+		{"gratuitous ARP: second namespace, Strict IPv4 entry next to a MACOnly one", Request{Networks: entries,
+			Grant: teamA, NICs: []NIC{nic("eth0", "arp-strict")}}, k8s.ReasonNetworkSegmentSingleNamespace},
+		{"gratuitous ARP: second namespace, MACOnly entry, placed", Request{Networks: entries, Grant: teamA,
+			NICs: []NIC{nic("eth0", "arp-mac")}, Placed: true, Recorded: recorded(&arpMAC)}, k8s.ReasonNetworkSegmentSingleNamespace},
+		{"gratuitous ARP: the HostPool's namespace", Request{Networks: entries, Grant: own,
+			NICs: []NIC{nic("eth0", "arp-mac"), nic("eth1", "arp-strict")}}, k8s.ReasonNetworkAuthorized},
+		{"second namespace, two IPv4-only Strict entries on one segment", Request{Networks: entries, Grant: teamA,
+			NICs: []NIC{nic("eth0", "pair-v4a")}}, k8s.ReasonNetworkAuthorized},
+		{"second namespace, two MACOnly entries on one segment (no inter-tenant protection, not refused)",
+			Request{Networks: entries, Grant: teamA, NICs: []NIC{nic("eth0", "pair-macb")}}, k8s.ReasonNetworkAuthorized},
 		{"second namespace, one NIC on each", Request{Networks: entries, Grant: teamA,
-			NICs: []NIC{nic("eth0", "v4"), nic("eth1", "dual")}}, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			NICs: []NIC{nic("eth0", "v4"), nic("eth1", "dual")}}, k8s.ReasonNetworkSegmentSingleNamespace},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,8 +182,8 @@ func TestResolve_StrictIPv6SingleNamespace(t *testing.T) {
 					t.Fatalf("message %q names %s", d.Message, leak)
 				}
 			}
-			if tc.reason == k8s.ReasonNetworkStrictIPv6SingleNamespace {
-				if !strings.Contains(d.Message, "link-local") || !strings.Contains(d.Message, "segment") {
+			if tc.reason == k8s.ReasonNetworkSegmentSingleNamespace {
+				if !strings.Contains(d.Message, "segment") || !strings.Contains(d.Message, "antiSpoof") {
 					t.Fatalf("message %q does not say why", d.Message)
 				}
 				if tc.req.Placed != strings.Contains(d.Message, "keeps running") {
@@ -171,9 +195,8 @@ func TestResolve_StrictIPv6SingleNamespace(t *testing.T) {
 }
 
 // Granted (also read by the VMNetworkAttachment status) never grants an
-// entry of a segment that carries a Strict entry with IPv6 prefixes to
-// another namespace, whatever its selector; SelectorGrants still reports
-// what the selector selects.
+// entry of an unsharable segment to another namespace, whatever its
+// selector; SelectorGrants still reports what the selector selects.
 func TestGranted_StrictIPv6Segment(t *testing.T) {
 	dual := strictEntry("dual", 150, []string{"192.0.2.0/24"}, []string{"2001:db8:150::/64"})
 	sib := macOnlyEntry("sib", 150)
@@ -195,8 +218,15 @@ func TestGranted_StrictIPv6Segment(t *testing.T) {
 	if !Granted([]infrav1beta1.PoolNetworkRef{sib, v4}, &sib, teamA) {
 		t.Fatal("a MACOnly entry on a segment without Strict IPv6 is not granted")
 	}
+	// With an empty ipv6 policy the Strict entry is IPv4-only, but the
+	// segment still mixes Strict and MACOnly: not shared (gratuitous ARP from
+	// the MACOnly NICs). Two IPv4-only Strict entries are.
 	dual.IPv6 = &infrav1beta1.CatalogAddressPolicy{}
-	if !Granted([]infrav1beta1.PoolNetworkRef{dual, sib}, &dual, teamA) || !Granted([]infrav1beta1.PoolNetworkRef{dual, sib}, &sib, teamA) {
-		t.Fatal("a segment whose Strict entry has an empty ipv6 policy is not shared")
+	if Granted([]infrav1beta1.PoolNetworkRef{dual, sib}, &dual, teamA) || Granted([]infrav1beta1.PoolNetworkRef{dual, sib}, &sib, teamA) {
+		t.Fatal("a segment mixing Strict and MACOnly is shared")
+	}
+	sibV4 := strictEntry("sib-v4", 150, []string{"203.0.113.0/24"}, nil)
+	if !Granted([]infrav1beta1.PoolNetworkRef{dual, sibV4}, &dual, teamA) || !Granted([]infrav1beta1.PoolNetworkRef{dual, sibV4}, &sibV4, teamA) {
+		t.Fatal("a segment of IPv4-only Strict entries is not shared")
 	}
 }

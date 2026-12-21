@@ -132,19 +132,19 @@ type Grant struct {
 
 // Granted reports whether g's namespace may use entry e of networks (its
 // HostPool's spec.networks), with exactly the semantics of a Provider's
-// spec.consumerNamespaceSelector (SelectorGrants), except that an entry on
-// a segment that carries a Strict entry with IPv6 prefixes
-// (infrav1beta1.OnStrictIPv6Segment, that entry included) grants only the
-// HostPool's own namespace, whatever selector it carries: Strict does not
-// bind IPv6 link-local addresses to the NIC and MACOnly checks no IP
-// address, so a VM on any entry of that segment can claim the link-local
-// address of a VM of the Strict IPv6 entry or of the gateway (fail closed
-// for a selector stored before the HostPool admission rules refused it).
+// spec.consumerNamespaceSelector (SelectorGrants), except that an entry of
+// a segment whose entries may not be shared (infrav1beta1.UnsharableSegment:
+// a Strict entry with IPv6 prefixes on it, or entries of more than one
+// antiSpoof mode) grants only the HostPool's own namespace, whatever
+// selector it carries: Strict does not bind IPv6 link-local addresses to the
+// NIC and MACOnly binds no IP address, so a VM on such a segment could claim
+// an address of another namespace's VM or of the gateway (fail closed for a
+// selector stored before the HostPool admission rules refused it).
 func Granted(networks []infrav1beta1.PoolNetworkRef, e *infrav1beta1.PoolNetworkRef, g Grant) bool {
 	if ownNamespace(g) {
 		return true
 	}
-	return !infrav1beta1.OnStrictIPv6Segment(networks, e) && SelectorGrants(e, g)
+	return infrav1beta1.UnsharableSegment(networks, e) == infrav1beta1.SegmentSharable && SelectorGrants(e, g)
 }
 
 // SelectorGrants reports whether entry e's grant selects g's namespace,
@@ -270,9 +270,8 @@ func refuse(catalogue bool, reason, format string, args ...any) Decision {
 //     names, order and entries: NetworkChangeNeedsRecreate) on entries with
 //     the recorded identity (EntryChanged); the VM's namespace must be
 //     granted each entry (NotGranted, or GrantRevoked once placed; an entry
-//     of a segment that carries a Strict entry with IPv6 prefixes that its
-//     selector would share with another namespace is
-//     StrictIPv6SingleNamespace, see Granted); a
+//     of an unsharable segment that its selector would share with another
+//     namespace is SegmentSingleNamespace, see Granted); a
 //     tenant MAC is refused unless the entry allows it (MACNotPermitted);
 //     every configured address must parse canonically and be permitted by
 //     the entry's address policy, and the guest MTU must not exceed the
@@ -349,11 +348,11 @@ func Resolve(req Request) Decision {
 					"moved to the new definition: recreate the VM, or restore the entry", e.Name, i, n.Ref.Name)
 		}
 		if !Granted(req.Networks, e, req.Grant) {
-			if SelectorGrants(e, req.Grant) {
-				// Selected, but no entry of a segment that carries a Strict
-				// entry with IPv6 prefixes is shared between namespaces
-				// (Granted).
-				return refuseStrictIPv6Shared(e, n, i, req.Placed)
+			if why := infrav1beta1.UnsharableSegment(req.Networks, e); why != infrav1beta1.SegmentSharable &&
+				SelectorGrants(e, req.Grant) {
+				// Selected, but no entry of an unsharable segment is shared
+				// between namespaces (Granted).
+				return refuseSegmentShared(e, n, i, req.Placed, why)
 			}
 			if req.Placed {
 				return refuse(true, k8s.ReasonNetworkGrantRevoked,
@@ -401,26 +400,30 @@ func Resolve(req Request) Decision {
 	return d
 }
 
-// refuseStrictIPv6Shared is the refusal of NIC i (n) of a VM of another
+// refuseSegmentShared is the refusal of NIC i (n) of a VM of another
 // namespace than the HostPool's on entry e, which its
-// consumerNamespaceSelector selects, of a segment that carries a Strict
-// entry with IPv6 prefixes (e itself or another entry): every entry of such
-// a segment is usable only by the HostPool's namespace. The message names
-// only e, never the other entry. A placed VM keeps running (a refusal never
-// stops a VM) and is not started again on it.
-func refuseStrictIPv6Shared(e *infrav1beta1.PoolNetworkRef, n NIC, i int, placed bool) Decision {
-	const why = "it is on a network segment that carries an antiSpoof Strict entry with IPv6 prefixes, and Strict " +
-		"does not bind IPv6 link-local addresses to the NIC, so every entry of such a segment is usable only by VMs of " +
-		"the HostPool's own namespace"
-	if placed {
-		return refuse(true, k8s.ReasonNetworkStrictIPv6SingleNamespace,
-			"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s; the VM keeps "+
-				"running and is not started again until the administrator gives it an entry on a segment of its own",
-			e.Name, i, n.Ref.Name, why)
+// consumerNamespaceSelector selects, of a segment whose entries may not be
+// shared (why): every entry of such a segment is usable only by the
+// HostPool's namespace. The message names only e, never another entry. A
+// placed VM keeps running (a refusal never stops a VM) and is not started
+// again on it.
+func refuseSegmentShared(e *infrav1beta1.PoolNetworkRef, n NIC, i int, placed bool, why infrav1beta1.SegmentSharing) Decision {
+	cause := "it is on a network segment that carries an antiSpoof Strict entry with IPv6 prefixes, and Strict does " +
+		"not bind IPv6 link-local addresses to the NIC"
+	if why == infrav1beta1.SegmentMixedModes {
+		cause = "it is on a network segment that holds entries of more than one antiSpoof mode, and a MACOnly NIC is " +
+			"checked for no IP address, so it can claim the addresses of a Strict NIC or of the gateway"
 	}
-	return refuse(true, k8s.ReasonNetworkStrictIPv6SingleNamespace,
-		"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s; use an entry on "+
-			"another segment", e.Name, i, n.Ref.Name, why)
+	const rule = "every entry of such a segment is usable only by VMs of the HostPool's own namespace"
+	if placed {
+		return refuse(true, k8s.ReasonNetworkSegmentSingleNamespace,
+			"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s, so %s; the VM keeps "+
+				"running and is not started again until the administrator gives it an entry on a segment of its own",
+			e.Name, i, n.Ref.Name, cause, rule)
+	}
+	return refuse(true, k8s.ReasonNetworkSegmentSingleNamespace,
+		"catalogue entry %q (spec.networks[%d], %s) may not be shared with this namespace: %s, so %s; use an entry on "+
+			"another segment", e.Name, i, n.Ref.Name, cause, rule)
 }
 
 // authorizedMessage is the NetworkAuthorized message of an authorised

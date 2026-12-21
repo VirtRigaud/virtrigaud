@@ -34,7 +34,8 @@ import (
 // (ValidateNetworkCatalogEntry). It also repeats the CRD's entry shape rules,
 // the namespace grant rules (ValidateNetworkCatalogSharing: no
 // consumerNamespaceSelector on an entry of a segment that carries a Strict
-// entry with ipv6 prefixes) and the immutability of an entry's
+// entry with ipv6 prefixes or entries of more than one antiSpoof mode) and
+// the immutability of an entry's
 // physicalNetwork, segmentation, mtu and antiSpoof
 // (ValidateNetworkCatalogImmutable) so the refusal names the entry.
 //
@@ -137,7 +138,8 @@ func ValidateHostPoolNetworks(oldNetworks, newNetworks []PoolNetworkRef) field.E
 // (ValidateNetworkCatalogSharing): a stored violation is ratcheted, but an
 // update that makes one, by changing n or a sibling entry of its segment
 // (adding ipv6 prefixes to a Strict entry, adding a Strict entry with ipv6
-// prefixes, or moving an entry onto its segment), is refused.
+// prefixes or an entry of another antiSpoof mode, or moving an entry onto
+// its segment), is refused.
 func sharingRefusedBefore(old []PoolNetworkRef, n *PoolNetworkRef) bool {
 	for i := range old {
 		if equality.Semantic.DeepEqual(&old[i], n) {

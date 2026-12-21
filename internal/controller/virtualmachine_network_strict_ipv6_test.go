@@ -65,14 +65,15 @@ func strictGateWorld(t *testing.T, v6 []string) (*VirtualMachineReconciler, *inf
 	return &VirtualMachineReconciler{Client: c}, prov
 }
 
-// TestResolveNetworkGate_StrictIPv6SingleNamespace: on a stored Strict entry
-// with IPv6 prefixes whose selector selects a second namespace, that
-// namespace's VM is refused (NetworkAuthorized False,
-// StrictIPv6SingleNamespace) and gets no authorisation, before and after it
-// was placed; so is one on a MACOnly entry of the same segment; a VM of the
-// HostPool's namespace is authorised; an IPv4-only Strict entry, and a
-// MACOnly entry on another segment, are still shared.
-func TestResolveNetworkGate_StrictIPv6SingleNamespace(t *testing.T) {
+// TestResolveNetworkGate_SegmentSingleNamespace: on a stored HostPool whose
+// selectors select a second namespace, that namespace's VM is refused
+// (NetworkAuthorized False, SegmentSingleNamespace) and gets no
+// authorisation, before and after it was placed, on an entry of a segment
+// that carries a Strict entry with IPv6 prefixes (the Strict entry or its
+// MACOnly sibling) or that mixes Strict and MACOnly (gratuitous ARP); a VM
+// of the HostPool's namespace is authorised; a MACOnly entry alone on its
+// segment is still shared.
+func TestResolveNetworkGate_SegmentSingleNamespace(t *testing.T) {
 	if !netcatalog.ActsOnCatalogue {
 		t.Skip("release builds refuse every catalogue VM (DevelopmentBuildRequired)")
 	}
@@ -85,17 +86,22 @@ func TestResolveNetworkGate_StrictIPv6SingleNamespace(t *testing.T) {
 		placed bool
 		want   string
 	}{
-		{"second namespace", []string{"2001:db8::/64"}, "prod", "tenant", false, k8s.ReasonNetworkStrictIPv6SingleNamespace},
-		{"second namespace, already placed", []string{"2001:db8::/64"}, "prod", "tenant", true, k8s.ReasonNetworkStrictIPv6SingleNamespace},
-		{"second namespace, MACOnly sibling", []string{"2001:db8::/64"}, "sib", "tenant", false, k8s.ReasonNetworkStrictIPv6SingleNamespace},
+		{"second namespace", []string{"2001:db8::/64"}, "prod", "tenant", false, k8s.ReasonNetworkSegmentSingleNamespace},
+		{"second namespace, already placed", []string{"2001:db8::/64"}, "prod", "tenant", true, k8s.ReasonNetworkSegmentSingleNamespace},
+		{"second namespace, MACOnly sibling", []string{"2001:db8::/64"}, "sib", "tenant", false, k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, MACOnly sibling, already placed", []string{"2001:db8::/64"}, "sib", "tenant", true,
-			k8s.ReasonNetworkStrictIPv6SingleNamespace},
+			k8s.ReasonNetworkSegmentSingleNamespace},
 		{"second namespace, MACOnly on another VLAN", []string{"2001:db8::/64"}, "other", "tenant", false, k8s.ReasonNetworkAuthorized},
 		{"the HostPool's namespace", []string{"2001:db8::/64"}, "prod", "infra", false, k8s.ReasonNetworkAuthorized},
 		{"the HostPool's namespace, already placed", []string{"2001:db8::/64"}, "prod", "infra", true, k8s.ReasonNetworkAuthorized},
 		{"the HostPool's namespace, MACOnly sibling", []string{"2001:db8::/64"}, "sib", "infra", false, k8s.ReasonNetworkAuthorized},
-		{"second namespace, IPv4-only Strict entry", nil, "prod", "tenant", false, k8s.ReasonNetworkAuthorized},
-		{"second namespace, MACOnly sibling of an IPv4-only Strict entry", nil, "sib", "tenant", false, k8s.ReasonNetworkAuthorized},
+		// Gratuitous ARP: a MACOnly sibling of an IPv4-only Strict entry,
+		// and the Strict entry itself (the segment mixes modes).
+		{"second namespace, MACOnly sibling of an IPv4-only Strict entry", nil, "sib", "tenant", false,
+			k8s.ReasonNetworkSegmentSingleNamespace},
+		{"second namespace, IPv4-only Strict entry with a MACOnly sibling", nil, "prod", "tenant", false,
+			k8s.ReasonNetworkSegmentSingleNamespace},
+		{"second namespace, MACOnly alone on its segment", nil, "other", "tenant", false, k8s.ReasonNetworkAuthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, prov := strictGateWorld(t, tc.v6)

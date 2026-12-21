@@ -74,50 +74,84 @@ func SameNetworkSegment(a, b *PoolNetworkRef) bool {
 		equality.Semantic.DeepEqual(a.Segmentation, b.Segmentation)
 }
 
-// OnStrictIPv6Segment reports whether catalogue entry e of networks (a
-// HostPool's spec.networks) is on a segment that carries a Strict entry
-// with ipv6 prefixes (e itself included). Strict does not bind IPv6
-// link-local addresses to the NIC, and MACOnly checks no IP address, so a
-// VM on any entry of such a segment can claim the link-local address of a
-// VM of the Strict IPv6 entry or of the gateway: every entry of the segment
-// is usable only by VMs of the HostPool's own namespace.
-// ValidateNetworkCatalogSharing refuses a consumerNamespaceSelector on such
-// an entry, and the manager grants it to no other namespace even when one
-// is stored.
-func OnStrictIPv6Segment(networks []PoolNetworkRef, e *PoolNetworkRef) bool {
+// SegmentSharing is why the entries of a catalogue segment may not be
+// shared between namespaces ("" when they may).
+type SegmentSharing string
+
+// The reasons a segment's entries may not be shared.
+const (
+	// SegmentSharable: every entry of the segment is Strict without ipv6
+	// prefixes; the segment's entries may be shared.
+	SegmentSharable SegmentSharing = ""
+	// SegmentStrictIPv6: an entry of the segment is Strict with ipv6
+	// prefixes. Strict does not bind IPv6 link-local addresses to the NIC.
+	SegmentStrictIPv6 SegmentSharing = "StrictIPv6"
+	// SegmentMixedModes: the segment holds entries of more than one
+	// antiSpoof mode. A NIC of a MACOnly (or None) entry is checked for no IP
+	// address, so it can claim (by gratuitous ARP, or IPv6 neighbour
+	// advertisement) an address of a NIC of a Strict entry, or the
+	// gateway's.
+	SegmentMixedModes SegmentSharing = "MixedModes"
+)
+
+// UnsharableSegment reports why catalogue entry e of networks (a HostPool's
+// spec.networks) is on a segment (SameNetworkSegment) whose entries may not
+// be granted to other namespaces, or SegmentSharable when they may:
+//
+//   - SegmentStrictIPv6: an entry of the segment (e itself included) is
+//     Strict with ipv6 prefixes;
+//   - SegmentMixedModes: otherwise, the segment holds entries of more than
+//     one antiSpoof mode.
+//
+// So entries are shared between namespaces only on a segment whose entries
+// are all Strict without ipv6 prefixes (where Strict binds every IPv4
+// source and ARP sender address and the NICs send no IPv6), or all MACOnly
+// (where nothing binds an IP address: no inter-tenant anti-spoofing at
+// all). ValidateNetworkCatalogSharing refuses a consumerNamespaceSelector
+// on an entry of an unsharable segment, and the manager grants it to no
+// other namespace even when one is stored.
+func UnsharableSegment(networks []PoolNetworkRef, e *PoolNetworkRef) SegmentSharing {
 	if !e.IsNetworkCatalogEntry() {
-		return false
+		return SegmentSharable
 	}
 	if e.IsStrictIPv6() {
-		return true
+		return SegmentStrictIPv6
 	}
+	why := SegmentSharable
 	for i := range networks {
-		if networks[i].IsStrictIPv6() && SameNetworkSegment(&networks[i], e) {
-			return true
+		y := &networks[i]
+		if !SameNetworkSegment(y, e) {
+			continue
+		}
+		if y.IsStrictIPv6() {
+			return SegmentStrictIPv6
+		}
+		if y.AntiSpoof != e.AntiSpoof {
+			why = SegmentMixedModes
 		}
 	}
-	return false
+	return why
 }
 
-// msgStrictIPv6SegmentNotShared is the refusal of a
-// consumerNamespaceSelector on an entry of a segment that carries a Strict
-// entry with ipv6 prefixes (the CRD rule has the same message).
-const msgStrictIPv6SegmentNotShared = "an entry on the same physicalNetwork and segmentation as an antiSpoof Strict " +
-	"entry with ipv6 prefixes (that entry included) may not be granted to other namespaces, because IPv6 link-local " +
-	"addresses are not bound to the NIC: remove consumerNamespaceSelector, the Strict entry's ipv6 prefixes, or move " +
+// msgSegmentNotShared is the refusal of a consumerNamespaceSelector on an
+// entry of an unsharable segment (the CRD rule has the same message).
+const msgSegmentNotShared = "an entry on the same physicalNetwork and segmentation as an antiSpoof Strict entry " +
+	"with ipv6 prefixes (that entry included), or as an entry of another antiSpoof mode, may not be granted to " +
+	"other namespaces: Strict does not bind IPv6 link-local addresses to the NIC, and MACOnly binds no IP address, " +
+	"so a VM could claim another namespace's addresses on the segment; remove consumerNamespaceSelector, or move " +
 	"one of the entries to another segment"
 
 // ValidateNetworkCatalogSharing checks the namespace grant of catalogue
-// entry e of networks (a HostPool's spec.networks): an entry on a segment
-// that carries a Strict entry with ipv6 prefixes (OnStrictIPv6Segment) may
-// not carry a consumerNamespaceSelector. It is kept apart from
+// entry e of networks (a HostPool's spec.networks): an entry of an
+// unsharable segment (UnsharableSegment) may not carry a
+// consumerNamespaceSelector. It is kept apart from
 // ValidateNetworkCatalogEntry so that an entry stored before the rule
 // existed stays valid for the VMs of the HostPool's own namespace: the
 // manager then ignores its selector rather than refusing the entry as a
 // whole. fldPath is the path of the item.
 func ValidateNetworkCatalogSharing(fldPath *field.Path, networks []PoolNetworkRef, e *PoolNetworkRef) field.ErrorList {
-	if e.ConsumerNamespaceSelector != nil && OnStrictIPv6Segment(networks, e) {
-		return field.ErrorList{field.Forbidden(fldPath.Child(fieldConsumerNamespaceSelector), msgStrictIPv6SegmentNotShared)}
+	if e.ConsumerNamespaceSelector != nil && UnsharableSegment(networks, e) != SegmentSharable {
+		return field.ErrorList{field.Forbidden(fldPath.Child(fieldConsumerNamespaceSelector), msgSegmentNotShared)}
 	}
 	return nil
 }

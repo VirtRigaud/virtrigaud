@@ -57,10 +57,10 @@ func sharedMAC(name string) PoolNetworkRef {
 }
 
 // On a segment (physicalNetwork and segmentation) that carries a Strict
-// entry with ipv6 prefixes, no entry may carry a consumerNamespaceSelector:
-// the Strict entry itself, an IPv4-only Strict sibling or a MACOnly one.
-// Entries on other segments, and segments without a Strict IPv6 entry, are
-// unaffected.
+// entry with ipv6 prefixes, or that holds entries of more than one
+// antiSpoof mode, no entry may carry a consumerNamespaceSelector. Entries
+// on other segments, and segments whose entries are all IPv4-only Strict
+// (or all MACOnly), are unaffected.
 func TestValidateNetworkCatalogSharing(t *testing.T) {
 	v4 := v4Policy([]string{"192.0.2.0/24"})
 	v6 := v6Policy([]string{"2001:db8::/64"})
@@ -89,7 +89,15 @@ func TestValidateNetworkCatalogSharing(t *testing.T) {
 			e.PhysicalNetwork = "storage"
 			return e
 		}(), infraV6}, false},
-		{"strict ipv4 only, shared, no strict ipv6 on the segment", []PoolNetworkRef{strictShared("a", v4, nil), sharedMAC("b")}, false},
+		// Gratuitous ARP: MACOnly binds no IP address, so a MACOnly sibling
+		// makes the segment unsharable, for both entries.
+		{"strict ipv4 only next to a shared macOnly", []PoolNetworkRef{strictShared("a", v4, nil), sharedMAC("b")}, true},
+		{"macOnly next to a strict ipv4-only entry", []PoolNetworkRef{sharedMAC("a"), strictShared("b", v4, nil)}, true},
+		{"macOnly next to an unshared strict ipv4-only entry", []PoolNetworkRef{sharedMAC("a"), unshared(strictShared("b", v4, nil))}, true},
+		{"two strict ipv4-only entries, shared", []PoolNetworkRef{strictShared("a", v4, nil),
+			strictShared("b", v4Policy([]string{"198.51.100.0/24"}), nil)}, false},
+		{"two macOnly entries, shared (no inter-tenant protection, not refused)", []PoolNetworkRef{sharedMAC("a"), sharedMAC("b")}, false},
+		{"strict ipv4 only, shared, macOnly on another vlan", []PoolNetworkRef{strictShared("a", v4, nil), onVLAN(sharedMAC("b"), 121)}, false},
 		{"strict ipv4, empty ipv6 policy, shared", []PoolNetworkRef{strictShared("a", v4, &CatalogAddressPolicy{})}, false},
 		{"strict dual stack, own namespace only", []PoolNetworkRef{unshared(strictShared("a", v4, v6))}, false},
 		{"macOnly ipv6 policy, shared", []PoolNetworkRef{func() PoolNetworkRef {
@@ -143,8 +151,22 @@ func TestHostPoolWebhook_StrictIPv6Sharing(t *testing.T) {
 		!strings.Contains(err.Error(), "spec.networks[2].consumerNamespaceSelector") || strings.Contains(err.Error(), "spec.networks[0]") {
 		t.Fatalf("create with shared siblings of a Strict IPv6 entry: want Invalid naming both siblings, got %v", err)
 	}
-	if _, err := v.ValidateCreate(ctx, pool(tenantV4, mac)); err != nil {
-		t.Fatalf("create with a shared IPv4-only Strict and MACOnly entry, no Strict IPv6: %v", err)
+	_, err = v.ValidateCreate(ctx, pool(tenantV4, mac))
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.networks[0].consumerNamespaceSelector") ||
+		!strings.Contains(err.Error(), "spec.networks[1].consumerNamespaceSelector") {
+		t.Fatalf("create with a shared IPv4-only Strict and MACOnly entry on one segment: want Invalid naming both, got %v", err)
+	}
+	if _, err := v.ValidateCreate(ctx, pool(tenantV4, strictShared("tenant-v4b", v4Policy([]string{"203.0.113.0/24"}), nil))); err != nil {
+		t.Fatalf("create with two shared IPv4-only Strict entries on one segment: %v", err)
+	}
+	if _, err := v.ValidateCreate(ctx, pool(mac, sharedMAC("tenant-mac-b"))); err != nil {
+		t.Fatalf("create with two shared MACOnly entries on one segment: %v", err)
+	}
+	// Adding a MACOnly entry next to an unchanged shared IPv4-only Strict
+	// one is refused.
+	if _, err := v.ValidateUpdate(ctx, pool(tenantV4), pool(tenantV4, unshared(mac))); !apierrors.IsInvalid(err) ||
+		!strings.Contains(err.Error(), "spec.networks[0].consumerNamespaceSelector") {
+		t.Fatalf("adding a MACOnly entry next to a shared Strict one: want Invalid naming it, got %v", err)
 	}
 	if _, err := v.ValidateCreate(ctx, pool(own, onVLAN(tenantV4, 121), onVLAN(mac, 122))); err != nil {
 		t.Fatalf("create with shared entries on other segments: %v", err)

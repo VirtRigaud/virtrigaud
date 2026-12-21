@@ -164,11 +164,13 @@ spec:
                           - matchLabels / matchExpressions: the namespaces whose labels match.
                         A namespace must also be allowed to use the Provider itself. Whoever can
                         label namespaces controls this grant. Not allowed with antiSpoof None,
-                        which provides no isolation, nor on an entry of the same
-                        physicalNetwork and segmentation as an antiSpoof Strict entry with ipv6
-                        prefixes (that entry included): Strict does not bind IPv6 link-local
-                        addresses to the NIC, so the tenant boundary for them is the segment (a
-                        selector stored before this rule existed grants no other namespace).
+                        which provides no isolation, nor on an entry of a segment (the same
+                        physicalNetwork and segmentation) that holds an antiSpoof Strict entry
+                        with ipv6 prefixes (that entry included) or entries of more than one
+                        antiSpoof mode: Strict does not bind IPv6 link-local addresses to the
+                        NIC and MACOnly binds no IP address, so the tenant boundary is the
+                        segment (a selector stored before this rule existed grants no other
+                        namespace).
                       properties:
                         matchExpressions:
                           description: matchExpressions is a list of label selector
@@ -374,16 +376,17 @@ spec:
                   rule: self.filter(x, has(x.physicalNetwork)).all(x, self.filter(y,
                     y.name == x.name).size() == 1)
                 - message: 'an entry on the same physicalNetwork and segmentation
-                    as an antiSpoof Strict entry with ipv6 prefixes (that entry included)
-                    may not be granted to other namespaces, because IPv6 link-local
-                    addresses are not bound to the NIC: remove consumerNamespaceSelector,
-                    the Strict entry''s ipv6 prefixes, or move one of the entries
-                    to another segment'
+                    as an antiSpoof Strict entry with ipv6 prefixes (that entry included),
+                    or as an entry of another antiSpoof mode, may not be granted to
+                    other namespaces: Strict does not bind IPv6 link-local addresses
+                    to the NIC, and MACOnly binds no IP address, so a VM could claim
+                    another namespace''s addresses on the segment; remove consumerNamespaceSelector,
+                    or move one of the entries to another segment'
                   rule: self.all(x, !has(x.physicalNetwork) || !has(x.consumerNamespaceSelector)
-                    || !self.exists(y, has(y.physicalNetwork) && y.antiSpoof == 'Strict'
-                    && has(y.ipv6) && has(y.ipv6.prefixes) && size(y.ipv6.prefixes)
-                    > 0 && y.physicalNetwork == x.physicalNetwork && y.segmentation
-                    == x.segmentation))
+                    || !self.exists(y, has(y.physicalNetwork) && y.physicalNetwork
+                    == x.physicalNetwork && y.segmentation == x.segmentation && (y.antiSpoof
+                    != x.antiSpoof || (y.antiSpoof == 'Strict' && has(y.ipv6) && has(y.ipv6.prefixes)
+                    && size(y.ipv6.prefixes) > 0))))
                 - message: a catalogue entry's physicalNetwork, segmentation, mtu
                     and antiSpoof are immutable; add a new entry and move VMs to it
                   rule: oldSelf.all(o, !has(o.physicalNetwork) || self.all(n, n.name

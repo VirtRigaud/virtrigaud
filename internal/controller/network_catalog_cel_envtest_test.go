@@ -165,8 +165,8 @@ var _ = Describe("Network catalogue API (CRD schema and CEL rules)", func() {
 				"consumerNamespaceSelector", map[string]any{})))).To(Succeed())
 		})
 
-		It("refuses granting any entry of a segment with a Strict IPv6 entry to other namespaces", func() {
-			const msg = "as an antiSpoof Strict entry with ipv6 prefixes (that entry included) may not be granted to other namespaces"
+		It("refuses granting any entry of an unsharable segment to other namespaces", func() {
+			const msg = "or as an entry of another antiSpoof mode, may not be granted to other namespaces"
 			v4 := map[string]any{"prefixes": []any{"192.0.2.0/24"}}
 			v6 := map[string]any{"prefixes": []any{"2001:db8::/64"}}
 			team := map[string]any{"matchLabels": map[string]any{"team": "a"}}
@@ -209,8 +209,29 @@ var _ = Describe("Network catalogue API (CRD schema and CEL rules)", func() {
 				"consumerNamespaceSelector", team)))).To(Succeed())
 			Expect(create(pool(infraV6, with(entry("tenant-mac"), "physicalNetwork", "storage",
 				"consumerNamespaceSelector", team)))).To(Succeed())
-			Expect(create(pool(with(entry("tenant-v4"), "antiSpoof", "Strict", "ipv4", v4, "consumerNamespaceSelector", team),
-				with(entry("tenant-mac"), "consumerNamespaceSelector", team)))).To(Succeed())
+
+			// Gratuitous ARP: a shared MACOnly entry next to a shared
+			// IPv4-only Strict one on one segment is refused (MACOnly binds
+			// no IP address); so is a MACOnly entry next to an unshared
+			// Strict one. Segments of one mode are admitted: two IPv4-only
+			// Strict entries, or two MACOnly entries (no inter-tenant
+			// protection, documented, not refused).
+			tenantV4 := with(entry("tenant-v4"), "antiSpoof", "Strict", "ipv4", v4, "consumerNamespaceSelector", team)
+			expectRejected(create(pool(tenantV4, with(entry("tenant-mac"), "consumerNamespaceSelector", team))), msg)
+			expectRejected(create(pool(with(tenantV4, "consumerNamespaceSelector", nil),
+				with(entry("tenant-mac"), "consumerNamespaceSelector", team))), msg)
+			Expect(create(pool(tenantV4, with(entry("tenant-v4b"), "antiSpoof", "Strict",
+				"ipv4", map[string]any{"prefixes": []any{"198.51.100.0/24"}}, "consumerNamespaceSelector", team)))).To(Succeed())
+			Expect(create(pool(with(entry("tenant-mac"), "consumerNamespaceSelector", team),
+				with(entry("tenant-mac-b"), "consumerNamespaceSelector", map[string]any{})))).To(Succeed())
+			// Adding a MACOnly entry next to a stored shared Strict one is
+			// refused, though the Strict entry is unchanged.
+			sv := pool(tenantV4)
+			Expect(create(sv)).To(Succeed())
+			ssv := get(sv)
+			svNets, _, _ := unstructured.NestedSlice(ssv.Object, "spec", "networks")
+			Expect(unstructured.SetNestedSlice(ssv.Object, append(svNets, entry("infra-mac")), "spec", "networks")).To(Succeed())
+			expectRejected(k8sClient.Update(ctx, ssv), msg)
 
 			// Adding a Strict IPv6 entry next to a shared MACOnly one is
 			// refused, though the MACOnly entry is unchanged.
