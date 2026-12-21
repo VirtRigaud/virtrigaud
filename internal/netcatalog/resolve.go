@@ -152,8 +152,8 @@ func Granted(networks []infrav1beta1.PoolNetworkRef, e *infrav1beta1.PoolNetwork
 // the HostPool's own namespace always; otherwise an unset selector refuses,
 // a selector that does not parse refuses, an empty selector grants every
 // existing namespace, and any other selector grants the namespaces whose
-// labels match. It ignores the single-namespace rule of a Strict entry with
-// IPv6 prefixes: Granted is the grant.
+// labels match. It ignores the per-segment single-namespace rule
+// (infrav1beta1.UnsharableSegment): Granted is the grant.
 func SelectorGrants(e *infrav1beta1.PoolNetworkRef, g Grant) bool {
 	if ownNamespace(g) {
 		return true
