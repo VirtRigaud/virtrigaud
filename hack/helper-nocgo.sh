@@ -33,7 +33,7 @@ build)
 	else
 		echo "helper: ${LAUNCHER} is missing; the vmm role will refuse every SPAWN (run make build-launcher first)" >&2
 	fi
-	go build -tags "${TAG}" -ldflags "${LDFLAGS:-} -X main.launcherSHA256=${PIN}" -o bin/vrtg-helper ./cmd/vrtg-helper
+	go build -trimpath -tags "${TAG}" -ldflags "${LDFLAGS:-} -X main.launcherSHA256=${PIN}" -o bin/vrtg-helper ./cmd/vrtg-helper
 	;;
 test)
 	go test -count=1 -tags "${TAG}" ./internal/agent/hostsup/server/ ./cmd/vrtg-helper/
