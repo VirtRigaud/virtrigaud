@@ -177,3 +177,19 @@ func TestAwaitingRedelivery_HeldUntilHostReady(t *testing.T) {
 	assert.Len(t, stub.sent(), 1, "nothing is sent to a Host that is not Ready")
 	assert.Equal(t, k8s.ReasonWaitingForHostReady, readyReason(vm))
 }
+
+// TestAwaitingRedelivery_FutureSentTimeHolds: a Sent time in the future on
+// the attempt's marker (a status write can set it) does not keep the window
+// open: the attempt is held at once and nothing is sent.
+func TestAwaitingRedelivery_FutureSentTimeHolds(t *testing.T) {
+	r, stub, vm, a, prepared, ia, now := awaitingWorld(t)
+	future := *a
+	future.LastTransitionTime = metav1.NewTime(now.Add(24 * time.Hour))
+	poll := awaitingPoll(providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING, true)
+	step, _, done, err := r.redeliverAwaiting(context.Background(), vm, ia, &future, prepared, poll, false, false)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Equal(t, stepHeld, step)
+	assert.Len(t, stub.sent(), 1, "nothing is sent for a Sent time in the future")
+	assert.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(vm))
+}

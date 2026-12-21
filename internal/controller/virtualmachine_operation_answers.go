@@ -539,7 +539,8 @@ const msgAwaitingResendSpent = "%s attempt %d: its host keeps waiting for the op
 // performed, and the Delete follows. Deliveries are paced
 // (awaitingResendInterval) and bounded, per manager process
 // (awaitingResendMax) and from the attempt's Sent time on its marker
-// (awaitingResendWindow); past either bound the attempt is held as
+// (awaitingResendWindow, a Sent time in the future counting as past it);
+// past either bound the attempt is held as
 // OperationOutcomeUnknown (still asked about, so the host's own outcome
 // closes it). done is false when nothing was delivered or held and the
 // caller goes on.
@@ -561,7 +562,10 @@ func (r *VirtualMachineReconciler) redeliverAwaiting(ctx context.Context, vm *in
 		return step, res, true, err
 	}
 	send, spent := r.awaitingResends.verdict(a.OpID, r.now())
-	if spent || r.now().Sub(a.LastTransitionTime.Time) > awaitingResendWindow {
+	// A Sent time in the future (a status write can set it) never opens the
+	// window: it counts as past it.
+	age := r.now().Sub(a.LastTransitionTime.Time)
+	if spent || age < 0 || age > awaitingResendWindow {
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(msgAwaitingResendSpent,
 			a.Kind, a.Attempt, awaitingResendMax, awaitingResendWindow, operationHoldRecovery), operationHoldRecheckInterval), true, nil
 	}

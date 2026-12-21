@@ -502,9 +502,6 @@ func (s *Store) Execute(ctx context.Context, ref OpRef, payload []byte) (OpView,
 func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executor.Operation) (finished bool, err error) {
 	st := rec.GetSteps()[i]
 	step := stepOf(st)
-	// Resumed only for a step whose intent an earlier process recorded
-	// (Recover found it), never for a retry in this process.
-	step.Resumed = st.GetIntent() && s.resumedStep(refOf(rec), i)
 	if st.GetIntent() && st.GetIrreversible() && !st.GetOnce() {
 		// An irreversible step that may have started is never run again;
 		// only its goal state decides.
@@ -596,10 +593,15 @@ func (s *Store) runOnce(ctx context.Context, rec *pb.OpRecord, i int, op executo
 	deadlineHit bool, err error) {
 	st := rec.GetSteps()[i]
 	step := stepOf(st)
+	// Resumed only on the first run, in this process, of a step whose intent
+	// an earlier process recorded (Recover found it); never on a retry here.
+	step.Resumed = st.GetIntent() && s.resumedStep(refOf(rec), i)
 	trace := StepEvent{Ref: refOf(rec), VMUID: op.VMUID, Kind: op.Kind, Step: step.Name, Index: i, Retry: retry}
 	s.traceStep(trace)
 	stepCtx, cancel := context.WithTimeout(ctx, s.deadline(op.Kind))
 	runErr = s.exec.Run(stepCtx, op, step)
+	// The step ran in this process: a retry of it here is not resumed.
+	s.clearResumedStep(refOf(rec), i)
 	deadlineHit = stepCtx.Err() != nil && ctx.Err() == nil
 	cancel()
 	trace.End, trace.Failed = true, runErr != nil

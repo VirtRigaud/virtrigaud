@@ -56,8 +56,10 @@ type Step struct {
 	// Resumed is set by the operation store on the step it runs when an
 	// earlier agent process (before an agent restart or a host power loss)
 	// recorded the step's intent and the store's recovery found it: the step
-	// may have begun before. A retry in the same process (a run that ended
-	// on a store error) is not resumed. A plan never sets it.
+	// may have begun before. It is set on the first run of the step in the
+	// restarted process only: a retry of it in the same process (a run that
+	// stopped or ended on a store error) is not resumed. A plan never sets
+	// it.
 	Resumed bool
 }
 

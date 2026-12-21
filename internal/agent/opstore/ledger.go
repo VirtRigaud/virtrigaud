@@ -364,24 +364,29 @@ func (s *Store) resumeRequestLocked(k string, rec *pb.OpRecord) ([]byte, error) 
 	return nil, ErrAwaitingRequest
 }
 
-// nextStepNeedsRequest reports whether the first step of rec that is not
-// done needs the request bytes: an executor without
-// executor.StepRequestOptional needs them for every step of kind. A step
-// that is decided by inspection alone, never run again (an irreversible step
-// whose intent is recorded, or a Once step whose witness exists), does not:
-// it is resolved without waiting. A witness that cannot be read is taken to
-// need them (the run then decides, and fails, as without the wait).
+// nextStepNeedsRequest reports whether the first step of rec that will
+// actually run needs the request bytes: an executor without
+// executor.StepRequestOptional needs them for every step of kind. Steps that
+// are decided by inspection alone, never run again (an irreversible step
+// whose intent is recorded, or a Once step whose witness exists), are looked
+// past: they are resolved without the request, and the step after them
+// decides. A witness that cannot be read is taken to need them (the run then
+// decides, and fails, as without the wait).
 func (s *Store) nextStepNeedsRequest(kind providerv1.OperationKind, rec *pb.OpRecord) bool {
 	for i, st := range rec.GetSteps() {
 		if st.GetDone() {
 			continue
 		}
 		if st.GetIntent() && st.GetIrreversible() && !st.GetOnce() {
-			return false
+			continue
 		}
 		if st.GetIntent() && st.GetOnce() {
-			if w, err := s.witnessExists(rec.GetIdentity(), i); err == nil && w {
-				return false
+			w, err := s.witnessExists(rec.GetIdentity(), i)
+			if err != nil {
+				return true
+			}
+			if w {
+				continue
 			}
 		}
 		o, ok := s.exec.(executor.StepRequestOptional)

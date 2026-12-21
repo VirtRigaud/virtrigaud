@@ -436,13 +436,24 @@ func (s *Store) noteRecoveredIntentsLocked(ref OpRef, rec *pb.OpRecord) {
 }
 
 // resumedStep reports whether step i of the operation ref is resumed after
-// a restart: Recover found its intent, recorded by an earlier process. A
-// step whose intent this process recorded (a run retried in process after a
-// store error) is not.
+// a restart: Recover found its intent, recorded by an earlier process, and
+// it has not run in this process since (clearResumedStep). A step whose
+// intent this process recorded, or a retry in this process of a step it
+// already ran, is not.
 func (s *Store) resumedStep(ref OpRef, i int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.recoveredIntents[runKey(ref)][i]
+}
+
+// clearResumedStep forgets that step i of ref was resumed once it has run in
+// this process: a retry of it in this process is not resumed.
+func (s *Store) clearResumedStep(ref OpRef, i int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if steps := s.recoveredIntents[runKey(ref)]; steps != nil {
+		delete(steps, i)
+	}
 }
 
 // forgetRecovered drops what Recover noted about ref once it is final.
