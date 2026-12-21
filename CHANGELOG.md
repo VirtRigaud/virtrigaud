@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Why
 A withdrawn resize could hold host capacity forever and block a rollback, and a withdrawn refused resize kept a status that promised a retry that never came. A confirmed synchronous `Reconfigure` at the recorded size is positive evidence that nothing sent earlier can still apply in that provider process, so the existing settlement rule can release the reservation without a timer.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 13:55] - A Delete step refused while the host's storage is not ready is run again, not failed dirty for good (development builds only)
 **Author:** @wrkode (William Rizzo)
 
