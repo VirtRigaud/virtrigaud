@@ -97,6 +97,7 @@ Per the [provider documentation](https://virtrigaud.io/docs/providers/), verifie
 | **Guest Agent** | ✅ | ✅ | ✅ | IP detection and guest info |
 | **Image Import** | ✅ | ✅ | ⚠️ | Libvirt: import into storage pool ([#154]). vSphere: OVA/content library. Proxmox: URL import (`source.http`) is refused with `InvalidSpec` in this release (ADR-0009 D10); prepare a template on PVE and reference it by `source.proxmox.templateID`. |
 | **Multi-NIC** | ✅ | ✅ | ✅ | Multiple network interfaces |
+| **Static IP** (`spec.networks[]` `ipAddress`, `prefix`, `gateway`, `dns`) | ✅ | ✅ | ✅ | vSphere: `guestinfo.network.*`. Libvirt: the seed's cloud-init `network-config`, each NIC matched by a MAC the provider chooses ([libvirt networks](libvirt-networks.md)). Proxmox: `ipconfigN`/`nameserver`, or the seed's `network-config` with user-data ([Proxmox networks](proxmox-networks.md)). Needs cloud-init (vSphere: a guest that reads `guestinfo`). |
 | **Circuit Breaker** | ✅ | ✅ | ✅ | One CB per Provider CR (v0.3.6) |
 | **Cross-Provider Migration** | ✅ | ✅ | ✅ | **S3 + NFS** staging backends, both directions, all pairs (ADR-0006, [#236]). vSphere stages pod-side; libvirt host-side; Proxmox node-side over SSH (NFS via kernel mount). PVC is compat-only. |
 

@@ -57,7 +57,7 @@ gets a **seed of its own**, on single-host and clustered Providers alike:
 | `local-hostname` | `spec.customization.hostname` of the `VMClone` when set, else the target VirtualMachine's name; with `spec.customization.domain`, the FQDN `<hostname>.<domain>` |
 | user-data | `spec.customization.userData.cloudInit.inline` when set (used as given); otherwise the **source's** user-data, with its top-level `hostname:` and `fqdn:` keys (block style, one-line values, in a `#cloud-config` document) rewritten to the clone's — cloud-init prefers those keys over `local-hostname`. Any other format (a shell script, MIME multi-part, a Jinja template) is kept unchanged. |
 | other meta-data | the source's, unchanged (network configuration included) |
-| `network-config`, `vendor-data` | the source seed's, unchanged, when it has them |
+| `network-config`, `vendor-data` | the source seed's, unchanged, when it has them (except a `network-config` rendered from static IP settings: DHCP on the clone's own MACs, below) |
 
 On the clone's first boot cloud-init sees a new `instance-id` and runs its
 per-instance modules: the `ssh` module deletes and regenerates the host keys
@@ -73,9 +73,12 @@ What a new instance does **not** change:
   it, such as systemd-networkd's DHCP client identifier. Seal the source (empty
   `/etc/machine-id`, for example with `cloud-init clean --machine-id` before
   the source is shut down for cloning) if clones must have their own.
-- **Static network configuration** in the source's meta-data or
-  `network-config` is carried as it is: a clone of a VM with a static address
-  claims the same address.
+- **Static network configuration** in the source's meta-data, or in a
+  `network-config` VirtRigaud did not render, is carried as it is: a clone of
+  such a VM claims the same address. A `network-config` the provider rendered
+  from the source's `spec.networks` static IP settings is not copied: the clone
+  gets DHCP on each of its interfaces, matched by its own MACs (see
+  [libvirt networks](libvirt-networks.md#clones)).
 - **Customization fields other than** `hostname`, `domain` and
   `userData.cloudInit.inline` (`networks`, `timeZone`, `guestCommands`,
   `sysprep`, `certificates`, `tags`, `userData.ignition`) are not applied by

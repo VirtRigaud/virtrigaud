@@ -29,7 +29,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -37,6 +36,7 @@ import (
 	"strings"
 
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	"github.com/projectbeskar/virtrigaud/internal/providers/nocloudnet"
 	"github.com/projectbeskar/virtrigaud/internal/providers/proxmox/pveapi"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 	"github.com/projectbeskar/virtrigaud/sdk/provider/errors"
@@ -67,16 +67,12 @@ const (
 // Messages of the InvalidSpec errors a network attachment can draw. Each
 // takes the attachment's index; none echoes the (tenant-supplied) value.
 const (
-	networksJSONInvalidMessage    = "networks_json is not a valid list of network attachments"
-	networksTooManyMessage        = "the VM names more network attachments than a Proxmox VM has NICs"
-	networkBridgeInvalidMessage   = "network %d: the bridge must be a Linux bridge name (letters, digits, '.', '_' or '-', at most 15 characters; the VMNetworkAttachment CRD currently allows vmbr0, vmbr1, ... only)"
-	networkModelInvalidMessage    = "network %d: the NIC model is not one Proxmox VE supports"
-	networkVLANInvalidMessage     = "network %d: the VLAN tag must be between 1 and 4094"
-	networkMACInvalidMessage      = "network %d: the MAC address must be a unicast, non-zero 48-bit address"
-	networkStaticIPInvalidMessage = "network %d: the static IP address is not a valid unicast address"
-	networkPrefixInvalidMessage   = "network %d: a static IP address needs a prefix length of 1 to 32 (IPv4) or 1 to 128 (IPv6)"
-	networkGatewayInvalidMessage  = "network %d: the gateway is not a valid unicast address of the same family as the static IP address"
-	networkDNSInvalidMessage      = "network %d: the DNS servers must be a comma-separated list of IP addresses"
+	networksJSONInvalidMessage  = "networks_json is not a valid list of network attachments"
+	networksTooManyMessage      = "the VM names more network attachments than a Proxmox VM has NICs"
+	networkBridgeInvalidMessage = "network %d: the bridge must be a Linux bridge name (letters, digits, '.', '_' or '-', at most 15 characters; the VMNetworkAttachment CRD currently allows vmbr0, vmbr1, ... only)"
+	networkModelInvalidMessage  = "network %d: the NIC model is not one Proxmox VE supports"
+	networkVLANInvalidMessage   = "network %d: the VLAN tag must be between 1 and 4094"
+	networkMACInvalidMessage    = "network %d: the MAC address must be a unicast, non-zero 48-bit address"
 )
 
 var (
@@ -200,91 +196,26 @@ func normaliseMAC(mac string) (string, bool) {
 	return strings.ToUpper(hw.String()), true
 }
 
-// parseDNSServers validates attachment i's comma-separated DNS servers and
-// returns them as a normalised comma-separated list.
-func parseDNSServers(i int, dns string) (string, error) {
-	var servers []string
-	for _, server := range strings.Split(dns, ",") {
-		server = strings.TrimSpace(server)
-		if server == "" {
-			continue
-		}
-		serverAddr, err := netip.ParseAddr(server)
-		if err != nil || !usableUnicast(serverAddr) {
-			return "", errors.NewInvalidSpec(networkDNSInvalidMessage, i)
-		}
-		servers = append(servers, serverAddr.String())
-	}
-	return strings.Join(servers, ","), nil
-}
-
-// ipConfigFromAttachment validates attachment i's IP settings and returns its
-// IP config: DHCP when the attachment has no StaticIP, otherwise the address
-// with its prefix and the gateway. The prefix comes from Prefix, or from the
-// address itself when it is written in CIDR form (then Prefix, if also set,
-// must agree). The DNS servers are kept for both: PVE's nameserver is
-// VM-wide, so a DHCP entry's servers are applied too. The prefix and gateway
-// of a DHCP entry are ignored.
+// ipConfigFromAttachment validates attachment i's IP settings
+// (nocloudnet.ParseIPSettings) and returns its IP config: DHCP when the
+// attachment has no StaticIP, otherwise the address with its prefix and the
+// gateway. The DNS servers are kept for both: PVE's nameserver is VM-wide, so
+// a DHCP entry's servers are applied too. The prefix and gateway of a DHCP
+// entry are ignored.
 func ipConfigFromAttachment(i int, a *contracts.NetworkAttachment) (pveapi.IPConfig, error) {
 	ipc := pveapi.IPConfig{Index: i, DHCP: true}
-	dns, dnsErr := parseDNSServers(i, a.DNS)
-	if dnsErr != nil {
-		return ipc, dnsErr
+	settings, err := nocloudnet.ParseIPSettings(i, a)
+	if err != nil {
+		return ipc, err
 	}
-	ipc.DNS = dns
-	raw := strings.TrimSpace(a.StaticIP)
-	if raw == "" {
+	ipc.DNS = strings.Join(settings.DNS, ",")
+	if settings.DHCP {
 		return ipc, nil
 	}
-
-	var addr netip.Addr
-	bits := int(a.Prefix)
-	if strings.Contains(raw, "/") {
-		prefix, err := netip.ParsePrefix(raw)
-		if err != nil {
-			return ipc, errors.NewInvalidSpec(networkStaticIPInvalidMessage, i)
-		}
-		if bits != 0 && bits != prefix.Bits() {
-			return ipc, errors.NewInvalidSpec(networkPrefixInvalidMessage, i)
-		}
-		addr, bits = prefix.Addr(), prefix.Bits()
-	} else {
-		parsed, err := netip.ParseAddr(raw)
-		if err != nil {
-			return ipc, errors.NewInvalidSpec(networkStaticIPInvalidMessage, i)
-		}
-		addr = parsed
-	}
-	if !usableUnicast(addr) {
-		return ipc, errors.NewInvalidSpec(networkStaticIPInvalidMessage, i)
-	}
-	maxBits := 128
-	if addr.Is4() {
-		maxBits = 32
-	}
-	if bits < 1 || bits > maxBits {
-		return ipc, errors.NewInvalidSpec(networkPrefixInvalidMessage, i)
-	}
 	ipc.DHCP = false
-	ipc.IP = fmt.Sprintf("%s/%d", addr, bits)
-
-	if gw := strings.TrimSpace(a.Gateway); gw != "" {
-		gwAddr, err := netip.ParseAddr(gw)
-		if err != nil || !usableUnicast(gwAddr) || gwAddr.Is4() != addr.Is4() {
-			return ipc, errors.NewInvalidSpec(networkGatewayInvalidMessage, i)
-		}
-		ipc.Gateway = gwAddr.String()
-	}
-
+	ipc.IP = settings.Address
+	ipc.Gateway = settings.Gateway
 	return ipc, nil
-}
-
-// usableUnicast reports whether addr is a plain unicast address: valid, not
-// zoned, not an IPv4-mapped IPv6 one, and neither unspecified, loopback nor
-// multicast.
-func usableUnicast(addr netip.Addr) bool {
-	return addr.IsValid() && addr.Zone() == "" && !addr.Is4In6() &&
-		!addr.IsUnspecified() && !addr.IsLoopback() && !addr.IsMulticast()
 }
 
 // anyNICSpecified reports whether the request names anything about at least

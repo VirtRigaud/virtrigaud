@@ -282,14 +282,27 @@ var errSeedReadFailed = errors.New("the host command reading the seed failed")
 // the provider's seed directory, sealed private like Create's) and re-points the clone's CD-ROM in
 // domainXML from the source's seed at it. It returns the rewritten definition
 // and the seed directory ("" and domainXML unchanged when plan is nil). On a
-// failure nothing of the seed is left behind.
+// failure nothing of the seed is left behind. A network-config the source's
+// Create rendered from its static IP settings is replaced by DHCP on the
+// clone's own interfaces, matched by the clone's new MACs in domainXML
+// (cloneNetworkConfig): the clone never claims its source's addresses.
 func (p *Provider) writeCloneSeed(ctx context.Context, vp *VirshProvider, domainXML string, plan *cloneSeedPlan) (string, string, error) {
 	if plan == nil {
 		return domainXML, "", nil
 	}
+	config := plan.config
+	networkConfig, replaced, err := cloneNetworkConfig(config.NetworkConfig, domainXML)
+	if err != nil {
+		return "", "", fmt.Errorf("make the clone's network-config: %w", err)
+	}
+	if replaced {
+		log.Printf("INFO Clone %s: the source's static network settings are not copied; the clone's interfaces use DHCP "+
+			"(the libvirt provider does not apply a clone's network customization)", config.InstanceID)
+	}
+	config.NetworkConfig = networkConfig
 	cip := NewCloudInitProvider(vp)
 	cip.seedDir = p.seedDir()
-	iso, err := cip.PrepareCloudInit(ctx, plan.config)
+	iso, err := cip.PrepareCloudInit(ctx, config)
 	if err != nil {
 		return "", "", fmt.Errorf("make the clone's cloud-init seed: %w", err)
 	}

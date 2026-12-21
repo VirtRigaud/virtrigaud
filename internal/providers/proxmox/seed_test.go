@@ -763,3 +763,28 @@ func TestBuildSeedScript_NoContentNoUnquotedValues(t *testing.T) {
 		"it matches a running qm importdisk of the VM")
 	noSecrets(t, script)
 }
+
+// TestRenderNetworkConfig_ExactBytes pins the network-config renderNetworkConfig
+// writes byte for byte (static IPv4 and IPv6, DHCP, the VM-wide DNS servers on
+// every NIC), so moving the renderer into a shared package cannot change what
+// a Proxmox seed carries.
+func TestRenderNetworkConfig_ExactBytes(t *testing.T) {
+	cfg := map[string]interface{}{
+		"net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0",
+		"net1": "e1000,bridge=vmbr1,macaddr=BC:24:11:00:00:02",
+		"net2": "virtio=BC:24:11:00:00:03,bridge=vmbr2",
+	}
+	out, skipped, err := renderNetworkConfig([]pveapi.IPConfig{
+		{Index: 0, IP: "192.0.2.10/24", Gateway: "192.0.2.1", DNS: "192.0.2.53,192.0.2.54"},
+		{Index: 1, IP: "2001:db8::10/64", Gateway: "2001:db8::1"},
+		{Index: 2, DHCP: true, DNS: "192.0.2.54"},
+	}, cfg)
+	require.NoError(t, err)
+	assert.Empty(t, skipped)
+	assert.Equal(t, "ethernets:\n  eth0:\n    addresses:\n    - 192.0.2.10/24\n    match:\n      macaddress: bc:24:11:00:00:01\n"+
+		"    nameservers:\n      addresses:\n      - 192.0.2.53\n      - 192.0.2.54\n    routes:\n    - to: 0.0.0.0/0\n      via: 192.0.2.1\n"+
+		"    set-name: eth0\n  eth1:\n    addresses:\n    - 2001:db8::10/64\n    match:\n      macaddress: bc:24:11:00:00:02\n"+
+		"    nameservers:\n      addresses:\n      - 192.0.2.53\n      - 192.0.2.54\n    routes:\n    - to: ::/0\n      via: 2001:db8::1\n"+
+		"    set-name: eth1\n  eth2:\n    dhcp4: true\n    match:\n      macaddress: bc:24:11:00:00:03\n"+
+		"    nameservers:\n      addresses:\n      - 192.0.2.53\n      - 192.0.2.54\n    set-name: eth2\nversion: 2\n", string(out))
+}
