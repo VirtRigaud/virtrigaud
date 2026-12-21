@@ -221,6 +221,7 @@ func (c *Client) SendOperation(ctx context.Context, p contracts.PreparedOperatio
 	}
 	env := &providerv1.OperationEnvelope{Request: p.RequestBytes, Grant: grant}
 	answer.GrantDigest = grantverify.GrantDigest(grant)
+	captureDelivery(ctx, row.FullMethod, env) // development builds with --dev-grant-capture-dir only
 
 	defer c.recordVMOp(spec.metricOp, &retErr)
 	ctx, cancel := context.WithTimeout(ctx, spec.timeout)

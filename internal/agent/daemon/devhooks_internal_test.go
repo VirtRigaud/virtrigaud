@@ -49,14 +49,33 @@ func TestCrashSequence(t *testing.T) {
 	}
 }
 
-// TestReleaseBuildIgnoresTheCrashEnvironment: only a development build arms
-// the crash hook.
-func TestReleaseBuildIgnoresTheCrashEnvironment(t *testing.T) {
-	t.Setenv(DevCrashEnv, "before-accept")
-	t.Setenv(DevAnchorRotateEnv, "128")
-	hooks, rotate := devJournalHooks(logr.Discard(), nil)
-	if config.DevBuild != (hooks.Crash != nil) || config.DevBuild != (rotate == 128) {
-		t.Fatalf("development build %v: crash hook %v, rotation %d", config.DevBuild, hooks.Crash != nil, rotate)
+// TestReleaseBuildRefusesTheCrashEnvironment: only a development build arms
+// the crash hook; a release build refuses to start with either variable set
+// and arms nothing.
+func TestReleaseBuildRefusesTheCrashEnvironment(t *testing.T) {
+	for _, env := range []struct{ name, value string }{{DevCrashEnv, "before-accept"}, {DevAnchorRotateEnv, "128"}} {
+		t.Run(env.name, func(t *testing.T) {
+			t.Setenv(env.name, env.value)
+			hooks, rotate, err := devJournalHooks(logr.Discard(), nil)
+			if config.DevBuild {
+				if err != nil {
+					t.Fatalf("a development build refused %s=%s: %v", env.name, env.value, err)
+				}
+				if env.name == DevCrashEnv && hooks.Crash == nil || env.name == DevAnchorRotateEnv && rotate != 128 {
+					t.Fatalf("not armed: crash hook %v, rotation %d", hooks.Crash != nil, rotate)
+				}
+				return
+			}
+			if err == nil || hooks.Crash != nil || rotate != 0 {
+				t.Fatalf("a release build must refuse %s and arm nothing: err %v, hook %v, rotation %d", env.name, err,
+					hooks.Crash != nil, rotate)
+			}
+		})
+	}
+	// Unset: a release build arms nothing and refuses nothing.
+	hooks, rotate, err := devJournalHooks(logr.Discard(), nil)
+	if err != nil || hooks.Crash != nil || rotate != 0 {
+		t.Fatalf("with nothing set: err %v, hook %v, rotation %d", err, hooks.Crash != nil, rotate)
 	}
 }
 
@@ -66,7 +85,10 @@ func TestReleaseBuildIgnoresTheCrashEnvironment(t *testing.T) {
 func TestJournalPointHook(t *testing.T) {
 	var seen []journal.Point
 	point := func(p journal.Point) { seen = append(seen, p) }
-	hooks, _ := devJournalHooks(logr.Discard(), point)
+	hooks, _, err := devJournalHooks(logr.Discard(), point)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !config.DevBuild {
 		if hooks.Crash != nil {
 			t.Fatal("a release build installed the journal point hook")

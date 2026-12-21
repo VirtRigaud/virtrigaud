@@ -171,6 +171,11 @@ const ReasonExecutorChanged = "ExecutorChanged"
 // only).
 const ReasonStorageConfig = "StorageConfigInvalid"
 
+// ReasonCrashHookConfig is the start refusal reason for a development crash
+// hook environment (DevCrashEnv, DevAnchorRotateEnv) a release build was
+// given, or a crash point name a development build does not know.
+const ReasonCrashHookConfig = "CrashHookInvalid"
+
 // ReasonExecutorUnverified is the start refusal reason for a store whose
 // executor check could not read the store. The agent starts nothing it cannot
 // verify, and records no executor for the run.
@@ -823,7 +828,11 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	if config.DevBuild {
 		_ = d.notifier.Notify(statusOpening)
 	}
-	hooks, rotate := devJournalHooks(d.log, d.o.Hooks.JournalPoint)
+	hooks, rotate, err := devJournalHooks(d.log, d.o.Hooks.JournalPoint)
+	if err != nil {
+		d.log.Error(err, "start refused", "reason", ReasonCrashHookConfig)
+		return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonCrashHookConfig, err)
+	}
 	// The fakestorage executor's local storage (development builds): its
 	// buckets, its discard hook and its step deadlines go into the store's
 	// options.

@@ -22,6 +22,7 @@ before, and writes none of the status fields or Secrets described below.
 | Startup refusal | `cmd/manager/main.go` | `--dev-operation-enrolment-file` set: the manager logs `invalid --dev-operation-enrolment-file` and exits 1. |
 | No host answers | `cmd/manager/main.go`, `internal/controller/host_answers.go` | Signed host answers are verified only against per-host agent enrolment (`--dev-host-enrolment-*`), which a release build refuses: the VirtualMachine controller has no host-answer state, so nothing is sent to a Provider that requires operation identity. |
 | Startup refusal | `cmd/manager/main.go`, `internal/controller/dev_crash.go` | `--dev-crash-at` set: the manager logs `invalid --dev-crash-at` and exits 1; the crash hook is never armed. |
+| Startup refusal | `cmd/manager/main.go`, `internal/transport/grpc/grantcapture_release.go` | `--dev-grant-capture-dir` set: the manager logs `invalid --dev-grant-capture-dir` and exits 1; nothing is captured. |
 | Type-gated path | `internal/runtime/remote/resolver.go`, `internal/controller/virtualmachine_operation_identity.go` | Only a Provider whose `spec.type` requires operation identity gets an operation-identity client and the attempt-marker code path. Without a signer (every release build) such a Provider is not resolved at all: its VMs report `Ready=False/OperationSignerUnavailable` and nothing is sent. Every other Provider keeps its behaviour: no `operation_envelope`, no marker, no intent Secret. |
 
 The tagged and untagged builds are both tested: `go test ./internal/operation/
@@ -1070,10 +1071,69 @@ only if it is started with the flag again: start the replacement leader without 
 | `before-retire-cover` | An applied retirement answer was verified; the host ledger is not yet raised over it. |
 | `after-terminal` | The marker is `Terminal`; the attempt's intent Secret is not deleted yet. |
 
+Two more points stop the fencing leader's term start. For each fencing Provider, a new
+leader reserves a counter in the authority log, raises the Provider's floor record to it
+(F), commits the epoch on the leader Lease (L, the leader record) and only then returns the
+epoch to the code that activates hosts. Armed with one of these, the manager exits at the
+`n`-th acquisition (of any Provider) that reaches it, with the same exit code and the same
+log line. They need fencing to be enabled: without it the manager refuses to start, because
+the point could never be reached.
+
+| Point | Where the manager stops |
+|---|---|
+| `term-after-floor` | F is written: the floor record holds the new counter and its applied position. The Lease still carries the old epoch (L is not committed) and no host was told of the new one. |
+| `term-after-leader-record` | L is committed: the Lease carries the new epoch. The epoch was not yet returned, so no host was activated at it. |
+
+`term-after-floor` proves that a term which died before its Lease commit leaves a floor the
+next leader reserves above (the new term takes a counter above the abandoned one, and no
+host ever sees the abandoned one). `term-after-leader-record` proves that a term which died
+with its epoch on the Lease but before any host activation is superseded the same way, and
+that hosts are activated only at an epoch some leader returned.
+
 An unknown point or a count that is not a whole number from 1 to 1000000 stops the manager
 at start (exit 1). A release build refuses the flag at start, whatever its value (see "How
 release builds are kept unchanged"). Use it on disposable lab clusters only: the exit is
 real, and every VM whose reconcile reaches the point in the meantime is affected.
+
+### Capturing delivered grants for a replay test
+
+A development manager can keep what it sent, so a lab can deliver the same signed envelope
+again later (for example after the operation completed, or after a host fence):
+
+```sh
+manager ... --dev-grant-capture-dir=/path/to/dir    # directory mode 0700
+```
+
+Every signed operation the manager sends (Create, Delete, Power, Reconfigure) is also
+written, as sent, to `<dir>/<time>-<method>-<digest>.grant.json` (mode 0600, never
+overwritten). A capture holds a signed grant, which authorises its operation until the grant
+expires: use it on disposable lab clusters only, and delete the files afterwards. The
+manager logs `DEVELOPMENT: captured an operation delivery` for each. A capture that cannot
+be written is logged and the delivery goes on. A release build refuses the flag at start.
+
+`agent-labpki replay` (a lab tool under `test/agent-lab/cmd/agent-labpki`, never part of a
+release) delivers a capture to an agent as the lab Provider and prints one JSON line:
+
+```sh
+agent-labpki replay send -dir DIR -addr HOST:PORT -in FILE [-wait 30s]
+agent-labpki replay mint -dir DIR -out FILE -kind create|delete|power-off [-vm NAME]
+```
+
+`send` re-delivers the envelope unchanged with the RPC it was sent with. The line holds
+`accepted`, and for a refusal the gRPC `code`, the `reason` (for example `STALE_EPOCH`) and
+the `message`; for an accepted operation the `task` and its final `outcome`. `mint` writes a
+capture of a freshly minted envelope without sending it. Two cases a lab can run with it:
+
+- Replay a grant after its operation completed, with the host's epoch unchanged: the host
+  answers from the operation's record (`accepted`, the same `task`, outcome `SUCCEEDED`). No
+  second effect runs and nothing is recorded.
+- Replay a grant minted before a host `fence` (a new epoch activated on the host): the host
+  refuses it `FAILED_PRECONDITION` with reason `STALE_EPOCH`, whether its operation completed
+  or was never delivered, and records nothing. A grant carries a validity period: replay
+  within it, or the host refuses the grant as expired before it looks at the epoch.
+
+`internal/agent/server/fencing_replay_dev_test.go` proves both cases against the agent's
+server.
 
 ## Known limits
 

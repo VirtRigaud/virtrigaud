@@ -22,6 +22,8 @@ limitations under the License.
 //	agent-labpki hello -dir DIR -addr HOST:PORT
 //	agent-labpki hostinfo -dir DIR -addr HOST:PORT
 //	agent-labpki burst -dir DIR -addr HOST:PORT [-n N] [-workers W]
+//	agent-labpki replay mint -dir DIR -out FILE -kind create|delete|power-off
+//	agent-labpki replay send -dir DIR -addr HOST:PORT -in FILE
 //
 // gen writes, under DIR:
 //
@@ -86,7 +88,7 @@ func (fatalT) Fatalf(format string, args ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: agent-labpki gen|hello|hostinfo|burst [flags]")
+		fmt.Fprintln(os.Stderr, "usage: agent-labpki gen|hello|hostinfo|burst|replay [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -99,6 +101,8 @@ func main() {
 		err = hello(os.Args[2:], true)
 	case "burst":
 		err = burst(os.Args[2:])
+	case "replay":
+		err = replay(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

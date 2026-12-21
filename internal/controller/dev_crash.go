@@ -25,9 +25,11 @@ import (
 	"strings"
 	"sync/atomic"
 
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/projectbeskar/virtrigaud/internal/devgate"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 )
 
 // The development crash hook makes a development manager exit at an exact
@@ -71,13 +73,37 @@ func (c *DevCrash) String() string {
 	return fmt.Sprintf("%s:%d", c.point, c.hits)
 }
 
-// DevCrashPointNames returns the point names --dev-crash-at accepts.
+// DevCrashPointNames returns the point names --dev-crash-at accepts: the
+// operation attempt's lifecycle points, then the fencing term-start points
+// (fencing.DevCrashTermPoints).
 func DevCrashPointNames() []string {
-	names := make([]string, 0, len(devCrashPoints))
+	names := make([]string, 0, len(devCrashPoints)+len(fencing.DevCrashTermPoints))
 	for _, p := range devCrashPoints {
 		names = append(names, string(p))
 	}
-	return names
+	return append(names, fencing.DevCrashTermPoints...)
+}
+
+// IsTermStart reports whether the armed point is a fencing term-start point,
+// which the manager arms on the fencing authority (ArmFencing) and not on the
+// VirtualMachine reconciler.
+func (c *DevCrash) IsTermStart() bool {
+	return fencing.IsDevCrashTermPoint(string(c.point))
+}
+
+// ArmFencing arms a term-start point on authority: the c.hits-th time a term
+// start reaches it the hook logs it and calls exit with DevCrashExitCode. It
+// refuses a point that is not a term-start point, a nil authority or exit,
+// and a release build.
+func (c *DevCrash) ArmFencing(authority *fencing.Authority, exit func(code int)) error {
+	if c == nil || authority == nil || exit == nil || !c.IsTermStart() {
+		return fmt.Errorf("--%s: not a term-start crash point, or there is no fencing authority to arm", DevCrashAtFlagName)
+	}
+	return authority.ArmDevCrash(string(c.point), c.hits, func(point string) {
+		ctrl.Log.WithName("dev-crash").Info("DEVELOPMENT: exiting at an armed crash point", "flag", "--"+DevCrashAtFlagName,
+			"point", point, "hit", c.hits, "exitCode", DevCrashExitCode)
+		exit(DevCrashExitCode)
+	})
 }
 
 // ParseDevCrash parses a --dev-crash-at value, <point>[:<n>]: point one of
@@ -92,7 +118,7 @@ func ParseDevCrash(value string) (*DevCrash, error) {
 	}
 	name, count, hasCount := strings.Cut(value, ":")
 	point := operationCrashPoint(name)
-	if !slices.Contains(devCrashPoints, point) {
+	if !slices.Contains(devCrashPoints, point) && !fencing.IsDevCrashTermPoint(name) {
 		return nil, fmt.Errorf("--%s: unknown crash point %q (one of %s)", DevCrashAtFlagName, name,
 			strings.Join(DevCrashPointNames(), ", "))
 	}

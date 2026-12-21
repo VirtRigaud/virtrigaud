@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 01:48] - Exact crash points for fencing term start and agent steps, and grant replay tooling (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/devcrash.go`, `internal/controller/dev_crash.go`, `cmd/manager/main.go`: `--dev-crash-at` also accepts `term-after-floor` and `term-after-leader-record`, which exit the manager (code 86, log line `DEVELOPMENT: exiting at an armed crash point`) at the exact point of a fencing term start: after the floor record is written and before the leader record (the Lease epoch) is committed, and after the leader record is committed and before any host is activated. They need fencing to be enabled; a manager without it refuses to start.
+- `internal/agent/opstore/stepcrash.go`, `internal/agent/opstore/steps.go`: the agent's step crash points also exist step-qualified, `<point>@<kind>/<step>` (for example `after-effect@delete/storage-delete`), so a crash can be aimed at one step of one operation kind, including the `kill`, `storage-delete` and `forget` steps of an admitted Delete.
+- `internal/operation/grantcapture`, `internal/transport/grpc/grantcapture_dev.go`, `cmd/manager/main.go`: `--dev-grant-capture-dir` writes every signed operation the manager sends to a capture file (mode 0600), for a later replay.
+- `test/agent-lab/cmd/agent-labpki/replay.go`: `agent-labpki replay send|mint` delivers a captured (or freshly minted) envelope to an agent again and prints the answer.
+- `internal/agent/server/fencing_replay_dev_test.go`: tests that the agent answers the replay of a completed operation's grant from its record (no second effect, no new record) and refuses a replay or a pre-fence grant after a host fence with `STALE_EPOCH`.
+- `docs/operation-grants-manager.md`, `docs/per-host-agent-development.md`: the point names, how to arm them and what each proves.
+
+### Changed
+- `internal/agent/daemon/devhooks_dev.go`, `internal/agent/daemon/devhooks_release.go`: a release agent now refuses to start (`CrashHookInvalid`) when `VRTG_AGENT_DEV_CRASH_AT` or `VRTG_AGENT_DEV_ANCHOR_ROTATE_BYTES` is set, instead of ignoring them; a development agent refuses an unknown crash point name and logs `DEVELOPMENT: exiting at an armed crash point` before it kills itself.
+
+### Why
+A nested lab could only approximate these moments with timed kills. The hooks stop the process at the exact code point so crash recovery, a stale grant and a replay can be checked deterministically.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 00:46] - Negative tests for authenticated time, regulated approvals and the clock-floor reset (development builds only)
 **Author:** @wrkode (William Rizzo)
 
@@ -28,6 +51,8 @@ The negative paths of authenticated time, dual approvals and the clock-floor res
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [ ] Documentation only
+
+Development builds (`virtrigaud_dev`) only: a release build refuses every new flag, value and environment variable, and has no capture writer.
 
 ## [2026-12-20 23:05] - A shorter README that invites readers to try VirtRigaud
 **Author:** @wrkode (William Rizzo)
