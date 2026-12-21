@@ -5,7 +5,7 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2026-12-21 02:21] - Catalogue segments are shared between tenants only where anti-spoofing separates them (development builds only)
+## [2026-12-21 03:02] - Catalogue segments are shared between tenants only where anti-spoofing separates them (development builds only)
 **Author:** @wrkode (William Rizzo)
 
 ### Security
