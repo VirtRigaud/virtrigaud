@@ -162,7 +162,7 @@ func TestPlanGuestNetwork_RefusesWhatItCannotApply(t *testing.T) {
 }
 
 func TestPlanGuestNetwork_DrawsAnUnusedMAC(t *testing.T) {
-	draws := []string{"52:54:00:aa:bb:cc", "52:54:00:aa:bb:cc", "52:54:00:00:00:09"}
+	draws := []string{"52:54:00:aa:bb:cc", "52:54:00:00:00:09", "52:54:00:00:00:09", "52:54:00:00:00:0a"}
 	next := func() (string, error) {
 		mac := draws[0]
 		draws = draws[1:]
@@ -174,6 +174,7 @@ func TestPlanGuestNetwork_DrawsAnUnusedMAC(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "52:54:00:aa:bb:cc", out[0].MacAddress)
 	assert.Equal(t, "52:54:00:00:00:09", out[1].MacAddress, "a MAC another NIC has is drawn again")
+	assert.Equal(t, "52:54:00:00:00:0a", out[2].MacAddress, "and so is one an earlier draw gave")
 	assert.Empty(t, draws)
 
 	// One more NIC than unused draws: an error, not a duplicate MAC.
@@ -291,7 +292,7 @@ func TestCreate_InvalidIPSettingsRefusedBeforeTheHost(t *testing.T) {
 
 func TestCreate_DefaultSeedFailureWithStaticIPFailsTheCreate(t *testing.T) {
 	c := newCreateHost(t)
-	require.NoError(t, os.WriteFile(filepath.Join(c.root, "h1", "fail-genisoimage"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(c.root, "fail-genisoimage"), nil, 0o600))
 	req := c.createReq(ownerTeamA, c.file(c.images, "ubuntu.qcow2"))
 	req.UserData = nil
 	req.Networks = staticNetworks
