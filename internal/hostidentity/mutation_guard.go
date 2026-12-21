@@ -74,6 +74,10 @@ const (
 	// PlacementDeleteAgentAPIVersion or later answers a request that asked
 	// for the residue report with one.
 	guardAnswerResidueAnsweredWhenAsked mutationGuard = "answer-residue-answered-when-asked"
+	// guardAnswerKeyOnly: a host-signed message of an enrolment whose record
+	// binds a host answer key is verified under that key only, never under
+	// the certificate's key.
+	guardAnswerKeyOnly mutationGuard = "answer-key-only"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
@@ -81,5 +85,6 @@ func mutationGuards() []mutationGuard {
 	return []mutationGuard{guardAnswerFencingMode, guardAnswerFencingEcho, guardAnswerCursorEcho, guardAnswerFencingReasons,
 		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons, guardAnswerClockAlarms,
 		guardAnswerCeremonyDigest, guardVMNetworkVLANRange, guardAnswerResidueOnlyWhenAsked, guardAnswerResidueBounded,
-		guardAnswerResidueNotMeasuredEmpty, guardAnswerResidueOwnerShape, guardAnswerResidueAnsweredWhenAsked}
+		guardAnswerResidueNotMeasuredEmpty, guardAnswerResidueOwnerShape, guardAnswerResidueAnsweredWhenAsked,
+		guardAnswerKeyOnly}
 }

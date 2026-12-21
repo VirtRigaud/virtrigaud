@@ -57,6 +57,10 @@ Wants=network-online.target vrtg-agent-signer.service
 Wants=vrtg-helper-scope.socket vrtg-helper-vmm.socket vrtg-helper-fs.socket
 Requires=vrtg-agent-setup.service
 After=network-online.target local-fs.target vrtg-agent-setup.service vrtg-agent-signer.service
+# Ordered after the host answer signer without wanting it: the answer signer
+# is enabled only on hosts enrolled with a host answer key, and an agent whose
+# certificate binds one waits for it at start (fails closed while it is away).
+After=vrtg-agent-answer-signer.service
 After=vrtg-vm-shutdown.service
 After=vrtg-helper-scope.socket vrtg-helper-vmm.socket vrtg-helper-fs.socket
 StartLimitIntervalSec=300

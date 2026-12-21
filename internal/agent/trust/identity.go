@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -134,6 +135,15 @@ func LoadIdentity(pkiDir string, cfg *Config, now time.Time, read func(string) (
 	if as, ok := signer.(AnswerSigner); ok {
 		answers = as.AnswerSigner()
 	}
+	if ak, bound := rec.AnswerPublicKey(); bound {
+		// The enrolment binds a host answer key: the host key never signs
+		// an answer. Until BindAnswerSigner gives the answer signer, every
+		// answer is refused.
+		if ak.Equal(key) {
+			return nil, fmt.Errorf("%w: the host answer key is the host key", ErrIdentity)
+		}
+		answers = unboundAnswerSigner{pub: ak}
+	}
 	return &Identity{
 		TLS:           tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: signer, Leaf: leaf},
 		Leaf:          leaf,
@@ -144,6 +154,57 @@ func LoadIdentity(pkiDir string, cfg *Config, now time.Time, read func(string) (
 		Record:        rec,
 	}, nil
 }
+
+// MessageSigner is a signer of whole host answers (answersigner.Client;
+// answer.MessageSigner names the same method set).
+type MessageSigner interface {
+	crypto.Signer
+	// SignMessage signs body of bodyType.
+	SignMessage(bodyType string, body []byte) ([]byte, error)
+}
+
+// ErrNoAnswerSigner is returned when the identity's enrolment binds a host
+// answer key and no signer of that key is bound.
+var ErrNoAnswerSigner = errors.New("the host certificate binds a host answer key and no answer signer of that key is configured")
+
+// AnswerKeyBound reports whether the identity's enrolment record binds a
+// host answer key (development builds).
+func (id *Identity) AnswerKeyBound() bool { return id.Record.AnswerKey != nil }
+
+// BindAnswerSigner makes ms the identity's signer of host answers. It is
+// required when the enrolment binds a host answer key, and ms must then be a
+// signer of exactly that key; it is refused when the enrolment binds none (an
+// enrolment from before the transition signs with the host key, as before).
+// Nothing falls back to the host key: an identity whose answer signer is not
+// bound signs no answer.
+func (id *Identity) BindAnswerSigner(ms MessageSigner) error {
+	ak, bound := id.Record.AnswerPublicKey()
+	switch {
+	case !bound:
+		return fmt.Errorf("%w: the host certificate binds no host answer key", ErrIdentity)
+	case ms == nil:
+		return fmt.Errorf("%w: %w", ErrIdentity, ErrNoAnswerSigner)
+	case !ak.Equal(ms.Public()):
+		return fmt.Errorf("%w: the answer signer's key is not the host answer key the certificate binds", ErrIdentity)
+	}
+	id.Signer = ms
+	return nil
+}
+
+// unboundAnswerSigner stands in for the answer signer until one is bound: it
+// refuses every signature.
+type unboundAnswerSigner struct{ pub *ecdsa.PublicKey }
+
+// Public implements crypto.Signer.
+func (u unboundAnswerSigner) Public() crypto.PublicKey { return u.pub }
+
+// Sign implements crypto.Signer and refuses.
+func (unboundAnswerSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, ErrNoAnswerSigner
+}
+
+// SignMessage refuses.
+func (unboundAnswerSigner) SignMessage(string, []byte) ([]byte, error) { return nil, ErrNoAnswerSigner }
 
 // SameEnrolment reports whether two identities are the same host under the
 // same enrolment: a renewed certificate may change the key, never these.

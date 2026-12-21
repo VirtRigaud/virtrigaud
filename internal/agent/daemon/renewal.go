@@ -499,6 +499,9 @@ func (r *renewer) healWith(nc *signer.Client) error {
 	if err != nil {
 		return fmt.Errorf("load the renewed identity: %w", err)
 	}
+	if err := r.d.bindAnswerSigner(r.run, r.run, id, false); err != nil {
+		return fmt.Errorf("load the renewed identity: %w", err)
+	}
 	if !id.SameEnrolment(cur.Identity) {
 		return errors.New("the loaded identity is not of the same enrolment")
 	}

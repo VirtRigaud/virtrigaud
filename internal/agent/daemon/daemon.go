@@ -324,6 +324,9 @@ type Options struct {
 	// SignerUID is the signer user's id (test override); nil resolves
 	// Config.SignerUser.
 	SignerUID *uint32
+	// AnswerSignerUID is the host answer signer user's id (test override);
+	// nil resolves Config.AnswerSignerUser.
+	AnswerSignerUID *uint32
 	// AllowSignerSameUser lets the signer's user be the agent's own (test
 	// override): a signer that is the agent's user protects nothing, so the
 	// agent refuses it otherwise. Root is always refused.
@@ -670,7 +673,7 @@ var allowTestOverrides = false
 func (o Options) testOverrides() []string {
 	var set []string
 	for name, on := range map[string]bool{
-		"Probe": o.Probe != nil, "UID": o.UID != nil, "SignerUID": o.SignerUID != nil, "AllowSignerSameUser": o.AllowSignerSameUser, "TrustDir": o.TrustDir != "", "JournalFS": o.JournalFS != nil,
+		"Probe": o.Probe != nil, "UID": o.UID != nil, "SignerUID": o.SignerUID != nil, "AnswerSignerUID": o.AnswerSignerUID != nil, "AllowSignerSameUser": o.AllowSignerSameUser, "TrustDir": o.TrustDir != "", "JournalFS": o.JournalFS != nil,
 		"TrustFileOwner": o.TrustFileOwner != nil, "InventoryRoot": o.InventoryRoot != "", "Listener": o.Listener != nil, "Now": o.Now != nil,
 		"Floor": o.Floor.Wall != nil || o.Floor.Boot != nil || o.Floor.BootID != nil || o.Floor.TimeNS != nil || o.Floor.Raw != nil, "Hooks": o.Hooks.BeforeRecover != nil || o.Hooks.Started != nil || o.Hooks.RenewalStep != nil || o.Hooks.HealConnected != nil || o.Hooks.AwaitingAttestation != nil || o.Hooks.JournalPoint != nil,
 		"StepDeadlines": o.StepDeadlines != nil, "InspectRetry": o.InspectAttempts != 0 || o.InspectBackoff != 0 || o.InspectBudget != 0, "CompactEvery": o.CompactEvery != 0, "MaxStoreBytes": o.MaxStoreBytes != 0,
@@ -693,6 +696,9 @@ type daemon struct {
 	// signerUID is the signer process's user: the only peer the agent signs
 	// through.
 	signerUID uint32
+	// answerSignerUID is the host answer signer's user (test override; nil
+	// resolves Config.AnswerSignerUser when an answer signer is needed).
+	answerSignerUID *uint32
 	// trustOwner is the owner the trust configuration's files must have:
 	// root.
 	trustOwner uint32
@@ -751,6 +757,7 @@ func Run(ctx context.Context, o Options, signals <-chan os.Signal) error {
 		d.trustOwner = *o.TrustFileOwner
 	}
 	var err error
+	d.answerSignerUID = o.AnswerSignerUID
 	if o.SignerUID != nil {
 		d.signerUID = *o.SignerUID
 	} else if d.signerUID, err = signer.ResolveUID(o.Config.SignerUser); err != nil {
@@ -1300,6 +1307,9 @@ func (d *daemon) loadCredentials(ctx context.Context) (*server.Credentials, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := d.bindAnswerSigner(ctx, ctx, id, true); err != nil {
+		return nil, err
+	}
 	if err := hostcheck.CheckHostMarker(d.o.Probe, cfg.StateDir, id.HostURI, d.uid); err != nil {
 		return nil, err
 	}
@@ -1349,6 +1359,9 @@ func (d *daemon) reload(ctx context.Context, st *opstore.Store) error {
 	}
 	id, err := trust.LoadIdentity(cfg.PKIDir(), tc, d.o.Now(), trust.KeyFileReader(d.uid), sg)
 	if err != nil {
+		return err
+	}
+	if err := d.bindAnswerSigner(ctx, ctx, id, false); err != nil {
 		return err
 	}
 	if cur := d.creds.Load().Identity; !id.SameEnrolment(cur) {

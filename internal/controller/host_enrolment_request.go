@@ -417,6 +417,7 @@ func (r *HostEnrolmentRequestReconciler) decide(ctx context.Context, cr *unstruc
 	}
 	auth, err := hostidentity.Authorise(hostidentity.Policy{
 		AdminGroup: r.Config.AdminGroup, HostName: host.Name, HostURI: hostURI, Record: rec,
+		RequireAnswerKey: requireAnswerKey(r.Config, &l.state),
 	}, in)
 	if err != nil {
 		if d, ok := hostidentity.AsDenial(err); ok {
@@ -434,7 +435,7 @@ func (r *HostEnrolmentRequestReconciler) decide(ctx context.Context, cr *unstruc
 	// from now on: a CA-valid certificate may exist for it even if the
 	// manager later refuses it, so the next record starts after it.
 	l.state.Authorised = &authorisedRequest{
-		Request: reqName, RequestUID: string(cr.GetUID()), Issuer: iss.Name(), Record: *l.state.Pending, KeyPin: auth.KeyPin,
+		Request: reqName, RequestUID: string(cr.GetUID()), Issuer: iss.Name(), Record: l.state.Pending.withAnswerKeyOf(auth.Record), KeyPin: auth.KeyPin,
 		Requester: in.Username,
 	}
 	l.state.LastIssuedEpoch = max(l.state.LastIssuedEpoch, l.state.Pending.epoch())

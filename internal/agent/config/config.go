@@ -65,6 +65,15 @@ const (
 	// DefaultSignerKeyFile is the host private key file. It belongs to the
 	// signer's user; the agent only checks that it cannot read it.
 	DefaultSignerKeyFile = "/var/lib/virtrigaud-signer/host.key"
+	// DefaultAnswerSignerSocket is the Unix socket of the host answer
+	// signer process (development builds), which holds the host answer key.
+	DefaultAnswerSignerSocket = "/run/virtrigaud-answer-signer/answer-signer.sock"
+	// DefaultAnswerSignerUser is the user the host answer signer runs as.
+	DefaultAnswerSignerUser = "virtrigaud-answer-signer"
+	// DefaultAnswerSignerKeyFile is the host answer key file. It belongs to
+	// the answer signer's user; the agent only checks that it cannot read
+	// it.
+	DefaultAnswerSignerKeyFile = "/var/lib/virtrigaud-answer-signer/answer.key"
 	// FakeExecutorDirName is the fake executor's directory inside the state
 	// directory (development builds).
 	FakeExecutorDirName = "fake-executor"
@@ -95,6 +104,12 @@ const (
 	FlagSignerUser = "signer-user"
 	// FlagSignerKeyFile names the signer key file flag.
 	FlagSignerKeyFile = "signer-key-file"
+	// FlagAnswerSignerSocket names the host answer signer socket flag.
+	FlagAnswerSignerSocket = "answer-signer-socket"
+	// FlagAnswerSignerUser names the host answer signer user flag.
+	FlagAnswerSignerUser = "answer-signer-user"
+	// FlagAnswerSignerKeyFile names the host answer key file flag.
+	FlagAnswerSignerKeyFile = "answer-signer-key-file"
 	// FlagExecutor names the executor flag.
 	FlagExecutor = "executor"
 	// FlagDevTrustDir names the development-only trust directory flag.
@@ -169,6 +184,17 @@ type Config struct {
 	// SignerKeyFile is the host private key file the signer reads. The agent
 	// refuses to start when it can read it.
 	SignerKeyFile string
+	// AnswerSignerSocket is the Unix socket of the host answer signer
+	// (development builds). The agent uses it only when its certificate's
+	// enrolment record binds a host answer key, and then signs every answer
+	// through it and through nothing else.
+	AnswerSignerSocket string
+	// AnswerSignerUser is the host answer signer's user (a name or a numeric
+	// uid): the only peer the agent talks to on AnswerSignerSocket.
+	AnswerSignerUser string
+	// AnswerSignerKeyFile is the host answer key file the answer signer
+	// reads. The agent refuses to start when it can read it.
+	AnswerSignerKeyFile string
 	// Executor names the executor: ExecutorNone, or ExecutorFake in a
 	// development build.
 	Executor string
@@ -211,6 +237,9 @@ func Register(fs *flag.FlagSet) *Config {
 	fs.StringVar(&c.SignerSocket, FlagSignerSocket, DefaultSignerSocket, "the Unix socket of the signer process that holds the host key")
 	fs.StringVar(&c.SignerUser, FlagSignerUser, DefaultSignerUser, "the signer process's user (name or uid); the agent talks to no other peer")
 	fs.StringVar(&c.SignerKeyFile, FlagSignerKeyFile, DefaultSignerKeyFile, "the host key file the signer reads; the agent refuses to start when it can read it")
+	fs.StringVar(&c.AnswerSignerSocket, FlagAnswerSignerSocket, DefaultAnswerSignerSocket, "development builds only: the Unix socket of the host answer signer, used when the host certificate binds a host answer key")
+	fs.StringVar(&c.AnswerSignerUser, FlagAnswerSignerUser, DefaultAnswerSignerUser, "development builds only: the host answer signer's user (name or uid); the agent talks to no other peer on its socket")
+	fs.StringVar(&c.AnswerSignerKeyFile, FlagAnswerSignerKeyFile, DefaultAnswerSignerKeyFile, "development builds only: the host answer key file; the agent refuses to start when it can read it")
 	fs.StringVar(&c.Executor, FlagExecutor, ExecutorNone, "the executor: none (every build), fake, fakestorage or cloudhypervisor (development builds only)")
 	fs.StringVar(&c.DevTrustDir, FlagDevTrustDir, "", "development builds only: read the trust configuration from this directory")
 	fs.StringVar(&c.DevEnrolmentFile, FlagDevEnrolmentFile, "", "development builds only: enrol a fresh store from this file and the host certificate")
@@ -238,6 +267,22 @@ func (c *Config) Validate() error {
 	}
 	if c.SignerKeyFile == "" || !filepath.IsAbs(c.SignerKeyFile) || filepath.Clean(c.SignerKeyFile) != c.SignerKeyFile {
 		return fmt.Errorf("--%s must be a clean absolute path", FlagSignerKeyFile)
+	}
+	// The host answer signer is optional: empty settings configure none (an
+	// agent whose certificate binds a host answer key then refuses to start).
+	for name, p := range map[string]string{FlagAnswerSignerSocket: c.AnswerSignerSocket, FlagAnswerSignerKeyFile: c.AnswerSignerKeyFile} {
+		if p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
+			return fmt.Errorf("--%s must be a clean absolute path", name)
+		}
+	}
+	if c.AnswerSignerSocket != "" && c.AnswerSignerUser == "" {
+		return fmt.Errorf("--%s is empty", FlagAnswerSignerUser)
+	}
+	if c.AnswerSignerSocket != "" && c.AnswerSignerKeyFile == "" {
+		// The agent refuses to start when it can read the answer key; with no
+		// file named, that check cannot run.
+		return fmt.Errorf("--%s is empty: with --%s, the agent must check that it cannot read the host answer key",
+			FlagAnswerSignerKeyFile, FlagAnswerSignerSocket)
 	}
 	if c.DrainTimeout <= 0 {
 		return fmt.Errorf("--%s must be positive", FlagDrainTimeout)

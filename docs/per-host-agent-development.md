@@ -6212,10 +6212,11 @@ compromised agent process can therefore still obtain a signature over any
 digest, online, for as long as it can reach the signer, and so can still make
 host answers that verify. The separation prevents exfiltration of the key and
 its later, offline use; it does not prevent online forgery by the TLS-facing
-process. A separate answer key, held by a process that never terminates TLS
-and so sees the whole message it signs, is a later requirement for the
-regulated profile; until it exists, a signed host answer is no stronger than
-the agent process that relays it.
+process. A host can instead be enrolled with a separate host answer key, held
+by a process that never terminates TLS and sees the whole message it signs
+(development builds, see [Host answer signer](#host-answer-signer-development-builds));
+without one, a signed host answer is no stronger than the agent process that
+relays it.
 
 **Protocol** (package `internal/agent/signer`). One request and one response
 per connection, each a frame of a 2-byte big-endian length (at most 256 bytes
@@ -6318,6 +6319,99 @@ connections from using the handshake budget up in the first place). The signer l
 rate-limited requests, malformed requests, refused peers and refused
 connections, and its totals when it stops; it never logs a digest, a
 signature or key material.
+
+### Host answer signer (development builds)
+
+A host can be enrolled with a **host answer key**: a second ECDSA P-256 key,
+held by its own process, `vrtg-agent answer-signer run`
+(`vrtg-agent-answer-signer.service`, user `virtrigaud-answer-signer`), that
+never terminates TLS. Every message the host signs for the manager (answers,
+operation receipts, certificate renewal requests) is then signed with the
+answer key, and the host key signs TLS handshakes only.
+
+**Binding.** The answer key is bound in the enrolment record, the same way the
+rest of the record is: the certificate request carries one more URI,
+`spiffe://<trust domain>/virtrigaud/record/answerkey/<DER SubjectPublicKeyInfo,
+unpadded base64url>`, the manager authorises it with the record it drew for the
+Host (`hostidentity.Authorise`: the drawn record plus at most one answer key,
+never the request's own key), and the sub-CA signs it into the host
+certificate. The certificate's key stays the pinned host key. The manager
+verifies every host-signed message of an enrolment whose record binds an
+answer key under that key **only**, never under the certificate's key
+(mutation guard `answer-key-only`), and an enrolment that binds none under the
+certificate's key, as before. A renewal must carry the same record, so it
+keeps the answer key: a renewed certificate that drops or changes it is
+refused (the record differs). A release build, and an agent or manager older
+than this change, refuses a record that carries the URI: such a certificate
+does not load, and its answers do not verify. Nothing on the wire changed, so
+the agent API version is unchanged.
+
+**The signer.** It is handed the whole message, not a digest: a body type
+from the closed set of host-signed messages and the body. It refuses a body
+type outside that set, a body above 64 KiB, one that does not decode as that
+type, carries an unknown field anywhere, or is not in its canonical
+(deterministic) encoding, then builds the domain-separated signature input
+(`virtrigaud.host-signed.v1`, see [What the agent serves](#what-the-agent-serves)) itself
+and signs it. It never signs a digest, so the answer key can sign nothing that
+is not a well-formed host answer: not a TLS handshake, not a certificate
+request. Both ends check the peer's uid (`SO_PEERCRED`) on every connection;
+the protocol is one request and one response per connection, framed with a
+4-byte big-endian length, version byte `1`, operation `1` (public key) or `2`
+(sign: a 2-byte body type length, the body type, the body). It signs at most
+50 per second (burst 100) and logs counts per body type, never a body or a
+signature. Its unit has the host key signer's confinement, and writes nothing
+but its socket directory: the key is only read.
+
+**Fail closed.** An agent whose certificate binds an answer key and that has
+no answer signer configured (`--answer-signer-socket`) refuses to start; one
+whose answer signer serves another key refuses the identity; while the
+answer signer is down or refuses, every signed answer fails (the answer is
+sent without `host_answer`, which a manager treats as no evidence). The agent
+never signs an answer with the host key instead: until an answer signer is
+bound, the identity's answer signer refuses everything. The agent refuses to
+start when it can read the answer key file (`--answer-signer-key-file`).
+
+**Setting it up and the transition.** An agent from before this change holds
+no answer key: its host key signs its answers. Upgrading the binary changes
+nothing for an existing enrolment, which keeps signing with the host key; a
+host moves to an answer key only through a new enrolment (a re-key,
+`vrtg-agent enroll install --replace`), never by a renewal:
+
+```console
+# as virtrigaud-answer-signer: make the key, write its public half
+$ vrtg-agent answer-signer keygen --public-key-out /run/virtrigaud-answer-signer/answer.pub
+# start vrtg-agent-answer-signer.service, then, as the signer's user, for the new record:
+$ vrtg-agent enroll csr --uris-file uris --answer-public-key-file /run/virtrigaud-answer-signer/answer.pub --out host.csr
+```
+
+The re-key retires the old enrolment through the existing re-key flow (its
+keys become previous pins and are never accepted again). Once a Host's current
+enrolment binds an answer key, the manager refuses a later certificate
+request for it that binds none, so a re-enrolment cannot drop it silently;
+`--dev-host-enrolment-require-answer-key` refuses one for every host. The
+per-Host rule is kept in the Host's enrolment state only: a replaced Host (a
+new uid) starts without it, and a manager from before this change does not
+enforce it during a mixed-version rollout. **A deployment that relies on the
+answer key sets `--dev-host-enrolment-require-answer-key`.**
+
+`--answer-signer-socket` needs `--answer-signer-key-file` (an empty value is a
+configuration error): the agent refuses to start when it can read that file.
+`vrtg-agent.service` is ordered after `vrtg-agent-answer-signer.service` but
+does not want it; enable the answer signer's unit on the hosts enrolled with an
+answer key.
+
+**What it does and does not protect against.** A root compromise of the host,
+or of the answer signer's user, still wins: either can read the key or ask
+the signer. What it buys: the TLS stack's signing path (the host key, which
+unauthenticated peers reach through handshakes and which is a digest oracle)
+can no longer produce a host answer signature, and the answer key cannot be
+copied out of the agent process or used after it is gone. It does **not**
+stop a compromise that runs code as the agent's user: that code can still ask
+the answer signer to sign well-formed answers of its choosing while it runs,
+because the signer cannot tell a true answer from a false one. Making a TLS
+compromise of the agent unable to forge answers needs the answers to be made
+by a process that does not terminate TLS (the agent split into a TLS front
+end and an answering core); that is not implemented.
 
 ### Certificate renewal
 
@@ -7076,10 +7170,12 @@ that is already enrolled is never changed by this file.
   digest oracle: `crypto/tls` hands it a digest, so it cannot check what it
   signs. A compromised agent process cannot exfiltrate the key or use it later,
   offline, but can still obtain signatures over digests of its choosing, online,
-  and so can make host answers that verify. A separate answer key, held by a
-  process that never terminates TLS, is a later requirement for the regulated
-  profile; until then a signed host answer is no stronger than the agent
-  process that relays it. The signer's rate limits bound how fast, not
+  and so can make host answers that verify. A host enrolled with a host answer
+  key (development builds) signs its answers with that key in a separate
+  process that never terminates TLS, which closes the TLS stack's signing path,
+  but code running as the agent's user can still have well-formed answers
+  signed by it (see [Host answer signer](#host-answer-signer-development-builds));
+  a signed host answer is no stronger than the agent process that asks for it. The signer's rate limits bound how fast, not
   whether, and the handshake/answer split is declared by the agent, so it
   protects against outside floods only. The key's protection also assumes the
   attacker has not reached root or the signer's uid.

@@ -56,6 +56,8 @@ const usage = `usage: vrtg-agent <command> [flags]
 commands:
   run           run the per-host agent
   signer        run the host key signer (holds the host private key)
+  answer-signer run the host answer signer, or make its key (development
+                builds only): answer-signer run, answer-signer keygen
   shutdown-vms  stop every VM, only while the host is shutting down
   boot-start    start the agent once per boot if enabled (development builds only)
   enroll        enrol the host (development builds only): enroll csr, enroll install
@@ -80,6 +82,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return runCommand(args[1:], log, stderr)
 	case "signer":
 		return signerCommand(args[1:], log, stderr)
+	case "answer-signer":
+		return answerSignerCommand(args[1:], log, stdout, stderr)
 	case "shutdown-vms":
 		return shutdownCommand(args[1:], log, stderr)
 	case "boot-start":

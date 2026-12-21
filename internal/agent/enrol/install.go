@@ -171,7 +171,15 @@ func Install(o InstallOptions) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: the request file: %v", ErrInstall, err)
 	}
-	if len(o.RequestURIs) == 0 || !sameSet(uris, o.RequestURIs) {
+	// The request may add one host answer key URI to the Host's request URIs
+	// (development builds); RecordFromURIs below allows at most one.
+	drawn := make([]string, 0, len(uris))
+	for _, u := range uris {
+		if !hostidentity.IsAnswerKeyURI(u, hostURI) {
+			drawn = append(drawn, u)
+		}
+	}
+	if len(o.RequestURIs) == 0 || !sameSet(drawn, o.RequestURIs) {
 		return Result{}, fmt.Errorf("%w: the request file does not carry exactly the Host's current request URIs (status.agent.requestURIs)", ErrInstall)
 	}
 	rec, err := hostidentity.RecordFromURIs(parsed, hostURI)

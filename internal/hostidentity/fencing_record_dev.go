@@ -22,3 +22,8 @@ package hostidentity
 // fencing-mode enrolment records (ModeFencing and the fencing floor URI):
 // true, a development build.
 const FencingRecordsCompiled = true
+
+// AnswerKeysCompiled reports whether this build parses and writes the host
+// answer key URI of an enrolment record (RecordKindAnswerKey): true, a
+// development build.
+const AnswerKeysCompiled = true

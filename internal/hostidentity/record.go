@@ -174,6 +174,14 @@ type Record struct {
 	// The manager chooses it and the CA signs it, so the host enrols at
 	// exactly this epoch and grants for the enrolment are minted at it.
 	StartEpoch uint64
+	// AnswerKey is the DER SubjectPublicKeyInfo of the host answer key the
+	// record binds (development builds only, AnswerKeysCompiled): an ECDSA
+	// P-256 key, other than the certificate's own, under which every host
+	// answer of the enrolment is signed and verified. Nil: the enrolment
+	// signs its answers with the certificate's key. Unlike the other fields
+	// the manager does not draw it: the host adds it to its certificate
+	// request, the manager authorises it and the CA signs it.
+	AnswerKey []byte
 	// FenceFloor is the fencing floor of a ModeFencing record (at least 1):
 	// the Provider's committed epoch counter when the record was drawn, at
 	// which the agent starts the enrolment's activated epoch (with an all
@@ -217,13 +225,22 @@ func (r Record) Validate() error {
 	if r.StartEpoch > MaxStartEpoch {
 		return fmt.Errorf("%w: start epoch above %d", ErrRecord, uint64(MaxStartEpoch))
 	}
+	if r.AnswerKey != nil {
+		if !AnswerKeysCompiled {
+			return fmt.Errorf("%w: a host answer key is not supported by this build", ErrRecord)
+		}
+		if _, err := ParseAnswerKey(r.AnswerKey); err != nil {
+			return fmt.Errorf("%w: %v", ErrRecord, err)
+		}
+	}
 	return nil
 }
 
 // Equal reports whether two records are the same.
 func (r Record) Equal(o Record) bool {
 	return bytes.Equal(r.EnrolmentID, o.EnrolmentID) && bytes.Equal(r.InstallID, o.InstallID) &&
-		r.ProviderUID == o.ProviderUID && r.Mode == o.Mode && r.Epoch() == o.Epoch() && r.FenceFloor == o.FenceFloor
+		r.ProviderUID == o.ProviderUID && r.Mode == o.Mode && r.Epoch() == o.Epoch() && r.FenceFloor == o.FenceFloor &&
+		bytes.Equal(r.AnswerKey, o.AnswerKey)
 }
 
 // RecordURI returns the record URI of kind with value under the trust
@@ -267,8 +284,9 @@ func FenceFloorURI(trustDomain string, floor uint64) string {
 
 // URIs returns the record's URIs under the trust domain, in a fixed order:
 // four (the mode URI names the record's mode), then the fencing floor URI of
-// a fencing-mode record, and the epoch URI last for a start epoch above
-// FirstStartEpoch. A record of any other mode is written as identity mode;
+// a fencing-mode record, the epoch URI for a start epoch above
+// FirstStartEpoch, and the host answer key URI last for a record that binds
+// one. A record of any other mode is written as identity mode;
 // Validate refuses it.
 func (r Record) URIs(trustDomain string) []string {
 	mode := ModeIdentity
@@ -286,6 +304,9 @@ func (r Record) URIs(trustDomain string) []string {
 	}
 	if r.Epoch() > FirstStartEpoch {
 		out = append(out, EpochURI(trustDomain, r.Epoch()))
+	}
+	if r.AnswerKey != nil {
+		out = append(out, AnswerKeyURI(trustDomain, r.AnswerKey))
 	}
 	return out
 }
@@ -312,7 +333,8 @@ func NewEnrolmentID(rand io.Reader) ([]byte, error) {
 // alternative names of a certificate or request. The set must be exactly
 // hostURI plus one of each record URI under hostURI's trust domain, at most
 // one epoch URI, and (a fencing-mode record, development builds only)
-// exactly one fencing floor URI, with no other and no repeated URI. The
+// exactly one fencing floor URI, and (development builds only) at most one
+// host answer key URI, with no other and no repeated URI. The
 // epoch URI names an epoch from 2 and the fencing floor URI a counter from
 // 1, each in decimal without leading zeros (one spelling per value). A
 // release build refuses the fencing mode and the fencing floor URI.
@@ -323,6 +345,9 @@ func RecordFromURIs(uris []*url.URL, hostURI string) (Record, error) {
 	}
 	maxURIs := recordURICount + 1
 	if FencingRecordsCompiled {
+		maxURIs++
+	}
+	if AnswerKeysCompiled {
 		maxURIs++
 	}
 	if len(uris) < recordURICount || len(uris) > maxURIs {
@@ -403,6 +428,18 @@ func RecordFromURIs(uris []*url.URL, hostURI string) (Record, error) {
 				return Record{}, fmt.Errorf("%w: epoch URI: %v", ErrRecord, err)
 			}
 			rec.StartEpoch = e
+		case RecordKindAnswerKey:
+			if !AnswerKeysCompiled {
+				return Record{}, fmt.Errorf("%w: unexpected URI", ErrRecord)
+			}
+			if rec.AnswerKey != nil {
+				return Record{}, fmt.Errorf("%w: repeated host answer key URI", ErrRecord)
+			}
+			der, err := decodeAnswerKeyValue(value)
+			if err != nil {
+				return Record{}, fmt.Errorf("%w: host answer key URI: %v", ErrRecord, err)
+			}
+			rec.AnswerKey = der
 		case RecordKindInstall:
 			if haveIn {
 				return Record{}, fmt.Errorf("%w: repeated install URI", ErrRecord)

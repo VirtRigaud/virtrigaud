@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 03:35] - A separate host answer key, signed by a process that never terminates TLS (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/answersigner/`: the host answer signer, run as `vrtg-agent answer-signer run` under its own user. It holds the host answer key, a key separate from the host key that TLS uses, and serves it over a Unix socket to the agent's user only (`SO_PEERCRED` checked by both ends). It receives the whole message, not a digest. It signs only bodies from the closed set of host-signed types that decode strictly, carry no unknown field and are in their canonical encoding, under the `virtrigaud.host-signed.v1` domain separator. It never signs a digest. Signatures are rate-limited and counted by body type. `vrtg-agent answer-signer keygen` makes the key and writes its public half.
+- `internal/hostidentity/answerkey.go`, `record.go`, `policy.go`, `answer.go`: an enrolment record may bind a host answer key through an `answerkey` record URI that the sub-CA signs. The manager authorises it together with the record it drew for the Host, and never accepts the request's own key as the answer key. Every host-signed message of such an enrolment (answers, receipts, renewal requests) is verified under the answer key only, never under the certificate's key (mutation guard `answer-key-only`). A renewal must keep the key. Release builds refuse the URI.
+- `internal/agent/answer`, `internal/agent/trust`, `internal/agent/daemon`, `internal/agent/config`: an agent whose certificate binds an answer key signs only through the answer signer (`--answer-signer-socket`, `--answer-signer-user`, `--answer-signer-key-file`). It fails closed: without an answer signer, or with one that serves another key, it refuses the identity, and while the signer is away its answers are unsigned. It never signs an answer with the host key. It refuses to start when it can read the answer key file.
+- `internal/agent/enrol`, `cmd/vrtg-agent/enroll.go`: `enroll csr --answer-public-key-file` binds the answer key in a new enrolment's request.
+- `internal/controller/host_enrolment.go`, `host_enrolment_request.go`, `cmd/manager/main.go`: the manager stores the authorised answer key with the enrolment record. It refuses a new certificate request that binds no answer key for a Host whose current enrolment binds one, and refuses one for every Host with `--dev-host-enrolment-require-answer-key`.
+- `internal/providers/cloudhypervisor/hello.go`, `test/conformance/clustered/answers.go`: the Provider's Hello check and the conformance helper verify a host answer under the host answer key the certificate binds, never under the certificate's own key. Without this, an answer-key host's Hello failed and the host was never routed.
+- `packaging/systemd/vrtg-agent-answer-signer.service`, `virtrigaud-agent.sysusers.conf`, `virtrigaud-agent.tmpfiles.conf`, `vrtg-agent-setup.service`: the answer signer's unit, which has the host key signer's confinement and writes only its socket directory, its user (uid 567) and its directories. The setup unit's uid check also covers the answer signer's directory.
+
+### Changed
+- `docs/per-host-agent-development.md`, `docs/operation-grants-wire-shape.md`, `docs/security/threat-model.md`: document the answer signer, the binding, the transition by re-enrolment, and what it does and does not protect against. The per-Host no-drop rule lives in the Host's enrolment state only: it is lost when the Host is replaced and is not enforced by an older manager during a rollout, so a deployment that relies on the answer key sets `--dev-host-enrolment-require-answer-key`. `--answer-signer-socket` requires `--answer-signer-key-file`. `vrtg-agent.service` is ordered after the answer signer's unit. A root compromise, or code running as the agent's user, can still have answers signed. What changes is that the TLS stack's signing path can no longer produce an answer signature, and the answer key cannot be copied out of the agent.
+
+### Why
+The host key that signs host answers was reachable through the TLS stack as a digest oracle. A separate answer key, held by a process that never terminates TLS and sees what it signs, was a recorded requirement.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 03:02] - Catalogue segments are shared between tenants only where anti-spoofing separates them (development builds only)
 **Author:** @wrkode (William Rizzo)
 

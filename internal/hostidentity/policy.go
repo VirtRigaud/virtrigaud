@@ -95,6 +95,10 @@ const (
 	// ReasonLifetime: no lifetime, or one shorter than MinLifetime or longer
 	// than MaxLifetime.
 	ReasonLifetime = "LifetimeRefused"
+	// ReasonAnswerKey: the request binds no host answer key where one is
+	// required, or binds one that is the request's own key (development
+	// builds).
+	ReasonAnswerKey = "AnswerKeyRefused"
 )
 
 var (
@@ -164,7 +168,13 @@ type Policy struct {
 	// HostURI is the Host's URI identity.
 	HostURI string
 	// Record is the pending enrolment record the manager drew for the host.
+	// It binds no host answer key: the request adds one.
 	Record Record
+	// RequireAnswerKey refuses a request whose record binds no host answer
+	// key (development builds): the manager requires one for every host, or
+	// the Host's current enrolment binds one and a new enrolment may not
+	// drop it.
+	RequireAnswerKey bool
 }
 
 // Authorisation is what the manager authorised for one request: the host,
@@ -176,7 +186,8 @@ type Authorisation struct {
 	HostName string
 	// HostURI is the Host's URI identity.
 	HostURI string
-	// Record is the enrolment record.
+	// Record is the enrolment record, with the host answer key the request
+	// binds, if any.
 	Record Record
 	// KeyPin is the pin of the request's public key.
 	KeyPin string
@@ -186,7 +197,9 @@ type Authorisation struct {
 // authorisation, or a *Denial naming the first rule it breaks. The rules: the
 // requester is in the administrator group; the request is one PEM CSR whose
 // signature verifies (proof of possession) over an accepted key; its subject
-// alternative names are exactly the host URI and the pending record; its
+// alternative names are exactly the host URI and the pending record (plus,
+// in a development build, at most one host answer key URI: required with
+// RequireAnswerKey, never the request's own key); its
 // subject is empty or the host name; it asks for no extension but those and
 // no CA; usages are server authentication and digital signature (key encipherment is
 // tolerated; client authentication, cert sign and CRL sign are refused); a lifetime is requested and is at most
@@ -228,8 +241,15 @@ func Authorise(p Policy, req Request) (Authorisation, error) {
 	if err != nil {
 		return Authorisation{}, deny(ReasonSubjectAltNames, "%v", err)
 	}
-	if !rec.Equal(p.Record) {
+	if !rec.WithoutAnswerKey().Equal(p.Record) {
 		return Authorisation{}, deny(ReasonSubjectAltNames, "the enrolment record does not match the host's pending enrolment")
+	}
+	if answerKey, ok := rec.AnswerPublicKey(); ok {
+		if answerKey.Equal(csr.PublicKey) {
+			return Authorisation{}, deny(ReasonAnswerKey, "the host answer key is the request's own key")
+		}
+	} else if p.RequireAnswerKey {
+		return Authorisation{}, deny(ReasonAnswerKey, "the request binds no host answer key, and this host requires one")
 	}
 	pin, err := SPKIPin(csr.PublicKey)
 	if err != nil {

@@ -38,16 +38,17 @@ const binaryPath = "/usr/lib/virtrigaud/vrtg-agent"
 
 // Unit names the tests refer to.
 const (
-	setupUnit     = "vrtg-agent-setup.service"
-	bootStartUnit = "vrtg-agent-boot-start.service"
-	agentUnit     = "vrtg-agent.service"
-	signerUnit    = "vrtg-agent-signer.service"
-	shutdownUnit  = "vrtg-vm-shutdown.service"
-	upholdsDropIn = "multi-user.target.d/virtrigaud-agent.conf"
+	setupUnit        = "vrtg-agent-setup.service"
+	bootStartUnit    = "vrtg-agent-boot-start.service"
+	agentUnit        = "vrtg-agent.service"
+	signerUnit       = "vrtg-agent-signer.service"
+	answerSignerUnit = "vrtg-agent-answer-signer.service"
+	shutdownUnit     = "vrtg-vm-shutdown.service"
+	upholdsDropIn    = "multi-user.target.d/virtrigaud-agent.conf"
 )
 
 // serviceUnits are every reference service unit.
-var serviceUnits = []string{agentUnit, signerUnit, shutdownUnit, setupUnit, bootStartUnit}
+var serviceUnits = []string{agentUnit, signerUnit, answerSignerUnit, shutdownUnit, setupUnit, bootStartUnit}
 
 // unit is a parsed systemd unit: section -> key -> values in order.
 type unit map[string]map[string][]string
@@ -485,7 +486,8 @@ func TestSetupUnitRefusesMovedIDs(t *testing.T) {
 			"/var/lib/", root+"/var/lib/",
 			" virtrigaud-agent ", " "+agentUser+" ",
 		).Replace(script)
-		s = strings.TrimSuffix(s, " virtrigaud-signer") + " " + signerUser
+		s = strings.Replace(s, " virtrigaud-signer && ", " "+signerUser+" && ", 1)
+		s = strings.TrimSuffix(s, " virtrigaud-answer-signer") + " " + signerUser
 		cmd := exec.Command("sh", "-c", s)
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 		var stderr strings.Builder
@@ -684,10 +686,14 @@ func TestSysusersFixedIDs(t *testing.T) {
 		}
 		ids[f[1]] = id
 	}
-	if len(ids) != 3 || ids["virtrigaud-agent"] == 0 || ids["virtrigaud-signer"] == 0 || ids["virtrigaud-anchor"] == 0 ||
-		ids["virtrigaud-agent"] == ids["virtrigaud-signer"] || ids["virtrigaud-anchor"] == ids["virtrigaud-agent"] ||
-		ids["virtrigaud-anchor"] == ids["virtrigaud-signer"] {
-		t.Errorf("ids = %v, want three distinct fixed ids for the agent, the signer and the VM scope anchor", ids)
+	distinct := map[int]bool{}
+	for _, name := range []string{"virtrigaud-agent", "virtrigaud-signer", "virtrigaud-answer-signer", "virtrigaud-anchor"} {
+		if ids[name] != 0 {
+			distinct[ids[name]] = true
+		}
+	}
+	if len(ids) != 4 || len(distinct) != 4 {
+		t.Errorf("ids = %v, want four distinct fixed ids for the agent, the host key signer, the host answer signer and the VM scope anchor", ids)
 	}
 }
 

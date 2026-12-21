@@ -67,6 +67,7 @@ func TestValidateRefusals(t *testing.T) {
 		{"--executor=libvirt"}, {"--dev-trust-dir=relative"},
 		{"--signer-socket=relative.sock"}, {"--signer-socket="}, {"--signer-socket=/run/x/../y.sock"}, {"--signer-user="},
 		{"--signer-key-file=host.key"}, {"--signer-key-file="},
+		{"--answer-signer-key-file="}, {"--answer-signer-key-file=answer.key"}, {"--answer-signer-socket=relative.sock"}, {"--answer-signer-user="},
 	} {
 		if err := parse(t, args...).Validate(); err == nil {
 			t.Errorf("%v accepted", args)

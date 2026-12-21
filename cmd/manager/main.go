@@ -278,6 +278,8 @@ func main() {
 		devOnly+"Issuer reference (group/kind/name) that marks an enrolment request for an external PKI.")
 	flag.StringVar(&hostEnrolmentFlags.AdminGroup, controller.DevHostEnrolmentAdminGroupFlagName, "",
 		devOnly+"Group whose members may request a per-host agent enrolment.")
+	flag.BoolVar(&hostEnrolmentFlags.RequireAnswerKey, controller.DevHostEnrolmentRequireAnswerKeyFlagName, false,
+		"development builds only: refuse a host-agent certificate request that binds no host answer key")
 	flag.StringVar(&hostEnrolmentFlags.TrustDomain, controller.DevHostEnrolmentTrustDomainFlagName, "",
 		devOnly+"Trust domain of host URI identities (spiffe://<trust domain>/virtrigaud/host/<namespace>/<host>).")
 	flag.StringVar(&hostEnrolmentFlags.CABundleFile, controller.DevHostEnrolmentCABundleFileFlagName, "",

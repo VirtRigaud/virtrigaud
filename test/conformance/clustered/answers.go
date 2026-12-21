@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -225,6 +226,17 @@ func (e *Env) VerifyHostAnswer(blob *providerv1.SignedBlob, bodyType, host strin
 	}
 	d := sha256.Sum256(in)
 	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	// A certificate whose enrolment record binds a host answer key
+	// (development builds) signs its answers with that key only.
+	if der, bound, err := hostidentity.AnswerKeyOfCertificate(cert); err != nil {
+		return fmt.Errorf("signer certificate: %w", err)
+	} else if bound {
+		ak, err := hostidentity.ParseAnswerKey(der)
+		if err != nil || (ok && ak.Equal(pub)) {
+			return errors.New("signer certificate: an unusable host answer key")
+		}
+		pub = ak
+	}
 	if !ok || !ecdsa.VerifyASN1(pub, d[:], blob.GetSignature()) {
 		return errors.New("the signature does not verify")
 	}

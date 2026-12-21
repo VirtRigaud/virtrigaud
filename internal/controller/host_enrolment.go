@@ -56,6 +56,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -120,6 +121,10 @@ const (
 	// DevHostEnrolmentCABundleFileFlagName names the PEM file of the
 	// host-agent subordinate CA an issued certificate must chain to.
 	DevHostEnrolmentCABundleFileFlagName = "dev-host-enrolment-ca-bundle-file"
+	// DevHostEnrolmentRequireAnswerKeyFlagName names the flag that requires
+	// every host's enrolment to bind a host answer key (development builds):
+	// a certificate request without one is refused.
+	DevHostEnrolmentRequireAnswerKeyFlagName = "dev-host-enrolment-require-answer-key"
 	// DevHostEnrolmentCAKeySecretFlagName names, as <namespace>/<name>, the
 	// Secret holding the host-agent subordinate CA's private key. It is
 	// required with a cert-manager issuer: the manager refuses to run enrolment while it
@@ -226,12 +231,14 @@ type HostEnrolmentFlags struct {
 	CABundleFile string
 	// CAKeySecret is --dev-host-enrolment-ca-key-secret.
 	CAKeySecret string
+	// RequireAnswerKey is --dev-host-enrolment-require-answer-key.
+	RequireAnswerKey bool
 }
 
 // isSet reports whether any flag is set.
 func (f HostEnrolmentFlags) isSet() bool {
 	return f.Namespace != "" || f.Issuer != "" || f.ExternalPKIIssuer != "" || f.AdminGroup != "" ||
-		f.TrustDomain != "" || f.CABundleFile != "" || f.CAKeySecret != ""
+		f.TrustDomain != "" || f.CABundleFile != "" || f.CAKeySecret != "" || f.RequireAnswerKey
 }
 
 // HostEnrolmentConfig configures host-agent enrolment.
@@ -267,6 +274,10 @@ type HostEnrolmentConfig struct {
 	// InstallID is the 16-byte install identifier (from the development
 	// operation signer).
 	InstallID []byte
+	// RequireAnswerKey refuses a certificate request for any host that binds
+	// no host answer key. Without it, a request for a Host whose current
+	// enrolment binds one is still refused without one.
+	RequireAnswerKey bool
 	// managerID is the manager's own identity (SetManagerIdentity):
 	// certificate renewal requests are created under it, and only a renewal
 	// request recorded under its username is approved. Nil: renewal is off
@@ -307,6 +318,8 @@ func ParseHostEnrolmentConfig(f HostEnrolmentFlags, installID []byte) (*HostEnro
 		AdminGroup:  f.AdminGroup,
 		TrustDomain: f.TrustDomain,
 		InstallID:   append([]byte(nil), installID...),
+
+		RequireAnswerKey: f.RequireAnswerKey,
 	}
 	if f.Issuer != "" {
 		ref, err := certrequest.ParseIssuerRef(f.Issuer)
@@ -600,6 +613,11 @@ type enrolmentRecord struct {
 	// Provider's epoch counter committed in the manager's term when the
 	// record was drawn (0 in identity mode).
 	FenceFloor uint64 `json:"fenceFloor,omitempty"`
+	// AnswerKey is the host answer key the record binds (development
+	// builds): the unpadded base64url DER SubjectPublicKeyInfo of its URI
+	// value, empty when it binds none. The manager does not draw it: it is
+	// the one the authorised request added.
+	AnswerKey string `json:"answerKey,omitempty"`
 	// Unknown are the members a newer manager wrote that this one does
 	// not know, written back unchanged (host_state_compat.go).
 	Unknown unknownMembers `json:"-"`
@@ -838,7 +856,39 @@ func (e enrolmentRecord) toRecord() (hostidentity.Record, error) {
 	if e.fencing() {
 		rec.Mode, rec.FenceFloor = hostidentity.ModeFencing, e.FenceFloor
 	}
+	if e.AnswerKey != "" {
+		der, err := base64.RawURLEncoding.Strict().DecodeString(e.AnswerKey)
+		if err != nil {
+			return hostidentity.Record{}, fmt.Errorf("answer key: %w", err)
+		}
+		rec.AnswerKey = der
+	}
 	return rec, rec.Validate()
+}
+
+// withAnswerKeyOf returns e binding the host answer key rec binds.
+func (e enrolmentRecord) withAnswerKeyOf(rec hostidentity.Record) enrolmentRecord {
+	e.AnswerKey = ""
+	if rec.AnswerKey != nil {
+		e.AnswerKey = hostidentity.AnswerKeyValue(rec.AnswerKey)
+	}
+	return e
+}
+
+// requireAnswerKey reports whether a new enrolment of the Host whose
+// enrolment state is st must bind a host answer key: the manager requires
+// one for every host, or the Host's current enrolment binds one, which a
+// re-enrolment may not drop (no silent downgrade to answers signed with the
+// host key). The second rule lives in the Host's enrolment state only: it is
+// lost when the Host is replaced (a new uid starts with no state), and a
+// manager from before this change neither keeps nor enforces it during a
+// mixed-version rollout. A deployment that relies on the answer key sets
+// --dev-host-enrolment-require-answer-key.
+func requireAnswerKey(cfg *HostEnrolmentConfig, st *hostEnrolmentState) bool {
+	if cfg != nil && cfg.RequireAnswerKey {
+		return true
+	}
+	return st != nil && st.Current != nil && st.Current.Record.AnswerKey != ""
 }
 
 // retire adds enrolment ids to the never-reuse list, bounded by

@@ -30,11 +30,11 @@ limitations under the License.
 // therefore still obtain a signature over any digest, online, for as long as
 // it can reach the signer. The separation prevents exfiltration of the key
 // and offline use of it after the agent process is gone; it does not prevent
-// online forgery of host answers by the agent process. A separate answer key,
-// held by a process that never terminates TLS, so that the signer sees the
-// whole message it signs, is a later requirement for the regulated profile;
-// until it exists, host answers must not be treated as stronger than the
-// agent process that relays them.
+// online forgery of host answers by the agent process. A host enrolled with a
+// separate host answer key (package answersigner, development builds) signs
+// its answers there instead, with a process that never terminates TLS and
+// sees the whole message it signs; host answers must still not be treated as
+// stronger than the agent process that asks for them.
 //
 // # Protocol
 //
