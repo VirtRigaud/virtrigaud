@@ -27,6 +27,15 @@ These changes are on `main` after v0.4.3.
 | **vSphere adds the virtual TPM to a VM that also has a network.** Earlier releases dropped the device without an error when the VM's `VMClass` sets `securityProfile.tpmEnabled: true` and the VM has a network attachment that names a network. | vSphere VMs created from such a `VMClass`. | Check that vCenter can add a virtual TPM: it needs a key provider. If vCenter refuses the device, the VM create now fails instead of making a VM without it. Existing VMs are not changed: one created without its virtual TPM keeps running without it until you add the device in vCenter or re-create the VM. |
 | **The Proxmox provider refuses to work without an API token.** The manager and provider logs say that a token is required, and the Provider's VMs are `Ready=False` with reason `ProviderError`. Username and password login never worked: the provider read the two values but sent unauthenticated requests. | Proxmox Providers whose credentials Secret has `username` and `password` but not both `token_id` and `token_secret`. | Create an API token in Proxmox VE, put `token_id` (`user@realm!tokenid`) and `token_secret` in the Secret, and remove `username` and `password`. The `ssh_*` keys are separate and unchanged. |
 
+## After v0.4.3: libvirt static IP settings
+
+These changes are on `main` after v0.4.3. They apply when a libvirt VM is created; existing VMs are not changed.
+
+| Change | Who is affected | Action |
+|---|---|---|
+| **libvirt applies `spec.networks[].ipAddress`, `prefix`, `gateway` and `dns`** through the seed's cloud-init `network-config` (issue #696). Earlier releases dropped them without an error. The guest's interfaces are matched by MACs the provider chooses and renamed `eth0`, `eth1`, ... | libvirt VMs created with any of these fields set. | Remove user-data that writes the same network settings (for example a netplan file). Scripts in the image that name interfaces such as `enp1s0` see `eth<N>` instead. See [`docs/libvirt-networks.md`](libvirt-networks.md). |
+| **Settings libvirt cannot apply are refused** as `InvalidSpec`: an `ipAddress` without `prefix`, `prefix` or `gateway` without `ipAddress`, a `dns` entry that is not an IP address. | The same, at the next create. | Fix the entry; see [what is refused](libvirt-networks.md#what-is-refused). |
+
 ## After v0.4.3: CA settings that were ignored
 
 These changes are on `main` after v0.4.3. No manager setting or chart default sets these
