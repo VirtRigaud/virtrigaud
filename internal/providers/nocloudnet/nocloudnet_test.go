@@ -96,11 +96,12 @@ func TestRender(t *testing.T) {
 	out, err := Render("# header\n", []Interface{
 		{Name: "eth0", MAC: "52:54:00:00:00:01", Address: "192.0.2.10/24", Gateway: "192.0.2.1", DNS: []string{"192.0.2.53"}},
 		{Name: "eth1", MAC: "52:54:00:00:00:02", Address: "2001:db8::10/64", Gateway: "2001:db8::1"},
-		{Name: "eth2", MAC: "52:54:00:00:00:03", DHCP4: true},
+		{Name: "eth2", MAC: "52:54:00:00:00:03", DHCP4: true, DHCP6: true},
 		{Name: "eth3", MAC: "52:54:00:00:00:04", Address: "198.51.100.7/24"},
 	})
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(string(out), "# header\nethernets:\n"), string(out))
+	assert.Contains(t, string(out), "    dhcp4: true\n    dhcp6: true\n")
 
 	var doc Network
 	require.NoError(t, yaml.Unmarshal(out, &doc))
@@ -109,7 +110,7 @@ func TestRender(t *testing.T) {
 			Routes: []Route{{To: "0.0.0.0/0", Via: "192.0.2.1"}}, Nameservers: &Nameservers{Addresses: []string{"192.0.2.53"}}},
 		"eth1": {Match: Match{MACAddress: "52:54:00:00:00:02"}, SetName: "eth1", Addresses: []string{"2001:db8::10/64"},
 			Routes: []Route{{To: "::/0", Via: "2001:db8::1"}}},
-		"eth2": {Match: Match{MACAddress: "52:54:00:00:00:03"}, SetName: "eth2", DHCP4: true},
+		"eth2": {Match: Match{MACAddress: "52:54:00:00:00:03"}, SetName: "eth2", DHCP4: true, DHCP6: true},
 		"eth3": {Match: Match{MACAddress: "52:54:00:00:00:04"}, SetName: "eth3", Addresses: []string{"198.51.100.7/24"}},
 	}}, doc)
 

@@ -68,6 +68,7 @@ type Ethernet struct {
 	Match       Match        `json:"match"`
 	SetName     string       `json:"set-name"`
 	DHCP4       bool         `json:"dhcp4,omitempty"`
+	DHCP6       bool         `json:"dhcp6,omitempty"`
 	Addresses   []string     `json:"addresses,omitempty"`
 	Routes      []Route      `json:"routes,omitempty"`
 	Nameservers *Nameservers `json:"nameservers,omitempty"`
@@ -112,6 +113,9 @@ type Interface struct {
 	MAC string
 	// DHCP4 asks for DHCPv4 on the NIC.
 	DHCP4 bool
+	// DHCP6 asks for DHCPv6 on the NIC (omitted from the output when false,
+	// so a caller that never sets it renders exactly as before).
+	DHCP6 bool
 	// Address is a static IP with its prefix length (Address of IPSettings).
 	Address string
 	// Gateway, when set with Address, is the next hop of the NIC's default
@@ -210,7 +214,8 @@ func UsableUnicast(addr netip.Addr) bool {
 // Render renders the network-config of ifaces, prefixed by header (a YAML
 // comment block, or "" for none). Each interface becomes the entry Name: its
 // MAC matched, set-name Name, dhcp4 or its static Address with a default
-// route through Gateway, and its DNS servers. It returns nil when ifaces is
+// route through Gateway, and its DNS servers. dhcp6 is written only for an
+// interface that sets DHCP6. It returns nil when ifaces is
 // empty: a seed without network-config, so cloud-init falls back to DHCP on
 // the first NIC.
 func Render(header string, ifaces []Interface) ([]byte, error) {
@@ -219,7 +224,7 @@ func Render(header string, ifaces []Interface) ([]byte, error) {
 	}
 	doc := Network{Version: 2, Ethernets: make(map[string]Ethernet, len(ifaces))}
 	for _, iface := range ifaces {
-		eth := Ethernet{Match: Match{MACAddress: iface.MAC}, SetName: iface.Name, DHCP4: iface.DHCP4}
+		eth := Ethernet{Match: Match{MACAddress: iface.MAC}, SetName: iface.Name, DHCP4: iface.DHCP4, DHCP6: iface.DHCP6}
 		if iface.Address != "" {
 			eth.Addresses = []string{iface.Address}
 			if iface.Gateway != "" {

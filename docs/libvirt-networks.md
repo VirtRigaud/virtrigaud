@@ -38,7 +38,7 @@ ethernets:
     addresses:
     - 192.0.2.10/24
     match:
-      macaddress: "52:54:00:3a:9c:01"
+      macaddress: 52:54:00:3a:9c:01
     nameservers:
       addresses:
       - 192.0.2.53
@@ -48,8 +48,9 @@ ethernets:
     set-name: eth0
   eth1:
     dhcp4: true
+    dhcp6: true
     match:
-      macaddress: "52:54:00:7e:15:c2"
+      macaddress: 52:54:00:7e:15:c2
     set-name: eth1
 version: 2
 ```
@@ -64,9 +65,11 @@ version: 2
   renamed to it (`set-name`), as the Proxmox provider does.
 - **Static entries** get the address with its prefix and, with a `gateway`, a
   default route through it (`0.0.0.0/0`, or `::/0` for IPv6).
-- **Entries without `ipAddress`** get `dhcp4: true`. A `network-config`
-  replaces cloud-init's own fallback (DHCP on the first NIC), so every
-  interface is listed.
+- **Entries without `ipAddress`** get `dhcp4: true` and `dhcp6: true`, as the
+  provider's default meta-data asks for, so a dual-stack network keeps DHCPv6
+  on them. A `network-config` replaces cloud-init's own fallback (DHCP on the
+  first NIC), so every interface is listed. A static entry gets no DHCP of
+  either family. (Proxmox writes `dhcp4: true` only.)
 - **DNS servers** are per interface: each entry's own `dns` (comma-separated)
   becomes that interface's `nameservers`. A `dns` on an entry without
   `ipAddress` is applied to that DHCP interface. (On Proxmox the servers of all
@@ -100,8 +103,11 @@ when you set the fields.
 
 ### What is refused
 
-A setting the provider cannot apply is refused as `InvalidSpec` before any host
-is chosen or touched (`ValidationError` on the `VirtualMachine`). The message
+A setting the provider cannot apply is refused as `InvalidSpec` before anything
+is written on a host (`ValidationError` on the `VirtualMachine`). A clustered
+Provider refuses it before a host is leased. A single-host Provider first checks
+for the VM's own domain, so a create re-sent after the domain was defined (its
+`status.id` write lost) binds that domain instead of being refused. The message
 names the entry's index and the rule, never the value:
 
 - `ipAddress` is not a unicast address (not `0.0.0.0`, loopback, multicast, an
@@ -133,8 +139,8 @@ A clone gets fresh MACs (see [libvirt clones](libvirt-clones.md)). The
 `network-config` of a source VM created with static IP settings holds the
 source's addresses, matched by the source's MACs: copied as it is, it would
 match none of the clone's interfaces. A clone of such a source gets, in place
-of it, DHCP on every one of its interfaces, matched by the clone's own MACs
-(logged). The provider does not apply a clone's `customization.networks`. A
+of it, DHCP (`dhcp4` and `dhcp6`) on every one of its interfaces, matched by
+the clone's own MACs (logged). The provider does not apply a clone's `customization.networks`. A
 `network-config` the provider did not render (one starting without the line
 `# Rendered by VirtRigaud from the VirtualMachine's spec.networks.`) is carried
 to the clone as it is.

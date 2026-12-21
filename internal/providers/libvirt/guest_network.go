@@ -26,7 +26,8 @@ package libvirt
 // built (libvirt would pick them only at define, after it) and writes the same
 // MAC into the domain XML, so the match never depends on how the guest names
 // its NICs. An attachment without a static IP is listed with DHCP, since a
-// network-config replaces cloud-init's DHCP fallback on the first NIC.
+// network-config replaces cloud-init's DHCP fallback on the first NIC; it
+// gets dhcp4 and dhcp6, as the provider's default meta-data asks for.
 //
 // A VM that sets none of these fields gets no network-config and no
 // provider-chosen MAC: its create is unchanged.
@@ -131,7 +132,8 @@ func checkGuestNetworks(networks []contracts.NetworkAttachment) ([]nocloudnet.IP
 // attachment has a MAC (its own, normalised, or one newMAC draws that no
 // other attachment has) and the network-config that matches each by it:
 // eth<i> with the static address, its default route and DNS servers, or DHCP
-// (with its DNS servers) for an attachment without a static IP.
+// (dhcp4 and dhcp6, as the default meta-data asks for, with its DNS servers)
+// for an attachment without a static IP.
 func planGuestNetwork(networks []contracts.NetworkAttachment, newMAC func() (string, error)) ([]contracts.NetworkAttachment, string, error) {
 	if !guestNetworkRequested(networks) {
 		return networks, "", nil
@@ -163,6 +165,7 @@ func planGuestNetwork(networks []contracts.NetworkAttachment, newMAC func() (str
 			Name:    fmt.Sprintf("%s%d", guestNICNamePrefix, i),
 			MAC:     mac,
 			DHCP4:   s.DHCP,
+			DHCP6:   s.DHCP,
 			Address: s.Address,
 			Gateway: s.Gateway,
 			DNS:     s.DNS,
@@ -215,7 +218,7 @@ func normaliseGuestMAC(mac string) (string, bool) {
 // network-config Create rendered (renderedNetworkConfigHeader) holds the
 // source's static addresses matched by the source's MACs: on the clone it
 // would claim the source's addresses, or configure no NIC at all. It is
-// replaced by DHCP on every interface of the clone, matched by the clone's
+// replaced by DHCP (dhcp4 and dhcp6) on every interface of the clone, matched by the clone's
 // MACs (or dropped when the clone's XML shows none, leaving cloud-init's DHCP
 // fallback). Any other network-config (a source made outside VirtRigaud) is
 // kept as it is. replaced reports a replacement.
@@ -230,7 +233,7 @@ func cloneNetworkConfig(src, cloneXML string) (out string, replaced bool, err er
 			continue
 		}
 		ifaces = append(ifaces, nocloudnet.Interface{
-			Name: fmt.Sprintf("%s%d", guestNICNamePrefix, len(ifaces)), MAC: mac, DHCP4: true,
+			Name: fmt.Sprintf("%s%d", guestNICNamePrefix, len(ifaces)), MAC: mac, DHCP4: true, DHCP6: true,
 		})
 	}
 	doc, err := nocloudnet.Render(renderedNetworkConfigHeader, ifaces)

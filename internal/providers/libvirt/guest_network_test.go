@@ -92,8 +92,8 @@ func TestPlanGuestNetwork_StaticAndDHCPMatchedByMAC(t *testing.T) {
 		"eth0": {Match: nocloudnet.Match{MACAddress: "52:54:00:00:00:01"}, SetName: "eth0", Addresses: []string{"192.0.2.10/24"},
 			Routes:      []nocloudnet.Route{{To: "0.0.0.0/0", Via: "192.0.2.1"}},
 			Nameservers: &nocloudnet.Nameservers{Addresses: []string{"192.0.2.53", "192.0.2.54"}}},
-		"eth1": {Match: nocloudnet.Match{MACAddress: "52:54:00:00:00:02"}, SetName: "eth1", DHCP4: true},
-		"eth2": {Match: nocloudnet.Match{MACAddress: "52:54:00:aa:bb:cc"}, SetName: "eth2", DHCP4: true,
+		"eth1": {Match: nocloudnet.Match{MACAddress: "52:54:00:00:00:02"}, SetName: "eth1", DHCP4: true, DHCP6: true},
+		"eth2": {Match: nocloudnet.Match{MACAddress: "52:54:00:aa:bb:cc"}, SetName: "eth2", DHCP4: true, DHCP6: true,
 			Nameservers: &nocloudnet.Nameservers{Addresses: []string{"192.0.2.53"}}},
 	}}, parseNetworkConfig(t, doc))
 
@@ -118,6 +118,7 @@ func TestPlanGuestNetwork_IPv6AndDNSOnly(t *testing.T) {
 	require.NoError(t, err)
 	eth := parseNetworkConfig(t, doc).Ethernets["eth0"]
 	assert.True(t, eth.DHCP4, "dns alone: DHCP with those servers")
+	assert.True(t, eth.DHCP6, "DHCPv6 too, as the default meta-data asks for")
 	assert.Equal(t, []string{"192.0.2.53"}, eth.Nameservers.Addresses)
 }
 
@@ -195,8 +196,8 @@ func TestCloneNetworkConfig(t *testing.T) {
 	assert.True(t, replaced)
 	assert.NotContains(t, out, "192.0.2.10", "never the source's address")
 	assert.Equal(t, map[string]nocloudnet.Ethernet{
-		"eth0": {Match: nocloudnet.Match{MACAddress: "52:54:00:12:34:56"}, SetName: "eth0", DHCP4: true},
-		"eth1": {Match: nocloudnet.Match{MACAddress: "52:54:00:65:43:21"}, SetName: "eth1", DHCP4: true},
+		"eth0": {Match: nocloudnet.Match{MACAddress: "52:54:00:12:34:56"}, SetName: "eth0", DHCP4: true, DHCP6: true},
+		"eth1": {Match: nocloudnet.Match{MACAddress: "52:54:00:65:43:21"}, SetName: "eth1", DHCP4: true, DHCP6: true},
 	}, parseNetworkConfig(t, out).Ethernets, "DHCP on the clone's own MACs")
 
 	out, replaced, err = cloneNetworkConfig(rendered, "<domain/>")
@@ -258,6 +259,8 @@ func TestCreate_StaticIPReachesTheSeed(t *testing.T) {
 			assert.Equal(t, []nocloudnet.Route{{To: "0.0.0.0/0", Via: "192.0.2.1"}}, n.Ethernets["eth0"].Routes)
 			assert.Equal(t, []string{"192.0.2.53"}, n.Ethernets["eth0"].Nameservers.Addresses)
 			assert.True(t, n.Ethernets["eth1"].DHCP4, "the NIC without a static IP is listed with DHCP")
+			assert.True(t, n.Ethernets["eth1"].DHCP6, "with DHCPv6, as the default meta-data asks for")
+			assert.False(t, n.Ethernets["eth0"].DHCP6, "a static NIC gets no DHCPv6")
 			assert.Empty(t, staticNetworks[0].MacAddress, "the request is not changed")
 
 			files := c.seedFiles(c.seedOf("team-a.web"))
@@ -286,8 +289,37 @@ func TestCreate_InvalidIPSettingsRefusedBeforeTheHost(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, contracts.IsInvalidSpec(err), "%v", err)
 	assert.Contains(t, err.Error(), fmt.Sprintf(nocloudnet.PrefixInvalidMessage, 0))
-	assert.Empty(t, c.virshCalls("h1"), "nothing runs on the host")
-	assert.Empty(t, c.stagingEntries())
+	for _, call := range c.virshCalls("h1") {
+		assert.True(t, strings.HasPrefix(call, "list"), "only the existing-domain check runs on the host: %q", call)
+	}
+	assert.Empty(t, c.stagingEntries(), "no seed, no staged definition")
+	assert.NoFileExists(t, filepath.Join(c.images, "team-a.web-disk.qcow2"), "no disk")
+}
+
+// TestCreate_ResentCreateOfDefinedDomainRebinds: a create re-sent after its
+// domain was defined (the status.id write lost) binds the VM's own domain,
+// even when its IP settings would now be refused: on the single-host path the
+// settings are checked after the existing-domain check.
+func TestCreate_ResentCreateOfDefinedDomainRebinds(t *testing.T) {
+	c := newCreateHost(t)
+	ctx := context.Background()
+	req := c.createReq(ownerTeamA, c.file(c.images, "ubuntu.qcow2"))
+	req.Networks = staticNetworks
+	first, err := c.p.Create(ctx, req)
+	require.NoError(t, err)
+	seed := c.seedOf("team-a.web")
+
+	req.Networks = []contracts.NetworkAttachment{{Name: "lan", StaticIP: "192.0.2.10"}}
+	again, err := c.p.Create(ctx, req)
+	require.NoError(t, err, "the VM's own domain is bound, not refused")
+	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, seed, c.seedOf("team-a.web"), "no second seed")
+
+	other := c.createReq(ownerTeamB, c.file(c.images, "ubuntu.qcow2"))
+	other.Networks = req.Networks
+	_, err = c.p.Create(ctx, other)
+	require.Error(t, err)
+	assert.True(t, contracts.IsInvalidSpec(err), "a new domain still gets the refusal: %v", err)
 }
 
 func TestCreate_DefaultSeedFailureWithStaticIPFailsTheCreate(t *testing.T) {
@@ -322,6 +354,7 @@ func TestSingleHostClone_DoesNotCopyTheSourcesStaticAddress(t *testing.T) {
 	require.Len(t, clone.Ethernets, 2)
 	for name, eth := range clone.Ethernets {
 		assert.True(t, eth.DHCP4, "%s: DHCP on the clone", name)
+		assert.True(t, eth.DHCP6, "%s: DHCPv6 on the clone", name)
 		assert.Empty(t, eth.Addresses, "%s: never the source's address", name)
 		assert.NotEqual(t, src.Ethernets[name].Match.MACAddress, eth.Match.MACAddress, "%s: the clone's own MAC", name)
 	}

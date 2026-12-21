@@ -61,13 +61,12 @@ func (p *Provider) Create(ctx context.Context, req contracts.CreateRequest) (con
 	}
 	log.Printf("INFO Creating VM with cloud-init support: %s (libvirt domain %s)", req.Name, domainName)
 
-	// Static IP settings the guest cannot be given are refused before any
-	// host is chosen or touched (guest_network.go).
-	if err := validateGuestNetworks(req.Networks); err != nil {
-		return contracts.CreateResponse{}, err
-	}
-
 	if p.clustered() {
+		// Static IP settings the guest cannot be given are refused before a
+		// host is leased (guest_network.go).
+		if err := validateGuestNetworks(req.Networks); err != nil {
+			return contracts.CreateResponse{}, err
+		}
 		return p.createClustered(ctx, req)
 	}
 
@@ -142,7 +141,10 @@ func (p *Provider) createVM(ctx context.Context, vp *VirshProvider, req contract
 		}
 	}
 
-	// Create VM with cloud-init support
+	// Create VM with cloud-init support. Invalid static IP settings are
+	// refused there (planGuestNetwork) before anything is written on the host,
+	// but only after the binds above: a re-sent create of a domain this VM
+	// already owns (its status.id write lost) is bound, not refused.
 	vmID, err := p.createVMWithCloudInit(ctx, vp, req, domainName, g)
 	if err != nil {
 		if isInvalidArgument(err) || contracts.IsConflict(err) || contracts.IsInvalidSpec(err) {
