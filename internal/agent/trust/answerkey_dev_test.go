@@ -78,7 +78,8 @@ func TestLoadIdentityAnswerKey(t *testing.T) {
 	} else if _, err := ms.SignMessage(hostidentity.BodyTypeHostAnswer, nil); !errors.Is(err, trust.ErrNoAnswerSigner) {
 		t.Fatalf("the unbound signer signed a message: %v", err)
 	}
-	if !id.TLS.PrivateKey.(crypto.Signer).Public().(*ecdsa.PublicKey).Equal(&p.HostKey.PublicKey) {
+	tlsKey, ok := id.TLS.PrivateKey.(crypto.Signer)
+	if !ok || !p.HostKey.PublicKey.Equal(tlsKey.Public()) {
 		t.Fatal("TLS does not use the host key")
 	}
 	if err := id.BindAnswerSigner(nil); !errors.Is(err, trust.ErrNoAnswerSigner) {
