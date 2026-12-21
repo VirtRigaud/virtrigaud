@@ -1082,8 +1082,14 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// (recorded once if missing, raised when it reports more, lowered after a
 	// confirmed shrink), and its recorded CPU never stays below the vCPUs the
 	// provider reports it has (review H1).
+	prevCeiling := recordedMemoryCeiling(vm)
 	r.syncMemoryCeiling(ctx, vm, ref, desc)
 	r.syncRecordedCPU(ctx, vm, ref, desc)
+	// A VM holding an unresolved resize reservation whose provider reports a
+	// memory maximum beyond what it recorded has had a memory growth applied:
+	// its recorded memory follows, as its CPU does
+	// (virtualmachine_resize_withdrawn.go).
+	r.syncRecordedMemoryOfHeldResize(ctx, vm, ref, prevCeiling, desc)
 
 	// A snapshot revert spec.snapshot.revertToRef requests is sent only to a
 	// VM this Describe just reported powered off, at most once per request
@@ -1203,7 +1209,7 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// lets settleResizeReservation release it (virtualmachine_resize_withdrawn.go).
 	confirmWithdrawn := false
 	if ref.Routed() && !needsRC && !recheckDue && recheckIn == 0 {
-		confirmWithdrawn, recheckIn = r.withdrawnReservationRecheck(vm, provider)
+		confirmWithdrawn, recheckIn = r.withdrawnReservationRecheck(vm, provider, desc)
 		recheckDue = confirmWithdrawn
 	}
 	if (needsRC || recheckDue) && recheckIn == 0 {
@@ -3688,6 +3694,14 @@ func (r *VirtualMachineReconciler) reconfigureVM(
 		return ctrl.Result{}, err
 	}
 
+	// A withdrawn resize's confirmation (virtualmachine_resize_withdrawn.go)
+	// carries the VM's CPU and memory only, never a disk size, and settles its
+	// reservation only when answered synchronously.
+	confirming := ref.Routed() && r.confirmsWithdrawnResize(vm, vmClass)
+	if confirming {
+		req.Class.DiskDefaults = nil
+	}
+
 	// No disk is grown beyond the disk-size limit: a size above it is
 	// withheld from the request (the VM's other changes still go out), and
 	// reported once (disk_size_limit.go). A disk already larger is never
@@ -3705,9 +3719,6 @@ func (r *VirtualMachineReconciler) reconfigureVM(
 		return r.startIdentityReconfigure(ctx, vm, providerCR, provider, ref, vmClass, req)
 	}
 
-	// A withdrawn resize's confirmation (virtualmachine_resize_withdrawn.go)
-	// settles its reservation only when answered synchronously.
-	confirming := ref.Routed() && r.confirmsWithdrawnResize(vm, vmClass)
 
 	// Call provider reconfigure
 	result, err := provider.Reconfigure(ctx, ref, req)

@@ -295,7 +295,7 @@ func (p *Provider) reconfigureOn(ctx context.Context, c libvirtConn, d domainTar
 			return false, reconfigureFailed(name, "read the VM's persistent CPU and memory definition", err)
 		}
 		if desired.Class.CPU > 0 {
-			pend, err := applyVCPUs(ctx, vp, d, mode, info, cfg, int64(desired.Class.CPU))
+			pend, err := applyVCPUs(ctx, vp, d, mode, info, cfg, int64(desired.Class.CPU), p.clustered())
 			if err != nil {
 				return false, err
 			}
@@ -343,7 +343,17 @@ func liveChangeFailed(ctx context.Context, name, what string, err error) (restar
 // running domain refuses — a grow beyond its vCPU maximum, or an unplug of
 // vCPUs that are not hotpluggable — leaves the change in the definition and
 // reports restartRequired.
-func applyVCPUs(ctx context.Context, vp *VirshProvider, d domainTarget, mode reconfigureMode, info map[string]string, cfg domainSize, want int64) (restartRequired bool, err error) {
+//
+// With noLiveUnplug (a clustered provider) a running domain's vCPUs are never
+// lowered live: the smaller count goes to the persistent definition only and
+// restartRequired is reported. The manager never sends a clustered shrink to
+// a running VM on purpose; a lower count can still arrive when an earlier
+// Reconfigure grew the domain while this one waited for the domain's lock
+// (the manager's confirmation of a withdrawn resize), and the running guest
+// keeps the vCPUs it has until its next power cycle, which the manager's
+// accounting then counts.
+func applyVCPUs(ctx context.Context, vp *VirshProvider, d domainTarget, mode reconfigureMode, info map[string]string, cfg domainSize, want int64,
+	noLiveUnplug bool) (restartRequired bool, err error) {
 	n := strconv.FormatInt(want, 10)
 	if cfg.vcpus != want {
 		if want > cfg.maxVCPUs {
@@ -364,6 +374,11 @@ func applyVCPUs(ctx context.Context, vp *VirshProvider, d domainTarget, mode rec
 	}
 	if live == want {
 		return false, nil
+	}
+	if noLiveUnplug && want < live {
+		log.Printf("INFO Reconfigure of domain %s: %d vCPUs is fewer than the %d it runs with; a clustered VM's vCPUs are not "+
+			"unplugged live, so the change is in the persistent definition and takes effect at the next power cycle", d.name, want, live)
+		return true, nil
 	}
 	if _, err := vp.runVirshCommand(ctx, "setvcpus", d.handle, n, "--live"); err != nil {
 		return liveChangeFailed(ctx, d.name, fmt.Sprintf("set %d vCPUs", want), err)

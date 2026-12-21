@@ -1154,13 +1154,23 @@ the reservation:
    `Reconfigure` at the recorded size, under the reservation. It asks for
    nothing beyond the recorded size, which counts on its own, so it needs no
    capacity admission, and an inherited reservation is not re-checked for it.
-   It is held like any other resize: while the provider does not report
-   `supportsHonestReconfigure`, and while the VM runs with a recorded size
-   above its spec (`ShrinkPendingPowerOff`, below).
+   It carries the VM's CPU and memory only: a `VMClass` disk size is never
+   sent with it. It is sent only in a pass whose `Describe` reported the VM's
+   vCPUs and memory maximum, after they raised the recorded size: the recorded
+   CPU to the vCPUs the VM has, and, while the reservation is held, the
+   recorded memory to a reported memory maximum above both the recorded
+   memory and the recorded ceiling. It is held like any other resize: while
+   the provider does not report `supportsHonestReconfigure`, and while the VM
+   runs with a recorded size above its spec (`ShrinkPendingPowerOff`,
+   below).
 2. The libvirt provider's `Reconfigure` is synchronous and declarative, and a
    clustered one runs one at a time per domain in the provider process: once
    the confirmation has answered, every earlier `Reconfigure` that process
-   accepted for the VM has ended, and the domain is at the recorded size. The
+   accepted for the VM has ended. A clustered VM's vCPUs are never unplugged
+   live: should the confirmation find the running domain with more vCPUs than
+   it asks for (an earlier grow it waited for), the smaller count goes to the
+   persistent definition only and the answer is `RestartRequired`, which
+   keeps the reservation; the next `Describe` raises the recorded CPU. The
    answer is recorded as for any `Reconfigure`; a success sets
    `Reconfiguring=False/ReconcileSuccess`.
 3. The reservation is then released exactly as in step 4 above: in a later
@@ -1176,8 +1186,11 @@ Anything less keeps the reservation, and it keeps counting:
 - The reconfigure request cannot be built (`ValidationError`, for example an
   invalid `VMClass`): nothing is sent, so nothing confirms. Fix the
   request; the confirmation then goes out.
+- `Describe` does not report the VM's vCPUs and memory maximum: nothing is
+  sent, because an earlier growth that was applied cannot be ruled out.
 - `Describe` shows the VM holds more than its spec (an earlier `Reconfigure`
-  did apply): the recorded size is raised to it, the VM now asks for a
+  did apply: more vCPUs, or a memory maximum above the recorded memory and
+  ceiling): the recorded size is raised to it, the VM now asks for a
   shrink, and a running VM is not shrunk (`ShrinkPendingPowerOff`). The
   reservation stays until the VM is powered off and the shrink is confirmed.
 - The provider answers the confirmation with a task (an asynchronous
@@ -1205,17 +1218,25 @@ still send a `Reconfigure` it admitted before it noticed it lost its lease
 [What this guarantees, and what it does not](#durable-resize-reservation)).
 Should such a call apply after the release, the next `Describe` raises the
 VM's recorded CPU and memory ceiling to what it holds, so it counts again from
-then on; until that `Describe`, its host can be over-committed by that growth.
-A provider image older than this release does not serialize its
-`Reconfigure`s per domain, so a confirmation is not ordered after an earlier
-call that provider process is still running.
+then on. Unlike a normal release, where the reservation is released at the
+size the VM was just confirmed at, the room a withdrawn reservation held is
+then free: until that `Describe`, it can be admitted to another VM, and the
+host is over-committed by the late growth.
+
+The per-domain lock is in-process only. It does not order calls from another
+provider process fronting the same hosts, an administrator's `virsh`, or a
+host command that libvirtd still completes after the provider process that
+sent it was killed (SIGKILL) or its call cancelled. A provider image older
+than this release takes no such lock and may unplug vCPUs live, and the
+manager does not check the provider's version before it sends a
+confirmation: **upgrade the clustered Providers before the manager**.
 
 A refusal of a resize that reserved nothing (no `resizeReservation` stored:
 `InsufficientHostCapacity`, `PlacementError`, `ShrinkPendingPowerOff`,
 `InheritedAdmissionOverCapacity` or `ValidationError`) needs no confirmation:
 nothing was sent. Once the resize is withdrawn, the next reconcile replaces it
 with `Reconfiguring=False`, reason `ResizeWithdrawn` ("the resize was
-withdrawn: ... nothing is pending or retried"), without a provider call, a
+withdrawn: ... nothing is retried"), without a provider call, a
 reservation or a capacity assumption; the VM's phase and `Ready` do not
 change. An unresolved outcome (`ProviderError`, `ResizePendingPowerOff`,
 `RestartRequired`, `ProviderLacksHonestReconfigure`, `ResizeReserved`,

@@ -27,6 +27,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 )
 
 // This file handles a clustered resize its owner withdrew: the spec asks for
@@ -48,7 +49,17 @@ import (
 //   - it asks for nothing beyond the recorded size, which counts on its own,
 //     so it is sent under the reservation without a new capacity admission,
 //     and needs no inherited-admission revalidation (it does not act on the
-//     reservation's growth);
+//     reservation's growth); it carries the CPU and memory only, never a disk
+//     size;
+//   - it is sent only when this pass's Describe reported the VM's vCPUs and
+//     memory maximum, after they raised the recorded size to what the VM
+//     holds (syncRecordedCPU, syncRecordedMemoryOfHeldResize): an earlier
+//     growth that was applied then turns the withdrawal into a shrink, which a
+//     running VM defers (ShrinkPendingPowerOff), the reservation kept;
+//   - the libvirt provider never unplugs a clustered VM's vCPUs live: a
+//     confirmation that arrives after an earlier grow it waited for is
+//     persisted only and answered RestartRequired, which keeps the
+//     reservation;
 //   - the libvirt provider's Reconfigure is synchronous and declarative, and
 //     runs one at a time per domain: once the confirmation returns, an
 //     earlier call the provider accepted has ended and the domain is at the
@@ -71,13 +82,21 @@ import (
 // nothing due or waiting. It is due only while vm holds a resize reservation
 // with no reconfigure task outstanding and an outcome that does not settle it
 // (resizeSettledCondition), its Provider does not require operation identity,
-// and no earlier confirmation was answered asynchronously; it waits for the
-// VM's failed-Reconfigure backoff, if any.
+// no earlier confirmation was answered asynchronously, and desc (this pass's
+// Describe) reported the VM's vCPUs and memory maximum; it waits for the VM's
+// failed-Reconfigure backoff, if any.
 func (r *VirtualMachineReconciler) withdrawnReservationRecheck(
 	vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider,
+	desc contracts.DescribeResponse,
 ) (due bool, wait time.Duration) {
 	if !holdsReservationWithoutTask(vm) || identityRequired(providerCR) {
+		return false, 0
+	}
+	if desc.VCPUs <= 0 || desc.MaxMemoryMiB <= 0 {
+		// Without the VM's size, an earlier growth that was applied cannot be
+		// ruled out: a confirmation could lower it. Kept until a Describe
+		// reports it.
 		return false, 0
 	}
 	cond := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReconfiguring)
@@ -163,8 +182,8 @@ func withdrawnRefusalReason(reason string) bool {
 // The caller has established that vm is routed, needs no reconfigure and has
 // none due or waiting. It acts only when no resize reservation is stored, no
 // reconfigure task is outstanding, a size is recorded, and the condition is
-// False with a refusal reason (withdrawnRefusalReason): nothing was sent, so
-// nothing is unresolved. Any other condition — an unresolved outcome
+// False with a refusal reason (withdrawnRefusalReason): nothing was sent for
+// the withdrawn resize, so nothing is retried. Any other condition — an unresolved outcome
 // (ProviderError, ResizePendingPowerOff, RestartRequired,
 // ProviderLacksHonestReconfigure, ResizeReserved, ResizeConfirmAsync), any
 // Reconfiguring=True, a success — is left exactly as it is. No provider call,
@@ -187,10 +206,56 @@ func (r *VirtualMachineReconciler) retireWithdrawnRefusal(ctx context.Context, v
 		Type:   k8s.ConditionReconfiguring,
 		Status: metav1.ConditionFalse,
 		Reason: k8s.ReasonResizeWithdrawn,
-		Message: fmt.Sprintf("the resize was withdrawn: the spec asks for the recorded %d vCPU and %d MiB again, so nothing is "+
-			"pending or retried (the earlier refusal was %s)", cpu, mem, prev),
+		Message: fmt.Sprintf("the resize was withdrawn: the spec asks for the recorded %d vCPU and %d MiB again, and nothing was "+
+			"sent for it, so nothing is retried (the earlier refusal was %s)", cpu, mem, prev),
 		ObservedGeneration: vm.Generation,
 	})
 	r.unschedulable.reset(vmSchedulingUID(vm))
 	log.FromContext(ctx).Info("Retired the refusal of a withdrawn resize", "previousReason", prev)
+}
+
+// recordedMemoryCeiling returns a copy of vm's recorded memory ceiling
+// (status.placement.memoryCeilingMiB), nil when none is recorded.
+func recordedMemoryCeiling(vm *infravirtrigaudiov1beta1.VirtualMachine) *int64 {
+	pl := vm.Status.Placement
+	if pl == nil || pl.MemoryCeilingMiB == nil {
+		return nil
+	}
+	v := *pl.MemoryCeilingMiB
+	return &v
+}
+
+// syncRecordedMemoryOfHeldResize raises the recorded memory
+// (status.currentResources.memoryMiB) of a bound clustered VM that holds a
+// resize reservation whose outcome is not settled, with no reconfigure task,
+// to the memory maximum its provider reports (desc.MaxMemoryMiB, bounded)
+// when that exceeds both its recorded memory and the memory ceiling recorded
+// before this pass (prevCeiling; nil: none recorded). That is a memory growth
+// a Reconfigure sent under the reservation applied, whose outcome was never
+// recorded. syncMemoryCeiling already counts it through the ceiling; raising
+// the recorded memory too makes a withdrawn resize a shrink, which a running
+// VM defers until it is powered off (ShrinkPendingPowerOff) with the
+// reservation kept, instead of a confirmation that would set the memory of
+// the VM's definition below what it holds — exactly as syncRecordedCPU does
+// for vCPUs. A hot-add VM whose reported maximum is within its recorded
+// ceiling is left alone. It never lowers anything.
+func (r *VirtualMachineReconciler) syncRecordedMemoryOfHeldResize(
+	ctx context.Context,
+	vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ref contracts.VMRef,
+	prevCeiling *int64,
+	desc contracts.DescribeResponse,
+) {
+	pl, cur := vm.Status.Placement, vm.Status.CurrentResources
+	if !ref.Routed() || pl == nil || pl.Host == "" || cur == nil || cur.MemoryMiB == nil || !holdsReservationWithoutTask(vm) ||
+		resizeSettledCondition(meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReconfiguring)) {
+		return
+	}
+	maxMem := clampReportedMemoryMiB(desc.MaxMemoryMiB)
+	if maxMem <= *cur.MemoryMiB || (prevCeiling != nil && maxMem <= *prevCeiling) {
+		return
+	}
+	log.FromContext(ctx).Info("Raised the recorded memory of a VM holding a resize reservation to the memory maximum its provider reports",
+		"from", *cur.MemoryMiB, "to", maxMem)
+	cur.MemoryMiB = &maxMem
 }

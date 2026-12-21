@@ -163,6 +163,77 @@ func TestWithdrawnResize_DispatchedAndAppliedWaitsForTheVMSize(t *testing.T) {
 	assert.False(t, newVMFits(t, r))
 }
 
+// TestWithdrawnResize_DispatchedMemoryGrowthWaitsForTheVMSize: the memory
+// twin of the case above. The earlier Reconfigure grew the memory to 8192 MiB
+// (the domain's maximum now reports it) and its outcome was never recorded;
+// then the resize was withdrawn to the recorded 4096. Describe raises the
+// recorded memory to 8192, so the VM now asks to shrink: while it runs no
+// confirmation lowers its definition and the reservation stays. Once it is
+// powered off the shrink is applied, and the reservation is released only
+// after that is confirmed.
+func TestWithdrawnResize_DispatchedMemoryGrowthWaitsForTheVMSize(t *testing.T) {
+	prov := reportingProvider(2, 8192) // the memory growth was applied
+	vm := reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved)
+	vm.Status.Placement.ResizeReservation = &infravirtrigaudiov1beta1.PlacementResources{CPU: 2, MemoryMiB: 8192}
+	r := resizeFixture(t, prov, vm, capVM("newvm"))
+	reconcileApp(t, r, 3)
+	got := getVM(t, r, "app")
+	assert.Equal(t, int64(8192), *got.Status.CurrentResources.MemoryMiB, "counted at what the VM holds")
+	require.NotNil(t, got.Status.Placement.ResizeReservation, "kept")
+	assert.Equal(t, k8s.ReasonShrinkPendingPowerOff, reconfiguringCondition(got).Reason)
+	assert.Empty(t, prov.reconfigureRefs, "no confirmation lowers the running VM's memory")
+
+	withdrawSpecPower(t, r, "app", infravirtrigaudiov1beta1.PowerStateOff)
+	prov.describeResp.PowerState = string(contracts.PowerStateOff)
+	prov.onReconfigure = func() { prov.describeResp.MaxMemoryMiB = 4096 } // applied offline
+	reconcileApp(t, r, 1)
+	require.Len(t, prov.reconfigureReqs, 1, "the shrink is applied while the VM is off")
+	assert.Equal(t, int32(4096), prov.reconfigureReqs[0].Class.MemoryMiB)
+	require.NotNil(t, reservationOf(t, r, "app"), "released only in a later pass, after Describe")
+	reconcileApp(t, r, 1)
+	assert.Nil(t, reservationOf(t, r, "app"))
+	assert.Equal(t, int64(4096), *getVM(t, r, "app").Status.CurrentResources.MemoryMiB)
+}
+
+// TestWithdrawnResize_HotAddCeilingIsNotAGrowth: a hot-add VM whose reported
+// memory maximum is its recorded ceiling has applied no growth: its recorded
+// memory is not raised and the withdrawn resize is confirmed and released.
+func TestWithdrawnResize_HotAddCeilingIsNotAGrowth(t *testing.T) {
+	prov := reportingProvider(2, 8192)
+	vm := reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved)
+	vm.Status.Placement.MemoryCeilingMiB = i64p(8192)
+	r := resizeFixture(t, prov, vm, capVM("newvm"))
+	reconcileApp(t, r, 2)
+	got := getVM(t, r, "app")
+	assert.Equal(t, int64(4096), *got.Status.CurrentResources.MemoryMiB)
+	assert.Len(t, prov.reconfigureRefs, 1)
+	assert.Nil(t, got.Status.Placement.ResizeReservation)
+}
+
+// TestWithdrawnResize_ConfirmationCarriesNoDiskSize: the confirmation sends
+// the VM's CPU and memory only; a VMClass disk size is never grown by it.
+func TestWithdrawnResize_ConfirmationCarriesNoDiskSize(t *testing.T) {
+	prov := reportingProvider(2, 4096)
+	r := resizeFixture(t, prov, reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved), capVM("newvm"))
+	class := &infravirtrigaudiov1beta1.VMClass{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKey{Namespace: capNS, Name: "test-class"}, class))
+	class.Spec.DiskDefaults = &infravirtrigaudiov1beta1.DiskDefaults{Size: resource.MustParse("40Gi")}
+	require.NoError(t, r.Update(context.Background(), class))
+	reconcileApp(t, r, 1)
+	require.Len(t, prov.reconfigureReqs, 1)
+	assert.Nil(t, prov.reconfigureReqs[0].Class.DiskDefaults, "no disk size in a confirmation")
+	assert.Equal(t, int32(2), prov.reconfigureReqs[0].Class.CPU)
+	assert.Equal(t, int32(4096), prov.reconfigureReqs[0].Class.MemoryMiB)
+}
+
+// withdrawSpecPower sets the VM's spec.powerState in the API server.
+func withdrawSpecPower(t *testing.T, r *VirtualMachineReconciler, name string, ps infravirtrigaudiov1beta1.PowerState) {
+	t.Helper()
+	vm := getVM(t, r, name)
+	vm.Spec.PowerState = ps
+	require.NoError(t, r.Update(context.Background(), vm))
+}
+
 // TestWithdrawnResize_EachStrandingReasonRecovers: a withdrawn resize whose
 // reservation is held with each reason that used to strand it gets the
 // confirmation and is released, and the host is never overbooked: the room
@@ -382,31 +453,37 @@ func TestWithdrawnReservationRecheck_Gates(t *testing.T) {
 	ch := clusteredProviderCR("prov-ch", capNS)
 	ch.Spec.Type = infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor
 
-	due, wait := r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved), libvirt)
+	sizedDesc := contracts.DescribeResponse{VCPUs: 2, MaxMemoryMiB: 4096}
+	due, wait := r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved), libvirt, sizedDesc)
 	assert.True(t, due)
 	assert.Zero(t, wait)
 
-	due, _ = r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved), ch)
+	for _, d := range []contracts.DescribeResponse{{}, {VCPUs: 2}, {MaxMemoryMiB: 4096}} {
+		due, _ = r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved), libvirt, d)
+		assert.False(t, due, "not without a Describe that reports the VM's size: %+v", d)
+	}
+
+	due, _ = r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonResizeReserved), ch, sizedDesc)
 	assert.False(t, due, "not offered where operation identity is required")
 
-	due, _ = r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionFalse, k8s.ReasonReconcileSuccess), libvirt)
+	due, _ = r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionFalse, k8s.ReasonReconcileSuccess), libvirt, sizedDesc)
 	assert.False(t, due, "a settled outcome is released by settleResizeReservation")
 
-	due, _ = r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionFalse, k8s.ReasonResizeConfirmAsync), libvirt)
+	due, _ = r.withdrawnReservationRecheck(reservedSteadyVM(metav1.ConditionFalse, k8s.ReasonResizeConfirmAsync), libvirt, sizedDesc)
 	assert.False(t, due, "an asynchronous confirmation is not re-sent by itself")
 
 	withTask := reservedSteadyVM(metav1.ConditionTrue, k8s.ReasonTaskInProgress)
 	withTask.Status.ReconfigureTaskRef = "task-1"
-	due, _ = r.withdrawnReservationRecheck(withTask, libvirt)
+	due, _ = r.withdrawnReservationRecheck(withTask, libvirt, sizedDesc)
 	assert.False(t, due, "a task is outstanding")
 
 	none := sized("app", 2)
-	due, _ = r.withdrawnReservationRecheck(none, libvirt)
+	due, _ = r.withdrawnReservationRecheck(none, libvirt, sizedDesc)
 	assert.False(t, due, "no reservation")
 
 	vm := reservedSteadyVM(metav1.ConditionFalse, k8s.ReasonInsufficientHostCapacity)
 	r.reconfigureRetry.nextWithin(vmSchedulingUID(vm), now, providerErrorRetryInterval, reconfigureRetryMaxInterval)
-	due, wait = r.withdrawnReservationRecheck(vm, libvirt)
+	due, wait = r.withdrawnReservationRecheck(vm, libvirt, sizedDesc)
 	assert.False(t, due)
 	assert.Positive(t, wait, "waits for the failure backoff")
 }
@@ -433,7 +510,7 @@ func TestWithdrawnRefusal_RetiredWithoutProviderCall(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, c.Status)
 	assert.Equal(t, k8s.ReasonResizeWithdrawn, c.Reason)
 	assert.Equal(t, got.Generation, c.ObservedGeneration)
-	assert.Contains(t, c.Message, "nothing is pending or retried")
+	assert.Contains(t, c.Message, "nothing is retried")
 	assert.NotContains(t, c.Message, "next check")
 	assert.Empty(t, prov.reconfigureRefs, "no provider call")
 	assert.Nil(t, got.Status.Placement.ResizeReservation, "no reservation")

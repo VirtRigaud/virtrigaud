@@ -357,11 +357,14 @@ func TestClustered_Reconfigure_HonestResult(t *testing.T) {
 			changes: []string{"setvcpus " + uuid + " 4 --config", "setvcpus " + uuid + " 4 --live"},
 		},
 		{
-			name: "live CPU shrink without hotpluggable vCPUs needs a restart",
-			script: running(map[string]string{"vcpus": "4", "cfg-vcpus": "4", "cfg-maxvcpus": "4",
-				"fail-setvcpus-live": ""}),
+			// A clustered domain's vCPUs are never unplugged live, even when
+			// the running domain could take it: the smaller count is
+			// persisted and needs a restart (the manager's confirmation of a
+			// withdrawn resize can arrive after an earlier grow it waited for).
+			name:    "live CPU shrink is persisted only and needs a restart, never unplugged live",
+			script:  running(map[string]string{"vcpus": "4", "cfg-vcpus": "4", "cfg-maxvcpus": "4"}),
 			desired: reconfigureTo(2, 0, 0),
-			changes: []string{"setvcpus " + uuid + " 2 --config", "setvcpus " + uuid + " 2 --live"},
+			changes: []string{"setvcpus " + uuid + " 2 --config"},
 			restart: true,
 		},
 		{

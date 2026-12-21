@@ -122,7 +122,8 @@ const (
 	// ShrinkPendingPowerOff, InheritedAdmissionOverCapacity, ValidationError)
 	// and then withdrawn: its spec asks for exactly its recorded size again, no
 	// resize reservation is stored and no reconfigure task is outstanding.
-	// Nothing is pending and nothing is retried. It replaces the stale refusal.
+	// Nothing was sent for it, so nothing is retried. It replaces the stale
+	// refusal.
 	ReasonResizeWithdrawn = "ResizeWithdrawn"
 	// ReasonResizeConfirmAsync is Reconfiguring on a VirtualMachine of a
 	// clustered Provider whose resize was withdrawn while a resize reservation

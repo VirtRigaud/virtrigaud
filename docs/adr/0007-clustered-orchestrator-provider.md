@@ -1582,7 +1582,12 @@ follows; A2's `pendingHost` is its prerequisite.
 > - **Why a confirmation is evidence.** It asks for nothing beyond the
 >   recorded size, which counts on its own, so it needs no admission and an
 >   inherited reservation is not revalidated for it (C1 concerns acting on a
->   reservation's growth). The libvirt `Reconfigure` is synchronous and
+>   reservation's growth). It carries CPU and memory only, never a disk size,
+>   and is sent only after a `Describe` reported the vCPUs and memory maximum
+>   and raised the recorded CPU and (while the reservation is held) memory to
+>   them. A clustered libvirt domain's vCPUs are never unplugged live: a
+>   confirmation that finds more running vCPUs persists the smaller count and
+>   answers `RestartRequired`, reservation kept. The libvirt `Reconfigure` is synchronous and
 >   declarative, and a clustered one now runs one at a time per domain in the
 >   provider process (with the domain's `Create`, `Clone` and `Delete`): when
 >   the confirmation answers, every earlier `Reconfigure` that process
@@ -1600,7 +1605,14 @@ follows; A2's `pendingHost` is its prerequisite.
 >   (development builds); their reservations stay as before.
 > - **Residual.** As for every release under G3, a paused previous leader is
 >   not fenced: a `Reconfigure` it sends after the release can grow the VM
->   until the next `Describe` raises its recorded size again.
+>   until the next `Describe` raises its recorded size again. Unlike a normal
+>   release, the room the withdrawn reservation held is free meanwhile and can
+>   be admitted to another VM, so the host can be over-committed until that
+>   `Describe`. The per-domain lock is in-process: it does not cover another
+>   provider process, an administrator's `virsh`, or a host command libvirtd
+>   completes after the provider was killed or the call cancelled. The
+>   manager does not gate the confirmation on the provider's version: the
+>   clustered Providers are upgraded before the manager.
 > - **Refusals with no reservation.** A refusal recorded before anything was
 >   reserved or sent (`InsufficientHostCapacity`, `PlacementError`,
 >   `ShrinkPendingPowerOff`, `InheritedAdmissionOverCapacity`,
