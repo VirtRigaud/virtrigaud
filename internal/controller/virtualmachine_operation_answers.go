@@ -350,6 +350,9 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			}
 			cur = m
 		}
+		if step, res, done, err := r.redeliverAwaiting(ctx, vm, ia, cur, prepared, poll, pre, sent); done || err != nil {
+			return step, res, err
+		}
 		if r.runningPastDeadline(cur) {
 			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(
 				"%s attempt %d has been reported running for more than %s; its outcome is treated as unknown (it is still asked "+
@@ -455,6 +458,44 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			fmt.Sprintf(msgOperationOutcomeUnknownSigned, a.Kind, a.Attempt, poll.v.Operation.GetOutcomeReason()),
 			operationHoldRecheckInterval), nil
 	}
+}
+
+// redeliverAwaiting delivers the in-flight attempt a (its stored request
+// prepared) again when the host's signed answer poll says that the
+// operation waits for its request bytes (awaitingRedelivery): accepted
+// without them, or resumed after an agent restart that lost them with a
+// step intent whose next step needs them. The same op_id is delivered with
+// the request and salt of its intent Secret, so the host verifies the bytes
+// against the intent digest it recorded at the acceptance and resumes the
+// operation (it never runs a done step again). The delivery is the go-ahead
+// of the operation's next steps, so the network gate of an adoption and, for
+// a Create, the host-ready gate apply first. done is false when nothing was
+// delivered and the caller goes on.
+func (r *VirtualMachineReconciler) redeliverAwaiting(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
+	a *infravirtrigaudiov1beta1.OperationAttempt, prepared contracts.PreparedOperation, poll opPoll, pre, sent bool) (attemptStep, ctrl.Result, bool, error) {
+	if !awaitingRedelivery(poll, pre, sent) {
+		return stepWaiting, ctrl.Result{}, false, nil
+	}
+	if step, res, done, err := r.adoptionNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+		return step, res, true, err
+	}
+	if step, res, done, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); done || err != nil {
+		return step, res, true, err
+	}
+	log.FromContext(ctx).Info("The host awaits the operation's request again; delivering the same op_id",
+		append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)...)
+	step, res, err := r.sendAttempt(ctx, vm, ia, a, prepared, false)
+	return step, res, true, err
+}
+
+// awaitingRedelivery reports whether poll is the host's signed answer, from
+// a host the host ledger drives, that an operation of its current enrolment
+// (pre false) waits for its request bytes (awaiting_request): accepted
+// without them, or resumed after an agent restart with a step intent whose
+// next step needs them. sent is true when this reconcile already delivered
+// the attempt: it is delivered once per reconcile at most.
+func awaitingRedelivery(poll opPoll, pre, sent bool) bool {
+	return !pre && !sent && poll.ledger && poll.v.Operation.GetAwaitingRequest()
 }
 
 // learnCreateID handles a Create the host signed COMPLETED whose provider id
