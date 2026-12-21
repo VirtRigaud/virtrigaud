@@ -460,7 +460,21 @@ func (c *Cache) EvictForSpace(ctx context.Context, pool string, need uint64) (in
 			live = append(live, e)
 		}
 	}
-	sort.SliceStable(live, func(i, j int) bool { return live[i].rec.GetLastUsedUnix() < live[j].rec.GetLastUsedUnix() })
+	// Least recently used first, by the later of the persisted last use
+	// (refreshed hourly) and the in-memory time the entry was last handed
+	// out, so an image a request just used, or a refused create just asked
+	// for, is not taken ahead of images nobody used.
+	lastUse := make(map[string]int64, len(live))
+	c.mu.Lock()
+	for _, e := range live {
+		t := e.rec.GetLastUsedUnix()
+		if u, ok := c.used[entryKey(pool, e.name)]; ok && u.Unix() > t {
+			t = u.Unix()
+		}
+		lastUse[e.name] = t
+	}
+	c.mu.Unlock()
+	sort.SliceStable(live, func(i, j int) bool { return lastUse[live[i].name] < lastUse[live[j].name] })
 	if need > 0 && sat(free, held) < need {
 		// Evicting past the normal bound only helps when every idle entry
 		// together could reach need; otherwise it would only evict other
@@ -514,6 +528,9 @@ func (c *Cache) evictOne(ctx context.Context, root *fsx.Root, pool string, e cac
 	if err := c.evictLocked(ctx, root, pool, e.name, false, true); err != nil {
 		return false, err
 	}
+	c.mu.Lock()
+	delete(c.used, entryKey(pool, e.name))
+	c.mu.Unlock()
 	return true, nil
 }
 

@@ -2475,8 +2475,11 @@ by the agent, mode `0400`, with one link, the recorded inode and birth time,
 the recorded stamp and size. The requester gets the image opened read-only;
 while it is open the entry cannot be evicted. An entry that does not verify is
 quarantined (moved to `cache/trash/<op>q` by an eviction operation, audit
-`cache_corrupt`) and fetched again. A hit refreshes the entry's last use at
-most hourly.
+`cache_corrupt`) and fetched again. A hit refreshes the entry's persisted last use at
+most hourly, which bounds the journal writes. Every hit also records, in memory
+only, when the image was last handed out; eviction orders entries by the later
+of the two, so an image used moments ago is not taken ahead of images nobody
+used. After an agent restart only the persisted last use remains.
 
 **Eviction.** `Cache.Evict` removes least recently used entries while the
 cache is above its quota (the pool record's, a fifth of the filesystem by

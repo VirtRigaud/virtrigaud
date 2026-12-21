@@ -918,3 +918,30 @@ func setStamp(t *testing.T, file, v string) {
 	require.NoError(t, unix.Setxattr(file, StampXattr, []byte(v), 0))
 	require.NoError(t, os.Chmod(file, fi.Mode().Perm()))
 }
+
+// An image handed out recently is not evicted ahead of an image nobody used,
+// even though its persisted last use (refreshed hourly) is the older one.
+func TestEvictForSpaceKeepsRecentlyUsed(t *testing.T) {
+	x := newCx(t)
+	a := testImage()
+	b := append(testImage(), []byte("-b")...)
+	x.serve("/img/a.raw", a)
+	x.serve("/img/b.raw", b)
+	da, db := sha256.Sum256(a), sha256.Sum256(b)
+	start := time.Unix(1_800_000_000, 0)
+	x.setNow(start)
+	require.NoError(t, x.mustAcquire(x.req("/img/a.raw", a)).Close())
+	x.setNow(start.Add(10 * time.Minute))
+	require.NoError(t, x.mustAcquire(x.req("/img/b.raw", b)).Close())
+	// A is requested again within the hour: a hit that persists nothing.
+	x.setNow(start.Add(30 * time.Minute))
+	require.NoError(t, x.mustAcquire(x.req("/img/a.raw", a)).Close())
+
+	free := uint64(1 << 39)
+	x.pools.setSpace(free, 1<<40)
+	n, err := x.c.EvictForSpace(context.Background(), testPool, free+uint64(len(b)))
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Contains(t, x.names(dirSha256), entryName(da[:], FormatRaw), "the image just used stays")
+	assert.NotContains(t, x.names(dirSha256), entryName(db[:], FormatRaw), "the unused image goes first")
+}

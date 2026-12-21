@@ -235,6 +235,9 @@ func (c *Cache) hitOrJoin(ctx context.Context, req Request, fc byte, m *Match, u
 func (c *Cache) pin(key string, f *fsx.File, rec *pb.StorageCacheEntry, req Request) *Image {
 	c.mu.Lock()
 	c.pins[key]++
+	// Every hand-out counts as a use for eviction order, at no write cost:
+	// the persisted last use is refreshed only hourly.
+	c.used[key] = c.o.Now()
 	c.mu.Unlock()
 	return &Image{File: f, Size: rec.GetRawSize(), Digest: req.Digest, Format: req.Format, release: func() {
 		c.mu.Lock()

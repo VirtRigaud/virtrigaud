@@ -154,10 +154,13 @@ type Cache struct {
 	wg    sync.WaitGroup
 	locks keyedLocks
 
-	mu       sync.Mutex
-	closed   bool
-	flights  map[string]*flight
-	pins     map[string]int
+	mu      sync.Mutex
+	closed  bool
+	flights map[string]*flight
+	pins    map[string]int
+	// used is the last time (in memory only) each entry was handed out, by
+	// entry key. It orders eviction ahead of the hourly persisted last use.
+	used     map[string]time.Time
 	reserved map[string]map[*reservation]struct{}
 	sems     map[string]*fsx.Semaphore
 	busy     map[string]bool
@@ -247,7 +250,7 @@ func openWith(o Options, h hooks) (*Cache, error) {
 		o.Now = time.Now
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	return &Cache{o: o, h: h, ctx: ctx, stop: stop, flights: map[string]*flight{}, pins: map[string]int{},
+	return &Cache{o: o, h: h, ctx: ctx, stop: stop, flights: map[string]*flight{}, pins: map[string]int{}, used: map[string]time.Time{},
 		reserved: map[string]map[*reservation]struct{}{}, sems: map[string]*fsx.Semaphore{}, busy: map[string]bool{}}, nil
 }
 
