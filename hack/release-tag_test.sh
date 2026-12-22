@@ -156,6 +156,11 @@ check_dev 1 "dev_artefacts=false" "classify-dev: a missing list lists nothing" "
 check_dev 1 "dev_artefacts=false" "classify-dev: a malformed tag is refused" "${work}/dev-ok" main
 check_dev 1 "dev_artefacts=false" "classify-dev: a tag without v is refused" "${work}/dev-ok" 0.6.0-rc2
 check_dev 1 "dev_artefacts=false" "classify-dev: a build-metadata tag is refused" "${work}/dev-ok" v0.6.0-rc2+dev
+printf 'v0.6.0-rc9 \n' >"${work}/so-dev-bad"
+cp "${work}/so-dev" "${work}/so-dev.keep"
+cp "${work}/so-dev-bad" "${work}/so-dev"
+check_dev 1 "dev_artefacts=false" "classify-dev: a malformed source-only list is refused with dev_artefacts=false" "${work}/dev-ok" v0.6.0-rc2
+cp "${work}/so-dev.keep" "${work}/so-dev"
 check 2 "classify-dev needs a tag" rt classify-dev
 check_out "dev_artefacts=false" "classify-dev: the source-only v0.5.0-beta.1 gets no dev artefacts" bash -c 'bash "$1" classify-dev v0.5.0-beta.1 || true' _ "${here}/release-tag.sh"
 check 0 "the repository dev-artefact list has no stable tag" bash -c '! grep -v -E "^[[:space:]]*(#|\$)" "$1" | grep -v -e -' _ "${here}/release-dev-artefacts.txt"

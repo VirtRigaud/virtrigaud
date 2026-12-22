@@ -89,6 +89,15 @@ is_prerelease() {
 # surrounding whitespace or a carriage return is refused, not ignored: a
 # mistyped entry must not turn a source-only release into a full one.
 is_source_only() {
+    local rc=0
+    source_only_status "$1" || rc=$?
+    [[ ${rc} -ne 2 ]] || die "${source_only_list##*/}: a listed line has whitespace or a carriage return"
+    return "${rc}"
+}
+
+# source_only_status TAG: as is_source_only, but return 2 for a malformed
+# list instead of refusing, so that classify-dev can refuse it its own way.
+source_only_status() {
     [[ -f "${source_only_list}" ]] || return 1
     local rc=0
     awk -v t="$1" '
@@ -97,7 +106,6 @@ is_source_only() {
         $0 == t { found = 1 }
         END { if (bad) exit 2; exit !found }
     ' "${source_only_list}" || rc=$?
-    [[ ${rc} -ne 2 ]] || die "${source_only_list##*/}: a listed line has whitespace or a carriage return"
     return "${rc}"
 }
 
@@ -147,9 +155,14 @@ classify_dev() {
     esac
     grep -q -x -F -- "${tag}" <<<"${entries}" ||
         refuse_dev "\"${tag}\" is not listed in ${name}; it gets no development artefacts"
-    if is_source_only "${tag}"; then
-        refuse_dev "\"${tag}\" is source-only (${source_only_list##*/}); a source-only release gets no development artefacts"
-    fi
+    rc=0
+    source_only_status "${tag}" || rc=$?
+    case "${rc}" in
+    1) ;;
+    0) refuse_dev "\"${tag}\" is source-only (${source_only_list##*/}); a source-only release gets no development artefacts" ;;
+    2) refuse_dev "${source_only_list##*/}: a listed line has whitespace or a carriage return" ;;
+    *) refuse_dev "${source_only_list##*/}: cannot be read" ;;
+    esac
     echo "dev_artefacts=true"
 }
 
