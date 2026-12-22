@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `hack/build-dev-preview.sh`: `--compare DIR_A DIR_B` compares two output directories and prints the first program whose digest differs (programs in build order, then the other files); it exits 0 only when every digest is identical. Each directory must be flat, hold only regular files that match its `checksums-dev.txt`, which must list exactly those files and every program, and the two must be different directories (so a swapped binary, an unlisted file, a missing program, a symlink or comparing a directory with itself all fail). `--check-dir DIR` checks that a directory holds none of the programs the preview never ships (qemu-img, Cloud Hypervisor, launcher, host helper) and no subdirectory. `--require-clean` refuses a working tree with uncommitted or untracked files or gitignored Go sources; without it the tree is only reported, as before.
-- `hack/build-dev-preview_test.sh`: tests of the usage errors, the refusals (stable version, Go version other than `go.mod`'s, dirty tree in release mode), the never-shipped programs and `--compare` on synthetic directories. Nothing is built.
+- `hack/build-dev-preview_test.sh`: tests of the usage errors, the refusals (stable version, Go version other than `go.mod`'s, dirty tree with --require-clean), the never-shipped programs and `--compare` on synthetic directories. Nothing is built.
 - `.github/workflows/ci.yml`: the development-build test job builds the preview twice, in two clones with separate build caches, and runs `--compare`.
 
 ### Changed
