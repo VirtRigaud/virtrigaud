@@ -18,19 +18,25 @@
 # the development manager) from a prerelease's source, on your own machine.
 #
 # Usage:
-#   hack/build-dev-preview.sh [--release-mode] VERSION OUTDIR
+#   hack/build-dev-preview.sh [--require-clean] VERSION OUTDIR
 #       Build the programs below for linux/amd64 into OUTDIR (which must not
 #       exist, or be empty), named <program>-dev-linux-amd64, with
 #       checksums-dev.txt and BUILD-INFO-dev.txt. VERSION must be a
 #       prerelease tag (vX.Y.Z-beta.N, vX.Y.Z-rcN); the programs report
-#       VERSION+dev. With --release-mode a working tree with uncommitted or
-#       untracked files is refused; without it the tree is only reported.
+#       VERSION+dev. With --require-clean a working tree with uncommitted or
+#       untracked files, or with gitignored Go sources, is refused; without it
+#       the tree is only reported. (The name is about the tree only: this
+#       script is not a release build.)
 #   hack/build-dev-preview.sh --compare DIR_A DIR_B
-#       Compare the checksums-dev.txt of two output directories (two builds of
-#       the same commit, on different paths) and print the first program whose
-#       digest differs. Exit 0 only when every digest is identical.
+#       Compare two output directories (two builds of the same commit, on
+#       different paths). Each must be flat, hold only regular files that
+#       match its checksums-dev.txt, which must list exactly those files and
+#       every program; the two must be different directories. Prints the
+#       first program whose digest differs. Exit 0 only when every digest is
+#       identical.
 #   hack/build-dev-preview.sh --check-dir DIR
-#       Check that DIR holds none of the programs the preview never ships.
+#       Check that DIR holds none of the programs the preview never ships and
+#       no subdirectory.
 #   hack/build-dev-preview.sh --list
 #       Print the programs it builds and exit.
 #
@@ -83,15 +89,42 @@ usage() {
     exit 2
 }
 
-# check_never DIR: refuse a DIR that holds a program the preview never ships.
+# check_never DIR: refuse a DIR that holds a program the preview never ships
+# or a subdirectory (an output directory is flat, so nothing hides in one).
 check_never() {
     local f name
-    shopt -s nullglob
+    shopt -s nullglob dotglob
     for f in "$1"/*; do
         name="${f##*/}"
+        [[ ! -d "${f}" || -L "${f}" ]] || die "${name} is a subdirectory of ${1}; an output directory is flat"
         [[ ! "${name}" =~ ${NEVER_RE} ]] || die "${name} must not be in the preview set"
     done
-    shopt -u nullglob
+    shopt -u nullglob dotglob
+}
+
+# verify_dir DIR: DIR is a flat directory of regular files whose
+# checksums-dev.txt is valid, lists exactly the files present (all but itself)
+# and lists every program.
+verify_dir() {
+    local d="$1" f name listed present
+    [[ -d "${d}" ]] || die "${d} is not a directory"
+    [[ -f "${d}/${SUMS}" ]] || die "${d} has no ${SUMS}"
+    check_never "${d}"
+    shopt -s nullglob dotglob
+    for f in "${d}"/*; do
+        [[ ! -L "${f}" && -f "${f}" ]] || die "${f##*/} in ${d} is not a regular file"
+    done
+    shopt -u nullglob dotglob
+    (cd "${d}" && sha256sum --check --strict --quiet "${SUMS}" >/dev/null 2>&1) ||
+        die "${d}: the files do not match ${SUMS} (or it is malformed)"
+    listed="$(awk '{ f = $2; sub(/^\*/, "", f); print f }' "${d}/${SUMS}" | sort)"
+    present="$(cd "${d}" && ls -A | grep -v -x -F "${SUMS}" | sort || true)"
+    [[ "${listed}" == "${present}" ]] ||
+        die "${d}: the files present are not exactly the files ${SUMS} lists"
+    for name in "${PROGRAMS[@]}"; do
+        grep -q -x -F -- "${name}-dev-${GOOS_TARGET}-${GOARCH_TARGET}" <<<"${listed}" ||
+            die "${d}: ${name}-dev-${GOOS_TARGET}-${GOARCH_TARGET} is missing"
+    done
 }
 
 # digest_of SUMFILE NAME: the SHA-256 recorded for NAME, empty when absent.
@@ -99,16 +132,16 @@ digest_of() {
     awk -v n="$2" '{ f = $2; sub(/^\*/, "", f); if (f == n) { print $1; exit } }' "$1"
 }
 
-# compare A B: identical digests in the checksums-dev.txt of both directories,
-# programs first (in build order), then every other file.
+# compare A B: both directories are valid (verify_dir), distinct, and list the
+# same digests, programs first (in build order), then every other file.
 compare() {
     local a="$1" b="$2" d name da db checked=0
     local names=() others=()
     for d in "${a}" "${b}"; do
-        [[ -d "${d}" ]] || die "${d} is not a directory"
-        [[ -f "${d}/${SUMS}" ]] || die "${d} has no ${SUMS}"
-        check_never "${d}"
+        verify_dir "${d}"
     done
+    [[ "$(cd "${a}" && pwd -P)" != "$(cd "${b}" && pwd -P)" ]] ||
+        die "${a} and ${b} are the same directory; compare two independent builds"
     for name in "${PROGRAMS[@]}"; do
         names+=("${name}-dev-${GOOS_TARGET}-${GOARCH_TARGET}")
     done
@@ -136,7 +169,7 @@ compare() {
     echo "build-dev-preview: ${checked} files, every digest identical"
 }
 
-RELEASE_MODE=false
+REQUIRE_CLEAN=false
 case "${1:-}" in
 --list)
     [[ $# -eq 1 ]] || usage
@@ -156,8 +189,8 @@ case "${1:-}" in
     check_never "$2"
     exit 0
     ;;
---release-mode)
-    RELEASE_MODE=true
+--require-clean)
+    REQUIRE_CLEAN=true
     shift
     ;;
 esac
@@ -176,8 +209,14 @@ fi
 # output (flags, experiments, workspace, microarchitecture level), so two
 # builds of one commit agree. -p below only sets the parallelism of the build
 # and does not change a byte of the output.
-export GOTOOLCHAIN=local GOFLAGS= GOWORK=off GOAMD64=v1 CGO_ENABLED=0
+# GOENV=off ignores the file `go env -w` writes, which would otherwise
+# supply the values cleared here.
+export GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off GOAMD64=v1 CGO_ENABLED=0
 unset GOEXPERIMENT GOFIPS140 GODEBUG GOROOT
+for v in GOFLAGS GOEXPERIMENT GOFIPS140; do
+    val="$(go env "${v}")"
+    [[ -z "${val}" || "${val}" == off ]] || die "go env ${v} is ${val} (${v} changes the output)"
+done
 REQUIRED_GO="$(awk '$1 == "go" { print $2; exit }' go.mod)"
 [[ -n "${REQUIRED_GO}" ]] || die "no go line in go.mod"
 HAVE_GO="$(go env GOVERSION)" || die "cannot run go"
@@ -189,10 +228,15 @@ COMMIT="$(git rev-parse HEAD)"
 DIRTY=false
 if [[ -n "$(git status --porcelain)" ]]; then
     DIRTY=true
-    if [[ "${RELEASE_MODE}" == true ]]; then
-        die "the working tree has uncommitted or untracked files; --release-mode needs a clean checkout"
+    if [[ "${REQUIRE_CLEAN}" == true ]]; then
+        die "the working tree has uncommitted or untracked files; --require-clean needs a clean checkout"
     fi
     echo "build-dev-preview: warning: the working tree has uncommitted or untracked files; ${INFO} records it" >&2
+fi
+if [[ "${REQUIRE_CLEAN}" == true ]]; then
+    # Ignored sources are compiled but are in no commit.
+    ignored="$(git ls-files --others --ignored --exclude-standard -- 'cmd/*.go' 'internal/*.go' 'api/*.go' 'sdk/*.go' | head -3)"
+    [[ -z "${ignored}" ]] || die "gitignored Go source files would be compiled (e.g. ${ignored%%$'\n'*}); --require-clean needs none"
 fi
 AT_TAG=false
 if TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/${VERSION}^{commit}" 2>/dev/null)" && [[ "${TAG_COMMIT}" == "${COMMIT}" ]]; then
@@ -231,10 +275,10 @@ check_never "${OUT}"
     echo "commit: ${COMMIT}"
     echo "at-tag: ${AT_TAG}"
     echo "dirty: ${DIRTY}"
-    echo "release-mode: ${RELEASE_MODE}"
+    echo "require-clean: ${REQUIRE_CLEAN}"
     echo "go: ${HAVE_GO} (go.mod: go ${REQUIRED_GO}; GOTOOLCHAIN=local)"
     echo "platform: ${GOOS_TARGET}/${GOARCH_TARGET} (GOAMD64=v1, CGO_ENABLED=0)"
-    echo "build flags: -trimpath -buildvcs=true -tags ${TAG}; GOFLAGS, GOEXPERIMENT and GOWORK cleared"
+    echo "build flags: -trimpath -buildvcs=true -tags ${TAG}; GOENV=off, GOFLAGS, GOEXPERIMENT and GOWORK cleared"
     echo "not included: vrtg-helper, vrtg-launcher, cloud-hypervisor, firmware, qemu-img"
 } > "${OUT}/${INFO}"
 

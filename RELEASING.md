@@ -159,15 +159,20 @@ for the checks of a prerelease run.
 
 The development builds are reproducible. `hack/build-dev-preview.sh` pins the
 Go toolchain to the `go` line of `go.mod` (it refuses any other version),
-clears `GOFLAGS` and the other environment that changes the output, and builds
+ignores the Go environment file (`GOENV=off`), clears `GOFLAGS` and the other
+variables that change the output (it refuses a non-empty `GOFLAGS`, `GOEXPERIMENT` or
+`GOFIPS140` reported by `go env`), and builds
 with `-trimpath -buildvcs=true`, so one commit gives the same bytes in any
 directory. Build in a clone, not a linked `git worktree`: the Go toolchain
 stamps no commit in a worktree and the script refuses such a build. With
-`--release-mode` it also refuses a working tree with uncommitted or untracked
-files. To check two builds of one commit, run
-`hack/build-dev-preview.sh --compare OUT_A OUT_B`: it prints the first program
-whose digest in `checksums-dev.txt` differs, and exits 0 only when every digest
-is identical. `BUILD-INFO-dev.txt` records the pins. The CI workflow's
+`--require-clean` (about the tree only; this script is not a release build) it
+also refuses a working tree with uncommitted or untracked files or gitignored
+Go sources. To check two builds of one commit, run
+`hack/build-dev-preview.sh --compare OUT_A OUT_B`: each directory must be flat,
+hold only regular files that match its `checksums-dev.txt`, which must list
+exactly those files and every program, and the two must be different
+directories; it then prints the first program whose digest differs, and exits 0
+only when every digest is identical. `BUILD-INFO-dev.txt` records the pins. The CI workflow's
 development-build test job builds twice, in two clones with separate build
 caches, and compares.
 

@@ -85,7 +85,7 @@ check 2 "usage: --check-dir needs a directory" bdp --check-dir
 check 2 "usage: --list takes no argument" bdp --list x
 check 1 "a stable version is refused" bdp v0.4.3 "${work}/o1"
 check 1 "an invalid version is refused" bdp main "${work}/o2"
-check 1 "--release-mode does not make a stable version acceptable" bdp --release-mode v0.4.3 "${work}/o2b"
+check 1 "--require-clean does not make a stable version acceptable" bdp --require-clean v0.4.3 "${work}/o2b"
 mkdir -p "${work}/o3" && touch "${work}/o3/x"
 check 1 "a non-empty output directory is refused" bdp v0.5.0-beta.1 "${work}/o3"
 touch "${work}/o4"
@@ -114,14 +114,14 @@ check 1 "a Go other than go.mod's is refused" bdp v0.5.0-beta.1 "${work}/o5"
 says "go1.1.1" "the refusal names the required version"
 printf 'module example.test/x\n\ngo %s\n' "${want_go}" >"${repo}/go.mod"
 
-# --release-mode refuses a dirty tree (before any build); an untracked file
+# --require-clean refuses a dirty tree (before any build); an untracked file
 # is dirty because the Go toolchain stamps it as modified too.
 touch "${repo}/untracked"
-check 1 "--release-mode refuses an untracked file" bdp --release-mode v0.5.0-beta.1 "${work}/o6"
+check 1 "--require-clean refuses an untracked file" bdp --require-clean v0.5.0-beta.1 "${work}/o6"
 says "clean checkout" "the refusal says what is needed"
 rm "${repo}/untracked"
 echo changed >>"${repo}/go.mod"
-check 1 "--release-mode refuses a modified file" bdp --release-mode v0.5.0-beta.1 "${work}/o7"
+check 1 "--require-clean refuses a modified file" bdp --require-clean v0.5.0-beta.1 "${work}/o7"
 (cd "${repo}" && git checkout -q -- go.mod)
 [[ ! -e "${work}/o6" && ! -e "${work}/o7" ]] || {
     fail=$((fail + 1))
@@ -177,13 +177,61 @@ mk "${work}/e" "${base[@]}" BUILD-INFO-dev.txt=other
 check 1 "--compare: a differing non-program file fails" bdp --compare "${work}/a" "${work}/e"
 says "first difference: BUILD-INFO-dev.txt" "--compare: names the differing file"
 
-mk "${work}/f" manager-dev-linux-amd64=m
+
+mk "${work}/f" "${base[@]}" extra=x
 check 1 "--compare: a file only one side has fails" bdp --compare "${work}/a" "${work}/f"
+says "first difference: extra" "--compare: names the file only one side has"
 says "absent" "--compare: says which side lacks it"
 
 mk "${work}/g" "${base[@]}" qemu-img=q
 mk "${work}/h" "${base[@]}" qemu-img=q
 check 1 "--compare: refuses directories holding qemu-img, even identical ones" bdp --compare "${work}/g" "${work}/h"
+
+# A listed digest that does not match the file (a swapped binary) fails.
+mk "${work}/t1" "${base[@]}"
+printf 'swapped\n' >"${work}/t1/manager-dev-linux-amd64"
+check 1 "--compare: a binary that does not match its checksum fails" bdp --compare "${work}/a" "${work}/t1"
+says "do not match" "--compare: says the files do not match the checksums"
+
+# An unlisted extra file fails, whichever side holds it.
+mk "${work}/t2" "${base[@]}"
+printf 'x\n' >"${work}/t2/unlisted"
+check 1 "--compare: an unlisted extra file fails" bdp --compare "${work}/a" "${work}/t2"
+says "exactly the files" "--compare: says the file set differs from the list"
+check 1 "--compare: an unlisted extra file fails on the first side too" bdp --compare "${work}/t2" "${work}/a"
+
+# A listed file that is absent fails.
+mk "${work}/t3" "${base[@]}"
+rm "${work}/t3/BUILD-INFO-dev.txt"
+check 1 "--compare: a listed file that is absent fails" bdp --compare "${work}/a" "${work}/t3"
+
+# Directories without the programs fail even when identical.
+mk "${work}/t4" BUILD-INFO-dev.txt=info
+mk "${work}/t5" BUILD-INFO-dev.txt=info
+check 1 "--compare: two directories without the programs fail" bdp --compare "${work}/t4" "${work}/t5"
+says "is missing" "--compare: names the missing program"
+mk "${work}/t6" manager-dev-linux-amd64=m
+mk "${work}/t7" manager-dev-linux-amd64=m
+check 1 "--compare: a partial program set fails" bdp --compare "${work}/t6" "${work}/t7"
+
+# A directory is not compared with itself, nor with a link to itself.
+check 1 "--compare: a directory with itself fails" bdp --compare "${work}/a" "${work}/a"
+says "same directory" "--compare: says the directories are the same"
+ln -s "${work}/a" "${work}/a-link"
+check 1 "--compare: a directory with a symlink to it fails" bdp --compare "${work}/a" "${work}/a-link"
+check 1 "--compare: a symlink to a directory with the directory fails" bdp --compare "${work}/a-link" "${work}/a"
+
+# Subdirectories and symlinked files fail.
+mk "${work}/t8" "${base[@]}"
+mkdir "${work}/t8/sub"
+check 1 "--compare: a subdirectory fails" bdp --compare "${work}/a" "${work}/t8"
+mk "${work}/t9" "${base[@]}"
+rm "${work}/t9/BUILD-INFO-dev.txt"
+ln -s ../a/BUILD-INFO-dev.txt "${work}/t9/BUILD-INFO-dev.txt"
+check 1 "--compare: a symlinked file fails" bdp --compare "${work}/a" "${work}/t9"
+mk "${work}/t10" "${base[@]}"
+printf 'bad line\n' >>"${work}/t10/checksums-dev.txt"
+check 1 "--compare: a malformed checksums-dev.txt fails" bdp --compare "${work}/a" "${work}/t10"
 
 rm -f "${work}/b/checksums-dev.txt"
 check 1 "--compare: a directory without checksums-dev.txt fails" bdp --compare "${work}/a" "${work}/b"
@@ -191,6 +239,41 @@ check 1 "--compare: a missing directory fails" bdp --compare "${work}/a" "${work
 mkdir "${work}/empty"
 : >"${work}/empty/checksums-dev.txt"
 check 1 "--compare: nothing to compare fails" bdp --compare "${work}/empty" "${work}/empty"
+
+# --- --check-dir: no subdirectory -------------------------------------------
+rm -rf "${work}/bad"
+mkdir -p "${work}/bad/sub"
+touch "${work}/bad/sub/qemu-img"
+check 1 "--check-dir refuses a subdirectory holding qemu-img" bdp --check-dir "${work}/bad"
+rm -rf "${work}/bad"
+mkdir -p "${work}/bad/.hidden"
+check 1 "--check-dir refuses a hidden subdirectory" bdp --check-dir "${work}/bad"
+
+# --- the environment is pinned, including what `go env -w` would set -------
+# A stub go reports the pinned version and a non-empty GOFLAGS, as a
+# GOENV file would supply; the script must set GOENV=off and refuse.
+mkdir "${work}/stubbin"
+cat >"${work}/stubbin/go" <<STUB
+#!/usr/bin/env bash
+echo "\${GOENV:-unset}" >"${work}/stub-goenv"
+if [[ "\$1 \$2" == "env GOVERSION" ]]; then echo "go${want_go}"; exit 0; fi
+if [[ "\$1" == env ]]; then var="STUB_\$2"; echo "\${!var:-}"; exit 0; fi
+exit 1
+STUB
+chmod +x "${work}/stubbin/go"
+PATH="${work}/stubbin:${PATH}" STUB_GOFLAGS=-mod=mod check 1 "a non-empty go env GOFLAGS is refused" bdp v0.5.0-beta.1 "${work}/o8"
+says "GOFLAGS" "the refusal names GOFLAGS"
+check 0 "the script runs go with GOENV=off" test "$(cat "${work}/stub-goenv")" = off
+PATH="${work}/stubbin:${PATH}" STUB_GOEXPERIMENT=boringcrypto check 1 "a non-empty go env GOEXPERIMENT is refused" bdp v0.5.0-beta.1 "${work}/o9"
+PATH="${work}/stubbin:${PATH}" STUB_GOFIPS140=v1.0.0 check 1 "a non-empty go env GOFIPS140 is refused" bdp v0.5.0-beta.1 "${work}/o10"
+
+# --- --require-clean refuses gitignored Go sources ---------------------------
+printf 'ignored_gen.go\n' >"${repo}/.gitignore"
+(cd "${repo}" && git add .gitignore && git commit -q -m ignore)
+mkdir -p "${repo}/cmd/x"
+echo 'package main' >"${repo}/cmd/x/ignored_gen.go"
+check 1 "--require-clean refuses a gitignored Go source under cmd" bdp --require-clean v0.5.0-beta.1 "${work}/o11"
+says "gitignored" "the refusal names the gitignored source"
 
 echo "${pass} passed, ${fail} failed"
 [[ "${fail}" -eq 0 ]]

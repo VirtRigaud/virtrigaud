@@ -120,7 +120,7 @@ jobs:
       # The development-build programs of a preview are reproducible: build
       # them twice from the same clean commit, in two directories, and compare
       # every digest. Run before the tests, which may leave files in the tree
-      # (a release-mode build refuses a dirty one). Builds nothing that ships.
+      # (a --require-clean build refuses a dirty one). Builds nothing that ships.
       - name: Development builds are reproducible (two builds, two paths)
         env:
           REPRO_VERSION: v0.5.0-beta.1
@@ -130,8 +130,8 @@ jobs:
           # in a worktree. The second build uses a fresh build cache.
           git clone --quiet --no-hardlinks . "${RUNNER_TEMP}/repro-b"
           git -C "${RUNNER_TEMP}/repro-b" checkout --quiet "$(git rev-parse HEAD)"
-          bash hack/build-dev-preview.sh --release-mode "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-a"
-          (cd "${RUNNER_TEMP}/repro-b" && GOCACHE="${RUNNER_TEMP}/repro-gocache-b" bash hack/build-dev-preview.sh --release-mode "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-b")
+          bash hack/build-dev-preview.sh --require-clean "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-a"
+          (cd "${RUNNER_TEMP}/repro-b" && GOCACHE="${RUNNER_TEMP}/repro-gocache-b" bash hack/build-dev-preview.sh --require-clean "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-b")
           bash hack/build-dev-preview.sh --compare "${RUNNER_TEMP}/repro-out-a" "${RUNNER_TEMP}/repro-out-b"
           rm -rf "${RUNNER_TEMP}/repro-b" "${RUNNER_TEMP}/repro-gocache-b"
 
