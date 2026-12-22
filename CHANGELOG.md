@@ -17,11 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/devgate/devworkflow_test.go`: structural checks of the development-artefact workflow, run on the parsed YAML (so comments are never read as code). The workflow runs by dispatch only, `publish` defaults to false, and the top-level permissions are read-only. Write scopes are allowed only in the signing, provenance, image-push and asset-upload jobs. `prepare` starts with a ref-equals-tag check, then runs `classify` and `classify-dev`, and nothing on those lines may swallow a refusal (`||`, `;`, `set +e`). It writes `dev_artefacts` to `$GITHUB_OUTPUT` and exports it as a job output. Every other job is gated on `needs.prepare.outputs.dev_artefacts == 'true'`, in its own condition or through a job it needs, and the push and upload jobs also need `inputs.publish`. Conditions may only be conjunctions: no `||`, no negation, no `always()`, `failure()` or `cancelled()`, no `continue-on-error`. The upload job uses no action but checkout and runs only `gh release upload` (without `--clobber`) and read-only checks. Actions are pinned by SHA. The checks refuse GitHub release edits, GitHub API writes, repository variables, secrets other than `GITHUB_TOKEN`, the tag-list override variables, latest or alias tags, gh-pages or Helm writes, and any image not under `ghcr.io/${{ github.repository_owner }}/virtrigaud-dev/`. The workflow does not exist yet, so the check of the real file skips; a fixture and its mutations prove the checks.
 
 ### Changed
-- `hack/release-tag_test.sh`: the check that no workflow runs `hack/build-dev-preview.sh` skips `.github/workflows/release-dev.yml`, the one workflow allowed to run it.
+- `hack/release-tag_test.sh`: the check that no workflow runs `hack/build-dev-preview.sh` also skips `.github/workflows/release-dev.yml`, which may run it (besides the CI development test job).
 - `RELEASING.md`: describes the development-artefact list, `classify-dev` and the guards.
 
 ### Why
 Development-preview artefacts will be published through a separate workflow with their own names, checksums, signing identity and image namespace. The tag gate and the guards that keep the release path and the development path apart come first, before that workflow exists.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
 
 ## [2026-12-22 18:00] - Reproducible development preview builds and a compare mode
 **Author:** @wrkode (William Rizzo)
