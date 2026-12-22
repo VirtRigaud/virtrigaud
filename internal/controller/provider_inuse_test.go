@@ -792,3 +792,34 @@ func TestProviderInUse_BackstopIsNotATightLoop(t *testing.T) {
 	assert.GreaterOrEqual(t, providerInUseRecheckInterval, time.Minute,
 		"the watches re-drive a held Provider; the backstop must not poll")
 }
+
+// TestProviderInUse_ReleaseOfAProviderAlreadyGoneIsNotAnError pins that a
+// Provider that vanished while its in-use finalizer was being removed (its
+// last finalizer went meanwhile) is released, not reported as a reconcile
+// error.
+func TestProviderInUse_ReleaseOfAProviderAlreadyGoneIsNotAnError(t *testing.T) {
+	sch := newProviderSAScheme(t)
+	cli := fake.NewClientBuilder().
+		WithScheme(sch).
+		WithObjects(inUseProvider()).
+		WithStatusSubresource(&infravirtrigaudiov1beta1.Provider{}).
+		WithIndex(&infravirtrigaudiov1beta1.VirtualMachine{}, placementProviderIndex, placementProviderIndexValue).
+		WithIndex(&infravirtrigaudiov1beta1.VirtualMachine{}, placementHostIndex, placementHostIndexValue).
+		WithIndex(&infravirtrigaudiov1beta1.VMSnapshot{}, providerInUseIndex, providerInUseIndexValues).
+		WithIndex(&infravirtrigaudiov1beta1.VMClone{}, providerInUseIndex, providerInUseIndexValues).
+		WithIndex(&infravirtrigaudiov1beta1.VMMigration{}, providerInUseIndex, providerInUseIndexValues).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if p, ok := obj.(*infravirtrigaudiov1beta1.Provider); ok && !p.DeletionTimestamp.IsZero() {
+					return apierrors.NewNotFound(infravirtrigaudiov1beta1.GroupVersion.WithResource("providers").GroupResource(), p.Name)
+				}
+				return c.Update(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	r := &ProviderReconciler{Client: cli, Scheme: sch, Recorder: record.NewFakeRecorder(16)}
+
+	deleteInUseProvider(t, r)
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: inUseProviderKey})
+	require.NoError(t, err, "a Provider already gone is released, not an error")
+}

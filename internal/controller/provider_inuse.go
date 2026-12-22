@@ -550,6 +550,12 @@ func (r *ProviderReconciler) handleDeletion(ctx context.Context, provider *infra
 		return ctrl.Result{}, fmt.Errorf("clean up the runtime of Provider %s: %w", key, err)
 	}
 	if err := k8s.RemoveFinalizer(ctx, r.Client, provider, infravirtrigaudiov1beta1.ProviderInUseFinalizer); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The Provider is already gone (its last finalizer was removed
+			// meanwhile): the release is done.
+			logger.V(1).Info("The Provider is already gone; nothing to release", "provider", key.String())
+			return ctrl.Result{}, nil
+		}
 		if apierrors.IsConflict(err) {
 			// The Provider changed since it was read: re-read and decide
 			// again, without an error log.
