@@ -105,6 +105,12 @@ check_out "source_only=false" "a commented-out tag is not source-only" env RELEA
 check_out "source_only=false" "a missing list lists nothing" env RELEASE_SOURCE_ONLY_LIST="${work}/nonexistent" bash "${here}/release-tag.sh" classify v0.6.0-rc2
 printf 'v0.4.3\n' >"${work}/so-stable"
 check 1 "a stable tag cannot be source-only" env RELEASE_SOURCE_ONLY_LIST="${work}/so-stable" bash "${here}/release-tag.sh" classify v0.4.3
+printf 'v0.6.0-rc2 \n' >"${work}/so-space"
+check 1 "a listed line with trailing whitespace is refused" env RELEASE_SOURCE_ONLY_LIST="${work}/so-space" bash "${here}/release-tag.sh" classify v0.6.0-rc2
+printf 'v0.6.0-rc2\r\n' >"${work}/so-crlf"
+check 1 "a listed line with a carriage return is refused" env RELEASE_SOURCE_ONLY_LIST="${work}/so-crlf" bash "${here}/release-tag.sh" classify v0.6.0-rc2
+{ for n in $(seq 1 3000); do echo "v0.9.${n}-rc1"; done; } >"${work}/so-long"
+check_out "source_only=true" "an early match in a long list is found" env RELEASE_SOURCE_ONLY_LIST="${work}/so-long" bash "${here}/release-tag.sh" classify v0.9.1-rc1
 check 0 "the repository list has no stable tag" bash -c '! grep -v -E "^[[:space:]]*(#|\$)" "$1" | grep -v -e -' _ "${here}/release-source-only.txt"
 check 1 "a build-metadata tag is refused" rt classify v0.5.0+dev
 check 1 "major 2 is refused" rt classify v2.0.0

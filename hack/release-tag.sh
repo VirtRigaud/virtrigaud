@@ -73,9 +73,20 @@ is_prerelease() {
 
 # is_source_only TAG: TAG is a whole line of the source-only list (blank
 # lines and lines starting with # are ignored). A missing list lists nothing.
+# One process, so a pipe cannot end the match early. A listed line with
+# surrounding whitespace or a carriage return is refused, not ignored: a
+# mistyped entry must not turn a source-only release into a full one.
 is_source_only() {
     [[ -f "${source_only_list}" ]] || return 1
-    grep -v -E '^[[:space:]]*(#|$)' "${source_only_list}" | grep -q -x -F -- "$1"
+    local rc=0
+    awk -v t="$1" '
+        /^[[:space:]]*(#|$)/ { next }
+        /[[:space:]\r]/ { bad = 1; next }
+        $0 == t { found = 1 }
+        END { if (bad) exit 2; exit !found }
+    ' "${source_only_list}" || rc=$?
+    [[ ${rc} -ne 2 ]] || die "${source_only_list##*/}: a listed line has whitespace or a carriage return"
+    return "${rc}"
 }
 
 classify() {

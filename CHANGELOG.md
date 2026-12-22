@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Added
-- `hack/release-source-only.txt`, `hack/release-tag.sh`: a prerelease tag listed in `hack/release-source-only.txt` is source-only. `release-tag.sh classify` prints `source_only=true|false` and refuses a stable tag in the list. v0.5.0-beta.1 is listed.
+- `hack/release-source-only.txt`, `hack/release-tag.sh`: a prerelease tag listed in `hack/release-source-only.txt` is source-only. `release-tag.sh classify` prints `source_only=true|false`, refuses a stable tag in the list and refuses a listed line with whitespace or a carriage return, so a mistyped entry cannot turn a source-only release into a full one. v0.5.0-beta.1 is listed.
 - `.github/workflows/release.yml`: for a source-only tag, every job that builds or publishes an image, a chart, a CLI binary, an SBOM, provenance or a checksum file is skipped, and so is the Helm repository update. The new job Create Source-Only Release publishes the GitHub pre-release of the existing tag (`gh release create --verify-tag --prerelease --latest=false`) with no release file. Tag Go Modules runs after whichever release job ran.
 - `hack/release-tag_test.sh`: tests of the source-only classification, and a check that every root build or publish job of the release workflow is gated on it.
 
