@@ -40,16 +40,63 @@ func RebootRequestInFuture(at *metav1.Time, now time.Time) bool {
 	return at != nil && at.After(now.Add(RebootRequestMaxFutureSkew))
 }
 
+// VirtualMachineLastRebootRequestedAtAnnotation is the durable copy of
+// status.lastRebootRequestedAt, written by the operator (as an RFC 3339 time)
+// once it has recorded a reboot request as acted on. A manager that does not
+// know status.lastRebootRequestedAt (an older release, after a rollback)
+// drops that field when it rewrites the status, but keeps the VirtualMachine's
+// annotations; the annotation then stops a request that was already acted on
+// from being acted on again after the re-upgrade. Written only by the
+// operator.
+const VirtualMachineLastRebootRequestedAtAnnotation = "virtrigaud.io/last-reboot-requested-at"
+
+// LastRebootRequestedAtAnnotation returns the time vm's
+// VirtualMachineLastRebootRequestedAtAnnotation records, or nil when it is
+// absent or is not an RFC 3339 time.
+func LastRebootRequestedAtAnnotation(vm *VirtualMachine) *metav1.Time {
+	v, ok := vm.Annotations[VirtualMachineLastRebootRequestedAtAnnotation]
+	if !ok {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return nil
+	}
+	at := metav1.NewTime(t)
+	return &at
+}
+
+// FormatLastRebootRequestedAt is the VirtualMachineLastRebootRequestedAtAnnotation
+// value that records the request at (whole seconds, UTC, as a metav1.Time is
+// stored).
+func FormatLastRebootRequestedAt(at metav1.Time) string {
+	return at.UTC().Format(time.RFC3339)
+}
+
+// LastRebootRequestHandled returns the latest reboot request the operator has
+// recorded as acted on: status.lastRebootRequestedAt or the
+// VirtualMachineLastRebootRequestedAtAnnotation, whichever is later; nil when
+// neither is set.
+func LastRebootRequestHandled(vm *VirtualMachine) *metav1.Time {
+	done := vm.Status.LastRebootRequestedAt
+	if ann := LastRebootRequestedAtAnnotation(vm); ann != nil && (done == nil || ann.After(done.Time)) {
+		return ann
+	}
+	return done
+}
+
 // RebootRequestPending reports whether vm's spec.rebootRequestedAt asks for a
-// reboot the operator has not acted on: it is set and later than
-// status.lastRebootRequestedAt (or that is unset). A value equal to the one
-// acted on, or earlier (the time moved backwards), asks for nothing.
+// reboot the operator has not acted on: it is set and later than the request
+// last acted on (LastRebootRequestHandled: status.lastRebootRequestedAt or its
+// durable copy in VirtualMachineLastRebootRequestedAtAnnotation), or nothing
+// was acted on. A value equal to the one acted on, or earlier (the time moved
+// backwards), asks for nothing.
 func RebootRequestPending(vm *VirtualMachine) bool {
 	want := vm.Spec.RebootRequestedAt
 	if want == nil {
 		return false
 	}
-	done := vm.Status.LastRebootRequestedAt
+	done := LastRebootRequestHandled(vm)
 	return done == nil || want.After(done.Time)
 }
 

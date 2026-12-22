@@ -609,6 +609,17 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	// The request a reboot was last recorded for is kept in the status and
+	// in an annotation; a status rewritten by a manager that does not know
+	// the field (an older release, after a rollback) is restored from the
+	// annotation before any reboot request is decided (syncRebootAck).
+	if err := r.syncRebootAck(ctx, vm); err != nil {
+		if errors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: rebootRecordChangedRetry}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
 	// The status as read, so a refusal that changes nothing is not re-written.
 	persisted := vm.Status.DeepCopy()
 	// The reboot record as read: a reboot write that meets a conflict is

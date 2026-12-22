@@ -74,7 +74,9 @@ import (
 //
 // status.lastRebootRequestedAt is written only once the reboot completed,
 // was definitely refused, or its outcome cannot be learned, and never moves
-// backwards. A request whose reboot the Provider proved it did not perform
+// backwards. It is copied to an annotation, from which a status rewritten by
+// a manager that does not know the field is restored (syncRebootAck), so a
+// request acted on is never acted on again after a rollback and re-upgrade. A request whose reboot the Provider proved it did not perform
 // (IsNothingDone) is kept and sent again after a backoff, until it expires.
 // A stale copy of the VM never decides an outcome: a record without a task is
 // confirmed with the API server first (rebootAnswerLost), and a conflicting
@@ -306,6 +308,7 @@ func (r *VirtualMachineReconciler) writeRebootStatus(ctx context.Context, vm *in
 		if err != nil {
 			return fmt.Errorf("record the reboot request of VirtualMachine %s/%s: %w", vm.Namespace, vm.Name, err)
 		}
+		r.noteRebootAck(ctx, vm)
 		return nil
 	}
 	baseline, ok := rebootBaselineOf(ctx, vm)
@@ -344,6 +347,7 @@ func (r *VirtualMachineReconciler) writeRebootStatus(ctx context.Context, vm *in
 		}
 		return fmt.Errorf("record the reboot request of VirtualMachine %s/%s: %w", vm.Namespace, vm.Name, err)
 	}
+	r.noteRebootAck(ctx, vm)
 	return nil
 }
 

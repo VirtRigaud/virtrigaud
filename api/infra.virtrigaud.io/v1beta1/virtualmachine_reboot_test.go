@@ -114,6 +114,7 @@ func TestRebootRequestPending(t *testing.T) {
 		name      string
 		want      *metav1.Time
 		done      *metav1.Time
+		ann       string // the durable record (annotation); "" = absent
 		isPending bool
 	}{
 		{name: "no request"},
@@ -122,10 +123,22 @@ func TestRebootRequestPending(t *testing.T) {
 		{name: "same value", want: at(0), done: at(0)},
 		{name: "a later value", want: at(time.Minute), done: at(0), isPending: true},
 		{name: "an earlier value (time moved backwards)", want: at(-time.Minute), done: at(0)},
+		// The status record was dropped (an older manager rewrote the
+		// status): the annotation still records the request as acted on.
+		{name: "status lost, annotation records the request", want: at(0), ann: FormatLastRebootRequestedAt(*at(0))},
+		{name: "status lost, a later request", want: at(time.Minute), ann: FormatLastRebootRequestedAt(*at(0)), isPending: true},
+		{name: "annotation later than status", want: at(time.Minute), done: at(0),
+			ann: FormatLastRebootRequestedAt(*at(time.Minute))},
+		{name: "status later than annotation", want: at(time.Minute), done: at(time.Minute),
+			ann: FormatLastRebootRequestedAt(*at(0))},
+		{name: "an invalid annotation is ignored", want: at(0), ann: "yesterday", isPending: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := &VirtualMachine{}
 			vm.Spec.RebootRequestedAt, vm.Status.LastRebootRequestedAt = tc.want, tc.done
+			if tc.ann != "" {
+				vm.Annotations = map[string]string{VirtualMachineLastRebootRequestedAtAnnotation: tc.ann}
+			}
 			if got := RebootRequestPending(vm); got != tc.isPending {
 				t.Fatalf("RebootRequestPending = %t, want %t", got, tc.isPending)
 			}
