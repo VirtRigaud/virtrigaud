@@ -730,6 +730,20 @@ verify-notices: ## Check that every distributed module is reviewed and attribute
 update-notices-review: ## Rewrite hack/third-party-notices/licenses.json from the licence classifier; review the diff
 	go run ./hack/third-party-notices classify -update -go-licenses "$$(./hack/check-licenses.sh tool)"
 
+# Attribution of the development builds (hack/build-dev-preview.sh, the host
+# helper) and the non-Go components of the host bundle
+# (hack/third-party-notices/host-components.json). Never part of a release.
+THIRD_PARTY_DEV_DIR ?= dist/third-party-dev
+DEV_NOTICES_BINARIES ?=
+
+.PHONY: generate-dev-notices
+generate-dev-notices: ## Write the attribution of the development builds and the host bundle's non-Go components to THIRD_PARTY_DEV_DIR
+	go run ./hack/third-party-notices generate -o $(THIRD_PARTY_DEV_DIR) -aggregate dev
+
+.PHONY: verify-dev-notices
+verify-dev-notices: ## Check that the development attribution is reproducible and covers every development binary (and DEV_NOTICES_BINARIES)
+	./hack/verify-dev-notices.sh $(DEV_NOTICES_BINARIES)
+
 .PHONY: verify-release-artifacts
 verify-release-artifacts: ## Rehearse the release files locally (build, attribution, checksums, test signing); publishes nothing
 	@./hack/release-rehearsal.sh $(RELEASE_REHEARSAL_DIR)
