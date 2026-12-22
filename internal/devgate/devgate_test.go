@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,35 +85,70 @@ func TestNames(t *testing.T) {
 	}
 }
 
-// No release build path may compile the gate in: no Makefile target,
-// Dockerfile, goreleaser config or CI workflow names the build tag.
-func TestNoReleaseBuildUsesTheDevTag(t *testing.T) {
-	root := filepath.Join("..", "..")
-	candidates := []string{filepath.Join(root, "Makefile")}
-	for _, pattern := range []string{"Dockerfile*", ".goreleaser*", filepath.Join(".github", "workflows", "*"),
-		filepath.Join("cmd", "*", "Dockerfile*"), filepath.Join("build", "*")} {
-		matches, err := filepath.Glob(filepath.Join(root, pattern))
-		if err != nil {
-			t.Fatalf("glob %s: %v", pattern, err)
-		}
-		candidates = append(candidates, matches...)
+// devTagHits returns the build files under root (the Makefile and every
+// file buildFiles names, the development-artefact workflow included: it runs
+// scripts that name the tag, never the tag itself) that name the build tag,
+// and the number of files checked.
+func devTagHits(root string) ([]string, int, error) {
+	files, err := buildFiles(root)
+	if err != nil {
+		return nil, 0, err
 	}
+	var hits []string
 	checked := 0
-	for _, path := range candidates {
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		data, err := os.ReadFile(path) // #nosec G304 -- a repository file named by the globs above
+	for _, rel := range append([]string{"Makefile"}, files...) {
+		text, err := readRel(root, rel)
 		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
+			return nil, 0, err
 		}
 		checked++
-		if strings.Contains(string(data), BuildTag) {
-			t.Errorf("%s names the %s build tag: release builds must never compile the development gate in", path, BuildTag)
+		if strings.Contains(text, BuildTag) {
+			hits = append(hits, rel)
 		}
+	}
+	return hits, checked, nil
+}
+
+// No release build path may compile the gate in: no Makefile target,
+// Dockerfile, goreleaser config or CI workflow names the build tag. The
+// development-artefact workflow has no exemption here.
+func TestNoReleaseBuildUsesTheDevTag(t *testing.T) {
+	hits, checked, err := devTagHits(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
 	}
 	if checked == 0 {
 		t.Fatal("found no build files to check")
+	}
+	for _, h := range hits {
+		t.Errorf("%s names the %s build tag: release builds must never compile the development gate in", h, BuildTag)
+	}
+}
+
+// The tag check on a copy of the repository catches the tag in the release
+// workflow, a Dockerfile, the Makefile, and the development-artefact
+// workflow too.
+func TestDevTagCheckCatchesRegressions(t *testing.T) {
+	for name, rel := range map[string]string{
+		"release.yml":      ".github/workflows/release.yml",
+		"ci.yml":           ".github/workflows/ci.yml",
+		"a Dockerfile":     "build/Dockerfile.manager",
+		"the Makefile":     "Makefile",
+		"the dev workflow": devReleaseWorkflow,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := copyBuildTree(t)
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+				writeRel(t, root, rel, "on:\n  workflow_dispatch:\n")
+			}
+			appendRel(t, root, rel, "# go build -tags "+BuildTag+" ./cmd/manager\n")
+			hits, _, err := devTagHits(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(hits, rel) {
+				t.Fatalf("the build tag in %s is not seen (hits %v)", rel, hits)
+			}
+		})
 	}
 }

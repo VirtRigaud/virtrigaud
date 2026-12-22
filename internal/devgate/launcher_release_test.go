@@ -17,22 +17,26 @@ limitations under the License.
 package devgate
 
 import (
+	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 )
 
 // launcherNames are the names that mark a build of the per-host agent's
-// launcher or of the static artefacts its profiles run (the qemu-img built
-// here, the pinned Cloud Hypervisor release and firmware; development
-// builds only): their programs, scripts and make targets.
+// launcher, of the helper that pins it, or of the static artefacts its
+// profiles run (the qemu-img built here, the pinned Cloud Hypervisor release
+// and firmware; development builds only): their programs, scripts and make
+// targets.
 var launcherNames = []string{"vrtg-launcher", "hack/launcher", "launcher-toolchain", "build-launcher",
 	"verify-launcher", "test-launcher", "launcher-mutation", "generate-launcher-profiles", "launcher/codegen",
 	"qemu-img-static", "build-qemu-img", "verify-qemu-img", "launcher/artefact", "bin/qemu-img",
-	"cloud-hypervisor-static", "bin/cloud-hypervisor"}
+	"cloud-hypervisor-static", "bin/cloud-hypervisor", "vrtg-helper", "helper-nocgo", "build-helper"}
 
 // devTestJob is the one CI job allowed to build and test the launcher; it
 // ships nothing.
@@ -170,64 +174,475 @@ func releaseClosureHits(makefile string, roots []string) []string {
 	return hits
 }
 
-// No release build path builds or ships the per-host agent's launcher or its
-// selftest program (development builds only): no Dockerfile, goreleaser
-// config or workflow names them, except the CI workflow's development-build
-// test job (which ships nothing); and the prerequisite closure of the
-// Makefile targets release builds use holds no launcher target or recipe.
-func TestNoReleaseBuildShipsTheLauncher(t *testing.T) {
-	root := filepath.Join("..", "..")
-	var candidates []string
-	for _, pattern := range []string{"Dockerfile*", ".goreleaser*", filepath.Join(".github", "workflows", "*"),
-		filepath.Join("cmd", "*", "Dockerfile*"), filepath.Join("build", "*")} {
+// devReleaseWorkflow is the development-artefact workflow: the one workflow
+// besides the CI development test job that may name the launcher, helper and
+// Cloud Hypervisor scripts, because it ships only "-dev" artefacts under its
+// own signing identity. It may still not name the build tag (the scripts it
+// runs do; TestNoReleaseBuildUsesTheDevTag checks it like every workflow).
+const devReleaseWorkflow = ".github/workflows/release-dev.yml"
+
+// launcherExemptWorkflows are the workflows exempt from the launcher check.
+// It must stay exactly devReleaseWorkflow (checkLauncherExemptions).
+var launcherExemptWorkflows = []string{devReleaseWorkflow}
+
+// checkLauncherExemptions refuses any exemption set other than exactly the
+// development-artefact workflow: a second exempt workflow, or another one in
+// its place, would let a release path build the launcher unchecked.
+func checkLauncherExemptions(exempt []string) error {
+	if len(exempt) != 1 || exempt[0] != devReleaseWorkflow {
+		return fmt.Errorf("the launcher check exempts %v; it may exempt exactly %s", exempt, devReleaseWorkflow)
+	}
+	return nil
+}
+
+// buildFilePatterns are the globs, relative to the repository root, of the
+// files release builds use besides the Makefile.
+var buildFilePatterns = []string{"Dockerfile*", ".goreleaser*", filepath.Join(".github", "workflows", "*"),
+	filepath.Join("cmd", "*", "Dockerfile*"), filepath.Join("build", "*")}
+
+// buildFiles returns the regular files under root that match
+// buildFilePatterns, as slash-separated paths relative to root.
+func buildFiles(root string) ([]string, error) {
+	var out []string
+	for _, pattern := range buildFilePatterns {
 		matches, err := filepath.Glob(filepath.Join(root, pattern))
 		if err != nil {
-			t.Fatalf("glob %s: %v", pattern, err)
+			return nil, fmt.Errorf("glob %s: %w", pattern, err)
 		}
-		candidates = append(candidates, matches...)
+		for _, m := range matches {
+			if info, err := os.Stat(m); err != nil || info.IsDir() {
+				continue
+			}
+			rel, err := filepath.Rel(root, m)
+			if err != nil {
+				return nil, fmt.Errorf("relative path of %s: %w", m, err)
+			}
+			out = append(out, filepath.ToSlash(rel))
+		}
+	}
+	return out, nil
+}
+
+// readRel reads the file at the slash-separated path rel under root.
+func readRel(root, rel string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))) // #nosec G304 -- a repository (or test copy) file
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", rel, err)
+	}
+	return string(data), nil
+}
+
+// isWorkflow reports whether rel is a GitHub workflow file.
+func isWorkflow(rel string) bool {
+	return strings.HasPrefix(rel, ".github/workflows/")
+}
+
+// makeCalls returns the make targets that text runs by name.
+func makeCalls(text string) []string {
+	var out []string
+	for _, m := range subMakeRE.FindAllStringSubmatch(text, -1) {
+		out = append(out, strings.Fields(m[2])...)
+	}
+	return out
+}
+
+// launcherReleaseHits returns every place under root where a release build
+// path names the launcher: a build file (other than the exempt workflows, and
+// the CI workflow's development test job), or a target or recipe line in the
+// Makefile closure of the release targets and the targets the non-exempt
+// workflows call. It returns the number of files checked too.
+func launcherReleaseHits(root string, exempt []string) ([]string, int, error) {
+	files, err := buildFiles(root)
+	if err != nil {
+		return nil, 0, err
 	}
 	roots := append([]string{}, releaseRootTargets...)
+	var hits []string
 	checked := 0
-	for _, path := range candidates {
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
+	for _, rel := range files {
+		if slices.Contains(exempt, rel) {
 			continue
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- a repository file named by the globs above
+		text, err := readRel(root, rel)
 		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
+			return nil, 0, err
 		}
-		text := string(data)
-		if filepath.Base(path) == "ci.yml" {
+		if path.Base(rel) == "ci.yml" {
 			var found bool
 			if text, found = withoutJob(text, devTestJob); !found {
-				t.Fatalf("%s has no %s job", path, devTestJob)
+				return nil, 0, fmt.Errorf("%s has no %s job", rel, devTestJob)
 			}
-		} else if strings.Contains(path, filepath.Join(".github", "workflows")) {
-			for _, m := range subMakeRE.FindAllStringSubmatch(text, -1) {
-				roots = append(roots, strings.Fields(m[2])...)
-			}
+		} else if isWorkflow(rel) {
+			roots = append(roots, makeCalls(text)...)
 		}
 		checked++
 		for _, h := range launcherHits(text) {
-			t.Errorf("%s names %s: release builds must never build or ship the launcher", path, h)
+			hits = append(hits, rel+" names "+h)
 		}
+	}
+	makefile, err := readRel(root, "Makefile")
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, h := range releaseClosureHits(makefile, roots) {
+		hits = append(hits, "Makefile: "+h)
+	}
+	return hits, checked, nil
+}
+
+// No release build path builds or ships the per-host agent's launcher, its
+// helper or its selftest program (development builds only): no Dockerfile,
+// goreleaser config or workflow names them, except the CI workflow's
+// development-build test job (which ships nothing) and the
+// development-artefact workflow (which ships only "-dev" artefacts); and
+// the prerequisite closure of the Makefile targets release builds use holds
+// no launcher target or recipe.
+func TestNoReleaseBuildShipsTheLauncher(t *testing.T) {
+	root := filepath.Join("..", "..")
+	if err := checkLauncherExemptions(launcherExemptWorkflows); err != nil {
+		t.Fatal(err)
+	}
+	hits, checked, err := launcherReleaseHits(root, launcherExemptWorkflows)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if checked == 0 {
 		t.Fatal("found no build files to check")
+	}
+	for _, h := range hits {
+		t.Errorf("%s: release builds must never build or ship the launcher", h)
 	}
 	makefile, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	rules := parseMakefile(string(makefile))
-	for _, r := range []string{"build", "build-installer", "docker-build", "build-launcher", "test-launcher", "build-qemu-img", "verify-qemu-img"} {
+	for _, r := range []string{"build", "build-installer", "docker-build", "build-launcher", "test-launcher", "build-qemu-img",
+		"verify-qemu-img", "build-helper"} {
 		if rules[r] == nil {
 			t.Fatalf("Makefile target %s not parsed", r)
 		}
 	}
-	if hits := releaseClosureHits(string(makefile), roots); len(hits) > 0 {
-		t.Errorf("release Makefile targets reach the launcher: %v", hits)
+}
+
+// The exemption is exactly the development-artefact workflow: a second
+// exempt workflow, another workflow in its place, or none is refused.
+func TestLauncherExemptionIsOnlyTheDevWorkflow(t *testing.T) {
+	if err := checkLauncherExemptions([]string{devReleaseWorkflow}); err != nil {
+		t.Fatalf("the development-artefact workflow alone is refused: %v", err)
+	}
+	for name, exempt := range map[string][]string{
+		"a second workflow": {devReleaseWorkflow, ".github/workflows/release.yml"},
+		"another workflow":  {".github/workflows/release.yml"},
+		"a near miss":       {".github/workflows/release-dev.yaml"},
+		"none":              nil,
+	} {
+		if err := checkLauncherExemptions(exempt); err == nil {
+			t.Errorf("%s: the exemption %v is accepted", name, exempt)
+		}
+	}
+}
+
+// copyBuildTree copies the Makefile and every build file of the repository
+// into a temporary directory, so a test can mutate a copy and run a check on
+// it; it returns that directory.
+func copyBuildTree(t *testing.T) string {
+	t.Helper()
+	src := filepath.Join("..", "..")
+	dst := t.TempDir()
+	files, err := buildFiles(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range append(files, "Makefile") {
+		text, err := readRel(src, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRel(t, dst, rel, text)
+	}
+	return dst
+}
+
+// writeRel writes text to the slash-separated path rel under root.
+func writeRel(t *testing.T, root, rel, text string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appendRel appends text to the file at rel under root.
+func appendRel(t *testing.T, root, rel, text string) {
+	t.Helper()
+	old, err := readRel(root, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRel(t, root, rel, old+text)
+}
+
+// The launcher check on a copy of the repository: the exempt workflow may
+// name the launcher, the helper and Cloud Hypervisor scripts; the same step
+// in the release workflow, or in a workflow that only looks like the exempt
+// one, is caught.
+func TestLauncherReleaseCheckOnRepositoryCopy(t *testing.T) {
+	step := "\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: ./hack/launcher.sh check && ./hack/helper-nocgo.sh build && ./hack/cloud-hypervisor-static.sh install dl\n"
+	exemptOnly := copyBuildTree(t)
+	writeRel(t, exemptOnly, devReleaseWorkflow, "on:\n  workflow_dispatch:\njobs:"+step)
+	if hits, _, err := launcherReleaseHits(exemptOnly, launcherExemptWorkflows); err != nil || len(hits) != 0 {
+		t.Fatalf("the development-artefact workflow naming the launcher is reported: %v, %v", hits, err)
+	}
+	for name, rel := range map[string]string{
+		"release.yml":   ".github/workflows/release.yml",
+		"a near miss":   ".github/workflows/release-dev.yaml",
+		"a new release": ".github/workflows/release-2.yml",
+	} {
+		root := copyBuildTree(t)
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
+			appendRel(t, root, rel, step)
+		} else {
+			writeRel(t, root, rel, "on:\n  push:\njobs:"+step)
+		}
+		if hits, _, err := launcherReleaseHits(root, launcherExemptWorkflows); err != nil || len(hits) == 0 {
+			t.Errorf("%s: a launcher step is not seen (%v)", name, err)
+		}
+	}
+	// Exempting a second workflow would hide the step: the exemption check
+	// is what refuses it.
+	root := copyBuildTree(t)
+	appendRel(t, root, ".github/workflows/release.yml", step)
+	widened := []string{devReleaseWorkflow, ".github/workflows/release.yml"}
+	if hits, _, _ := launcherReleaseHits(root, widened); len(hits) != 0 {
+		t.Fatalf("a widened exemption still reports: %v", hits)
+	}
+	if err := checkLauncherExemptions(widened); err == nil {
+		t.Fatal("a widened exemption is accepted")
+	}
+}
+
+// devChannelNames mark the development-artefact channel: its workflow, the
+// scripts that build its artefacts, its tag list, its classifier, its image
+// namespace and its image Dockerfiles. No release path may name any of them.
+var devChannelNames = []string{"release-dev.yml", "release-dev-artefacts", "classify-dev", "build-dev-preview",
+	"build-host-bundle", "virtrigaud-dev", "packaging/dev-images"}
+
+// jobKeyRE matches a job key line of a workflow.
+var jobKeyRE = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
+
+// workflowJobs splits a workflow into its jobs: the text of each, by name,
+// from its key line to the next job or top-level key.
+func workflowJobs(workflow string) map[string]string {
+	jobs := map[string]string{}
+	var cur string
+	var buf []string
+	injobs := false
+	flush := func() {
+		if cur != "" {
+			jobs[cur] = strings.Join(buf, "\n")
+		}
+		cur, buf = "", nil
+	}
+	for _, l := range strings.Split(workflow, "\n") {
+		if l != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "#") {
+			flush()
+			injobs = strings.HasPrefix(l, "jobs:")
+			continue
+		}
+		if !injobs {
+			continue
+		}
+		if m := jobKeyRE.FindStringSubmatch(l); m != nil {
+			flush()
+			cur = m[1]
+		}
+		if cur != "" {
+			buf = append(buf, l)
+		}
+	}
+	flush()
+	return jobs
+}
+
+// writeScopeRE matches a write permission (a scope set to write, or
+// write-all).
+var writeScopeRE = regexp.MustCompile(`(?m)^\s+(?:[a-z-]+:\s*write\b|permissions:\s*write-all\b)`)
+
+// publishingJobs returns the jobs of a workflow that hold a write scope:
+// those that can publish anything.
+func publishingJobs(workflow string) map[string]string {
+	out := map[string]string{}
+	for name, text := range workflowJobs(workflow) {
+		if writeScopeRE.MatchString(text) {
+			out[name] = text
+		}
+	}
+	return out
+}
+
+// devChannelHitsIn names every development-channel name in text.
+func devChannelHitsIn(text string) []string {
+	var hits []string
+	for _, n := range devChannelNames {
+		if strings.Contains(text, n) {
+			hits = append(hits, n)
+		}
+	}
+	return hits
+}
+
+// devChannelReleaseHits returns every place under root where a release path
+// names the development-artefact channel: a workflow other than the
+// development-artefact workflow itself (of the CI workflow, the jobs that
+// hold a write scope), a Dockerfile, a goreleaser config, a build/ file, or
+// a target or recipe line in the Makefile closure of the release targets and
+// the targets those workflows and jobs call. It returns the names of the CI
+// publishing jobs it checked too.
+func devChannelReleaseHits(root string) ([]string, []string, error) {
+	files, err := buildFiles(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	roots := append([]string{}, releaseRootTargets...)
+	var hits, ciPublishing []string
+	for _, rel := range files {
+		if rel == devReleaseWorkflow {
+			continue
+		}
+		text, err := readRel(root, rel)
+		if err != nil {
+			return nil, nil, err
+		}
+		if path.Base(rel) == "ci.yml" {
+			jobs := publishingJobs(text)
+			for name, job := range jobs {
+				ciPublishing = append(ciPublishing, name)
+				roots = append(roots, makeCalls(job)...)
+				for _, h := range devChannelHitsIn(job) {
+					hits = append(hits, rel+" job "+name+" names "+h)
+				}
+			}
+			continue
+		}
+		if isWorkflow(rel) {
+			roots = append(roots, makeCalls(text)...)
+		}
+		for _, h := range devChannelHitsIn(text) {
+			hits = append(hits, rel+" names "+h)
+		}
+	}
+	makefile, err := readRel(root, "Makefile")
+	if err != nil {
+		return nil, nil, err
+	}
+	for t, recipe := range closure(parseMakefile(makefile), roots) {
+		for _, h := range devChannelHitsIn(t) {
+			hits = append(hits, "Makefile target "+t+" names "+h)
+		}
+		for _, l := range recipe {
+			for _, h := range devChannelHitsIn(l) {
+				hits = append(hits, "Makefile recipe of "+t+" names "+h)
+			}
+		}
+	}
+	sort.Strings(hits)
+	sort.Strings(ciPublishing)
+	return hits, ciPublishing, nil
+}
+
+// No release path references the development-artefact channel: the release
+// workflow, the CI jobs that publish, every Dockerfile and the Makefile
+// release closure never name its workflow, its build scripts, its tag list
+// or classifier, its image namespace or its image Dockerfiles.
+func TestReleasePathsNeverReferenceTheDevChannel(t *testing.T) {
+	hits, ciPublishing, err := devChannelReleaseHits(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hits {
+		t.Errorf("%s: the release path must never reference the development-artefact channel", h)
+	}
+	t.Logf("ci.yml publishing jobs checked: %v", ciPublishing)
+	// The publishing-job detection must find the jobs that push images, or
+	// the CI part of the check checks nothing.
+	for _, want := range []string{"build-images", "merge-images"} {
+		if !slices.Contains(ciPublishing, want) {
+			t.Errorf("ci.yml job %s is not seen as publishing (found %v)", want, ciPublishing)
+		}
+	}
+}
+
+// The development-channel check on a copy of the repository catches every
+// kind of reference, and leaves a non-publishing CI job alone.
+func TestDevChannelCheckCatchesRegressions(t *testing.T) {
+	mutations := map[string]func(t *testing.T, root string){
+		"the dev namespace in release.yml": func(t *testing.T, root string) {
+			appendRel(t, root, ".github/workflows/release.yml", "# ghcr.io/owner/virtrigaud-dev/manager\n")
+		},
+		"the dev workflow in release.yml": func(t *testing.T, root string) {
+			appendRel(t, root, ".github/workflows/release.yml", "# see release-dev.yml\n")
+		},
+		"the dev tag list in release.yml": func(t *testing.T, root string) {
+			appendRel(t, root, ".github/workflows/release.yml", "# hack/release-dev-artefacts.txt\n")
+		},
+		"classify-dev in release.yml": func(t *testing.T, root string) {
+			appendRel(t, root, ".github/workflows/release.yml", "# bash hack/release-tag.sh classify-dev \"$TAG\"\n")
+		},
+		"the host bundle in a ci.yml publishing job": func(t *testing.T, root string) {
+			text, err := readRel(root, ".github/workflows/ci.yml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const key = "\n  build-images:\n"
+			if !strings.Contains(text, key) {
+				t.Fatal("ci.yml has no build-images job")
+			}
+			writeRel(t, root, ".github/workflows/ci.yml",
+				strings.Replace(text, key, key+"    # hack/build-host-bundle.sh\n", 1))
+		},
+		"a dev image Dockerfile in a Dockerfile": func(t *testing.T, root string) {
+			appendRel(t, root, "build/Dockerfile.manager", "# COPY packaging/dev-images/manager.Dockerfile /x\n")
+		},
+		"the dev namespace in a provider Dockerfile": func(t *testing.T, root string) {
+			appendRel(t, root, "cmd/provider-libvirt/Dockerfile", "# FROM ghcr.io/owner/virtrigaud-dev/base\n")
+		},
+		"the dev build in the Makefile release closure": func(t *testing.T, root string) {
+			text, err := readRel(root, "Makefile")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeRel(t, root, "Makefile", strings.Replace(text, "\nbuild:", "\nbuild: dev-sneak\ndev-sneak:\n\t./hack/build-dev-preview.sh v0.6.0-rc1 out\n\nbuild:", 1))
+		},
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			root := copyBuildTree(t)
+			mutate(t, root)
+			hits, _, err := devChannelReleaseHits(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(hits) == 0 {
+				t.Fatal("the reference is not seen")
+			}
+		})
+	}
+	// The development-artefact workflow itself, and CI jobs that hold no
+	// write scope (the development test jobs), may name the channel.
+	root := copyBuildTree(t)
+	writeRel(t, root, devReleaseWorkflow, "on:\n  workflow_dispatch:\njobs:\n  a:\n    steps:\n      - run: bash hack/release-tag.sh classify-dev \"$TAG\"\n")
+	text, err := readRel(root, ".github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRel(t, root, ".github/workflows/ci.yml",
+		strings.Replace(text, "\n  "+devTestJob+":\n", "\n  "+devTestJob+":\n    # hack/build-dev-preview.sh\n", 1))
+	if hits, _, err := devChannelReleaseHits(root); err != nil || len(hits) != 0 {
+		t.Fatalf("an allowed reference is reported: %v, %v", hits, err)
 	}
 }
 
@@ -257,6 +672,8 @@ func TestLauncherReleaseChecksCatchRegressions(t *testing.T) {
 		"qemu-img":         "build: a\na: build-qemu-img\n",
 		"qemu-img script":  "build: a\na:\n\t./hack/qemu-img-static.sh build\n",
 		"cloud-hypervisor": "build: a\na:\n\t./hack/cloud-hypervisor-static.sh install dl\n",
+		"helper":           "build: a\na:\n\t./hack/helper-nocgo.sh build\n",
+		"helper target":    "build: a\na: build-helper\n",
 	} {
 		if hits := releaseClosureHits(mk, []string{"build"}); len(hits) == 0 {
 			t.Errorf("%s: a release target reaching the launcher is not seen", name)
