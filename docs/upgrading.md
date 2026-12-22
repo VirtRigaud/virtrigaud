@@ -120,26 +120,46 @@ development builds only; a release-build upgrade does not enable it.
 
 ### Upgrade steps
 
+**v0.5.0-beta.1 is source-only: no image and no chart is published for it.**
+Keep production installs on v0.4.3; there is no `--version 0.5.0-beta.1` in
+the Helm repository. To evaluate it in a disposable cluster, check out the tag,
+build the release-build images (`build/Dockerfile.manager`,
+`build/Dockerfile.kubectl` for the CRD upgrade hook, and each
+`cmd/provider-<type>/Dockerfile`; the `docker-build` and
+`docker-provider-<type>` make targets run the manager and provider ones), push
+them to a registry you control, and upgrade from the tag's chart with those
+images.
+
 The roll order is unchanged: **CRDs, then the manager, then the providers**.
-Helm skips prereleases unless asked, so name the version:
 
 ```bash
-helm repo update
-helm upgrade virtrigaud virtrigaud/virtrigaud --version 0.5.0-beta.1 \
-  -n virtrigaud-system --reset-then-reuse-values
+git checkout v0.5.0-beta.1
+helm upgrade virtrigaud ./charts/virtrigaud -n virtrigaud-system \
+  --reset-then-reuse-values \
+  --set global.imageRegistry=registry.example.com \
+  --set manager.image.repository=virtrigaud/manager \
+  --set manager.image.tag=v0.5.0-beta.1 \
+  --set crdUpgrade.image.repository=registry.example.com/virtrigaud/kubectl \
+  --set crdUpgrade.image.tag=v0.5.0-beta.1
 ```
+
+The manager and provider images are `global.imageRegistry` followed by
+their `image.repository`; the CRD upgrade hook's `crdUpgrade.image.repository`
+is a full reference. The chart in the source tree carries placeholder image
+tags (the release workflow sets them for a published release), so set every
+image you use, including `providers.<type>.image` for each provider the chart
+deploys.
 
 - The chart's pre-upgrade hook (`crdUpgrade.enabled`, on by default) applies
   the CRDs with server-side apply before the manager rolls. With the hook
-  off, apply them yourself first:
-  `helm pull virtrigaud/virtrigaud --version 0.5.0-beta.1 --untar` and
-  `kubectl apply --server-side -f virtrigaud/crds/`.
+  off, apply them yourself first, from the tag's checkout:
+  `kubectl apply --server-side -f charts/virtrigaud/crds/`.
 - `--reset-then-reuse-values` (Helm 3.14 or newer) takes the new chart's
   defaults, including the `experimental.*` blocks, all off, and keeps your own
   values. With an older Helm, pass your values file instead of
   `--reuse-values`.
 - Helm does not change a `Provider`'s image: set `spec.runtime.image` on each
-  `Provider` to `ghcr.io/virtrigaud/virtrigaud/provider-<type>:v0.5.0-beta.1`.
+  `Provider` to the `provider-<type>` image you built from the tag.
 - The manager writes the annotation `virtrigaud.io/last-reboot-requested-at`
   on each VirtualMachine whose reboot request it takes up, before it sends the
   reboot. It is a copy of the VM's reboot record that survives a rollback to

@@ -3,8 +3,8 @@ module github.com/projectbeskar/virtrigaud/sdk
 go 1.26.12
 
 require (
-	github.com/projectbeskar/virtrigaud v0.4.2
-	github.com/projectbeskar/virtrigaud/proto v0.4.2
+	github.com/projectbeskar/virtrigaud v0.5.0-beta.1
+	github.com/projectbeskar/virtrigaud/proto v0.5.0-beta.1
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972
 	google.golang.org/grpc v1.86.0
 	sigs.k8s.io/controller-runtime v0.25.3

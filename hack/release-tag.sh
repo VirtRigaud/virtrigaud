@@ -22,8 +22,12 @@
 #       Check that TAG is a release version (hack/module-versions.sh
 #       validate: vX.Y.Z, or vX.Y.Z-(alpha|beta|rc)[.]N) and print, one per
 #       line in GitHub output form: tag=, version= (TAG without the v),
-#       prerelease=true|false and channel=stable|prerelease. A tag with a
-#       "-" suffix is a prerelease (semver), and only such a tag is.
+#       prerelease=true|false, channel=stable|prerelease and
+#       source_only=true|false. A tag with a "-" suffix is a prerelease
+#       (semver), and only such a tag is. A tag listed in
+#       hack/release-source-only.txt is source-only: the release workflow
+#       publishes its GitHub pre-release and its Go module tags and nothing
+#       else (no image, chart or binary). Only a prerelease can be listed.
 #   release-tag.sh check-image-tags TAG REF...
 #       Check the image references (or bare tags) the release is about to
 #       push. For a prerelease, every tag must be the full version or TAG
@@ -41,6 +45,9 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The source-only list. RELEASE_SOURCE_ONLY_LIST overrides it for the tests
+# (hack/release-tag_test.sh); the release workflow never sets it.
+source_only_list="${RELEASE_SOURCE_ONLY_LIST:-${here}/release-source-only.txt}"
 
 die() {
     echo "release-tag: $*" >&2
@@ -64,10 +71,22 @@ is_prerelease() {
     [[ "$1" == *-* ]]
 }
 
+# is_source_only TAG: TAG is a whole line of the source-only list (blank
+# lines and lines starting with # are ignored). A missing list lists nothing.
+is_source_only() {
+    [[ -f "${source_only_list}" ]] || return 1
+    grep -v -E '^[[:space:]]*(#|$)' "${source_only_list}" | grep -q -x -F -- "$1"
+}
+
 classify() {
     local tag="$1"
     validate "${tag}"
-    local version="${tag#v}"
+    local version="${tag#v}" source_only=false
+    if is_source_only "${tag}"; then
+        is_prerelease "${tag}" ||
+            die "\"${tag}\" is a stable release tag; only a prerelease can be source-only (${source_only_list##*/})"
+        source_only=true
+    fi
     echo "tag=${tag}"
     echo "version=${version}"
     if is_prerelease "${tag}"; then
@@ -77,6 +96,7 @@ classify() {
         echo "prerelease=false"
         echo "channel=stable"
     fi
+    echo "source_only=${source_only}"
 }
 
 check_image_tags() {
