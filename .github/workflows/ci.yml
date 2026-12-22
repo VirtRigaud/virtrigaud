@@ -151,7 +151,7 @@ jobs:
       # identical output, and every development binary (the preview programs
       # and the helper built above) checked against it (docs/licensing.md).
       - name: Check the development builds' third-party attribution
-        run: make verify-dev-notices DEV_NOTICES_BINARIES=bin/vrtg-helper
+        run: ./hack/verify-dev-notices.sh bin/vrtg-helper
 
       # The pinned source tarballs of the launcher toolchain and the static
       # qemu-img, kept between runs so that an unreachable upstream host

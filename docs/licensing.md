@@ -224,9 +224,11 @@ build tag, so modules that only the development code imports are included.
 The dev aggregate is their union plus the host bundle's other components:
 
 ```bash
-make generate-dev-notices        # dist/third-party-dev/<component>/ and dist/third-party-dev/dev/
-make verify-dev-notices          # generate twice, compare, and check the development binaries
+go run ./hack/third-party-notices generate -o dist/third-party-dev -aggregate dev   # <component>/ and dev/
+hack/verify-dev-notices.sh [bin/vrtg-helper]   # generate twice, compare, and check the development binaries
 ```
+
+No make target runs these: the Makefile never builds a development program.
 
 `dev/` holds the same three files as a release location (`THIRD_PARTY_NOTICES`,
 `third-party-components.json`, `LICENSE`). A development pipeline is meant to
@@ -236,7 +238,7 @@ and to ship them in the host bundle; neither exists yet.
 Go modules of the development builds go through the same review record
 (`licenses.json`) as the release ones. `make verify-notices` runs go-licenses
 over the development components too, with their build tag.
-`make verify-dev-notices`, which runs in the *Test (development build)* CI
+`hack/verify-dev-notices.sh`, which runs in the *Test (development build)* CI
 job, builds the preview programs and checks each of them, and the host
 helper built in that job, with `check-binary`: a module compiled into a
 development binary but not attributed fails the job.
