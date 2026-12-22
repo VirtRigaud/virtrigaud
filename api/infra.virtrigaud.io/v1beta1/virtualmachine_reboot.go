@@ -157,18 +157,24 @@ func ExpectedRebootRecordAnnotation(status *VirtualMachineStatus) (value string,
 // ValidateRebootRecordAnnotation returns the field error of a
 // VirtualMachineLastRebootRequestedAtAnnotation that vm sets, changes or
 // removes from old (nil on create). On create, a value more than
-// RebootRequestMaxFutureSkew after now is refused. On update the annotation
-// may be kept unchanged, whatever it is (an older manager's Update carries it
-// as it read it), or set to the value the operator keeps for the stored status
-// (ExpectedRebootRecordAnnotation of old's status; removed when that status
-// holds no record). Anything else is refused, so only the operator's copy of
-// the stored record can be written.
+// RebootRequestMaxFutureSkew after now is refused unless it is
+// spec.rebootRequestedAt itself. On update the annotation may be kept
+// unchanged, whatever it is (an older manager's Update carries it as it read
+// it), removed (a replace-style write that does not carry it; the operator
+// writes it again from a status that holds a record), or set to the value the
+// operator keeps for the stored status (ExpectedRebootRecordAnnotation of
+// old's status). Setting any other value is refused, so only the operator's
+// copy of the stored record can be written.
 func ValidateRebootRecordAnnotation(old, vm *VirtualMachine, now time.Time) *field.Error {
 	path := field.NewPath("metadata", "annotations").Key(VirtualMachineLastRebootRequestedAtAnnotation)
 	v, set := vm.Annotations[VirtualMachineLastRebootRequestedAtAnnotation]
 	if old == nil {
-		if set && RebootRequestInFuture(LastRebootRequestedAtAnnotation(vm), now) {
-			return field.Invalid(path, v, fmt.Sprintf("is more than %s in the future", RebootRequestMaxFutureSkew))
+		// The same exception as UsableRebootRecordAnnotation: a far-future
+		// value that is the request itself (as the operator records one).
+		if ann := LastRebootRequestedAtAnnotation(vm); set && RebootRequestInFuture(ann, now) &&
+			(vm.Spec.RebootRequestedAt == nil || !ann.Equal(vm.Spec.RebootRequestedAt)) {
+			return field.Invalid(path, v, fmt.Sprintf("is more than %s in the future and is not spec.rebootRequestedAt",
+				RebootRequestMaxFutureSkew))
 		}
 		return nil
 	}
@@ -176,12 +182,21 @@ func ValidateRebootRecordAnnotation(old, vm *VirtualMachine, now time.Time) *fie
 	if set == oldSet && v == oldV {
 		return nil
 	}
+	if !set {
+		// A removal is always admitted, so a replace-style write (kubectl
+		// replace or edit, a GitOps replace) that does not carry the
+		// annotation still succeeds. While the status holds a record it
+		// stays authoritative and the operator writes the annotation again
+		// (on its next reconcile, and always before it sends a reboot).
+		return nil
+	}
 	want, wantSet := ExpectedRebootRecordAnnotation(&old.Status)
 	if set == wantSet && v == want {
 		return nil
 	}
 	if !wantSet {
-		return field.Forbidden(path, "is written only by the operator; the status records no reboot request, so it may only be removed")
+		return field.Forbidden(path, "is written only by the operator; the status records no reboot request, so it may "+
+			"only be kept or removed")
 	}
 	return field.Forbidden(path, fmt.Sprintf("is written only by the operator; it may only be set to %s, "+
 		"the reboot request the status records", want))

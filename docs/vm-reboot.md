@@ -175,6 +175,20 @@ reconcile, the request errs on the side of not rebooting. After the re-upgrade
 it is recorded as `RebootOutcomeUnknown` and not retried. To ask again, set
 `spec.rebootRequestedAt` to the current time.
 
+Two cases can still run a request again, and both need several steps to line
+up:
+
+- **A far-future record, then a rollback, then an older request.** The
+  recorded value is a far-future request (`RebootNotAppliedFuture`, so the
+  annotation holds that same value). An older manager drops the status, and
+  `spec.rebootRequestedAt` is then moved back to an older request whose reboot
+  was already sent. The far-future annotation no longer matches the request,
+  so it is ignored. The older request runs again if it is still within
+  `--reboot-request-max-age`.
+- **A removed annotation, then a rollback.** A replace-style write removes the
+  annotation, and an older manager drops the status before the operator's
+  next reconcile writes the annotation back.
+
 ## Admission
 
 When the VirtualMachine validating webhook (`vvirtualmachine.kb.io`) is
@@ -195,16 +209,25 @@ value therefore never fires later, and any request up to it is ignored, so do
 not set a future value: use the current time.
 
 The same webhook guards the annotation `virtrigaud.io/last-reboot-requested-at`.
-On create, a value more than five minutes in the future is refused. On update,
-the annotation may be kept unchanged, whatever it holds, so an older manager's
-update that carries it as read is admitted. It may also be set to the value
-the operator keeps for the stored status (the later of
-`status.lastRebootRequestedAt` and `status.rebootInProgress.requestedAt`), or
-removed when the stored status holds neither. Every other value is refused.
-The operator's own writes always match: each is made with the
-`resourceVersion` of the status it is derived from, including the write before
-a reboot is sent, when the stored status already holds
-`status.rebootInProgress`.
+On create, a value more than five minutes in the future is refused unless it
+is `spec.rebootRequestedAt` itself. On update, the webhook admits three things:
+
+- The annotation kept unchanged, whatever it holds, so an older manager's
+  update that carries it as read is admitted.
+- The annotation removed, so a replace-style write that does not carry it
+  succeeds (`kubectl replace`, `kubectl edit` that drops the line, a GitOps
+  replace). While the status holds a reboot record, the operator writes the
+  annotation again. That happens on the VM's next reconcile, periodic (at
+  most a few minutes) or for any other reason, and always before it sends a
+  reboot.
+- The annotation set to the value the operator keeps for the stored status:
+  the later of `status.lastRebootRequestedAt` and
+  `status.rebootInProgress.requestedAt`.
+
+Setting any other value is refused. The operator's own writes always match:
+each is made with the `resourceVersion` of the status it is derived from. That
+includes the write before a reboot is sent, when the stored status already
+holds `status.rebootInProgress`.
 
 To recover from a far-future value before the clock reaches it, first set
 `spec.rebootRequestedAt` to the current time. It asks for nothing yet, because
@@ -242,8 +265,8 @@ so the far-future value would come back.
 by the operator, through the status subresource. The annotation
 `virtrigaud.io/last-reboot-requested-at` is written by the operator too, on the
 VirtualMachine itself. With the webhook installed and reachable, a user can
-only keep it, set it to the operator's value, or remove it while the stored
-status holds no reboot record ([admission](#admission)). Without the webhook,
+only keep it, remove it (the operator writes it again while the status holds
+a reboot record), or set it to the operator's value ([admission](#admission)). Without the webhook,
 or when it cannot be reached (its `failurePolicy` is `Ignore` unless
 `manager.maxDiskSize` is set), anyone with `patch` on `virtualmachines` can
 write any value. The operator rewrites it from the status while the status

@@ -219,4 +219,17 @@ func TestVMUpdateNeedsReconcile_IgnoresTheRebootRecordAnnotation(t *testing.T) {
 	assert.False(t, vmUpdateNeedsReconcile(oldVM, newVM))
 	newVM.Annotations["other"] = "y"
 	assert.True(t, vmUpdateNeedsReconcile(oldVM, newVM))
+
+	// On a live VM, annotation changes (this one's removal by a
+	// replace-style write included) never trigger a reconcile: the
+	// annotation is written again on the VM's next reconcile, periodic or
+	// otherwise (syncRebootAck), and always before a reboot is sent
+	// (recordRebootIntent).
+	live := baseVM("default")
+	live.Annotations = map[string]string{
+		infravirtrigaudiov1beta1.VirtualMachineLastRebootRequestedAtAnnotation: "2026-12-22T00:00:00Z",
+	}
+	removed := live.DeepCopy()
+	removed.Annotations = nil
+	assert.False(t, vmUpdateNeedsReconcile(live, removed))
 }

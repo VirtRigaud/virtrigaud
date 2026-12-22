@@ -185,6 +185,11 @@ func TestValidateRebootRecordAnnotation_Webhook(t *testing.T) {
 		vm.Annotations = map[string]string{VirtualMachineLastRebootRequestedAtAnnotation: val}
 		return vm
 	}
+	withRequest := func(vm *VirtualMachine, req metav1.Time) *VirtualMachine {
+		vm = vm.DeepCopy()
+		vm.Spec.RebootRequestedAt = &req
+		return vm
+	}
 	base := vmRebootAt(nil)
 	last, inFlight := at(-time.Hour), at(-time.Minute)
 
@@ -205,6 +210,8 @@ func TestValidateRebootRecordAnnotation_Webhook(t *testing.T) {
 		{name: "create without it", new: base},
 		{name: "create with a past value", new: withAnn(base, FormatLastRebootRequestedAt(at(-time.Hour)))},
 		{name: "create with a far-future value", new: withAnn(base, FormatLastRebootRequestedAt(at(time.Hour))), refused: true},
+		{name: "create with a far-future value other than the request",
+			new: withAnn(withRequest(base, at(time.Minute)), FormatLastRebootRequestedAt(at(time.Hour))), refused: true},
 		{name: "pre-send write: stored status holds the reboot in progress",
 			old: stored(&last, &inFlight), new: withAnn(stored(&last, &inFlight), FormatLastRebootRequestedAt(inFlight))},
 		{name: "after the request is recorded", old: withAnn(stored(&inFlight, nil), FormatLastRebootRequestedAt(inFlight)),
@@ -219,8 +226,10 @@ func TestValidateRebootRecordAnnotation_Webhook(t *testing.T) {
 			new: withAnn(stored(&last, nil), FormatLastRebootRequestedAt(at(time.Hour))), refused: true},
 		{name: "an owner setting it while the status records nothing", old: stored(nil, nil),
 			new: withAnn(stored(nil, nil), FormatLastRebootRequestedAt(last)), refused: true},
-		{name: "an owner removing it while the status records a request",
-			old: withAnn(stored(&last, nil), FormatLastRebootRequestedAt(last)), new: stored(&last, nil), refused: true},
+		{name: "a replace-style write without it while the status records a request (backfilled later)",
+			old: withAnn(stored(&last, nil), FormatLastRebootRequestedAt(last)), new: stored(&last, nil)},
+		{name: "a replace-style write without it while a reboot is in progress",
+			old: withAnn(stored(&last, &inFlight), FormatLastRebootRequestedAt(inFlight)), new: stored(&last, &inFlight)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error
@@ -240,6 +249,18 @@ func TestValidateRebootRecordAnnotation_Webhook(t *testing.T) {
 				t.Fatalf("want admitted, got %v", err)
 			}
 		})
+	}
+
+	// On create, a far-future annotation that is the request itself is the
+	// same exception UsableRebootRecordAnnotation makes (the spec field has
+	// its own skew check, ValidateRebootRequest, through the webhook).
+	self := withAnn(withRequest(base, at(time.Hour)), FormatLastRebootRequestedAt(at(time.Hour)))
+	if ferr := ValidateRebootRecordAnnotation(nil, self, rebootTestNow); ferr != nil {
+		t.Fatalf("a far-future annotation that is the request is admitted on create, got %v", ferr)
+	}
+	other := withAnn(withRequest(base, at(time.Hour)), FormatLastRebootRequestedAt(at(2*time.Hour)))
+	if ValidateRebootRecordAnnotation(nil, other, rebootTestNow) == nil {
+		t.Fatal("a far-future annotation other than the request is refused on create")
 	}
 
 	// An update of a VM being deleted is always admitted.

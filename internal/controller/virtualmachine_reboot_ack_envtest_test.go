@@ -144,6 +144,23 @@ var _ = Describe("VirtualMachine reboot request across a rollback (envtest)", fu
 			To(Equal(infravirtrigaudiov1beta1.FormatLastRebootRequestedAt(now)))
 	})
 
+	It("writes the annotation again after a replace-style write removed it", func() {
+		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+		at := e.request(1)
+		e.reconcile(e.reconciler())
+		Expect(e.rebootAckAnnotation()).To(Equal(infravirtrigaudiov1beta1.FormatLastRebootRequestedAt(at)))
+
+		// kubectl replace (or a GitOps replace) of a manifest without it.
+		e.update(func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			delete(vm.Annotations, infravirtrigaudiov1beta1.VirtualMachineLastRebootRequestedAtAnnotation)
+		})
+		Expect(e.rebootAckAnnotation()).To(BeEmpty())
+		e.reconcile(e.reconciler())
+		Expect(e.rebootAckAnnotation()).To(Equal(infravirtrigaudiov1beta1.FormatLastRebootRequestedAt(at)),
+			"the next reconcile backfills it from the status")
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
+	})
+
 	It("backfills the annotation of a VM whose request was recorded by a release that wrote none", func() {
 		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
 		at := e.request(1)
