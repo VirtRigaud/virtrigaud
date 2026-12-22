@@ -141,7 +141,9 @@ func (v *VirtualMachineValidator) ValidateCreate(ctx context.Context, vm *Virtua
 
 // ValidateUpdate refuses a VirtualMachine update that sets or changes
 // spec.rebootRequestedAt to a time too far in the future or (with a ceiling)
-// adds a spec.disks entry above the ceiling or grows one to a size above it.
+// adds a spec.disks entry above the ceiling or grows one to a size above it,
+// or that writes the reboot record annotation with anything but the
+// operator's value for the stored status (ValidateRebootRecordAnnotation).
 // Values it keeps are admitted whatever they are, and an update of a
 // VirtualMachine that is being deleted is always admitted. It warns when the
 // VM's Provider does not attach spec.disks.
