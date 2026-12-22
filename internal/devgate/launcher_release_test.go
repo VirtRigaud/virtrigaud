@@ -196,8 +196,15 @@ func checkLauncherExemptions(exempt []string) error {
 }
 
 // buildFilePatterns are the globs, relative to the repository root, of the
-// files release builds use besides the Makefile.
+// files release builds use besides the Makefile: Dockerfiles, goreleaser
+// configs, workflows, composite actions and build/ files.
+//
+// The checks over these files read their text (and follow make calls into
+// the Makefile closure); they do not follow a script a file runs into that
+// script. A reference hidden behind such an indirection is caught only if
+// the script name itself is one of the names checked.
 var buildFilePatterns = []string{"Dockerfile*", ".goreleaser*", filepath.Join(".github", "workflows", "*"),
+	filepath.Join(".github", "actions", "*", "action.y*ml"),
 	filepath.Join("cmd", "*", "Dockerfile*"), filepath.Join("build", "*")}
 
 // buildFiles returns the regular files under root that match
@@ -237,6 +244,11 @@ func isWorkflow(rel string) bool {
 	return strings.HasPrefix(rel, ".github/workflows/")
 }
 
+// isAction reports whether rel is a composite action of the repository.
+func isAction(rel string) bool {
+	return strings.HasPrefix(rel, ".github/actions/")
+}
+
 // makeCalls returns the make targets that text runs by name.
 func makeCalls(text string) []string {
 	var out []string
@@ -272,7 +284,7 @@ func launcherReleaseHits(root string, exempt []string) ([]string, int, error) {
 			if text, found = withoutJob(text, devTestJob); !found {
 				return nil, 0, fmt.Errorf("%s has no %s job", rel, devTestJob)
 			}
-		} else if isWorkflow(rel) {
+		} else if isWorkflow(rel) || isAction(rel) {
 			roots = append(roots, makeCalls(text)...)
 		}
 		checked++
@@ -398,9 +410,10 @@ func TestLauncherReleaseCheckOnRepositoryCopy(t *testing.T) {
 		t.Fatalf("the development-artefact workflow naming the launcher is reported: %v, %v", hits, err)
 	}
 	for name, rel := range map[string]string{
-		"release.yml":   ".github/workflows/release.yml",
-		"a near miss":   ".github/workflows/release-dev.yaml",
-		"a new release": ".github/workflows/release-2.yml",
+		"release.yml":        ".github/workflows/release.yml",
+		"a near miss":        ".github/workflows/release-dev.yaml",
+		"a new release":      ".github/workflows/release-2.yml",
+		"a composite action": ".github/actions/build/action.yml",
 	} {
 		root := copyBuildTree(t)
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
@@ -431,57 +444,22 @@ func TestLauncherReleaseCheckOnRepositoryCopy(t *testing.T) {
 var devChannelNames = []string{"release-dev.yml", "release-dev-artefacts", "classify-dev", "build-dev-preview",
 	"build-host-bundle", "virtrigaud-dev", "packaging/dev-images"}
 
-// jobKeyRE matches a job key line of a workflow.
-var jobKeyRE = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
+// ciDevTestJobs are the CI jobs that build and test development builds and
+// ship nothing: the only part of ci.yml that may name the development-
+// artefact channel.
+var ciDevTestJobs = []string{devTestJob, "test-dev-controller"}
 
-// workflowJobs splits a workflow into its jobs: the text of each, by name,
-// from its key line to the next job or top-level key.
-func workflowJobs(workflow string) map[string]string {
-	jobs := map[string]string{}
-	var cur string
-	var buf []string
-	injobs := false
-	flush := func() {
-		if cur != "" {
-			jobs[cur] = strings.Join(buf, "\n")
-		}
-		cur, buf = "", nil
-	}
-	for _, l := range strings.Split(workflow, "\n") {
-		if l != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "#") {
-			flush()
-			injobs = strings.HasPrefix(l, "jobs:")
-			continue
-		}
-		if !injobs {
-			continue
-		}
-		if m := jobKeyRE.FindStringSubmatch(l); m != nil {
-			flush()
-			cur = m[1]
-		}
-		if cur != "" {
-			buf = append(buf, l)
+// withoutCIDevTestJobs returns ci.yml without its development test jobs, or
+// an error when one of them is missing (a renamed job must not silently
+// widen what is cut out).
+func withoutCIDevTestJobs(text string) (string, error) {
+	for _, job := range ciDevTestJobs {
+		var found bool
+		if text, found = withoutJob(text, job); !found {
+			return "", fmt.Errorf("ci.yml has no %s job", job)
 		}
 	}
-	flush()
-	return jobs
-}
-
-// writeScopeRE matches a write permission (a scope set to write, or
-// write-all).
-var writeScopeRE = regexp.MustCompile(`(?m)^\s+(?:[a-z-]+:\s*write\b|permissions:\s*write-all\b)`)
-
-// publishingJobs returns the jobs of a workflow that hold a write scope:
-// those that can publish anything.
-func publishingJobs(workflow string) map[string]string {
-	out := map[string]string{}
-	for name, text := range workflowJobs(workflow) {
-		if writeScopeRE.MatchString(text) {
-			out[name] = text
-		}
-	}
-	return out
+	return text, nil
 }
 
 // devChannelHitsIn names every development-channel name in text.
@@ -496,39 +474,37 @@ func devChannelHitsIn(text string) []string {
 }
 
 // devChannelReleaseHits returns every place under root where a release path
-// names the development-artefact channel: a workflow other than the
-// development-artefact workflow itself (of the CI workflow, the jobs that
-// hold a write scope), a Dockerfile, a goreleaser config, a build/ file, or
-// a target or recipe line in the Makefile closure of the release targets and
-// the targets those workflows and jobs call. It returns the names of the CI
-// publishing jobs it checked too.
-func devChannelReleaseHits(root string) ([]string, []string, error) {
+// names the development-artefact channel: a workflow or composite action
+// other than the development-artefact workflow itself (of the CI workflow,
+// everything but its development test jobs), a Dockerfile, a goreleaser
+// config, a build/ file, or a target or recipe line in the Makefile closure
+// of the release targets and the targets those files call.
+//
+// The check reads the text of those files and the Makefile closure only: a
+// release file that runs a script which itself names the channel is not
+// followed into that script. The scripts the release workflow runs are
+// reviewed with it; this check catches a direct reference.
+func devChannelReleaseHits(root string) ([]string, error) {
 	files, err := buildFiles(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	roots := append([]string{}, releaseRootTargets...)
-	var hits, ciPublishing []string
+	var hits []string
 	for _, rel := range files {
 		if rel == devReleaseWorkflow {
 			continue
 		}
 		text, err := readRel(root, rel)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if path.Base(rel) == "ci.yml" {
-			jobs := publishingJobs(text)
-			for name, job := range jobs {
-				ciPublishing = append(ciPublishing, name)
-				roots = append(roots, makeCalls(job)...)
-				for _, h := range devChannelHitsIn(job) {
-					hits = append(hits, rel+" job "+name+" names "+h)
-				}
+			if text, err = withoutCIDevTestJobs(text); err != nil {
+				return nil, err
 			}
-			continue
 		}
-		if isWorkflow(rel) {
+		if isWorkflow(rel) || isAction(rel) {
 			roots = append(roots, makeCalls(text)...)
 		}
 		for _, h := range devChannelHitsIn(text) {
@@ -537,7 +513,7 @@ func devChannelReleaseHits(root string) ([]string, []string, error) {
 	}
 	makefile, err := readRel(root, "Makefile")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for t, recipe := range closure(parseMakefile(makefile), roots) {
 		for _, h := range devChannelHitsIn(t) {
@@ -550,34 +526,41 @@ func devChannelReleaseHits(root string) ([]string, []string, error) {
 		}
 	}
 	sort.Strings(hits)
-	sort.Strings(ciPublishing)
-	return hits, ciPublishing, nil
+	return hits, nil
 }
 
 // No release path references the development-artefact channel: the release
-// workflow, the CI jobs that publish, every Dockerfile and the Makefile
-// release closure never name its workflow, its build scripts, its tag list
-// or classifier, its image namespace or its image Dockerfiles.
+// workflow, every CI job but the development test jobs, every composite
+// action, every Dockerfile and the Makefile release closure never name its
+// workflow, its build scripts, its tag list or classifier, its image
+// namespace or its image Dockerfiles.
 func TestReleasePathsNeverReferenceTheDevChannel(t *testing.T) {
-	hits, ciPublishing, err := devChannelReleaseHits(filepath.Join("..", ".."))
+	hits, err := devChannelReleaseHits(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range hits {
 		t.Errorf("%s: the release path must never reference the development-artefact channel", h)
 	}
-	t.Logf("ci.yml publishing jobs checked: %v", ciPublishing)
-	// The publishing-job detection must find the jobs that push images, or
-	// the CI part of the check checks nothing.
-	for _, want := range []string{"build-images", "merge-images"} {
-		if !slices.Contains(ciPublishing, want) {
-			t.Errorf("ci.yml job %s is not seen as publishing (found %v)", want, ciPublishing)
-		}
+}
+
+// insertAfterJobKey inserts line right after the key line of job in the
+// workflow rel under root.
+func insertAfterJobKey(t *testing.T, root, rel, job, line string) {
+	t.Helper()
+	text, err := readRel(root, rel)
+	if err != nil {
+		t.Fatal(err)
 	}
+	key := "\n  " + job + ":\n"
+	if !strings.Contains(text, key) {
+		t.Fatalf("%s has no %s job", rel, job)
+	}
+	writeRel(t, root, rel, strings.Replace(text, key, key+line, 1))
 }
 
 // The development-channel check on a copy of the repository catches every
-// kind of reference, and leaves a non-publishing CI job alone.
+// kind of reference, and leaves the development test jobs alone.
 func TestDevChannelCheckCatchesRegressions(t *testing.T) {
 	mutations := map[string]func(t *testing.T, root string){
 		"the dev namespace in release.yml": func(t *testing.T, root string) {
@@ -593,16 +576,20 @@ func TestDevChannelCheckCatchesRegressions(t *testing.T) {
 			appendRel(t, root, ".github/workflows/release.yml", "# bash hack/release-tag.sh classify-dev \"$TAG\"\n")
 		},
 		"the host bundle in a ci.yml publishing job": func(t *testing.T, root string) {
+			insertAfterJobKey(t, root, ".github/workflows/ci.yml", "build-images", "    # hack/build-host-bundle.sh\n")
+		},
+		"the dev build in a ci.yml job without a write scope": func(t *testing.T, root string) {
+			insertAfterJobKey(t, root, ".github/workflows/ci.yml", "lint", "    # hack/build-dev-preview.sh\n")
+		},
+		"the dev namespace at the top of ci.yml": func(t *testing.T, root string) {
 			text, err := readRel(root, ".github/workflows/ci.yml")
 			if err != nil {
 				t.Fatal(err)
 			}
-			const key = "\n  build-images:\n"
-			if !strings.Contains(text, key) {
-				t.Fatal("ci.yml has no build-images job")
-			}
-			writeRel(t, root, ".github/workflows/ci.yml",
-				strings.Replace(text, key, key+"    # hack/build-host-bundle.sh\n", 1))
+			writeRel(t, root, ".github/workflows/ci.yml", strings.Replace(text, "\nenv:\n", "\nenv:\n  DEV: virtrigaud-dev\n", 1))
+		},
+		"a composite action": func(t *testing.T, root string) {
+			writeRel(t, root, ".github/actions/build/action.yml", "runs:\n  using: composite\n  steps:\n    - run: ./hack/build-host-bundle.sh\n      shell: bash\n")
 		},
 		"a dev image Dockerfile in a Dockerfile": func(t *testing.T, root string) {
 			appendRel(t, root, "build/Dockerfile.manager", "# COPY packaging/dev-images/manager.Dockerfile /x\n")
@@ -617,12 +604,16 @@ func TestDevChannelCheckCatchesRegressions(t *testing.T) {
 			}
 			writeRel(t, root, "Makefile", strings.Replace(text, "\nbuild:", "\nbuild: dev-sneak\ndev-sneak:\n\t./hack/build-dev-preview.sh v0.6.0-rc1 out\n\nbuild:", 1))
 		},
+		"the dev build in a target a composite action calls": func(t *testing.T, root string) {
+			writeRel(t, root, ".github/actions/build/action.yaml", "runs:\n  using: composite\n  steps:\n    - run: make dev-sneak\n      shell: bash\n")
+			appendRel(t, root, "Makefile", "\ndev-sneak:\n\t./hack/build-host-bundle.sh v0.6.0-rc1 out\n")
+		},
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
 			root := copyBuildTree(t)
 			mutate(t, root)
-			hits, _, err := devChannelReleaseHits(root)
+			hits, err := devChannelReleaseHits(root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -631,18 +622,25 @@ func TestDevChannelCheckCatchesRegressions(t *testing.T) {
 			}
 		})
 	}
-	// The development-artefact workflow itself, and CI jobs that hold no
-	// write scope (the development test jobs), may name the channel.
+	// The development-artefact workflow itself, and the CI development test
+	// jobs, may name the channel.
 	root := copyBuildTree(t)
 	writeRel(t, root, devReleaseWorkflow, "on:\n  workflow_dispatch:\njobs:\n  a:\n    steps:\n      - run: bash hack/release-tag.sh classify-dev \"$TAG\"\n")
+	for _, job := range ciDevTestJobs {
+		insertAfterJobKey(t, root, ".github/workflows/ci.yml", job, "    # hack/build-dev-preview.sh\n")
+	}
+	if hits, err := devChannelReleaseHits(root); err != nil || len(hits) != 0 {
+		t.Fatalf("an allowed reference is reported: %v, %v", hits, err)
+	}
+	// A renamed development test job is an error, not a wider cut.
+	root = copyBuildTree(t)
 	text, err := readRel(root, ".github/workflows/ci.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeRel(t, root, ".github/workflows/ci.yml",
-		strings.Replace(text, "\n  "+devTestJob+":\n", "\n  "+devTestJob+":\n    # hack/build-dev-preview.sh\n", 1))
-	if hits, _, err := devChannelReleaseHits(root); err != nil || len(hits) != 0 {
-		t.Fatalf("an allowed reference is reported: %v, %v", hits, err)
+	writeRel(t, root, ".github/workflows/ci.yml", strings.Replace(text, "\n  test-dev-controller:\n", "\n  test-dev-renamed:\n", 1))
+	if _, err := devChannelReleaseHits(root); err == nil {
+		t.Fatal("a missing development test job is not an error")
 	}
 }
 
