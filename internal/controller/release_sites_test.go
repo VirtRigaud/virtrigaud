@@ -115,6 +115,11 @@ var releaseSites = map[releaseSite]int{
 	// in transit still reboot it, the guest restarts on the NICs it already
 	// had (redeliveryNetworkGate).
 	{"virtualmachine_network_auth.go", "redeliveryNetworkGate", "closeAttempt"}: 1, // signed NO_RECORD of a Reboot, network gate
+	// The same evidence as the driveSigned site above (the host signed
+	// NO_RECORD of the PowerOn, and the spec no longer asks the VM to run),
+	// reached while the redelivery waits for the host's network report
+	// (waitForHostNetworkReport): superseded, never delivered again.
+	{"virtualmachine_network_auth.go", "redeliveryNetworkGate", "supersedeForPowerChange"}: 1, // signed NO_RECORD, power intent withdrawn
 	// Host ledger (development builds): a host-signed retirement answer of
 	// the attempt's op_id in the ledger's adopted session, covered by the
 	// ledger, or a signed NO_RECORD under a frozen enrolment continuous with
@@ -170,7 +175,7 @@ var releaseSites = map[releaseSite]int{
 }
 
 // releaseSiteTotal is the number of calls releaseSites enumerates.
-const releaseSiteTotal = 44
+const releaseSiteTotal = 45
 
 // lastArgName returns the identifier or selector name of the last argument
 // of call, or "" when it is neither.
