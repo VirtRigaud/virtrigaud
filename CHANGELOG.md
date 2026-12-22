@@ -5,6 +5,21 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-22 12:00] - v0.5.0-beta.1 release notes: qualification totals
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `docs/release-notes/v0.5.0-beta.1.md`: fill the validation environment, the multi-host failure catalogue totals (27 cases: 24 pass, 1 reported, 2 not run, 0 fail), the power-loss, leader-change, storage-pool and grant-replay results, the internal security review status (0 Critical, 0 High, 2 Medium, 5 Low; not an independent assessment) and the Validation section. State that the 24 h soak was not run. The rollback result and the proto breaking-change check against v0.4.3 stay as `TODO(qualification)`.
+
+### Why
+The draft release notes carried placeholders for the qualification totals. The totals are now recorded, with their limits, so the preview is described as a development-gated technology preview and not as production-ready.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-22 02:55] - A VM reboot that was sent is not sent again after a rollback and re-upgrade; chart notes restored
 **Author:** @wrkode (William Rizzo)
 
