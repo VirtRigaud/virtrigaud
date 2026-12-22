@@ -256,6 +256,9 @@ generation refuses a text whose content does not match its name.
 | musl 1.2.6 | statically linked into `vrtg-launcher` (pinned in [`hack/launcher-toolchain.sh`](../hack/launcher-toolchain.sh)) | MIT |
 | libgcc | runtime routines the GCC driver links into `vrtg-launcher`, if the program uses any | GPL-3.0-or-later WITH GCC-exception-3.1 |
 | Cloud Hypervisor v55.0 | the upstream static release binary, unmodified | Apache-2.0, BSD-3-Clause, plus the Rust packages below |
+| Rust 1.89.0 standard library | linked into the Cloud Hypervisor binary (`std`, `core`, `alloc`, `compiler_builtins` and their dependencies) | MIT OR Apache-2.0; `compiler_builtins` MIT AND Apache-2.0 WITH LLVM-exception |
+| musl 1.2.3 (Rust's x86_64-unknown-linux-musl target) | linked into the Cloud Hypervisor binary | MIT |
+| LLVM libunwind (Rust 1.89.0's `src/llvm-project`) | linked into the Cloud Hypervisor binary | Apache-2.0 WITH LLVM-exception |
 | CloudHv EDK II firmware `ch-13b4963ec4` | the upstream `CLOUDHV.fd`, unmodified | BSD-2-Clause-Patent, MIT |
 | OpenSSL 3.5.1 | compiled into the firmware (its cryptographic library, used by the iSCSI driver) | Apache-2.0 |
 | LZMA SDK 19.00 | compiled into the firmware (LZMA decompression) | public domain |
@@ -274,7 +277,9 @@ Facts a reviewer should know about these components:
 
 - libgcc comes from the build host's GCC, whose version is not pinned. The
   record reproduces the GCC 13.3.0 licence texts. libatomic is not linked.
-- Three Rust packages are under MPL-2.0 only (`epoll`, `fdt`, `option-ext`).
+- Four Rust packages are under MPL-2.0 only: `epoll`, `fdt` and `option-ext`
+  in the Cloud Hypervisor lockfile, and `fortanix-sgx-abi` (an SGX-target
+  package) in the standard library's.
   MPL-2.0 requires the source of the covered files to be available to
   recipients of the executable; the record's conditions point to their
   crates.io archives at the versions the Cargo.lock pins.
@@ -292,17 +297,38 @@ qemu-img digest, so the prebuilt bundle supports raw images only, see
 `ch-remote` and the Linux kernel headers (the launcher includes musl's
 headers only).
 
+The Rust runtime entries come from upstream's release workflow at the tag,
+which builds `cloud-hypervisor-static` for `x86_64-unknown-linux-musl` with
+the Rust 1.89.0 toolchain, and from the binary's `.comment` section, which
+names `rustc 1.89.0 (29483883e 2025-08-04)`. The musl version is the one
+Rust's own build scripts at that tag use for the target. The binary does not
+record it, so the entry assumes the build linked the musl and libunwind that
+Rust ships for the target. The records say what could not be determined: for
+example, the `.comment` section also names the build machine's GCC 15.2.0,
+and whether that GCC's libgcc is linked in is not determined.
+
 ### The Rust packages of Cloud Hypervisor
 
 [`hack/third-party-notices/cloud-hypervisor-crates.json`](../hack/third-party-notices/cloud-hypervisor-crates.json)
-lists every package of the `Cargo.lock` of the Cloud Hypervisor release tag:
-its version, source, the checksum the `Cargo.lock` pins, the licence its
-`Cargo.toml` declares, and its licence, notice and `AUTHORS` files. It is the
-whole lockfile, so it also names packages that the x86-64 Linux build does
-not compile in (Windows import libraries, for example); nothing that is
-compiled in is left out. Generation refuses a package without a licence file
-or whose declared licence cannot be met with the accepted list (an `OR`
-needs one accepted operand, an `AND` all of them).
+lists every package of the `Cargo.lock` of the Cloud Hypervisor release tag,
+and
+[`hack/third-party-notices/rust-std-crates.json`](../hack/third-party-notices/rust-std-crates.json)
+every package of the Rust 1.89.0 `library/Cargo.lock` (the standard library's
+own dependencies). Each entry has its version, source, the checksum the
+`Cargo.lock` pins, the licence its `Cargo.toml` declares, and its licence and
+notice files (`AUTHORS` and `COPYRIGHT` files count as notices). Each list is
+the whole lockfile, so it also names packages that the x86-64 Linux build
+does not compile in (Windows, SGX and UEFI packages, for example). The Rust
+code of the binary is therefore covered by every package of the two
+lockfiles plus the Rust runtime entries above. Generation refuses a package:
+
+- without a licence file. A package whose only legal file is a notice that
+  states its licence needs an entry with a reason in `licenseStatements` of
+  `host-components.json`; the three `r-efi` packages have one;
+- whose declared licence cannot be met with the accepted list (an `OR` needs
+  one accepted operand, an `AND` all of them);
+- that declares an `AND` without a licence file whose text matches each
+  operand.
 
 The list is generated, not written by hand:
 
@@ -310,16 +336,32 @@ The list is generated, not written by hand:
 hack/third-party-notices/update-cloud-hypervisor-crates.sh /tmp/ch-crates
 ```
 
-The script downloads the `Cargo.lock` at the tag's commit and accepts it only
-with its pinned SHA-256, downloads every crates.io package with
-[`hack/fetch-pinned.sh`](../hack/fetch-pinned.sh) and accepts it only with the
-SHA-256 the `Cargo.lock` pins for it, and reads the archives without building
-or running anything. A git package (one) and the five crates.io packages that
-ship no licence file get their licence files from their upstream
-repositories at a pinned commit, each file pinned by SHA-256 in the script;
-the notices say so for each of them. When the Cloud Hypervisor pin moves,
-update `CH_VERSION`, `CH_COMMIT`, `LOCK_SHA256` and those file pins, run the
-script and review the diff.
+For each of the two lockfiles, the script works in three steps:
+
+1. It downloads the lockfile at its tag's commit and accepts it only with its
+   pinned SHA-256.
+2. It downloads every crates.io package with
+   [`hack/fetch-pinned.sh`](../hack/fetch-pinned.sh) and accepts it only with
+   the SHA-256 the lockfile pins for it.
+3. It reads the archives, without building or running anything.
+
+Some licence files come from the packages' upstream repositories at a pinned
+commit, each file pinned by SHA-256 in the script:
+
+- the one git package's files, from its locked commit (the script refuses a
+  pin at any other commit);
+- the files of the crates.io packages that ship none: five in the Cloud
+  Hypervisor lockfile and one in the standard library's.
+
+The notices say so for each of these packages. Both lists are generated in
+the download directory and replace the committed ones only when both
+succeed. When the Cloud Hypervisor pin moves:
+
+1. Update `CH_VERSION`, `CH_COMMIT` and `CH_LOCK_SHA256`.
+2. Update the Rust toolchain of its release workflow: `RUST_VERSION`,
+   `RUST_COMMIT` and `RUST_LOCK_SHA256`.
+3. Update the file pins.
+4. Run the script and review the diff.
 
 ## Helm charts
 

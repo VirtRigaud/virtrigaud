@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-22 21:00] - Development attribution: the Rust runtime of Cloud Hypervisor, stricter crate checks
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/third-party-notices/host-components.json`, `rust-std-crates.json`, `texts/`: the Rust runtime that the upstream Cloud Hypervisor v55.0 binary links and no `Cargo.lock` of Cloud Hypervisor lists. The entries are the Rust 1.89.0 standard library (with every package of its `library/Cargo.lock`, 35 packages and 18 workspace members, and the `compiler_builtins` licence), musl 1.2.3 from Rust's x86_64-unknown-linux-musl target, and LLVM libunwind. They are taken from upstream's release workflow, Rust's build scripts at the tag and the binary's `.comment` section; what could not be determined is stated in the records.
+- `host-components.json` (`licenseStatements`): the three `r-efi` packages, whose only legal file is an `AUTHORS` file that states their licence, are accepted by name with the reason. A stale entry is refused.
+
+### Changed
+- `hack/third-party-notices/cargo.go`, `host.go`: a crate's `AUTHORS` and `COPYRIGHT` files are notices and no longer count as its licence file. A crate that declares `A AND B` needs a licence file matching each operand. A crate archive with more than 64 legal files is refused.
+- `hack/third-party-notices/update-cloud-hypervisor-crates.sh`:
+  - It also regenerates the standard library's crate list.
+  - It resolves a relative download directory against the caller's directory.
+  - It refuses a git package file pinned at a commit other than the locked one.
+  - It replaces the committed lists and texts only after both are generated.
+- `docs/licensing.md`: the Rust runtime entries. The claim of completeness now covers every package of the two lockfiles plus the runtime entries.
+
+### Why
+An independent review found that the upstream static binary also contains the Rust standard library, musl and libunwind of its toolchain. It also found that notice files could stand in for a licence text.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-22 20:00] - Development-artefact tag list, classifier and release-path guards
 **Author:** @wrkode (William Rizzo)
 
