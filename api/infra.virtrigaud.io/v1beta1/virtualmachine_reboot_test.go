@@ -127,9 +127,9 @@ func TestRebootRequestPending(t *testing.T) {
 		// status): the annotation still records the request as acted on.
 		{name: "status lost, annotation records the request", want: at(0), ann: FormatLastRebootRequestedAt(*at(0))},
 		{name: "status lost, a later request", want: at(time.Minute), ann: FormatLastRebootRequestedAt(*at(0)), isPending: true},
-		{name: "annotation later than status", want: at(time.Minute), done: at(0),
-			ann: FormatLastRebootRequestedAt(*at(time.Minute))},
-		{name: "status later than annotation", want: at(time.Minute), done: at(time.Minute),
+		{name: "a set status wins over a later annotation", want: at(time.Minute), done: at(0),
+			ann: FormatLastRebootRequestedAt(*at(time.Minute)), isPending: true},
+		{name: "a set status wins over an earlier annotation", want: at(time.Minute), done: at(time.Minute),
 			ann: FormatLastRebootRequestedAt(*at(0))},
 		{name: "an invalid annotation is ignored", want: at(0), ann: "yesterday", isPending: true},
 	} {

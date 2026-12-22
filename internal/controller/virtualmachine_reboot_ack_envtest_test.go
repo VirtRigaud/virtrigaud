@@ -90,6 +90,39 @@ var _ = Describe("VirtualMachine reboot request across a rollback (envtest)", fu
 		Expect(recordedAt(e.get(), at)).To(BeTrue())
 	})
 
+	It("follows an administrator who moves the status record back, so a far-future value can be recovered from", func() {
+		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+		// A far-future value is recorded as not applied, in the status and
+		// the annotation.
+		future := metav1.NewTime(time.Now().Add(time.Hour).Truncate(time.Second))
+		e.update(func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.RebootRequestedAt = &future })
+		e.reconcile(e.reconciler())
+		Expect(recordedAt(e.get(), future)).To(BeTrue())
+		Expect(e.rebootAckAnnotation()).To(Equal(infravirtrigaudiov1beta1.FormatLastRebootRequestedAt(future)))
+
+		// A new request (later than the creation) asks for nothing yet.
+		now := metav1.NewTime(e.created.Add(2 * time.Second))
+		e.update(func(vm *infravirtrigaudiov1beta1.VirtualMachine) { vm.Spec.RebootRequestedAt = &now })
+		e.reconcile(e.reconciler())
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(BeZero())
+
+		// The administrator sets the status record to the VM's creation
+		// time: the status wins over the annotation, which follows it, and
+		// the request now reboots the VM.
+		created := metav1.NewTime(e.created)
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			fresh := e.get()
+			fresh.Status.LastRebootRequestedAt = &created
+			return k8sClient.Status().Update(ctx, fresh)
+		})).To(Succeed())
+		e.reconcile(e.reconciler())
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1))
+		got := e.get()
+		Expect(recordedAt(got, now)).To(BeTrue())
+		Expect(got.Annotations[infravirtrigaudiov1beta1.VirtualMachineLastRebootRequestedAtAnnotation]).
+			To(Equal(infravirtrigaudiov1beta1.FormatLastRebootRequestedAt(now)))
+	})
+
 	It("backfills the annotation of a VM whose request was recorded by a release that wrote none", func() {
 		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
 		at := e.request(1)

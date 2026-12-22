@@ -42,11 +42,12 @@ func RebootRequestInFuture(at *metav1.Time, now time.Time) bool {
 
 // VirtualMachineLastRebootRequestedAtAnnotation is the durable copy of
 // status.lastRebootRequestedAt, written by the operator (as an RFC 3339 time)
-// once it has recorded a reboot request as acted on. A manager that does not
-// know status.lastRebootRequestedAt (an older release, after a rollback)
-// drops that field when it rewrites the status, but keeps the VirtualMachine's
-// annotations; the annotation then stops a request that was already acted on
-// from being acted on again after the re-upgrade. Written only by the
+// whenever that field is set to a value the annotation does not hold. A
+// manager that does not know status.lastRebootRequestedAt (an older release,
+// after a rollback) drops that field when it rewrites the status, but keeps
+// the VirtualMachine's annotations; while the field is absent the annotation
+// stands in for it (LastRebootRequestHandled), so a request that was already
+// acted on is not acted on again after the re-upgrade. Written only by the
 // operator.
 const VirtualMachineLastRebootRequestedAtAnnotation = "virtrigaud.io/last-reboot-requested-at"
 
@@ -73,16 +74,17 @@ func FormatLastRebootRequestedAt(at metav1.Time) string {
 	return at.UTC().Format(time.RFC3339)
 }
 
-// LastRebootRequestHandled returns the latest reboot request the operator has
-// recorded as acted on: status.lastRebootRequestedAt or the
-// VirtualMachineLastRebootRequestedAtAnnotation, whichever is later; nil when
-// neither is set.
+// LastRebootRequestHandled returns the reboot request the operator last
+// recorded as acted on: status.lastRebootRequestedAt when it is set,
+// otherwise its durable copy in VirtualMachineLastRebootRequestedAtAnnotation
+// (the status lost the field); nil when neither is set. A set status field
+// always wins, so an administrator who moves it back (to recover from a
+// far-future request) is not overridden by the annotation.
 func LastRebootRequestHandled(vm *VirtualMachine) *metav1.Time {
-	done := vm.Status.LastRebootRequestedAt
-	if ann := LastRebootRequestedAtAnnotation(vm); ann != nil && (done == nil || ann.After(done.Time)) {
-		return ann
+	if done := vm.Status.LastRebootRequestedAt; done != nil {
+		return done
 	}
-	return done
+	return LastRebootRequestedAtAnnotation(vm)
 }
 
 // RebootRequestPending reports whether vm's spec.rebootRequestedAt asks for a
