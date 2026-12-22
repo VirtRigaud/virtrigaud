@@ -215,6 +215,11 @@ for p in "${PROGRAMS[@]}"; do
     # preview's features at start.
     go version -m "${bin}" | grep -q -E "^[[:space:]]+build[[:space:]]+-tags=(.*,)?${TAG}(,.*)?$" ||
         die "${bin##*/} is not a ${TAG} build"
+    # -buildvcs=true must have stamped this commit. The Go toolchain stamps
+    # nothing, without an error, in a linked git worktree; the binary would
+    # then differ from one built in a clone.
+    go version -m "${bin}" | grep -q -E "^[[:space:]]+build[[:space:]]+vcs.revision=${COMMIT}$" ||
+        die "${bin##*/} carries no stamp of commit ${COMMIT}; build in a clone (git clone), not a linked git worktree"
 done
 
 check_never "${OUT}"

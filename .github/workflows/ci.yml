@@ -126,11 +126,14 @@ jobs:
           REPRO_VERSION: v0.5.0-beta.1
         run: |
           set -euo pipefail
-          git worktree add --detach "${RUNNER_TEMP}/repro-b" HEAD
+          # A clone, not a linked worktree: the Go toolchain stamps no commit
+          # in a worktree. The second build uses a fresh build cache.
+          git clone --quiet --no-hardlinks . "${RUNNER_TEMP}/repro-b"
+          git -C "${RUNNER_TEMP}/repro-b" checkout --quiet "$(git rev-parse HEAD)"
           bash hack/build-dev-preview.sh --release-mode "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-a"
-          (cd "${RUNNER_TEMP}/repro-b" && bash hack/build-dev-preview.sh --release-mode "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-b")
+          (cd "${RUNNER_TEMP}/repro-b" && GOCACHE="${RUNNER_TEMP}/repro-gocache-b" bash hack/build-dev-preview.sh --release-mode "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-b")
           bash hack/build-dev-preview.sh --compare "${RUNNER_TEMP}/repro-out-a" "${RUNNER_TEMP}/repro-out-b"
-          git worktree remove --force "${RUNNER_TEMP}/repro-b"
+          rm -rf "${RUNNER_TEMP}/repro-b" "${RUNNER_TEMP}/repro-gocache-b"
 
       # Everything but the controller package (hack/test-dev.sh, scope
       # `rest`); the controller package runs in the shards of the job below.

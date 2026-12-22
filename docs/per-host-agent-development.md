@@ -21,7 +21,8 @@ make target builds `vrtg-agent` (a test in `cmd/vrtg-agent` checks the
 release workflow, the CI workflow and the `Makefile`).
 `hack/build-dev-preview.sh` builds it, with the other development-build
 programs of a technology preview, on your own machine and publishes nothing
-(see [Releasing: prereleases](../RELEASING.md#prereleases)). The Provider that
+(see [Releasing: prereleases](../RELEASING.md#prereleases)); the same commit
+gives the same bytes in any directory, and `--compare` checks two builds. The Provider that
 routes to it, also for development builds only, is described in
 [`clustered-agent-provider-development.md`](clustered-agent-provider-development.md).
 

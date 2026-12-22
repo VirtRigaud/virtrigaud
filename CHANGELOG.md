@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-22 18:00] - Reproducible development preview builds and a compare mode
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/build-dev-preview.sh`: `--compare DIR_A DIR_B` compares the `checksums-dev.txt` of two output directories and prints the first program whose digest differs (programs in build order, then the other files); it exits 0 only when every digest is identical. `--check-dir DIR` checks that a directory holds none of the programs the preview never ships (qemu-img, Cloud Hypervisor, launcher, host helper). `--release-mode` refuses a working tree with uncommitted or untracked files; without it the tree is only reported, as before.
+- `hack/build-dev-preview_test.sh`: tests of the usage errors, the refusals (stable version, Go version other than `go.mod`'s, dirty tree in release mode), the never-shipped programs and `--compare` on synthetic directories. Nothing is built.
+- `.github/workflows/ci.yml`: the development-build test job builds the preview twice, in two clones with separate build caches, and runs `--compare`.
+
+### Changed
+- `hack/build-dev-preview.sh`: the Go toolchain is pinned to the `go` line of `go.mod` (`GOTOOLCHAIN=local`; another version is refused); `GOFLAGS`, `GOEXPERIMENT`, `GOWORK` and the other environment that changes the output are cleared (`GOAMD64=v1`); programs are built with `-trimpath -buildvcs=true`, and the script refuses a binary that carries no stamp of the commit (the Go toolchain stamps nothing in a linked git worktree; build in a clone). The info file is now `BUILD-INFO-dev.txt` (was `BUILD-INFO.txt`) and records the pins.
+- `hack/release-tag_test.sh`: the CI workflow's development-build test job, and only it, may run the preview build.
+- `RELEASING.md`, `docs/per-host-agent-development.md`: the reproducibility of the development builds, the clone requirement and `--compare`.
+
+### Why
+A development build that cannot be rebuilt to the same bytes cannot be verified by the people who run it. Two builds of one commit, in two directories with separate build caches, gave identical digests for all five programs.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-22 15:00] - Source-only release mode, for v0.5.0-beta.1
 **Author:** @wrkode (William Rizzo)
 

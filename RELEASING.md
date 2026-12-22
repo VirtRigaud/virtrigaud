@@ -157,6 +157,20 @@ the tag with `hack/build-dev-preview.sh`; nothing publishes those builds. See
 the [v0.5.0-beta.1 checklist](docs/release-notes/v0.5.0-beta.1-checklist.md)
 for the checks of a prerelease run.
 
+The development builds are reproducible. `hack/build-dev-preview.sh` pins the
+Go toolchain to the `go` line of `go.mod` (it refuses any other version),
+clears `GOFLAGS` and the other environment that changes the output, and builds
+with `-trimpath -buildvcs=true`, so one commit gives the same bytes in any
+directory. Build in a clone, not a linked `git worktree`: the Go toolchain
+stamps no commit in a worktree and the script refuses such a build. With
+`--release-mode` it also refuses a working tree with uncommitted or untracked
+files. To check two builds of one commit, run
+`hack/build-dev-preview.sh --compare OUT_A OUT_B`: it prints the first program
+whose digest in `checksums-dev.txt` differs, and exits 0 only when every digest
+is identical. `BUILD-INFO-dev.txt` records the pins. The CI workflow's
+development-build test job builds twice, in two clones with separate build
+caches, and compares.
+
 ## Release artefacts
 
 | Artefact | Where |
