@@ -40,15 +40,18 @@ func RebootRequestInFuture(at *metav1.Time, now time.Time) bool {
 	return at != nil && at.After(now.Add(RebootRequestMaxFutureSkew))
 }
 
-// VirtualMachineLastRebootRequestedAtAnnotation is the durable copy of
-// status.lastRebootRequestedAt, written by the operator (as an RFC 3339 time)
-// whenever that field is set to a value the annotation does not hold. A
-// manager that does not know status.lastRebootRequestedAt (an older release,
-// after a rollback) drops that field when it rewrites the status, but keeps
-// the VirtualMachine's annotations; while the field is absent the annotation
-// stands in for it (LastRebootRequestHandled), so a request that was already
-// acted on is not acted on again after the re-upgrade. Written only by the
-// operator.
+// VirtualMachineLastRebootRequestedAtAnnotation is the operator's durable
+// record of the latest reboot request it has taken up: the later of
+// status.lastRebootRequestedAt and status.rebootInProgress.requestedAt
+// (RebootRecordOf), as an RFC 3339 time. The operator writes it before it
+// sends a reboot, so no reboot is ever sent for a request the annotation does
+// not cover. A manager that does not know those status fields (an older
+// release, after a rollback) drops them when it rewrites the status, but keeps
+// the VirtualMachine's annotations; while both fields are absent the
+// annotation stands in for them (LastRebootRequestHandled), so a request that
+// was taken up is never acted on again after the re-upgrade. Written only by
+// the operator; the VirtualMachine webhook refuses any other value
+// (ValidateRebootRecordAnnotation).
 const VirtualMachineLastRebootRequestedAtAnnotation = "virtrigaud.io/last-reboot-requested-at"
 
 // LastRebootRequestedAtAnnotation returns the time vm's
@@ -74,32 +77,114 @@ func FormatLastRebootRequestedAt(at metav1.Time) string {
 	return at.UTC().Format(time.RFC3339)
 }
 
-// LastRebootRequestHandled returns the reboot request the operator last
-// recorded as acted on: status.lastRebootRequestedAt when it is set,
-// otherwise its durable copy in VirtualMachineLastRebootRequestedAtAnnotation
-// (the status lost the field); nil when neither is set. A set status field
-// always wins, so an administrator who moves it back (to recover from a
-// far-future request) is not overridden by the annotation.
-func LastRebootRequestHandled(vm *VirtualMachine) *metav1.Time {
-	if done := vm.Status.LastRebootRequestedAt; done != nil {
-		return done
+// RebootRecordOf returns the latest reboot request status records as taken
+// up: the later of status.lastRebootRequestedAt and
+// status.rebootInProgress.requestedAt; nil when neither is set.
+func RebootRecordOf(status *VirtualMachineStatus) *metav1.Time {
+	last := status.LastRebootRequestedAt
+	if rec := status.RebootInProgress; rec != nil && (last == nil || rec.RequestedAt.After(last.Time)) {
+		at := rec.RequestedAt
+		return &at
 	}
-	return LastRebootRequestedAtAnnotation(vm)
+	return last
+}
+
+// RebootRecordInStatus reports whether vm's status holds a reboot record
+// (status.lastRebootRequestedAt or status.rebootInProgress). While it does,
+// the status is authoritative and the annotation is only its copy.
+func RebootRecordInStatus(vm *VirtualMachine) bool {
+	return vm.Status.LastRebootRequestedAt != nil || vm.Status.RebootInProgress != nil
+}
+
+// UsableRebootRecordAnnotation returns the request vm's
+// VirtualMachineLastRebootRequestedAtAnnotation records when it may stand in
+// for a status without a reboot record: nil when it is absent, not an RFC 3339
+// time, or more than RebootRequestMaxFutureSkew after now while it is not
+// spec.rebootRequestedAt itself (the operator records a far-future request,
+// as RebootNotAppliedFuture, with exactly that value). Any other far-future
+// value would suppress every request up to it, bypassing the future-skew
+// guard.
+func UsableRebootRecordAnnotation(vm *VirtualMachine, now time.Time) *metav1.Time {
+	ann := LastRebootRequestedAtAnnotation(vm)
+	if ann == nil {
+		return nil
+	}
+	if RebootRequestInFuture(ann, now) && (vm.Spec.RebootRequestedAt == nil || !ann.Equal(vm.Spec.RebootRequestedAt)) {
+		return nil
+	}
+	return ann
+}
+
+// LastRebootRequestHandled returns the reboot request the operator last
+// recorded as acted on: status.lastRebootRequestedAt while the status holds a
+// reboot record (RebootRecordInStatus; a set status always wins, so an
+// administrator who moves it back to recover from a far-future request is not
+// overridden), otherwise the annotation's request
+// (UsableRebootRecordAnnotation: the status lost its record); nil when
+// neither applies.
+func LastRebootRequestHandled(vm *VirtualMachine, now time.Time) *metav1.Time {
+	if RebootRecordInStatus(vm) {
+		return vm.Status.LastRebootRequestedAt
+	}
+	return UsableRebootRecordAnnotation(vm, now)
 }
 
 // RebootRequestPending reports whether vm's spec.rebootRequestedAt asks for a
 // reboot the operator has not acted on: it is set and later than the request
-// last acted on (LastRebootRequestHandled: status.lastRebootRequestedAt or its
-// durable copy in VirtualMachineLastRebootRequestedAtAnnotation), or nothing
-// was acted on. A value equal to the one acted on, or earlier (the time moved
-// backwards), asks for nothing.
-func RebootRequestPending(vm *VirtualMachine) bool {
+// last acted on (LastRebootRequestHandled, at now), or nothing was acted on. A
+// value equal to the one acted on, or earlier (the time moved backwards),
+// asks for nothing.
+func RebootRequestPending(vm *VirtualMachine, now time.Time) bool {
 	want := vm.Spec.RebootRequestedAt
 	if want == nil {
 		return false
 	}
-	done := LastRebootRequestHandled(vm)
+	done := LastRebootRequestHandled(vm, now)
 	return done == nil || want.After(done.Time)
+}
+
+// ExpectedRebootRecordAnnotation is the VirtualMachineLastRebootRequestedAtAnnotation
+// value the operator keeps for status: FormatLastRebootRequestedAt of
+// RebootRecordOf, or absent (ok false) when status holds no reboot record.
+func ExpectedRebootRecordAnnotation(status *VirtualMachineStatus) (value string, ok bool) {
+	at := RebootRecordOf(status)
+	if at == nil {
+		return "", false
+	}
+	return FormatLastRebootRequestedAt(*at), true
+}
+
+// ValidateRebootRecordAnnotation returns the field error of a
+// VirtualMachineLastRebootRequestedAtAnnotation that vm sets, changes or
+// removes from old (nil on create). On create, a value more than
+// RebootRequestMaxFutureSkew after now is refused. On update the annotation
+// may be kept unchanged, whatever it is (an older manager's Update carries it
+// as it read it), or set to the value the operator keeps for the stored status
+// (ExpectedRebootRecordAnnotation of old's status; removed when that status
+// holds no record). Anything else is refused, so only the operator's copy of
+// the stored record can be written.
+func ValidateRebootRecordAnnotation(old, vm *VirtualMachine, now time.Time) *field.Error {
+	path := field.NewPath("metadata", "annotations").Key(VirtualMachineLastRebootRequestedAtAnnotation)
+	v, set := vm.Annotations[VirtualMachineLastRebootRequestedAtAnnotation]
+	if old == nil {
+		if set && RebootRequestInFuture(LastRebootRequestedAtAnnotation(vm), now) {
+			return field.Invalid(path, v, fmt.Sprintf("is more than %s in the future", RebootRequestMaxFutureSkew))
+		}
+		return nil
+	}
+	oldV, oldSet := old.Annotations[VirtualMachineLastRebootRequestedAtAnnotation]
+	if set == oldSet && v == oldV {
+		return nil
+	}
+	want, wantSet := ExpectedRebootRecordAnnotation(&old.Status)
+	if set == wantSet && v == want {
+		return nil
+	}
+	if !wantSet {
+		return field.Forbidden(path, "is written only by the operator; the status records no reboot request, so it may only be removed")
+	}
+	return field.Forbidden(path, fmt.Sprintf("is written only by the operator; it may only be set to %s, "+
+		"the reboot request the status records", want))
 }
 
 // ValidateRebootRequest returns the field error of a spec.rebootRequestedAt

@@ -37,6 +37,10 @@ import (
 //     applied: a value set, or changed, to more than
 //     RebootRequestMaxFutureSkew in the future is refused. It needs the
 //     current time.
+//   - The reboot record annotation (ValidateRebootRecordAnnotation), always
+//     applied: on create a far-future value is refused; on update it may
+//     only be kept, or set to the operator's copy of the stored status
+//     record. It needs the current time and the stored status.
 //   - The disk-size limit (diskSizeErrors), applied only when the
 //     administrator set one (--max-disk-size, Helm manager.maxDiskSize): a
 //     spec.disks entry created above it, or grown beyond it, is refused. It
@@ -156,7 +160,8 @@ func (v *VirtualMachineValidator) ValidateDelete(_ context.Context, _ *VirtualMa
 	return nil, nil
 }
 
-// validate checks vm's spec.rebootRequestedAt against the clock, its
+// validate checks vm's spec.rebootRequestedAt against the clock, its reboot
+// record annotation (ValidateRebootRecordAnnotation), its
 // spec.disks against the ceiling (if any) and its gateways (gatewayErrors);
 // old (nil on create) supplies the
 // reboot request and the disk sizes it already had.
@@ -168,6 +173,9 @@ func (v *VirtualMachineValidator) validate(ctx context.Context, old, vm *Virtual
 	errs := v.diskSizeErrors(old, vm)
 	errs = append(errs, v.gatewayErrors(ctx, old, vm)...)
 	if ferr := ValidateRebootRequest(old, vm, now()); ferr != nil {
+		errs = append(errs, ferr)
+	}
+	if ferr := ValidateRebootRecordAnnotation(old, vm, now()); ferr != nil {
 		errs = append(errs, ferr)
 	}
 	if len(errs) == 0 {

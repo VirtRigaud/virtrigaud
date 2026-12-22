@@ -111,11 +111,12 @@ func TestValidateRebootRequest_WithDiskErrors(t *testing.T) {
 func TestRebootRequestPending(t *testing.T) {
 	at := func(d time.Duration) *metav1.Time { v := metav1.NewTime(rebootTestNow.Add(d)); return &v }
 	for _, tc := range []struct {
-		name      string
-		want      *metav1.Time
-		done      *metav1.Time
-		ann       string // the durable record (annotation); "" = absent
-		isPending bool
+		name       string
+		want       *metav1.Time
+		done       *metav1.Time
+		ann        string // the durable record (annotation); "" = absent
+		inProgress *metav1.Time
+		isPending  bool
 	}{
 		{name: "no request"},
 		{name: "no request, one acted on", done: at(0)},
@@ -132,14 +133,29 @@ func TestRebootRequestPending(t *testing.T) {
 		{name: "a set status wins over an earlier annotation", want: at(time.Minute), done: at(time.Minute),
 			ann: FormatLastRebootRequestedAt(*at(0))},
 		{name: "an invalid annotation is ignored", want: at(0), ann: "yesterday", isPending: true},
+		// The future-skew guard: a far-future annotation suppresses nothing,
+		// unless it is the request itself (recorded RebootNotAppliedFuture).
+		{name: "status lost, a far-future annotation is ignored", want: at(0),
+			ann: FormatLastRebootRequestedAt(*at(time.Hour)), isPending: true},
+		{name: "status lost, a far-future annotation that is the request", want: at(time.Hour),
+			ann: FormatLastRebootRequestedAt(*at(time.Hour))},
+		{name: "status lost, an annotation within the skew counts", want: at(0),
+			ann: FormatLastRebootRequestedAt(*at(RebootRequestMaxFutureSkew))},
+		// A reboot in progress is a status record: the annotation is not
+		// consulted, and the controller resolves the record.
+		{name: "a reboot in progress keeps the status authoritative", want: at(0), inProgress: at(0),
+			ann: FormatLastRebootRequestedAt(*at(0)), isPending: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := &VirtualMachine{}
 			vm.Spec.RebootRequestedAt, vm.Status.LastRebootRequestedAt = tc.want, tc.done
+			if tc.inProgress != nil {
+				vm.Status.RebootInProgress = &RebootInProgress{RequestedAt: *tc.inProgress}
+			}
 			if tc.ann != "" {
 				vm.Annotations = map[string]string{VirtualMachineLastRebootRequestedAtAnnotation: tc.ann}
 			}
-			if got := RebootRequestPending(vm); got != tc.isPending {
+			if got := RebootRequestPending(vm, rebootTestNow); got != tc.isPending {
 				t.Fatalf("RebootRequestPending = %t, want %t", got, tc.isPending)
 			}
 		})
@@ -149,5 +165,88 @@ func TestRebootRequestPending(t *testing.T) {
 	}
 	if !RebootRequestInFuture(at(RebootRequestMaxFutureSkew+time.Second), rebootTestNow) {
 		t.Fatal("beyond the skew is in the future")
+	}
+}
+
+// TestValidateRebootRecordAnnotation_Webhook pins the webhook rule on the
+// reboot record annotation: refused on create when far in the future; on
+// update kept unchanged, or set to (or removed for) the operator's copy of
+// the stored status record, and nothing else. Every write the operator
+// makes passes: the pre-send write (stored status holding
+// status.rebootInProgress), the write after the request is recorded, the
+// backfill, the lowering after an administrator or an unperformed reboot
+// cleared the newer record, and the removal of an ignored value.
+func TestValidateRebootRecordAnnotation_Webhook(t *testing.T) {
+	ctx := context.Background()
+	v := &VirtualMachineValidator{Now: func() time.Time { return rebootTestNow }}
+	at := func(d time.Duration) metav1.Time { return metav1.NewTime(rebootTestNow.Add(d)) }
+	withAnn := func(vm *VirtualMachine, val string) *VirtualMachine {
+		vm = vm.DeepCopy()
+		vm.Annotations = map[string]string{VirtualMachineLastRebootRequestedAtAnnotation: val}
+		return vm
+	}
+	base := vmRebootAt(nil)
+	last, inFlight := at(-time.Hour), at(-time.Minute)
+
+	stored := func(last, inProgress *metav1.Time) *VirtualMachine {
+		vm := base.DeepCopy()
+		vm.Status.LastRebootRequestedAt = last
+		if inProgress != nil {
+			vm.Status.RebootInProgress = &RebootInProgress{RequestedAt: *inProgress}
+		}
+		return vm
+	}
+	for _, tc := range []struct {
+		name    string
+		old     *VirtualMachine // nil = create
+		new     *VirtualMachine
+		refused bool
+	}{
+		{name: "create without it", new: base},
+		{name: "create with a past value", new: withAnn(base, FormatLastRebootRequestedAt(at(-time.Hour)))},
+		{name: "create with a far-future value", new: withAnn(base, FormatLastRebootRequestedAt(at(time.Hour))), refused: true},
+		{name: "pre-send write: stored status holds the reboot in progress",
+			old: stored(&last, &inFlight), new: withAnn(stored(&last, &inFlight), FormatLastRebootRequestedAt(inFlight))},
+		{name: "after the request is recorded", old: withAnn(stored(&inFlight, nil), FormatLastRebootRequestedAt(inFlight)),
+			new: withAnn(stored(&inFlight, nil), FormatLastRebootRequestedAt(inFlight))},
+		{name: "backfill from the status", old: stored(&last, nil), new: withAnn(stored(&last, nil), FormatLastRebootRequestedAt(last))},
+		{name: "lowered to the stored status", old: withAnn(stored(&last, nil), FormatLastRebootRequestedAt(inFlight)),
+			new: withAnn(stored(&last, nil), FormatLastRebootRequestedAt(last))},
+		{name: "removed when the status records nothing", old: withAnn(stored(nil, nil), "garbage"), new: stored(nil, nil)},
+		{name: "unchanged, whatever it is (an older manager's Update)", old: withAnn(stored(nil, nil), FormatLastRebootRequestedAt(at(time.Hour))),
+			new: withAnn(stored(nil, nil), FormatLastRebootRequestedAt(at(time.Hour)))},
+		{name: "an owner setting another value", old: stored(&last, nil),
+			new: withAnn(stored(&last, nil), FormatLastRebootRequestedAt(at(time.Hour))), refused: true},
+		{name: "an owner setting it while the status records nothing", old: stored(nil, nil),
+			new: withAnn(stored(nil, nil), FormatLastRebootRequestedAt(last)), refused: true},
+		{name: "an owner removing it while the status records a request",
+			old: withAnn(stored(&last, nil), FormatLastRebootRequestedAt(last)), new: stored(&last, nil), refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.old == nil {
+				_, err = v.ValidateCreate(ctx, tc.new)
+			} else {
+				_, err = v.ValidateUpdate(ctx, tc.old, tc.new)
+			}
+			if tc.refused {
+				if err == nil || !apierrors.IsInvalid(err) ||
+					!strings.Contains(err.Error(), VirtualMachineLastRebootRequestedAtAnnotation) {
+					t.Fatalf("want a refusal naming the annotation, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("want admitted, got %v", err)
+			}
+		})
+	}
+
+	// An update of a VM being deleted is always admitted.
+	deleting := withAnn(stored(&last, nil), FormatLastRebootRequestedAt(last))
+	now := metav1.NewTime(rebootTestNow)
+	deleting.DeletionTimestamp = &now
+	if _, err := v.ValidateUpdate(ctx, deleting, stored(&last, nil)); err != nil {
+		t.Fatalf("an update of a VM being deleted is admitted, got %v", err)
 	}
 }

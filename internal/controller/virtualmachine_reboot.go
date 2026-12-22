@@ -74,9 +74,11 @@ import (
 //
 // status.lastRebootRequestedAt is written only once the reboot completed,
 // was definitely refused, or its outcome cannot be learned, and never moves
-// backwards. It is copied to an annotation, from which a status rewritten by
-// a manager that does not know the field is restored (syncRebootAck), so a
-// request acted on is never acted on again after a rollback and re-upgrade. A request whose reboot the Provider proved it did not perform
+// backwards. Before a reboot is sent, the request is also written to an
+// annotation (recordRebootIntent); a status that a manager unaware of these
+// fields rewrote without them is restored from it (syncRebootAck), so no
+// request whose reboot was sent is sent again after a rollback and
+// re-upgrade. A request whose reboot the Provider proved it did not perform
 // (IsNothingDone) is kept and sent again after a backoff, until it expires.
 // A stale copy of the VM never decides an outcome: a record without a task is
 // confirmed with the API server first (rebootAnswerLost), and a conflicting
@@ -308,7 +310,7 @@ func (r *VirtualMachineReconciler) writeRebootStatus(ctx context.Context, vm *in
 		if err != nil {
 			return fmt.Errorf("record the reboot request of VirtualMachine %s/%s: %w", vm.Namespace, vm.Name, err)
 		}
-		r.noteRebootAck(ctx, vm)
+		// writeStatus brought the annotation in line (noteRebootAck).
 		return nil
 	}
 	baseline, ok := rebootBaselineOf(ctx, vm)
@@ -486,7 +488,7 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		// request is decided again below and the record reused.
 	}
 
-	if !infravirtrigaudiov1beta1.RebootRequestPending(vm) {
+	if !infravirtrigaudiov1beta1.RebootRequestPending(vm, r.now()) {
 		if rec != nil {
 			// The request changed to a value that asks for nothing before
 			// its attempt was written: nothing was sent, the record goes.
@@ -551,6 +553,12 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		}
 		r.recordEvent(vm, corev1.EventTypeNormal, k8s.ReasonRebootInProgress, rebootEventMessages[k8s.ReasonRebootInProgress])
 	}
+	// The annotation must cover the request before anything is sent, so a
+	// status later rewritten without its reboot record never lets it be
+	// sent again (syncRebootAck).
+	if err := r.recordRebootIntent(ctx, vm); err != nil {
+		return r.dropUnsentReboot(ctx, vm, err)
+	}
 	// A status write replaces vm's status with the stored one: the record is
 	// read back from it, and a copy is what the senders read.
 	rec = vm.Status.RebootInProgress.DeepCopy()
@@ -559,6 +567,27 @@ func (r *VirtualMachineReconciler) reconcileReboot(ctx context.Context, vm *infr
 		return r.startIdentityReboot(ctx, vm, providerCR, provider, ref, rec)
 	}
 	return r.sendReboot(ctx, vm, provider, ref, rec)
+}
+
+// dropUnsentReboot handles an annotation write (recordRebootIntent) that
+// failed with err before the recorded reboot was sent. Nothing was sent, so
+// the record is cleared in this reconcile (with the conflict-safe
+// writeRebootStatus) and the request is decided again later: left in place,
+// a record without a task would be resolved as RebootOutcomeUnknown for a
+// reboot that was never sent. If the clear cannot be stored either, that is
+// what happens: the request is recorded RebootOutcomeUnknown and still never
+// sent without the annotation covering it.
+func (r *VirtualMachineReconciler) dropUnsentReboot(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	err error) (ctrl.Result, bool, error) {
+	log.FromContext(ctx).Info("Could not record the reboot request as an annotation before sending it; nothing was sent, "+
+		"it is decided again later", "error", err.Error())
+	vm.Status.RebootInProgress = nil
+	setRebootConditionMessage(vm, metav1.ConditionTrue, k8s.ReasonRebootWaiting,
+		"The reboot request could not be recorded before sending it; nothing was sent, and it is decided again shortly")
+	if werr := r.writeRebootStatus(ctx, vm); werr != nil {
+		log.FromContext(ctx).Info("Could not clear the unsent reboot record", "error", werr.Error())
+	}
+	return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, true, nil
 }
 
 // rebootNotSent decides a pending request want that is not sent now: the

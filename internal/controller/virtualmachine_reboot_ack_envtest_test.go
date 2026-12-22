@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 )
 
@@ -64,6 +65,8 @@ var _ = Describe("VirtualMachine reboot request across a rollback (envtest)", fu
 		}
 		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1), "the handled request is not replayed")
 		Expect(recordedAt(e.get(), first)).To(BeTrue(), "the status record is restored from the annotation")
+		Expect(rebootReason(e.get())).To(Equal(k8s.ReasonRebootCompleted), "the surviving final reason is kept")
+		Expect(e.hasEvent(k8s.ReasonRebootRecordRestored)).To(BeTrue())
 
 		// A request made later still reboots the VM, once.
 		second := e.request(2)
@@ -88,6 +91,24 @@ var _ = Describe("VirtualMachine reboot request across a rollback (envtest)", fu
 		e.reconcile(e.reconciler())
 		Expect(e.rp.count(contracts.PowerOpReboot)).To(BeZero(), "the annotation records the request as acted on")
 		Expect(recordedAt(e.get(), at)).To(BeTrue())
+		Expect(rebootReason(e.get())).To(Equal(k8s.ReasonRebootOutcomeUnknown), "no surviving condition: the outcome is unknown")
+		Expect(e.hasEvent(k8s.ReasonRebootRecordRestored)).To(BeTrue())
+	})
+
+	It("ignores and removes a far-future annotation that is not the request, with a Warning", func() {
+		e := newRebootEnv(infravirtrigaudiov1beta1.PowerStateOn, contracts.PowerStateOn)
+		at := metav1.NewTime(e.created.Add(time.Second))
+		future := infravirtrigaudiov1beta1.FormatLastRebootRequestedAt(metav1.NewTime(time.Now().Add(time.Hour)))
+		e.update(func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+			vm.Spec.RebootRequestedAt = &at
+			vm.Annotations = map[string]string{infravirtrigaudiov1beta1.VirtualMachineLastRebootRequestedAtAnnotation: future}
+		})
+		e.reconcile(e.reconciler())
+		Expect(e.hasEvent(k8s.ReasonRebootRecordIgnored)).To(BeTrue())
+		e.reconcile(e.reconciler())
+		Expect(e.rp.count(contracts.PowerOpReboot)).To(Equal(1), "the far-future value suppresses nothing")
+		Expect(recordedAt(e.get(), at)).To(BeTrue())
+		Expect(e.rebootAckAnnotation()).To(Equal(infravirtrigaudiov1beta1.FormatLastRebootRequestedAt(at)))
 	})
 
 	It("follows an administrator who moves the status record back, so a far-future value can be recovered from", func() {
