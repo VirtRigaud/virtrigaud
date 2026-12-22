@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-22 02:55] - A VM reboot that was sent is not sent again after a rollback and re-upgrade; chart notes restored
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_reboot.go`, `internal/controller/virtualmachine_reboot_ack.go`, `internal/controller/virtualmachine_reboot.go`, `internal/controller/virtualmachine_controller.go`: a reboot request (`spec.rebootRequestedAt`) whose reboot was sent is no longer sent again when the VM's status lost its reboot record. A manager that does not know `status.lastRebootRequestedAt` and `status.rebootInProgress` (v0.4.3, after a rollback) drops them when it rewrites the status, while the request stays in the spec. After the re-upgrade the VM was rebooted a second time, unless the request was older than `--reboot-request-max-age`. The manager now keeps an intent record in the annotation `virtrigaud.io/last-reboot-requested-at` (`VirtualMachineLastRebootRequestedAtAnnotation`), which an older manager keeps. The record is the later of the two status requests (`RebootRecordOf`). It is written with an optimistic-lock metadata patch after `status.rebootInProgress` is stored and before the reboot is sent (`recordRebootIntent`). If that patch fails, nothing is sent and the record is cleared in the same reconcile, so the request is decided again; left in place, the record would be resolved as `RebootOutcomeUnknown`. Before any reboot request is decided, a status with neither field is restored from the annotation, and that request is never acted on again. Unless the surviving `RebootRequested` condition shows a final reason, it is recorded as `RebootOutcomeUnknown` with its Warning event. If the restore cannot be written, the reconcile stops and nothing is sent. A status that holds a record always wins: the annotation is rewritten from it whenever it differs, which backfills VMs handled by a build that wrote none and follows an administrator who moves the record back. A request later than the recorded one still reboots the VM once. `RebootRequestPending` now takes the current time.
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_reboot.go`, `internal/controller/virtualmachine_reboot_ack.go`: an annotation more than five minutes in the future that is not `spec.rebootRequestedAt` itself is ignored and removed (`UsableRebootRecordAnnotation`), so it cannot bypass the future-skew guard. An unparseable value is treated the same way.
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_webhook.go`: the VirtualMachine webhook refuses, on create, a far-future annotation that is not `spec.rebootRequestedAt` itself. On update it admits the annotation unchanged, removed, or set to the operator's value for the stored status, and refuses any other value (`ValidateRebootRecordAnnotation`). An unchanged value is always admitted, so updates by an older manager pass. A removal is always admitted, so replace-style writes (`kubectl replace`, a GitOps replace) do not fail; the operator writes the annotation again on the VM's next reconcile and before any reboot it sends.
+- `internal/controller/virtualmachine_controller.go`: a change of only this annotation on a VM being deleted no longer triggers a reconcile.
+- `internal/controller/provider_inuse.go`: a Provider that is already gone when its in-use finalizer is removed is released, instead of logging a `Reconciler error` ("remove in-use finalizer ... not found").
+- `charts/virtrigaud/templates/NOTES.txt`: the install and upgrade notes are back: release and namespace, the manager and CRD upgrade images, and on an upgrade the image-namespace notice (images from v0.4.3 are under `ghcr.io/virtrigaud/virtrigaud/`). The host-enrolment warning is kept.
+- `docs/vm-reboot.md`: document the annotation as an intent record, the restore, the backfill, the future-skew rule and the webhook rule, what a user who can patch the VM can do with the annotation, and the far-future recovery. That recovery now moves the status value back instead of clearing it, because a cleared value is restored from the annotation.
+- `docs/upgrading.md`: the rollback to v0.4.3 says which reboot fields v0.4.3 drops, that a reboot that was sent is not sent again after the re-upgrade (a reboot still in progress is recorded `RebootOutcomeUnknown`), and that a reboot requested while rolled back runs once after the re-upgrade if it is still within `--reboot-request-max-age`.
+
+### Added
+- `internal/k8s/conditions.go`: Warning event reasons `RebootRecordRestored` (a status reboot record restored from the annotation, with its value) and `RebootRecordIgnored` (an unparseable or far-future annotation, with its value).
+
+### Why
+In a rollback rehearsal (install v0.4.3, upgrade, reboot a VM, roll back, upgrade again) the VM was rebooted a second time for a request that had already been acted on, because the only record of it was a status field the older manager drops. The record is now written before the reboot is sent, so the at-most-once guarantee also holds for a reboot in flight at the rollback and across a crash between writes.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 23:47] - An in-flight operation waits for its host's network report instead of turning Failed (development builds only)
 **Author:** @wrkode (William Rizzo)
 

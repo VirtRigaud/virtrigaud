@@ -1,5 +1,23 @@
+VirtRigaud {{ .Chart.AppVersion }} ({{ .Release.Name }}, namespace {{ .Release.Namespace }}).
+
+Manager image:
+  {{ .Values.global.imageRegistry }}/{{ .Values.manager.image.repository }}:{{ .Values.manager.image.tag | default .Chart.AppVersion }}
+{{- if .Values.crdUpgrade.enabled }}
+CRD upgrade image:
+  {{ .Values.crdUpgrade.image.repository }}:{{ .Values.crdUpgrade.image.tag }}
+{{- end }}
+{{- if .Release.IsUpgrade }}
+
+Image namespace: from v0.4.3 the images are published under
+ghcr.io/virtrigaud/virtrigaud/. Images up to v0.4.2 stay under
+ghcr.io/projectbeskar/virtrigaud/, which receives no newer image. This
+upgrade uses the repositories shown above; a repository you pinned to the
+previous namespace must be changed (docs/upgrading.md, "Upgrading from
+v0.4.2 to v0.4.3").
+{{- end }}
 {{- $he := ((.Values.experimental | default dict).hostEnrolment | default dict) }}
 {{- if $he.enabled }}
+
 WARNING: experimental.hostEnrolment is enabled. This grants the manager approve
 on the cert-manager signer(s) {{ join ", " $he.signerNames }} and Secret access in
 namespace {{ $he.namespace }}. It is for DEVELOPMENT BUILDS ONLY (a manager built with

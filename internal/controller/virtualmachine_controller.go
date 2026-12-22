@@ -609,6 +609,17 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	// The request a reboot was last recorded for is kept in the status and
+	// in an annotation; a status rewritten by a manager that does not know
+	// the field (an older release, after a rollback) is restored from the
+	// annotation before any reboot request is decided (syncRebootAck).
+	if err := r.syncRebootAck(ctx, vm); err != nil {
+		if errors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: rebootRecordChangedRetry}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
 	// The status as read, so a refusal that changes nothing is not re-written.
 	persisted := vm.Status.DeepCopy()
 	// The reboot record as read: a reboot write that meets a conflict is
@@ -3594,15 +3605,21 @@ func (r *VirtualMachineReconciler) writeStatus(ctx context.Context, vm *infravir
 	boundSnapshotRevertMessage(vm)
 	applySnapshotRevertReadiness(vm)
 	applyDerivedPhase(vm)
-	if r.statusUnchanged(ctx, vm) {
-		return nil
+	if !r.statusUnchanged(ctx, vm) {
+		if err := r.Status().Update(ctx, vm); err != nil {
+			return err
+		}
+		// The reboot record as now stored is what a later conflicting
+		// reboot write is checked against (writeRebootStatus).
+		noteRebootBaseline(ctx, vm)
 	}
-	if err := r.Status().Update(ctx, vm); err != nil {
-		return err
+	// vm's status is the stored one: its reboot record annotation follows it
+	// (best effort; noteRebootAck). Not while the VM is deleted: its reboot
+	// requests are no longer decided, and its status was not reconciled
+	// with the annotation first (syncRebootAck).
+	if vm.DeletionTimestamp.IsZero() {
+		r.noteRebootAck(ctx, vm)
 	}
-	// The reboot record as now stored is what a later conflicting reboot
-	// write is checked against (writeRebootStatus).
-	noteRebootBaseline(ctx, vm)
 	return nil
 }
 
@@ -3965,7 +3982,26 @@ func vmUpdateNeedsReconcile(oldVM, newVM *infravirtrigaudiov1beta1.VirtualMachin
 	if oldVM.DeletionTimestamp.IsZero() {
 		return true // the deletion was just requested
 	}
-	return !maps.Equal(oldVM.Annotations, newVM.Annotations) || !slices.Equal(oldVM.Finalizers, newVM.Finalizers)
+	return !annotationsEqualExceptRebootRecord(oldVM.Annotations, newVM.Annotations) ||
+		!slices.Equal(oldVM.Finalizers, newVM.Finalizers)
+}
+
+// annotationsEqualExceptRebootRecord reports whether a and b are equal apart
+// from VirtualMachineLastRebootRequestedAtAnnotation, which only the
+// operator's own reboot bookkeeping writes and which needs no reconcile.
+func annotationsEqualExceptRebootRecord(a, b map[string]string) bool {
+	return maps.Equal(withoutRebootRecord(a), withoutRebootRecord(b))
+}
+
+// withoutRebootRecord is m without VirtualMachineLastRebootRequestedAtAnnotation
+// (m itself when it has no such key).
+func withoutRebootRecord(m map[string]string) map[string]string {
+	if _, ok := m[infravirtrigaudiov1beta1.VirtualMachineLastRebootRequestedAtAnnotation]; !ok {
+		return m
+	}
+	c := maps.Clone(m)
+	delete(c, infravirtrigaudiov1beta1.VirtualMachineLastRebootRequestedAtAnnotation)
+	return c
 }
 
 // createRecorded reports whether an update records a VM's provider id for the

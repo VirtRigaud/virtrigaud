@@ -238,6 +238,17 @@ const (
 	// --reboot-request-max-age when it would have been acted on; it is
 	// recorded as not applied.
 	ReasonRebootExpired = "RebootExpired"
+	// ReasonRebootRecordRestored (a Warning event): the VM's status had lost
+	// its reboot record (status.lastRebootRequestedAt and
+	// status.rebootInProgress), typically rewritten by an older manager, and
+	// it was restored from the virtrigaud.io/last-reboot-requested-at
+	// annotation; the request it names is not acted on again.
+	ReasonRebootRecordRestored = "RebootRecordRestored"
+	// ReasonRebootRecordIgnored (a Warning event): the
+	// virtrigaud.io/last-reboot-requested-at annotation is not an RFC 3339
+	// time, or is a far-future value other than the request itself, so it is
+	// not used as the VM's reboot record.
+	ReasonRebootRecordIgnored = "RebootRecordIgnored"
 )
 
 // ConditionLinkedClonesDependOnDisk is True on a VirtualMachine whose disk other

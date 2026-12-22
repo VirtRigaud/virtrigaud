@@ -140,6 +140,14 @@ helm upgrade virtrigaud virtrigaud/virtrigaud --version 0.5.0-beta.1 \
   `--reuse-values`.
 - Helm does not change a `Provider`'s image: set `spec.runtime.image` on each
   `Provider` to `ghcr.io/virtrigaud/virtrigaud/provider-<type>:v0.5.0-beta.1`.
+- The manager writes the annotation `virtrigaud.io/last-reboot-requested-at`
+  on each VirtualMachine whose reboot request it takes up, before it sends the
+  reboot. It is a copy of the VM's reboot record that survives a rollback to
+  v0.4.3, so a reboot that was sent is not sent again after the re-upgrade.
+  With webhooks enabled, the VirtualMachine webhook admits only the
+  operator's value for it
+  ([rolling back](#rolling-back-from-v050-beta1-to-v043),
+  [VM reboot](vm-reboot.md#status-lost-to-an-older-manager)).
 
 ### CRD changes since v0.4.3
 
@@ -169,9 +177,27 @@ CRDs (`v1alpha1`) are rendered only with `experimental.fencing.enabled`, from
   and its VMs, and turn every `experimental.*` block off, before you roll
   back; a rollback with them in place is unsupported.
 - **Let VM reboots finish first.** A v0.4.3 manager does not act on
-  `spec.rebootRequestedAt` and drops `status.rebootInProgress`. Roll back only
+  `spec.rebootRequestedAt`, and when it rewrites a VM's status it drops
+  `status.rebootInProgress` and `status.lastRebootRequestedAt`. Roll back only
   when this prints nothing:
   `kubectl get virtualmachines -A -o jsonpath='{range .items[?(@.status.rebootInProgress)]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}'`
+- **A reboot that was sent does not run again after the re-upgrade.** The
+  manager writes the request to the annotation
+  `virtrigaud.io/last-reboot-requested-at`, which v0.4.3 keeps, before it sends
+  the reboot. After the re-upgrade it restores `status.lastRebootRequestedAt`
+  from the annotation, with a `RebootRecordRestored` Warning event. A reboot
+  that was still in progress at the rollback is recorded as
+  `RebootOutcomeUnknown` and not sent again
+  ([VM reboot](vm-reboot.md#status-lost-to-an-older-manager)). A VM whose
+  reboot was recorded by a build without the annotation gets it on its next
+  reconcile. So upgrade to a build with this fix, and let every VM reconcile,
+  before you roll back.
+- **A reboot requested while rolled back runs after the re-upgrade.** v0.4.3
+  ignores a `spec.rebootRequestedAt` set while it runs. After the re-upgrade
+  the manager reboots the VM for it once, if the request is later than the
+  recorded one and not older than `--reboot-request-max-age` (15 minutes by
+  default); an older request is recorded as `RebootExpired`. Clear or keep
+  such requests deliberately before you upgrade again.
 - **Roll back the chart and the manager together** (`helm rollback <release>
   <revision>`), then set each `Provider`'s `spec.runtime.image` back to
   `:v0.4.3`.
