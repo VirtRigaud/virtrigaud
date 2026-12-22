@@ -303,7 +303,7 @@ func (m *Module) hasKind(kind string) bool {
 // readLegalFile reads rel (slash-separated, relative to root) and classifies
 // it by name.
 func readLegalFile(root, rel string) (LegalFile, error) {
-	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))) // #nosec G304 G703 -- a licence file under a module directory from go list, or a download directory named on the command line of this build tool
 	if err != nil {
 		return LegalFile{}, err
 	}

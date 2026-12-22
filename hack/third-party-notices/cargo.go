@@ -391,7 +391,7 @@ const (
 // addRepositoryFiles adds the licence files of dir, when it exists, under
 // repository/. It refuses them for a package that ships its own.
 func (c *Crate) addRepositoryFiles(dir string) error {
-	src, err := os.ReadFile(filepath.Join(dir, sourceFile)) // #nosec G304 -- the download directory named on the command line of this build tool
+	src, err := os.ReadFile(filepath.Join(dir, sourceFile)) // #nosec G304 G703 -- the download directory named on the command line of this build tool
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -427,7 +427,7 @@ func (c *Crate) addRepositoryFiles(dir string) error {
 // readCrateArchive checks a downloaded .crate against its Cargo.lock
 // checksum and reads it.
 func readCrateArchive(file string, p CargoPackage) (*Crate, error) {
-	b, err := os.ReadFile(file) // #nosec G304 -- a crate archive in the download directory named on the command line of this build tool
+	b, err := os.ReadFile(file) // #nosec G304 G703 -- a crate archive in the download directory named on the command line of this build tool
 	if err != nil {
 		return nil, fmt.Errorf("package %s: %w", p.key(), err)
 	}
@@ -441,7 +441,7 @@ func readCrateArchive(file string, p CargoPackage) (*Crate, error) {
 // readGitPackage reads the Cargo.toml and licence files of a git package
 // from a directory.
 func readGitPackage(dir string, p CargoPackage) (*Crate, error) {
-	manifest, err := os.ReadFile(filepath.Join(dir, "Cargo.toml")) // #nosec G304 -- the download directory named on the command line of this build tool
+	manifest, err := os.ReadFile(filepath.Join(dir, "Cargo.toml")) // #nosec G304 G703 -- the download directory named on the command line of this build tool
 	if err != nil {
 		return nil, fmt.Errorf("package %s (git): %w", p.key(), err)
 	}
@@ -468,7 +468,7 @@ func readGitPackage(dir string, p CargoPackage) (*Crate, error) {
 // writeCrateList writes the list as JSON and every licence text, by
 // digest, to textsDir.
 func writeCrateList(list *CrateList, out, textsDir string) error {
-	if err := os.MkdirAll(textsDir, 0o755); err != nil { // #nosec G301 -- committed, public licence texts in the repository
+	if err := os.MkdirAll(textsDir, 0o755); err != nil { // #nosec G301 G703 -- committed, public licence texts in the repository, at the path named on the command line
 		return err
 	}
 	for _, c := range list.Crates {
@@ -482,19 +482,19 @@ func writeCrateList(list *CrateList, out, textsDir string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(out, append(b, '\n'), 0o644) // #nosec G306 -- a committed, public data file at a path the maintainer names
+	return os.WriteFile(out, append(b, '\n'), 0o644) // #nosec G306 G703 -- a committed, public data file at a path the maintainer names
 }
 
 // writeText stores a legal file's content as textsDir/<sha256>.
 func writeText(textsDir string, f LegalFile) error {
 	p := filepath.Join(textsDir, f.SHA256)
-	if b, err := os.ReadFile(p); err == nil { // #nosec G304 -- a content-addressed text in the texts directory
+	if b, err := os.ReadFile(p); err == nil { // #nosec G304 G703 -- a content-addressed text in the texts directory named on the command line
 		if bytes.Equal(b, f.content) {
 			return nil
 		}
 		return fmt.Errorf("%s exists with other content", p)
 	}
-	return os.WriteFile(p, f.content, 0o644) // #nosec G306 -- committed, public licence texts
+	return os.WriteFile(p, f.content, 0o644) // #nosec G306 G703 -- committed, public licence texts, in the texts directory named on the command line
 }
 
 // crateFetchList prints, per crates.io package, the download URL, the

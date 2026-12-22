@@ -340,12 +340,24 @@ func TestLoadHostRecord_Refusals(t *testing.T) {
 			}
 		})
 	}
-	comp := func(rec map[string]any) map[string]any {
-		return rec["components"].([]any)[0].(map[string]any)
+	first := func(v any) map[string]any {
+		list, ok := v.([]any)
+		if !ok || len(list) == 0 {
+			t.Fatalf("not a non-empty list: %v", v)
+		}
+		m, ok := list[0].(map[string]any)
+		if !ok {
+			t.Fatalf("not an object: %v", list[0])
+		}
+		return m
 	}
+	comp := func(rec map[string]any) map[string]any { return first(rec["components"]) }
 	edit("changed text", func(dir string, rec map[string]any) {
-		f := comp(rec)["files"].([]any)[0].(map[string]any)
-		writeFile(t, filepath.Join(dir, hostTextsDir, f["sha256"].(string)), "tampered\n")
+		sum, ok := first(comp(rec)["files"])["sha256"].(string)
+		if !ok {
+			t.Fatal("no sha256")
+		}
+		writeFile(t, filepath.Join(dir, hostTextsDir, sum), "tampered\n")
 	}, "has SHA-256")
 	edit("licence not accepted", func(_ string, rec map[string]any) {
 		comp(rec)["licenses"] = []any{"GPL-2.0-only"}

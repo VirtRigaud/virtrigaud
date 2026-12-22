@@ -22,6 +22,11 @@ limitations under the License.
 //	classify       compare go-licenses' classification with the review record,
 //	               or rewrite the record from it (-update)
 //	check-binary   check that every module in a Go binary is attributed
+//	crates         list what to download for a Cargo.lock, or write the
+//	               crate list of its packages from the downloaded archives
+//
+// The dev aggregate (generate -aggregate dev) covers the development
+// builds and adds the non-Go components of host-components.json.
 //
 // It uses only the go command and the module cache: run `go mod download`
 // first when the cache is empty. See docs/licensing.md.
