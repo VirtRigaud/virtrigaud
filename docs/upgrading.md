@@ -209,7 +209,14 @@ CRDs (`v1alpha1`) are rendered only with `experimental.fencing.enabled`, from
   kept by `helm.sh/resource-policy: keep`) stay too; delete them by hand only
   when no object of theirs is needed. Do not re-apply the v0.4.3 CRDs over
   objects that still carry new fields.
-- TODO(qualification): this rollback has not been run end to end yet.
+- **What was tested, and what was not.** The rollback was run on a nested lab (one
+  control-plane VM, release builds, the mock provider only): v0.4.3 installed from the
+  published chart and images, upgraded to the candidate build, then rolled back with
+  `helm rollback`, twice, with a re-upgrade after each. The v0.4.3 manager was Ready, the CRDs
+  stayed installed, and it logged no errors; VMs reconciled, and power operations, create and
+  delete, and snapshots worked. It was **not** run with Cloud Hypervisor objects present (that
+  rollback is unsupported), with the vSphere, libvirt or Proxmox providers, or on physical
+  hardware.
 
 ## Upgrading from v0.4.2 to v0.4.3
 

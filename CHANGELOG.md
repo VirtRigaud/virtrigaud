@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Changed
-- `docs/release-notes/v0.5.0-beta.1.md`: fill the validation environment, the multi-host failure catalogue totals (27 cases: 24 pass, 1 reported, 2 not run, 0 fail), the power-loss, leader-change, storage-pool and grant-replay results, the internal security review status (0 Critical, 0 High, 2 Medium, 5 Low; not an independent assessment) and the Validation section. State that the 24 h soak was not run. Record that `buf breaking` against v0.4.3 reports no breaking changes. The rollback result stays as `TODO(qualification)`.
+- `docs/release-notes/v0.5.0-beta.1.md`, `docs/release-notes/v0.5.0-beta.1-checklist.md`, `docs/upgrading.md`: fill the validation environment, the multi-host failure catalogue totals (27 cases: 24 pass, 1 reported, 2 not run, 0 fail), the power-loss, leader-change, storage-pool and grant-replay results, the internal security review status (0 Critical, 0 High, 2 Medium, 5 Low; not an independent assessment) and the Validation section. State that the 24 h soak was not run. Record that `buf breaking` against v0.4.3 reports no breaking changes. Record the rollback-to-v0.4.3 result (reduced scope: mock provider, nested lab).
 
 ### Why
 The draft release notes carried placeholders for the qualification totals. The totals are now recorded, with their limits, so the preview is described as a development-gated technology preview and not as production-ready.
