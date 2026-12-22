@@ -587,6 +587,9 @@ var supersedableHoldReasons = map[string]bool{
 	// does, so the Delete is not held behind it. A Create held so is never
 	// superseded (supersedableByDelete).
 	k8s.ReasonWaitingForHostReady: true,
+	// A Create, PowerOn or Reboot whose adoption or redelivery waits for its
+	// host's network report (waitForHostNetworkReport): as above.
+	k8s.ReasonWaitingForHostReport: true,
 }
 
 // supersedableByDelete reports whether the held attempt a in flight may be

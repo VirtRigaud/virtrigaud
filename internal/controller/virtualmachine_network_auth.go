@@ -97,11 +97,14 @@ type networkGate struct {
 	// decision is the resolution (zero when !applies).
 	decision netcatalog.Decision
 	// hostReportPending is true when the only refusal is that the VM's
-	// host has no current verified report of what it can carry (no verified
-	// host answer yet, or a stale one, for example after its agent or the
-	// manager restarted): the host may carry the authorisation once it
-	// reports again, so an operation in flight waits for that report
-	// instead of being held for an operator. Nothing is sent meanwhile.
+	// host has no current verified report of what it can carry: this
+	// manager holds no verified host answer of it younger than
+	// hostAnswerTTL (none yet, for example after the manager restarted, or
+	// a stale one), or its Host's AgentAnswerVerified is not True (for
+	// example after its agent restarted). The host may carry the
+	// authorisation once it reports again, so an operation in flight waits
+	// for that report (waitForHostNetworkReport) instead of being held as
+	// for a definite refusal. Nothing is sent meanwhile.
 	hostReportPending bool
 }
 
@@ -578,7 +581,10 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 // A refusal that comes only from a host report not available now (no
 // current verified report of the host, g.hostReportPending) is none of
 // these: nothing is sent, and the attempt waits for the report
-// (waitForHostNetworkReport).
+// (waitForHostNetworkReport), a hold a Delete supersedes (a PowerOn or
+// Reboot) and force-delete releases. A PowerOn the spec no longer asks for
+// is superseded instead (supersedeForPowerChange), as it would be after the
+// gate.
 func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
 	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
@@ -587,7 +593,12 @@ func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm
 		return stepWaiting, ctrl.Result{}, err != nil, err
 	}
 	if g.hostReportPending {
-		return stepWaiting, r.waitForHostNetworkReport(ctx, vm, a, g), true, nil
+		if powerIntentWithdrawn(vm, ia.networkRefusal, a) {
+			res, err := r.supersedeForPowerChange(ctx, vm, ia.providerCR, a)
+			return stepWaiting, res, true, err
+		}
+		step, res := r.waitForHostNetworkReport(ctx, vm, a, g)
+		return step, res, true, nil
 	}
 	log.FromContext(ctx).Info("Not delivering the attempt again: its network authorisation does not hold now",
 		append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "reason", reason)...)
@@ -679,7 +690,8 @@ func (r *VirtualMachineReconciler) storedNetworkRefusal(ctx context.Context, vm 
 // after the host's agent restarted, before the host reports its network
 // capability again) is not a refusal of the stored authorisation: the
 // attempt is neither adopted nor delivered, and waits for the report
-// (waitForHostNetworkReport) instead of being held.
+// (waitForHostNetworkReport), a hold a Delete supersedes (a PowerOn or
+// Reboot) and force-delete releases, as for the hold above.
 func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
 	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
@@ -688,7 +700,8 @@ func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *
 		return stepWaiting, ctrl.Result{}, err != nil, err
 	}
 	if g.hostReportPending {
-		return stepWaiting, r.waitForHostNetworkReport(ctx, vm, a, g), true, nil
+		step, res := r.waitForHostNetworkReport(ctx, vm, a, g)
+		return step, res, true, nil
 	}
 	log.FromContext(ctx).Info("Not adopting the attempt: its network authorisation does not hold now",
 		"kind", a.Kind, "attempt", a.Attempt, "reason", reason)
@@ -711,32 +724,69 @@ func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *
 const msgNetworkAdoptionRefused = "%s attempt %d is held on its host and is not adopted or delivered again: " +
 	"the VM's networks are not authorised as they were when it was made (%s: %s); %s"
 
-// waitForHostNetworkReport records that the in-flight attempt a of vm waits
-// for its host to report again what it can carry (g.hostReportPending):
-// nothing is delivered, the attempt is neither adopted nor closed, and the
-// stored authorisation is decided again once the report is there. The gate's
-// decision goes on NetworkAuthorized; Ready is False/OperationInProgress
-// (and Provisioning True for a VM not being deleted), so the VM's phase
-// stays the one of an operation in progress, never Failed.
+// hostReportWaitBound is how long an in-flight attempt may wait for its
+// host's network report (waitForHostNetworkReport) before the wait is held
+// as OperationOutcomeUnknown, so a cause that lasts (a host whose answers
+// keep failing verification, an agent that never answers again) shows as a
+// failed VM. It is sentAttemptDeadline, the bound after which a power
+// operation reported running is treated as unknown: thirty host answer
+// lifetimes (hostAnswerTTL), far longer than a host takes to answer again
+// after its agent or the manager restarted. It is measured from when the
+// wait began (the NetworkAuthorized condition's last transition to
+// HostCannotEnforce), never from the attempt's Sent time: an operation sent
+// long ago that its host waits for after a restart would otherwise be held
+// at once.
+const hostReportWaitBound = sentAttemptDeadline
+
+// waitForHostNetworkReport holds the in-flight attempt a of vm while its host
+// reports again what it can carry (g.hostReportPending): nothing is
+// delivered, the attempt is neither adopted nor closed, and the stored
+// authorisation is decided again on every reconcile (every
+// networkHostRetryInterval, and at once when the Host's verified network
+// report changes, vmsForHostNetworkChange). The gate's decision goes on
+// NetworkAuthorized (HostCannotEnforce); Ready is
+// False/WaitingForHostReport, a hold that never makes the VM Failed, that a
+// Delete supersedes (a PowerOn or Reboot, supersedableHoldReasons) and that
+// force-delete releases. After hostReportWaitBound the hold is
+// OperationOutcomeUnknown instead (the VM is Failed), still decided again
+// on every reconcile, so a host that reports again ends it.
 func (r *VirtualMachineReconciler) waitForHostNetworkReport(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	a *infravirtrigaudiov1beta1.OperationAttempt, g networkGate) ctrl.Result {
+	a *infravirtrigaudiov1beta1.OperationAttempt, g networkGate) (attemptStep, ctrl.Result) {
+	since := r.now()
+	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionNetworkAuthorized); c != nil &&
+		c.Status == metav1.ConditionFalse && c.Reason == k8s.ReasonNetworkHostCannotEnforce && c.LastTransitionTime.Time.Before(since) {
+		since = c.LastTransitionTime.Time
+	}
+	r.noteNetworkCondition(vm, g)
+	if r.now().Sub(since) > hostReportWaitBound {
+		msg := fmt.Sprintf(msgNetworkHostReportWaitSpent, a.Kind, a.Attempt, a.HostID, hostReportWaitBound,
+			g.decision.Message, operationHoldRecovery)
+		if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil ||
+			c.Reason != k8s.ReasonOperationOutcomeUnknown || c.Message != msg {
+			r.recordEvent(vm, corev1.EventTypeWarning, k8s.ReasonOperationOutcomeUnknown, msg)
+		}
+		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msg, operationHoldRecheckInterval)
+	}
 	log.FromContext(ctx).Info("Not delivering the attempt yet: its host has no current verified network report",
 		"kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)
-	r.noteNetworkCondition(vm, g)
 	msg := fmt.Sprintf(msgNetworkHostReportPending, a.Kind, a.Attempt, a.HostID, g.decision.Message)
-	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationInProgress, msg, vm.Generation)
-	if vm.DeletionTimestamp.IsZero() {
-		k8s.SetProvisioningCondition(&vm.Status.Conditions, metav1.ConditionTrue, k8s.ReasonOperationInProgress, msg, vm.Generation)
-	}
+	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonWaitingForHostReport, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
-	return ctrl.Result{RequeueAfter: networkHostRetryInterval}
+	return stepHeld, ctrl.Result{RequeueAfter: networkHostRetryInterval}
 }
 
-// msgNetworkHostReportPending is the Ready message of an attempt waiting in
+// msgNetworkHostReportPending is the Ready message of an attempt held by
 // waitForHostNetworkReport (kind, attempt, host, the gate's message).
 const msgNetworkHostReportPending = "%s attempt %d is in flight and waits for its host %s to report its network " +
-	"capability again in a verified answer (%s); it is not delivered again until the report shows the host can carry the " +
-	"VM's network authorisation"
+	"capability again in a verified answer (%s); it is not adopted or delivered again until the report shows the host can " +
+	"carry the VM's network authorisation"
+
+// msgNetworkHostReportWaitSpent is the Ready message of an attempt whose wait
+// for its host's network report passed hostReportWaitBound (kind, attempt,
+// host, the bound, the gate's message, recovery).
+const msgNetworkHostReportWaitSpent = "%s attempt %d has waited for its host %s to report its network capability again " +
+	"for more than %s (%s); its outcome is treated as unknown and it is not adopted or delivered again until the report " +
+	"shows the host can carry the VM's network authorisation; %s"
 
 // msgNetworkRedeliveryRefused is the message of an attempt not delivered
 // again by redeliveryNetworkGate (kind, attempt, why).

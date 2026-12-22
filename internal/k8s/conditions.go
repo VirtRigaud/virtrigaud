@@ -101,6 +101,16 @@ const (
 	// Ready; the VM is reconciled again as soon as its Host becomes Ready.
 	// Power-off, shutdown and delete are never held this way.
 	ReasonWaitingForHostReady = "WaitingForHostReady"
+	// ReasonWaitingForHostReport is Ready=False on a VirtualMachine of a
+	// cloudhypervisor Provider whose operation in flight (a Create, power-on
+	// or reboot) is held before it is adopted or delivered again because its
+	// host has no current verified report of what it can carry (no recent
+	// verified host answer, or its Host's AgentAnswerVerified is not True,
+	// for example after its agent restarted). Nothing is delivered until the
+	// host reports again; the VM is not Failed; a Delete supersedes a held
+	// power-on or reboot and force-delete releases the VM. A wait longer
+	// than an hour is held as OperationOutcomeUnknown instead.
+	ReasonWaitingForHostReport = "WaitingForHostReport"
 	// ReasonRestartRequired is Reconfiguring=True on a VirtualMachine whose
 	// last Reconfigure the provider applied to the VM's persistent definition
 	// only: the new size takes effect at the VM's next power cycle (power off,
