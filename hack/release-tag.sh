@@ -40,6 +40,15 @@
 #       --version).
 #   release-tag.sh require-prerelease TAG
 #       Exit 0 only when TAG is a valid prerelease tag.
+#   release-tag.sh classify-dev TAG
+#       Decide whether TAG gets development-preview artefacts (for the
+#       development-artefact workflow; the release workflow never calls it):
+#       print dev_artefacts=true when TAG is a prerelease listed in
+#       hack/release-dev-artefacts.txt and not in
+#       hack/release-source-only.txt. Otherwise print dev_artefacts=false
+#       and exit 1: a stable tag, an unlisted tag, a source-only tag, an
+#       invalid tag, and a list with a malformed or non-prerelease line are
+#       all refused.
 #
 # Exit status: 0 on success, 1 on a refused tag or check, 2 on a usage error.
 set -euo pipefail
@@ -48,6 +57,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The source-only list. RELEASE_SOURCE_ONLY_LIST overrides it for the tests
 # (hack/release-tag_test.sh); the release workflow never sets it.
 source_only_list="${RELEASE_SOURCE_ONLY_LIST:-${here}/release-source-only.txt}"
+# The development-artefact list. RELEASE_DEV_ARTEFACTS_LIST overrides it for
+# the tests; no workflow sets it.
+dev_artefacts_list="${RELEASE_DEV_ARTEFACTS_LIST:-${here}/release-dev-artefacts.txt}"
 
 die() {
     echo "release-tag: $*" >&2
@@ -77,6 +89,15 @@ is_prerelease() {
 # surrounding whitespace or a carriage return is refused, not ignored: a
 # mistyped entry must not turn a source-only release into a full one.
 is_source_only() {
+    local rc=0
+    source_only_status "$1" || rc=$?
+    [[ ${rc} -ne 2 ]] || die "${source_only_list##*/}: a listed line has whitespace or a carriage return"
+    return "${rc}"
+}
+
+# source_only_status TAG: as is_source_only, but return 2 for a malformed
+# list instead of refusing, so that classify-dev can refuse it its own way.
+source_only_status() {
     [[ -f "${source_only_list}" ]] || return 1
     local rc=0
     awk -v t="$1" '
@@ -85,8 +106,64 @@ is_source_only() {
         $0 == t { found = 1 }
         END { if (bad) exit 2; exit !found }
     ' "${source_only_list}" || rc=$?
-    [[ ${rc} -ne 2 ]] || die "${source_only_list##*/}: a listed line has whitespace or a carriage return"
     return "${rc}"
+}
+
+# dev_list_entries: print the tags listed in the development-artefact list
+# (blank lines and lines starting with # are ignored; a missing list lists
+# nothing). Exit 2 when a listed line has whitespace or a carriage return
+# (as is_source_only refuses it), 3 when a listed line is not a release tag,
+# 4 when a listed tag is stable: a mistyped list refuses every tag.
+dev_list_entries() {
+    [[ -f "${dev_artefacts_list}" ]] || return 0
+    local entries rc=0 entry
+    entries="$(awk '
+        /^[[:space:]]*(#|$)/ { next }
+        /[[:space:]\r]/ { bad = 1; next }
+        { print }
+        END { if (bad) exit 2 }
+    ' "${dev_artefacts_list}")" || rc=$?
+    [[ ${rc} -eq 0 ]] || return 2
+    while IFS= read -r entry; do
+        [[ -n "${entry}" ]] || continue
+        bash "${here}/module-versions.sh" validate "${entry}" >/dev/null 2>&1 || return 3
+        is_prerelease "${entry}" || return 4
+        printf '%s\n' "${entry}"
+    done <<<"${entries}"
+}
+
+# refuse_dev MESSAGE: print dev_artefacts=false, so a caller that reads only
+# the output still gets "no", then refuse.
+refuse_dev() {
+    echo "dev_artefacts=false"
+    die "$*"
+}
+
+classify_dev() {
+    local tag="$1" name="${dev_artefacts_list##*/}" entries rc=0
+    bash "${here}/module-versions.sh" validate "${tag}" >/dev/null 2>&1 ||
+        refuse_dev "\"${tag}\" is not a release tag"
+    is_prerelease "${tag}" ||
+        refuse_dev "\"${tag}\" is a stable release tag; development artefacts are for prerelease tags only"
+    entries="$(dev_list_entries)" || rc=$?
+    case "${rc}" in
+    0) ;;
+    2) refuse_dev "${name}: a listed line has whitespace or a carriage return" ;;
+    3) refuse_dev "${name}: a listed line is not a release tag" ;;
+    4) refuse_dev "${name}: a stable release tag is listed; only a prerelease can be" ;;
+    *) refuse_dev "${name}: cannot be read" ;;
+    esac
+    grep -q -x -F -- "${tag}" <<<"${entries}" ||
+        refuse_dev "\"${tag}\" is not listed in ${name}; it gets no development artefacts"
+    rc=0
+    source_only_status "${tag}" || rc=$?
+    case "${rc}" in
+    1) ;;
+    0) refuse_dev "\"${tag}\" is source-only (${source_only_list##*/}); a source-only release gets no development artefacts" ;;
+    2) refuse_dev "${source_only_list##*/}: a listed line has whitespace or a carriage return" ;;
+    *) refuse_dev "${source_only_list##*/}: cannot be read" ;;
+    esac
+    echo "dev_artefacts=true"
 }
 
 classify() {
@@ -166,6 +243,10 @@ check-image-tags)
 check-chart)
     [[ $# -eq 3 ]] || usage
     check_chart "$2" "$3"
+    ;;
+classify-dev)
+    [[ $# -eq 2 ]] || usage
+    classify_dev "$2"
     ;;
 require-prerelease)
     [[ $# -eq 2 ]] || usage

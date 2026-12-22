@@ -153,7 +153,15 @@ tag to the list through a reviewed pull request before you push it.
 
 Release builds never include development-build programs (the `virtrigaud_dev`
 build tag). A technology preview that needs them is built by its users from
-the tag with `hack/build-dev-preview.sh`; nothing publishes those builds. See
+the tag with `hack/build-dev-preview.sh`; nothing publishes those builds yet.
+`hack/release-dev-artefacts.txt` is the list of prerelease tags that may get
+development-preview artefacts from a separate, not yet added workflow; it
+lists no tag. `hack/release-tag.sh classify-dev` refuses a stable tag, a tag
+that is not listed and a tag that is also source-only, and the release
+workflow never reads the list. The `internal/devgate` tests check that no
+release path (the release workflow, every CI job but the development test
+jobs, composite actions, any Dockerfile, the Makefile release targets) names
+the development-artefact channel. See
 the [v0.5.0-beta.1 checklist](docs/release-notes/v0.5.0-beta.1-checklist.md)
 for the checks of a prerelease run.
 

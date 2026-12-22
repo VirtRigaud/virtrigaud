@@ -117,6 +117,66 @@ check 1 "major 2 is refused" rt classify v2.0.0
 check 1 "a branch name is refused" rt classify main
 check 2 "classify needs a tag" rt classify
 
+# --- classify-dev (hack/release-dev-artefacts.txt) ---------------------------
+# check_dev WANT_EXIT WANT_LINE DESC LIST TAG: classify-dev against LIST exits
+# WANT_EXIT and prints the line WANT_LINE (a refusal still prints "false").
+check_dev() {
+    local want="$1" line="$2" desc="$3" list="$4" tag="$5" got=0
+    env RELEASE_DEV_ARTEFACTS_LIST="${list}" RELEASE_SOURCE_ONLY_LIST="${work}/so-dev" \
+        bash "${here}/release-tag.sh" classify-dev "${tag}" >"${work}/out" 2>"${work}/err" || got=$?
+    if [[ "${got}" == "${want}" ]] && grep -q -x -F -- "${line}" "${work}/out"; then
+        pass=$((pass + 1))
+        echo "ok   ${desc}"
+    else
+        fail=$((fail + 1))
+        echo "FAIL ${desc}: exit ${got} (want ${want}), want output line '${line}'"
+        sed 's/^/     /' "${work}/out" "${work}/err"
+    fi
+}
+printf 'v0.6.0-rc3\n' >"${work}/so-dev"
+printf '# a comment\n\n  # v0.6.0-rc1\nv0.6.0-rc2\nv0.6.0-beta.1\nv0.6.0-rc3\n' >"${work}/dev-ok"
+check_dev 0 "dev_artefacts=true" "classify-dev: a listed prerelease gets dev artefacts" "${work}/dev-ok" v0.6.0-rc2
+check_dev 0 "dev_artefacts=true" "classify-dev: a second listed prerelease gets dev artefacts" "${work}/dev-ok" v0.6.0-beta.1
+check_dev 1 "dev_artefacts=false" "classify-dev: an unlisted prerelease is refused" "${work}/dev-ok" v0.6.0-rc4
+check_dev 1 "dev_artefacts=false" "classify-dev: a commented-out tag is refused" "${work}/dev-ok" v0.6.0-rc1
+check_dev 1 "dev_artefacts=false" "classify-dev: a whole-line match only (v0.6.0-beta.10)" "${work}/dev-ok" v0.6.0-beta.10
+check_dev 1 "dev_artefacts=false" "classify-dev: a listed tag that is also source-only is refused" "${work}/dev-ok" v0.6.0-rc3
+check_dev 1 "dev_artefacts=false" "classify-dev: a stable tag is refused" "${work}/dev-ok" v0.4.3
+printf 'v0.4.3\n' >"${work}/dev-stable"
+check_dev 1 "dev_artefacts=false" "classify-dev: a listed stable tag is refused" "${work}/dev-stable" v0.4.3
+printf 'v0.6.0-rc2\nv0.4.3\n' >"${work}/dev-stable2"
+check_dev 1 "dev_artefacts=false" "classify-dev: a list with a stable line refuses every tag" "${work}/dev-stable2" v0.6.0-rc2
+printf 'v0.6.0-rc2\nmain\n' >"${work}/dev-bad"
+check_dev 1 "dev_artefacts=false" "classify-dev: a list with a malformed line refuses every tag" "${work}/dev-bad" v0.6.0-rc2
+printf 'v0.6.0-rc2 \n' >"${work}/dev-space"
+check_dev 1 "dev_artefacts=false" "classify-dev: a listed line with trailing whitespace is refused" "${work}/dev-space" v0.6.0-rc2
+printf 'v0.6.0-rc2\r\n' >"${work}/dev-crlf"
+check_dev 1 "dev_artefacts=false" "classify-dev: a listed line with a carriage return is refused" "${work}/dev-crlf" v0.6.0-rc2
+check_dev 1 "dev_artefacts=false" "classify-dev: a missing list lists nothing" "${work}/nonexistent" v0.6.0-rc2
+check_dev 1 "dev_artefacts=false" "classify-dev: a malformed tag is refused" "${work}/dev-ok" main
+check_dev 1 "dev_artefacts=false" "classify-dev: a tag without v is refused" "${work}/dev-ok" 0.6.0-rc2
+check_dev 1 "dev_artefacts=false" "classify-dev: a build-metadata tag is refused" "${work}/dev-ok" v0.6.0-rc2+dev
+printf 'v0.6.0-rc9 \n' >"${work}/so-dev-bad"
+cp "${work}/so-dev" "${work}/so-dev.keep"
+cp "${work}/so-dev-bad" "${work}/so-dev"
+check_dev 1 "dev_artefacts=false" "classify-dev: a malformed source-only list is refused with dev_artefacts=false" "${work}/dev-ok" v0.6.0-rc2
+cp "${work}/so-dev.keep" "${work}/so-dev"
+check 2 "classify-dev needs a tag" rt classify-dev
+check_out "dev_artefacts=false" "classify-dev: the source-only v0.5.0-beta.1 gets no dev artefacts" bash -c 'bash "$1" classify-dev v0.5.0-beta.1 || true' _ "${here}/release-tag.sh"
+check 0 "the repository dev-artefact list has no stable tag" bash -c '! grep -v -E "^[[:space:]]*(#|\$)" "$1" | grep -v -e -' _ "${here}/release-dev-artefacts.txt"
+grep -v -E '^[[:space:]]*(#|$)' "${here}/release-dev-artefacts.txt" >"${work}/dev-listed" || true
+grep -v -E '^[[:space:]]*(#|$)' "${here}/release-source-only.txt" >"${work}/so-listed" || true
+check 1 "no tag is in both the source-only and the dev-artefact list" \
+    grep -q -x -F -f "${work}/so-listed" "${work}/dev-listed"
+while IFS= read -r t; do
+    check_out "dev_artefacts=true" "classify-dev: the listed ${t} passes" rt classify-dev "${t}"
+done <"${work}/dev-listed"
+# classify-dev leaves classify untouched: the output of classify does not
+# depend on the dev-artefact list.
+rt classify v0.6.0-rc2 >"${work}/c-plain"
+env RELEASE_DEV_ARTEFACTS_LIST="${work}/dev-ok" bash "${here}/release-tag.sh" classify v0.6.0-rc2 >"${work}/c-dev"
+check 0 "classify: the dev-artefact list does not change its output" cmp -s "${work}/c-plain" "${work}/c-dev"
+
 # --- require-prerelease -----------------------------------------------------
 check 0 "require-prerelease accepts v0.5.0-beta.1" rt require-prerelease v0.5.0-beta.1
 check 1 "require-prerelease refuses v0.4.3" rt require-prerelease v0.4.3
@@ -285,9 +345,12 @@ else
 fi
 has "${wf}" "if: \\$\\{\\{ needs.prepare.outputs.source_only == 'true' && !github.event.repository.fork \\}\\}" "release.yml: the source-only release runs only for a source-only tag"
 has "${wf}" 'gh release create "\$TAG" --repo "\$REPO" --verify-tag --prerelease --latest=false' "release.yml: the source-only release is a pre-release, never latest, of an existing tag"
+lacks "${wf}" 'classify-dev|release-dev|virtrigaud-dev|build-host-bundle|packaging/dev-images' "release.yml: never reads the dev-artefact list or names the dev channel"
 # Only the CI workflow's development-build test job (which ships nothing) runs
-# the preview build, to check that it is reproducible.
+# the preview build, to check that it is reproducible, and so may the
+# development-artefact workflow (it ships only -dev artefacts).
 for f in "${root}"/.github/workflows/*.yml "${root}/Makefile"; do
+    [[ "${f}" == "${root}/.github/workflows/release-dev.yml" ]] && continue
     if [[ "${f##*/}" == ci.yml ]]; then
         awk '/^  test-dev:$/ { skip = 1; next } skip && /^  [a-z0-9-]+:$/ { skip = 0 } !skip' "${f}" > "${work}/ci-without-test-dev"
         lacks "${work}/ci-without-test-dev" 'build-dev-preview' "ci.yml: only the development test job runs the development preview build"

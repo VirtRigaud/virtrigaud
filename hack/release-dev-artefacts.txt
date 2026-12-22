@@ -1,0 +1,18 @@
+# Release tags that get development-preview artefacts
+# (hack/release-tag.sh classify-dev).
+#
+# For a tag listed here the development-artefact workflow
+# (.github/workflows/release-dev.yml) may build, sign and attach the
+# development-build programs, host bundle and images of that tag. Those
+# artefacts carry "-dev" in every name, are listed in their own
+# checksums-dev.txt, are signed by their own workflow identity and go to the
+# separate virtrigaud-dev image namespace; the release workflow
+# (.github/workflows/release.yml) never reads this list and never builds them.
+#
+# Only a prerelease tag may be listed, and never one that is also listed in
+# hack/release-source-only.txt: classify-dev refuses a stable tag, a
+# source-only tag, an unlisted tag and a malformed line. Add a tag here,
+# through a reviewed pull request, before the workflow is dispatched for it.
+# One tag per line; blank lines and lines starting with # are ignored.
+#
+# No tag is listed yet.
