@@ -50,6 +50,10 @@ jobs:
       # only kind of tag that is: every job reads it from here, so that a
       # prerelease cannot take a stable alias (hack/release-tag.sh).
       prerelease: ${{ steps.classify.outputs.prerelease }}
+      # "true" for a tag listed in hack/release-source-only.txt (a
+      # prerelease only): the run publishes the GitHub pre-release and the
+      # Go module tags, and no image, chart or binary.
+      source_only: ${{ steps.classify.outputs.source_only }}
     steps:
       - name: Get tag
         id: get-tag
@@ -171,6 +175,8 @@ jobs:
     name: Build and Push Images
     runs-on: ${{ matrix.runner }}
     needs: prepare
+    # Not for a source-only release (hack/release-source-only.txt).
+    if: ${{ needs.prepare.outputs.source_only != 'true' }}
     # Kept at 30m (the previous ceiling) to be conservative: each leg now
     # builds a single NATIVE arch (no QEMU), so this is generous headroom —
     # arm64 native is ~minutes per PR-A timings. The nested build step keeps
@@ -302,6 +308,8 @@ jobs:
     name: Merge Manifests and Sign
     runs-on: ubuntu-latest
     needs: [prepare, build-and-push]
+    # Not for a source-only release (hack/release-source-only.txt).
+    if: ${{ needs.prepare.outputs.source_only != 'true' }}
     timeout-minutes: 20
     # Pushes the multi-arch index and signs it keyless (OIDC).
     permissions:
@@ -812,6 +820,8 @@ jobs:
     name: Build and Package Helm Chart
     runs-on: ubuntu-latest
     needs: prepare
+    # Not for a source-only release (hack/release-source-only.txt).
+    if: ${{ needs.prepare.outputs.source_only != 'true' }}
     permissions:
       contents: read
     steps:
@@ -895,6 +905,8 @@ jobs:
     name: Build CLI Tools
     runs-on: ubuntu-latest
     needs: prepare
+    # Not for a source-only release (hack/release-source-only.txt).
+    if: ${{ needs.prepare.outputs.source_only != 'true' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -952,6 +964,8 @@ jobs:
     name: Generate Changelog
     runs-on: ubuntu-latest
     needs: prepare
+    # Not for a source-only release (hack/release-source-only.txt).
+    if: ${{ needs.prepare.outputs.source_only != 'true' }}
     permissions:
       contents: read
     steps:
@@ -1032,6 +1046,8 @@ jobs:
     name: Third-Party Notices
     runs-on: ubuntu-latest
     needs: prepare
+    # Not for a source-only release (hack/release-source-only.txt).
+    if: ${{ needs.prepare.outputs.source_only != 'true' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1256,6 +1272,8 @@ jobs:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     needs: [prepare, assemble-release, sign-checksums]
+    # Not for a source-only release (hack/release-source-only.txt).
+    if: ${{ needs.prepare.outputs.source_only != 'true' }}
     timeout-minutes: 10
     # Publishes the GitHub Release; runs no repository code.
     permissions:
@@ -1301,13 +1319,71 @@ jobs:
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
           fail_on_unmatched_files: true
 
+  # A source-only release (hack/release-source-only.txt): the GitHub
+  # pre-release of the tag, with no release file. GitHub adds the source
+  # archives of the tag itself. No image, chart, binary, SBOM or checksum
+  # file exists for such a run: every job that builds or publishes one is
+  # skipped. The release notes are the tag's docs/release-notes/<tag>.md,
+  # which must exist. Runs no repository code.
+  create-source-release:
+    name: Create Source-Only Release
+    runs-on: ubuntu-latest
+    needs: prepare
+    if: ${{ needs.prepare.outputs.source_only == 'true' && !github.event.repository.fork }}
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+
+      # Only a prerelease can be source-only (classify refuses a stable tag
+      # in the list); check it again here, where the release is created.
+      - name: Check the release is a source-only prerelease
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          if [ "$PRERELEASE" != "true" ]; then
+            echo "::error::${TAG} is not a prerelease; a source-only release must be one"
+            exit 1
+          fi
+          if [ ! -f "docs/release-notes/${TAG}.md" ]; then
+            echo "::error::docs/release-notes/${TAG}.md does not exist at the tag"
+            exit 1
+          fi
+
+      # A pre-release, never the latest release. gh refuses a tag that does
+      # not exist on the remote (--verify-tag), so it never creates one, and
+      # fails if a release of the tag already exists.
+      - name: Create the GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          REPO: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          {
+            echo "**Source-only prerelease.** This release publishes no image, Helm chart or binary."
+            echo "Build it from the tag \`${TAG}\` (commit \`${SHA}\`)."
+            echo
+            echo "Release notes: ${SERVER}/${REPO}/blob/${TAG}/docs/release-notes/${TAG}.md"
+          } > notes.md
+          gh release create "$TAG" --repo "$REPO" --verify-tag --prerelease --latest=false \
+            --title "Release ${TAG}" --notes-file notes.md
+
   update-helm-repo:
     name: Update Helm Repository
     runs-on: ubuntu-latest
     needs: [prepare, create-release]
     # Not on forks: only the canonical repository publishes (owner-agnostic,
-    # so it keeps working after the repository moves).
-    if: ${{ !github.event.repository.fork }}
+    # so it keeps working after the repository moves). Not for a source-only
+    # release (hack/release-source-only.txt): it has no chart.
+    if: ${{ !github.event.repository.fork && needs.prepare.outputs.source_only != 'true' }}
     # Pushes the chart index to the gh-pages branch.
     permissions:
       contents: write
@@ -1425,10 +1501,16 @@ jobs:
   tag-go-modules:
     name: Tag Go Modules
     runs-on: ubuntu-latest
-    needs: [prepare, create-release]
+    needs: [prepare, create-release, create-source-release]
     # Not on forks: only the canonical repository publishes (owner-agnostic,
-    # so it keeps working after the repository moves).
-    if: ${{ !github.event.repository.fork }}
+    # so it keeps working after the repository moves). After the release of
+    # this run's kind: Create GitHub Release, or Create Source-Only Release
+    # for a source-only tag (the other one is skipped).
+    if: >-
+      ${{ !cancelled() && !github.event.repository.fork &&
+      needs.prepare.result == 'success' &&
+      ((needs.prepare.outputs.source_only != 'true' && needs.create-release.result == 'success') ||
+      (needs.prepare.outputs.source_only == 'true' && needs.create-source-release.result == 'success')) }}
     timeout-minutes: 10
     permissions:
       contents: write

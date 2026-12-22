@@ -1,0 +1,12 @@
+# Release tags that are published source-only (hack/release-tag.sh classify).
+#
+# For a tag listed here the release workflow publishes the GitHub pre-release
+# (with GitHub's source archives and no other file) and the sdk/ and proto/ Go
+# module tags, and nothing else: no image, no Helm chart, no CLI binary, no
+# SBOM. Only a prerelease tag may be listed; classify refuses a stable one.
+# Add a tag here, through a reviewed pull request, before the tag is pushed.
+# One tag per line.
+
+# A technology preview whose development-build programs users build from the
+# tag (hack/build-dev-preview.sh); its release builds are not published either.
+v0.5.0-beta.1

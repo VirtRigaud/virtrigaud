@@ -138,6 +138,19 @@ to its own images. A stable patch tagged on an older maintenance branch
 therefore moves `latest` and `X` back to that line: pin a full version
 (`X.Y.Z`) or a digest in production.
 
+### Source-only prereleases
+
+A prerelease tag listed in `hack/release-source-only.txt` is source-only
+(`hack/release-tag.sh classify` prints `source_only=true`; it refuses a stable
+tag in the list). For such a tag the workflow runs Prepare Release (with its
+module-version checks), then Create Source-Only Release, which publishes the
+GitHub pre-release of the existing tag with no release file (GitHub adds the
+source archives) and never marks it latest, then Tag Go Modules. Every job
+that builds or publishes an image, a chart, a CLI binary, an SBOM, provenance
+or a checksum file is skipped, and so is the Helm repository update:
+`hack/release-tag_test.sh` checks that each of those jobs is gated. Add the
+tag to the list through a reviewed pull request before you push it.
+
 Release builds never include development-build programs (the `virtrigaud_dev`
 build tag). A technology preview that needs them is built by its users from
 the tag with `hack/build-dev-preview.sh`; nothing publishes those builds. See

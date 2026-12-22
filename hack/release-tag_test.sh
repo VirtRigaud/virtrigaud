@@ -93,6 +93,25 @@ check_out "prerelease=false" "v0.4.3 is stable" rt classify v0.4.3
 check_out "channel=stable" "v0.4.3 is on the stable channel" rt classify v0.4.3
 check 1 "a tag without v is refused" rt classify 0.5.0-beta.1
 check 1 "an unknown prerelease label is refused" rt classify v0.5.0-preview.1
+
+# --- source-only releases (hack/release-source-only.txt) -----------------------
+check_out "source_only=true" "v0.5.0-beta.1 is source-only (the repository list)" rt classify v0.5.0-beta.1
+check_out "source_only=false" "v0.4.3 is not source-only" rt classify v0.4.3
+check_out "source_only=false" "v0.5.0-beta.10 is not source-only (whole-line match)" rt classify v0.5.0-beta.10
+check_out "source_only=false" "v0.5.0-beta.2 is not source-only" rt classify v0.5.0-beta.2
+printf '# a comment\n\n  # v0.6.0-rc1\nv0.6.0-rc2\n' >"${work}/so-pre"
+check_out "source_only=true" "a listed prerelease is source-only" env RELEASE_SOURCE_ONLY_LIST="${work}/so-pre" bash "${here}/release-tag.sh" classify v0.6.0-rc2
+check_out "source_only=false" "a commented-out tag is not source-only" env RELEASE_SOURCE_ONLY_LIST="${work}/so-pre" bash "${here}/release-tag.sh" classify v0.6.0-rc1
+check_out "source_only=false" "a missing list lists nothing" env RELEASE_SOURCE_ONLY_LIST="${work}/nonexistent" bash "${here}/release-tag.sh" classify v0.6.0-rc2
+printf 'v0.4.3\n' >"${work}/so-stable"
+check 1 "a stable tag cannot be source-only" env RELEASE_SOURCE_ONLY_LIST="${work}/so-stable" bash "${here}/release-tag.sh" classify v0.4.3
+printf 'v0.6.0-rc2 \n' >"${work}/so-space"
+check 1 "a listed line with trailing whitespace is refused" env RELEASE_SOURCE_ONLY_LIST="${work}/so-space" bash "${here}/release-tag.sh" classify v0.6.0-rc2
+printf 'v0.6.0-rc2\r\n' >"${work}/so-crlf"
+check 1 "a listed line with a carriage return is refused" env RELEASE_SOURCE_ONLY_LIST="${work}/so-crlf" bash "${here}/release-tag.sh" classify v0.6.0-rc2
+{ for n in $(seq 1 3000); do echo "v0.9.${n}-rc1"; done; } >"${work}/so-long"
+check_out "source_only=true" "an early match in a long list is found" env RELEASE_SOURCE_ONLY_LIST="${work}/so-long" bash "${here}/release-tag.sh" classify v0.9.1-rc1
+check 0 "the repository list has no stable tag" bash -c '! grep -v -E "^[[:space:]]*(#|\$)" "$1" | grep -v -e -' _ "${here}/release-source-only.txt"
 check 1 "a build-metadata tag is refused" rt classify v0.5.0+dev
 check 1 "major 2 is refused" rt classify v2.0.0
 check 1 "a branch name is refused" rt classify main
@@ -240,6 +259,32 @@ has "${wf}" 'check-helm-index.py \.\./index.before.yaml \.\./new-chart/index.yam
 has "${wf}" 'is already published on gh-pages' "release.yml: a published chart archive is never replaced"
 lacks "${wf}" 'helm repo index \. ' "release.yml: the served directory is never re-indexed whole"
 lacks "${wf}" 'build-dev-preview|provider-cloudhypervisor|vrtg-agent' "release.yml: builds no development-preview program"
+has "${wf}" "source_only: \\$\\{\\{ steps.classify.outputs.source_only \\}\\}" "release.yml: prepare exports source_only"
+# Every job that needs only prepare, other than the source-only release, is
+# skipped for a source-only tag; everything else needs one of them (or the
+# GitHub release) and is skipped with it. The jobs that publish are gated too.
+awk -v gate="needs.prepare.outputs.source_only != 'true'" '
+    /^jobs:/ { injobs = 1; next }
+    injobs && /^  [a-z0-9-]+:$/ { flush(); job = $1; sub(":", "", job); needs = ""; cond = ""; next }
+    injobs && /^    needs:/ { needs = $0 }
+    injobs && /^    if:/ { cond = $0; getline nxt; if (nxt ~ /^      /) cond = cond nxt }
+    function flush() {
+        if (job == "") return
+        if (job == "prepare" || job == "create-source-release" || job == "tag-go-modules") return
+        if ((needs ~ /needs: prepare$/ || job ~ /^(merge-and-sign|create-release|update-helm-repo)$/) && index(cond, gate) == 0)
+            print job
+    }
+    END { flush() }
+' "${wf}" >"${work}/ungated"
+if [[ -s "${work}/ungated" ]]; then
+    fail=$((fail + 1))
+    echo "FAIL release.yml: jobs not skipped for a source-only tag: $(tr '\n' ' ' <"${work}/ungated")"
+else
+    pass=$((pass + 1))
+    echo "ok   release.yml: every build and publish job is skipped for a source-only tag"
+fi
+has "${wf}" "if: \\$\\{\\{ needs.prepare.outputs.source_only == 'true' && !github.event.repository.fork \\}\\}" "release.yml: the source-only release runs only for a source-only tag"
+has "${wf}" 'gh release create "\$TAG" --repo "\$REPO" --verify-tag --prerelease --latest=false' "release.yml: the source-only release is a pre-release, never latest, of an existing tag"
 for f in "${root}"/.github/workflows/*.yml "${root}/Makefile"; do
     lacks "${f}" 'build-dev-preview' "${f#"${root}/"}: does not run the development preview build"
 done

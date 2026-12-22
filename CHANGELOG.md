@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-22 15:00] - Source-only release mode, for v0.5.0-beta.1
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/release-source-only.txt`, `hack/release-tag.sh`: a prerelease tag listed in `hack/release-source-only.txt` is source-only. `release-tag.sh classify` prints `source_only=true|false`, refuses a stable tag in the list and refuses a listed line with whitespace or a carriage return, so a mistyped entry cannot turn a source-only release into a full one. v0.5.0-beta.1 is listed.
+- `.github/workflows/release.yml`: for a source-only tag, every job that builds or publishes an image, a chart, a CLI binary, an SBOM, provenance or a checksum file is skipped, and so is the Helm repository update. The new job Create Source-Only Release publishes the GitHub pre-release of the existing tag (`gh release create --verify-tag --prerelease --latest=false`) with no release file. Tag Go Modules runs after whichever release job ran.
+- `hack/release-tag_test.sh`: tests of the source-only classification, and a check that every root build or publish job of the release workflow is gated on it.
+
+### Changed
+- `go.mod`, `sdk/go.mod`: require the in-repo modules at v0.5.0-beta.1 (`make set-module-versions VERSION=v0.5.0-beta.1`), as the module tags of the release need.
+- `docs/release-notes/v0.5.0-beta.1.md`: the release is described as a source-only Cloud Hypervisor technology preview, with no image, chart or binary published. The notes state that Cloud Hypervisor stays disabled in production builds, that the evidence is nested KVM only, that the 24-hour soak was not completed, that some cases used reduced-scope criteria, that there is no physical-host, scale or production qualification, that the security reviews were automated and internal, that regulated deployments are not qualified, and that stable installs stay on v0.4.3. The build prerequisites of the preview are listed.
+- `docs/release-notes/v0.5.0-beta.1-checklist.md`, `docs/upgrading.md`, `RELEASING.md`: the checks of a source-only run (no image, no Helm entry, no release file); evaluating beta.1 from images built from the tag and the tag's chart; the source-only mode.
+
+### Why
+v0.5.0-beta.1 is authorised as a source-only technology preview. The standard release workflow would also have published release-build images, a chart and CLI binaries for the tag.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-22 12:00] - v0.5.0-beta.1 release notes: qualification totals
 **Author:** @wrkode (William Rizzo)
 
