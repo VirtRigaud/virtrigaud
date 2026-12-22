@@ -50,6 +50,8 @@ const (
 	crateListVer = 1
 	// maxLegalFile bounds a licence file read from a crate archive.
 	maxLegalFile = 1 << 20
+	// maxLegalFiles bounds the files read from one crate archive.
+	maxLegalFiles = 64
 )
 
 // CargoPackage is one [[package]] entry of a Cargo.lock.
@@ -250,7 +252,7 @@ func crateFromArchive(archive []byte, p CargoPackage) (*Crate, error) {
 	c := &Crate{Name: p.Name, Version: p.Version, Source: p.Source, Checksum: p.Checksum, License: lic, Files: []LegalFile{}}
 	for rel, b := range files {
 		sum := sha256.Sum256(b)
-		c.Files = append(c.Files, LegalFile{Path: rel, Kind: kindOf(path.Base(rel)), SHA256: hex.EncodeToString(sum[:]), content: b})
+		c.Files = append(c.Files, LegalFile{Path: rel, Kind: crateKind(path.Base(rel)), SHA256: hex.EncodeToString(sum[:]), content: b})
 	}
 	sort.Slice(c.Files, func(i, j int) bool { return c.Files[i].Path < c.Files[j].Path })
 	return c, nil
@@ -289,7 +291,21 @@ func tarFiles(archive []byte, prefix string, want func(rel string) bool) (map[st
 			return nil, fmt.Errorf("%s: %w", rel, err)
 		}
 		out[rel] = b
+		if len(out) > maxLegalFiles {
+			return nil, fmt.Errorf("more than %d legal files", maxLegalFiles)
+		}
 	}
+}
+
+// crateKind classifies a crate's legal file by name. AUTHORS and
+// COPYRIGHT files are notices: they name copyright holders or state the
+// licence, but are not a licence text.
+func crateKind(name string) string {
+	u := strings.ToUpper(name)
+	if strings.HasPrefix(u, "AUTHORS") || strings.HasPrefix(u, "COPYRIGHT") {
+		return KindNotice
+	}
+	return kindOf(name)
 }
 
 // isCrateLegalPath reports whether rel (relative to the package root) is a
@@ -415,6 +431,7 @@ func (c *Crate) addRepositoryFiles(dir string) error {
 			return fmt.Errorf("package %s: %w", c.key(), err)
 		}
 		f.Path = "repository/" + f.Path
+		f.Kind = crateKind(e.Name())
 		c.Files = append(c.Files, f)
 	}
 	if len(c.Files) == 0 {
@@ -459,6 +476,7 @@ func readGitPackage(dir string, p CargoPackage) (*Crate, error) {
 		if err != nil {
 			return nil, fmt.Errorf("package %s (git): %w", p.key(), err)
 		}
+		f.Kind = crateKind(e.Name())
 		c.Files = append(c.Files, f)
 	}
 	sort.Slice(c.Files, func(i, j int) bool { return c.Files[i].Path < c.Files[j].Path })

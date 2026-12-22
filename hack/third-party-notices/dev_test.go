@@ -377,6 +377,64 @@ func TestLoadHostRecord_Refusals(t *testing.T) {
 	edit("unknown field", func(_ string, rec map[string]any) {
 		rec["extra"] = true
 	}, "unknown field")
+	edit("stale licence statement", func(_ string, rec map[string]any) {
+		rec["licenseStatements"] = map[string]any{"gone@1.0.0": "reason"}
+	}, "licenseStatements: gone@1.0.0 is in no crate list")
+}
+
+// TestCheckCrates covers the crate checks that need the file contents:
+// notices do not count as a licence file, and every AND operand needs a
+// text.
+func TestCheckCrates(t *testing.T) {
+	apache := LegalFile{Path: "LICENSE-APACHE", Kind: KindLicense, content: []byte("Apache License\n Version 2.0, January 2004\n")}
+	mitText := LegalFile{Path: "LICENSE-MIT", Kind: KindLicense, content: []byte(mit("Crate Authors"))}
+	isc := LegalFile{Path: "LICENSE-ISC", Kind: KindLicense, content: []byte("Permission to use, copy, modify, and/or distribute this software\n")}
+	authors := LegalFile{Path: "AUTHORS", Kind: crateKind("AUTHORS"), content: []byte("MIT, see below\n")}
+	copyright := LegalFile{Path: "COPYRIGHT", Kind: crateKind("COPYRIGHT"), content: []byte("Licensed under MIT\n")}
+	if authors.Kind != KindNotice || copyright.Kind != KindNotice || crateKind("LICENSE") != KindLicense {
+		t.Fatalf("AUTHORS and COPYRIGHT must be notices: %s %s", authors.Kind, copyright.Kind)
+	}
+	rec := &HostRecord{Accepted: []string{"Apache-2.0", "ISC", "MIT", "Unicode-3.0"},
+		LicenseStatements: map[string]string{"statement@1.0.0": "reason", "shipped@1.0.0": "reason"}}
+	crate := func(name, lic string, files ...LegalFile) *Crate {
+		return &Crate{Name: name, Version: "1.0.0", License: lic, Files: files}
+	}
+	cl := &CrateList{Crates: []*Crate{
+		crate("ok-or", "MIT OR Apache-2.0", mitText),
+		crate("ok-and", "Apache-2.0 AND ISC", apache, isc),
+		crate("ok-and-or", "(MIT OR Apache-2.0) AND ISC", apache, isc),
+		crate("and-missing", "Apache-2.0 AND ISC", apache),
+		crate("and-no-marker", "MIT AND Unicode-3.0", mitText),
+		crate("notices-only", "MIT", authors, copyright),
+		crate("statement", "MIT", authors),
+		crate("shipped", "MIT", mitText, authors),
+	}}
+	used := map[string]bool{}
+	got := strings.Join(rec.checkCrates(cl, used), "\n")
+	for _, want := range []string{
+		`crate and-missing@1.0.0: licence "Apache-2.0 AND ISC" needs a text for each AND operand; none of its licence files is a ISC text`,
+		`crate and-no-marker@1.0.0: licence "MIT AND Unicode-3.0" needs a text for each AND operand; none of its licence files is a Unicode-3.0 text`,
+		"crate notices-only@1.0.0: no licence file",
+		"crate shipped@1.0.0 ships a licence file; remove it from licenseStatements",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want problem %q in:\n%s", want, got)
+		}
+	}
+	for _, clean := range []string{"ok-or@", "ok-and@", "ok-and-or@", "statement@"} {
+		if strings.Contains(got, "crate "+clean) {
+			t.Errorf("%s must pass: %s", clean, got)
+		}
+	}
+	if !used["statement@1.0.0"] || !used["shipped@1.0.0"] {
+		t.Errorf("used statements: %v", used)
+	}
+	if ok, err := textMatches("Apache-2.0 WITH LLVM-exception", apache.content); !ok || err != nil {
+		t.Errorf("a WITH identifier matches its licence's text: %v %v", ok, err)
+	}
+	if _, err := textMatches("0BSD", apache.content); err == nil {
+		t.Error("an identifier without markers must be an error")
+	}
 }
 
 func TestLicenseSatisfied(t *testing.T) {
@@ -502,7 +560,7 @@ func TestCrates_FromLockAndArchives(t *testing.T) {
 	for _, f := range demo.Files {
 		paths = append(paths, f.Path+"="+f.Kind)
 	}
-	if demo.License != "MIT OR Apache-2.0" || strings.Join(paths, " ") != "AUTHORS=license LICENSE-MIT=license LICENSES/Apache.txt=license NOTICE=notice docs/COPYING-demo=license" {
+	if demo.License != "MIT OR Apache-2.0" || strings.Join(paths, " ") != "AUTHORS=notice LICENSE-MIT=license LICENSES/Apache.txt=license NOTICE=notice docs/COPYING-demo=license" {
 		t.Errorf("demo: licence %q, files %v", demo.License, paths)
 	}
 	if git := cl.Crates[1]; git.License != "Apache-2.0" || len(git.Files) != 1 || git.Checksum != "" {
@@ -628,13 +686,28 @@ func TestHostRecord_RepositoryData(t *testing.T) {
 	if ch.Crates == nil {
 		t.Fatal("cloud-hypervisor has no crate list")
 	}
-	if shellVar(t, update, "CH_VERSION") != ch.Version || ch.Crates.Lock.SHA256 != shellVar(t, update, "LOCK_SHA256") ||
+	if shellVar(t, update, "CH_VERSION") != ch.Version || ch.Crates.Lock.SHA256 != shellVar(t, update, "CH_LOCK_SHA256") ||
 		!strings.Contains(ch.Crates.Lock.URL, "/"+shellVar(t, update, "CH_COMMIT")+"/Cargo.lock") ||
 		!strings.Contains(ch.SourceCode, shellVar(t, update, "CH_COMMIT")) {
 		t.Errorf("crate list lock %+v differs from the update script's pins", ch.Crates.Lock)
 	}
 	if len(ch.Crates.Crates) < 100 || !contains(ch.Crates.Workspace, "cloud-hypervisor") {
 		t.Errorf("crate list looks incomplete: %d crates, workspace %v", len(ch.Crates.Crates), ch.Crates.Workspace)
+	}
+	// The Rust runtime the binary links: the toolchain of the upstream
+	// release build, with the standard library's own lockfile.
+	std := byName["rust-std"]
+	if std == nil || std.Crates == nil || byName["rust-musl"] == nil || byName["llvm-libunwind"] == nil {
+		t.Fatal("rust-std (with its crate list), rust-musl and llvm-libunwind must be recorded")
+	}
+	rustCommit := shellVar(t, update, "RUST_COMMIT")
+	if std.Version != shellVar(t, update, "RUST_VERSION") || std.Crates.Lock.SHA256 != shellVar(t, update, "RUST_LOCK_SHA256") ||
+		!strings.Contains(std.Crates.Lock.URL, "/"+rustCommit+"/library/Cargo.lock") || !strings.Contains(std.SourceCode, rustCommit) ||
+		!strings.Contains(byName["llvm-libunwind"].Version, std.Version) {
+		t.Errorf("rust-std %s, lock %+v differ from the update script's pins", std.Version, std.Crates.Lock)
+	}
+	if !contains(std.Crates.Workspace, "std") || !contains(std.Crates.Workspace, "compiler_builtins") {
+		t.Errorf("rust-std workspace %v", std.Crates.Workspace)
 	}
 
 	// Every stored text is referenced: no stale texts after an update.

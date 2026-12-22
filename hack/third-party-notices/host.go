@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -55,6 +56,10 @@ type HostRecord struct {
 	Components []*HostComponent `json:"components"`
 	// Excluded are programs deliberately not distributed, with the reason.
 	Excluded []Exclusion `json:"excluded"`
+	// LicenseStatements names, by name@version, the crates whose only
+	// legal file is a notice (AUTHORS, COPYRIGHT) that carries their
+	// licence statement and texts, with the reason it is accepted as such.
+	LicenseStatements map[string]string `json:"licenseStatements,omitempty"`
 }
 
 // HostComponent is one non-Go component of a development artefact.
@@ -117,6 +122,7 @@ func loadHostRecord(path string) (*HostRecord, error) {
 	}
 	dir := filepath.Dir(path)
 	var problems []string
+	used := map[string]bool{}
 	for _, c := range rec.Components {
 		if c.Crates != nil {
 			return nil, fmt.Errorf("%s: component %s: crates is generated; name the list in cratesFile", path, c.Name)
@@ -134,10 +140,16 @@ func loadHostRecord(path string) (*HostRecord, error) {
 		if err != nil {
 			return nil, fmt.Errorf("component %s: %w", c.Name, err)
 		}
-		problems = append(problems, rec.checkCrates(cl)...)
+		problems = append(problems, rec.checkCrates(cl, used)...)
 		c.Crates = cl
 	}
+	for k := range rec.LicenseStatements {
+		if !used[k] {
+			problems = append(problems, fmt.Sprintf("licenseStatements: %s is in no crate list", k))
+		}
+	}
 	if len(problems) > 0 {
+		sort.Strings(problems)
 		return nil, fmt.Errorf("%s: %s", path, strings.Join(dedupe(problems), "; "))
 	}
 	return &rec, nil
@@ -177,23 +189,35 @@ func (rec *HostRecord) checkComponent(c *HostComponent) []string {
 	return problems
 }
 
-// checkCrates returns one problem per crate without a licence file or
-// whose declared licence cannot be satisfied with the accepted list.
-func (rec *HostRecord) checkCrates(cl *CrateList) []string {
+// checkCrates returns one problem per crate without a licence file, whose
+// declared licence cannot be satisfied with the accepted list, or that
+// declares "A AND B" without a text for each operand. AUTHORS and
+// COPYRIGHT files are notices: they stand for the licence file only for a
+// crate named in LicenseStatements. used collects the names it used.
+func (rec *HostRecord) checkCrates(cl *CrateList, used map[string]bool) []string {
 	var problems []string
 	for _, c := range cl.Crates {
-		ok, err := licenseSatisfied(c.License, rec.Accepted)
+		e, err := parseLicense(c.License)
 		switch {
 		case err != nil:
 			problems = append(problems, fmt.Sprintf("crate %s: %v", c.key(), err))
-		case !ok:
+		case !e.satisfied(rec.Accepted):
 			problems = append(problems, fmt.Sprintf("crate %s: licence %q is not accepted; it needs a maintainer review (docs/licensing.md)", c.key(), c.License))
+		default:
+			problems = append(problems, andTextProblems(c, e, rec.Accepted)...)
 		}
 		hasLicense := false
 		for _, f := range c.Files {
 			if f.Kind == KindLicense {
 				hasLicense = true
 			}
+		}
+		if _, ok := rec.LicenseStatements[c.key()]; ok {
+			used[c.key()] = true
+			if hasLicense {
+				problems = append(problems, fmt.Sprintf("crate %s ships a licence file; remove it from licenseStatements", c.key()))
+			}
+			hasLicense = len(c.Files) > 0
 		}
 		if !hasLicense {
 			problems = append(problems, fmt.Sprintf("crate %s: no licence file", c.key()))
@@ -254,19 +278,82 @@ func loadText(dir string, f *LegalFile) error {
 // identifier WITH an exception is one operand ("Apache-2.0 WITH
 // LLVM-exception"). The legacy "/" separator means OR.
 func licenseSatisfied(expr string, accepted []string) (bool, error) {
+	e, err := parseLicense(expr)
+	if err != nil {
+		return false, err
+	}
+	return e.satisfied(accepted), nil
+}
+
+// licenseExpr is a parsed SPDX licence expression: an identifier (op
+// empty), or the AND or OR of its kids.
+type licenseExpr struct {
+	op   string
+	id   string
+	kids []*licenseExpr
+}
+
+// parseLicense parses an SPDX licence expression.
+func parseLicense(expr string) (*licenseExpr, error) {
 	toks := tokenizeLicense(expr)
 	if len(toks) == 0 {
-		return false, fmt.Errorf("no licence declared")
+		return nil, fmt.Errorf("no licence declared")
 	}
-	p := &licenseParser{toks: toks, accepted: accepted}
-	ok, err := p.or()
+	p := &licenseParser{toks: toks}
+	e, err := p.or()
 	if err != nil {
-		return false, fmt.Errorf("licence %q: %w", expr, err)
+		return nil, fmt.Errorf("licence %q: %w", expr, err)
 	}
 	if p.pos != len(p.toks) {
-		return false, fmt.Errorf("licence %q: unexpected %q", expr, p.toks[p.pos])
+		return nil, fmt.Errorf("licence %q: unexpected %q", expr, p.toks[p.pos])
 	}
-	return ok, nil
+	return e, nil
+}
+
+func (e *licenseExpr) satisfied(accepted []string) bool {
+	switch e.op {
+	case "AND":
+		for _, k := range e.kids {
+			if !k.satisfied(accepted) {
+				return false
+			}
+		}
+		return true
+	case "OR":
+		for _, k := range e.kids {
+			if k.satisfied(accepted) {
+				return true
+			}
+		}
+		return false
+	}
+	return contains(accepted, e.id)
+}
+
+// acceptedIDs returns the accepted identifiers in the expression.
+func (e *licenseExpr) acceptedIDs(accepted []string) []string {
+	if e.op == "" {
+		if contains(accepted, e.id) {
+			return []string{e.id}
+		}
+		return nil
+	}
+	var out []string
+	for _, k := range e.kids {
+		out = append(out, k.acceptedIDs(accepted)...)
+	}
+	return out
+}
+
+func (e *licenseExpr) String() string {
+	if e.op == "" {
+		return e.id
+	}
+	parts := make([]string, 0, len(e.kids))
+	for _, k := range e.kids {
+		parts = append(parts, k.String())
+	}
+	return "(" + strings.Join(parts, " "+e.op+" ") + ")"
 }
 
 func tokenizeLicense(expr string) []string {
@@ -275,9 +362,8 @@ func tokenizeLicense(expr string) []string {
 }
 
 type licenseParser struct {
-	toks     []string
-	pos      int
-	accepted []string
+	toks []string
+	pos  int
 }
 
 func (p *licenseParser) peek() string {
@@ -287,55 +373,52 @@ func (p *licenseParser) peek() string {
 	return ""
 }
 
-func (p *licenseParser) or() (bool, error) {
-	ok, err := p.and()
-	if err != nil {
-		return false, err
-	}
-	for p.peek() == "OR" {
-		p.pos++
-		r, err := p.and()
-		if err != nil {
-			return false, err
-		}
-		ok = ok || r
-	}
-	return ok, nil
+func (p *licenseParser) or() (*licenseExpr, error) {
+	return p.list("OR", p.and)
 }
 
-func (p *licenseParser) and() (bool, error) {
-	ok, err := p.operand()
-	if err != nil {
-		return false, err
-	}
-	for p.peek() == "AND" {
-		p.pos++
-		r, err := p.operand()
-		if err != nil {
-			return false, err
-		}
-		ok = ok && r
-	}
-	return ok, nil
+func (p *licenseParser) and() (*licenseExpr, error) {
+	return p.list("AND", p.operand)
 }
 
-func (p *licenseParser) operand() (bool, error) {
+// list parses next (op next)* and returns the single operand alone.
+func (p *licenseParser) list(op string, next func() (*licenseExpr, error)) (*licenseExpr, error) {
+	first, err := next()
+	if err != nil {
+		return nil, err
+	}
+	kids := []*licenseExpr{first}
+	for p.peek() == op {
+		p.pos++
+		k, err := next()
+		if err != nil {
+			return nil, err
+		}
+		kids = append(kids, k)
+	}
+	if len(kids) == 1 {
+		return first, nil
+	}
+	return &licenseExpr{op: op, kids: kids}, nil
+}
+
+func (p *licenseParser) operand() (*licenseExpr, error) {
 	switch t := p.peek(); t {
 	case "":
-		return false, fmt.Errorf("expression ends early")
+		return nil, fmt.Errorf("expression ends early")
 	case "(":
 		p.pos++
-		ok, err := p.or()
+		e, err := p.or()
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if p.peek() != ")" {
-			return false, fmt.Errorf("missing )")
+			return nil, fmt.Errorf("missing )")
 		}
 		p.pos++
-		return ok, nil
+		return e, nil
 	case ")", "AND", "OR", "WITH":
-		return false, fmt.Errorf("unexpected %q", t)
+		return nil, fmt.Errorf("unexpected %q", t)
 	default:
 		p.pos++
 		id := t
@@ -343,13 +426,79 @@ func (p *licenseParser) operand() (bool, error) {
 			p.pos++
 			exc := p.peek()
 			if exc == "" || exc == "(" || exc == ")" {
-				return false, fmt.Errorf("WITH needs an exception")
+				return nil, fmt.Errorf("WITH needs an exception")
 			}
 			p.pos++
 			id = t + " WITH " + exc
 		}
-		return contains(p.accepted, id), nil
+		return &licenseExpr{id: id}, nil
 	}
+}
+
+// licenseMarkers are phrases that identify a licence text, matched
+// case-insensitively with whitespace collapsed. They are used only to
+// check that a package declaring "A AND B" ships a text for each operand.
+var licenseMarkers = map[string][]string{
+	"Apache-2.0":   {"apache license", "version 2.0"},
+	"BSD-2-Clause": {"redistribution and use in source and binary forms"},
+	"BSD-3-Clause": {"redistribution and use in source and binary forms"},
+	"ISC":          {"permission to use, copy, modify, and"},
+	"MIT":          {"permission is hereby granted, free of charge"},
+	"MPL-2.0":      {"mozilla public license version 2.0"},
+	"Unicode-3.0":  {"unicode license v3"},
+	"Zlib":         {"this notice may not be removed or altered from any source distribution"},
+}
+
+// textMatches reports whether a licence text carries the markers of id
+// (an identifier WITH an exception matches by its licence).
+func textMatches(id string, content []byte) (bool, error) {
+	base, _, _ := strings.Cut(id, " WITH ")
+	markers, ok := licenseMarkers[base]
+	if !ok {
+		return false, fmt.Errorf("no text marker is known for %s", base)
+	}
+	text := strings.ToLower(strings.Join(strings.Fields(string(content)), " "))
+	for _, m := range markers {
+		if !strings.Contains(text, m) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// andTextProblems returns a problem for each AND operand of a crate's
+// licence for which no licence file of the crate carries the text of an
+// accepted identifier of that operand.
+func andTextProblems(c *Crate, e *licenseExpr, accepted []string) []string {
+	if e.op != "AND" {
+		return nil
+	}
+	var problems []string
+	for _, k := range e.kids {
+		found := false
+		var errs []string
+		for _, id := range k.acceptedIDs(accepted) {
+			for _, f := range c.Files {
+				if f.Kind != KindLicense {
+					continue
+				}
+				ok, err := textMatches(id, f.content)
+				if err != nil {
+					errs = append(errs, err.Error())
+					continue
+				}
+				found = found || ok
+			}
+		}
+		if !found {
+			msg := fmt.Sprintf("crate %s: licence %q needs a text for each AND operand; none of its licence files is a %s text", c.key(), c.License, k)
+			if len(errs) > 0 {
+				msg += " (" + strings.Join(dedupe(errs), "; ") + ")"
+			}
+			problems = append(problems, msg)
+		}
+	}
+	return problems
 }
 
 // licenseOperands returns the identifiers of an SPDX expression, an
