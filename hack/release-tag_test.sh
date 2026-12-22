@@ -285,7 +285,23 @@ else
 fi
 has "${wf}" "if: \\$\\{\\{ needs.prepare.outputs.source_only == 'true' && !github.event.repository.fork \\}\\}" "release.yml: the source-only release runs only for a source-only tag"
 has "${wf}" 'gh release create "\$TAG" --repo "\$REPO" --verify-tag --prerelease --latest=false' "release.yml: the source-only release is a pre-release, never latest, of an existing tag"
+# Only the CI workflow's development-build test job (which ships nothing) runs
+# the preview build, to check that it is reproducible.
 for f in "${root}"/.github/workflows/*.yml "${root}/Makefile"; do
+    if [[ "${f##*/}" == ci.yml ]]; then
+        awk '/^  test-dev:$/ { skip = 1; next } skip && /^  [a-z0-9-]+:$/ { skip = 0 } !skip' "${f}" > "${work}/ci-without-test-dev"
+        lacks "${work}/ci-without-test-dev" 'build-dev-preview' "ci.yml: only the development test job runs the development preview build"
+        has "${f}" 'build-dev-preview.sh --compare' "ci.yml: the development test job compares two preview builds"
+        # The job that runs it publishes nothing: no artefact upload, no
+        # release command, and no permission but reading the contents.
+        awk '/^  test-dev:$/ { inblock = 1; print; next } inblock && /^  [a-z0-9-]+:$/ { inblock = 0 } inblock' "${f}" > "${work}/ci-test-dev"
+        has "${work}/ci-test-dev" 'build-dev-preview.sh' "ci.yml: the extracted development test job is the one that builds the preview"
+        lacks "${work}/ci-test-dev" 'upload-artifact|gh release|gh api|docker (push|login)|cosign|packages:|id-token:|contents: write' "ci.yml: the development test job uploads and publishes nothing"
+        grep -E '^ +[a-z-]+: (read|write|none)$' "${work}/ci-test-dev" | sort -u > "${work}/ci-test-dev-perms"
+        check_perms() { [[ "$(cat "${work}/ci-test-dev-perms")" == "      contents: read" ]]; }
+        check 0 "ci.yml: the development test job has no permission but contents: read" check_perms
+        continue
+    fi
     lacks "${f}" 'build-dev-preview' "${f#"${root}/"}: does not run the development preview build"
 done
 
