@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-22 20:00] - Development-artefact tag list, classifier and release-path guards
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/release-dev-artefacts.txt`: the reviewed list of prerelease tags that may get development-preview artefacts. It lists no tag.
+- `hack/release-tag.sh`: `classify-dev TAG` prints `dev_artefacts=true` only for a prerelease tag listed in `hack/release-dev-artefacts.txt` and not in `hack/release-source-only.txt`. A stable tag, an unlisted tag, a source-only tag, an invalid tag, and a list with a malformed or stable line are refused: the command prints `dev_artefacts=false` and exits 1. `classify` and the release workflow are unchanged.
+- `hack/release-tag_test.sh`: table tests of `classify-dev`; checks that the repository list has no stable tag and no tag in common with the source-only list, that `classify` output does not depend on the new list, and that `release.yml` never names the dev-artefact channel.
+- `internal/devgate/launcher_release_test.go`: the launcher check exempts exactly `.github/workflows/release-dev.yml` (a second or different exemption is refused) and now covers the host helper too. A new inverse check refuses any reference to the development-artefact channel (its workflow, its build scripts, its tag list and classifier, the `virtrigaud-dev` image namespace, `packaging/dev-images/`) from `release.yml`, the CI jobs that hold a write scope, every Dockerfile and the Makefile release closure. Mutation tests run both checks on a copy of the repository.
+- `internal/devgate/devgate_test.go`: the build-tag check runs on a copy of the repository in mutation tests, and has no exemption for the development-artefact workflow.
+- `internal/devgate/devworkflow_test.go`: structural checks of the development-artefact workflow (dispatch only, `publish` defaults to false, read-only top-level permissions, write scopes only in the signing, provenance, image-push and asset-upload jobs, a ref-equals-tag check, `classify` and `classify-dev`, SHA-pinned actions, no `--clobber`, no GitHub release edits, no latest or alias tags, no gh-pages or Helm writes, images only under `virtrigaud-dev`). The workflow does not exist yet, so the check of the real file skips; a fixture and its mutations prove the checks.
+
+### Changed
+- `hack/release-tag_test.sh`: the check that no workflow runs `hack/build-dev-preview.sh` skips `.github/workflows/release-dev.yml`, the one workflow allowed to run it.
+- `RELEASING.md`: describes the development-artefact list, `classify-dev` and the guards.
+
+### Why
+Development-preview artefacts will be published through a separate workflow with their own names, checksums, signing identity and image namespace. The tag gate and the guards that keep the release path and the development path apart come first, before that workflow exists.
+
 ## [2026-12-22 18:00] - Reproducible development preview builds and a compare mode
 **Author:** @wrkode (William Rizzo)
 
