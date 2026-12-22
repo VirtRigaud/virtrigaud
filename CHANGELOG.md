@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-22 02:55] - A completed VM reboot is not run again after a rollback and re-upgrade; chart notes restored
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `api/infra.virtrigaud.io/v1beta1/virtualmachine_reboot.go`, `internal/controller/virtualmachine_reboot_ack.go`, `internal/controller/virtualmachine_reboot.go`, `internal/controller/virtualmachine_controller.go`: a reboot request (`spec.rebootRequestedAt`) that was already acted on is no longer acted on again when `status.lastRebootRequestedAt` was lost. A manager that does not know that field (v0.4.3, after a rollback) drops it when it rewrites the status, while the request stays in the spec; after the re-upgrade the VM was rebooted a second time, unless the request was older than `--reboot-request-max-age`. The manager now also writes the value to the annotation `virtrigaud.io/last-reboot-requested-at` (`VirtualMachineLastRebootRequestedAtAnnotation`) right after the status write that records it; an older manager keeps annotations. Before any reboot request is decided, a status without the field is restored from the annotation, and the reconcile stops with nothing sent if that restore cannot be written. A set status field always wins, and the annotation is rewritten from it when absent or different, which also backfills VMs handled by a build that wrote no annotation. A request later than the recorded value still reboots the VM once.
+- `internal/controller/provider_inuse.go`: a Provider that is already gone when its in-use finalizer is removed is released, instead of logging a `Reconciler error` ("remove in-use finalizer ... not found").
+- `charts/virtrigaud/templates/NOTES.txt`: the install and upgrade notes are back: release and namespace, the manager and CRD upgrade images, and on an upgrade the image-namespace notice (images from v0.4.3 are under `ghcr.io/virtrigaud/virtrigaud/`). The host-enrolment warning is kept.
+- `docs/vm-reboot.md`: document the annotation, the restore and backfill, what they do not cover, and the far-future recovery, which now moves the status value back instead of clearing it (a cleared value is restored from the annotation).
+- `docs/upgrading.md`: the rollback to v0.4.3 says which reboot fields v0.4.3 drops, that a completed reboot does not run again after the re-upgrade, and that a reboot requested while rolled back runs once after the re-upgrade if it is still within `--reboot-request-max-age`.
+
+### Why
+In a rollback rehearsal (install v0.4.3, upgrade, reboot a VM, roll back, upgrade again) the VM was rebooted a second time for a request that had already been acted on, because the only record of it was a status field the older manager drops.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 23:47] - An in-flight operation waits for its host's network report instead of turning Failed (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -23,6 +23,7 @@ kubectl patch vm web-1 -n default --type merge \
 | `spec.rebootRequestedAt` | you | The time of the reboot request (RFC 3339). A value later than `status.lastRebootRequestedAt` asks for one reboot. |
 | `status.lastRebootRequestedAt` | the operator | The request the operator has acted on: it rebooted the VM, or it recorded why it did not. |
 | `status.rebootInProgress` | the operator | A reboot the operator has recorded and sent, or is about to send, and whose outcome it has not recorded yet. It is cleared when `status.lastRebootRequestedAt` is set. |
+| `metadata.annotations["virtrigaud.io/last-reboot-requested-at"]` | the operator | A copy of `status.lastRebootRequestedAt` (RFC 3339) that a manager unaware of that field does not erase. It stands in for the field only while the field is absent ([status lost to an older manager](#status-lost-to-an-older-manager)). |
 
 The `RebootRequested` condition and the VM's events say what happened to each
 request. The condition never changes `Ready` or `status.phase`.
@@ -121,6 +122,37 @@ informer cache that lags the API server, or a second manager):
   decided from. Otherwise it writes nothing and reconciles the VM again.
   `status.lastRebootRequestedAt` never moves backwards.
 
+### Status lost to an older manager
+
+A manager that does not know `status.lastRebootRequestedAt` (for example
+v0.4.3, after a rollback) replaces the whole status when it writes it, so the
+field is lost while `spec.rebootRequestedAt` stays. The operator therefore
+also writes the value to the annotation `virtrigaud.io/last-reboot-requested-at`
+right after the status write that records it. An older manager keeps a
+VirtualMachine's annotations. The status subresource ignores metadata, so the
+two are separate writes.
+
+At the start of every reconcile, before any reboot request is decided:
+
+- When `status.lastRebootRequestedAt` is absent and the annotation is set,
+  the status field is restored from the annotation, so a request that was
+  already acted on is not acted on again. If the restore cannot be written,
+  the reconcile stops there and nothing is sent.
+- When `status.lastRebootRequestedAt` is set and the annotation is absent or
+  holds another value, the annotation is rewritten from the status field. A
+  set status field always wins. A VM whose request was recorded by a release
+  that wrote no annotation gets one this way.
+
+A request later than the recorded value still asks for one reboot.
+
+Two cases are not covered. A reboot in flight (`status.rebootInProgress` set)
+when an older manager drops the status has no record left, so after the
+re-upgrade it is sent again if the request is still younger than
+`--reboot-request-max-age`; let reboots finish before a rollback. And if the
+manager stops between the status write and the annotation write, and an older
+manager rewrites the status before the next reconcile, the annotation does
+not hold that request yet.
+
 ## Admission
 
 When the VirtualMachine validating webhook (`vvirtualmachine.kb.io`) is
@@ -140,17 +172,24 @@ than five minutes ahead of its clock, it records the value as not applied
 value therefore never fires later, and any request up to it is ignored, so do
 not set a future value: use the current time.
 
-To recover from a far-future value before the clock reaches it, an
-administrator clears the recorded value through the status subresource. That
-needs `patch` on `virtualmachines/status`, which VM owners normally do not have:
+To recover from a far-future value before the clock reaches it, first set
+`spec.rebootRequestedAt` to the current time. It asks for nothing yet, because
+it is not later than the recorded value. Then an administrator moves the
+recorded value back to a time earlier than that request, such as the VM's
+creation time, through the status subresource. That needs `patch` on
+`virtualmachines/status`, which VM owners normally do not have:
 
 ```sh
+created=$(kubectl get vm X -o jsonpath='{.metadata.creationTimestamp}')
 kubectl patch vm X --subresource=status --type=merge \
-  -p '{"status":{"lastRebootRequestedAt":null}}'
+  -p "{\"status\":{\"lastRebootRequestedAt\":\"${created}\"}}"
 ```
 
-Then set `spec.rebootRequestedAt` to the current time. The operator acts on it,
-because it is now later than the cleared record.
+The operator acts on the request, because it is now later than the recorded
+value, and rewrites the annotation from the status field. Do not clear the
+field (`null`) instead: the operator restores a missing field from the
+annotation ([status lost to an older manager](#status-lost-to-an-older-manager)),
+so the far-future value would come back.
 
 ## What a reboot does on each Provider
 
@@ -166,4 +205,9 @@ because it is now later than the cleared record.
 
 `vrtg vm reboot` needs `patch` on `virtualmachines` in the VM's namespace.
 `status.lastRebootRequestedAt` and `status.rebootInProgress` are written only
-by the operator, through the status subresource.
+by the operator, through the status subresource. The annotation
+`virtrigaud.io/last-reboot-requested-at` is written by the operator too, but
+anyone with `patch` on `virtualmachines` can change it. It counts only while
+`status.lastRebootRequestedAt` is absent, and is rewritten from that field
+otherwise, so changing it gives a VM owner nothing a new
+`spec.rebootRequestedAt` does not.
