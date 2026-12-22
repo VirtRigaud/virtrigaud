@@ -285,7 +285,15 @@ else
 fi
 has "${wf}" "if: \\$\\{\\{ needs.prepare.outputs.source_only == 'true' && !github.event.repository.fork \\}\\}" "release.yml: the source-only release runs only for a source-only tag"
 has "${wf}" 'gh release create "\$TAG" --repo "\$REPO" --verify-tag --prerelease --latest=false' "release.yml: the source-only release is a pre-release, never latest, of an existing tag"
+# Only the CI workflow's development-build test job (which ships nothing) runs
+# the preview build, to check that it is reproducible.
 for f in "${root}"/.github/workflows/*.yml "${root}/Makefile"; do
+    if [[ "${f##*/}" == ci.yml ]]; then
+        awk '/^  test-dev:$/ { skip = 1; next } skip && /^  [a-z0-9-]+:$/ { skip = 0 } !skip' "${f}" > "${work}/ci-without-test-dev"
+        lacks "${work}/ci-without-test-dev" 'build-dev-preview' "ci.yml: only the development test job runs the development preview build"
+        has "${f}" 'build-dev-preview.sh --compare' "ci.yml: the development test job compares two preview builds"
+        continue
+    fi
     lacks "${f}" 'build-dev-preview' "${f#"${root}/"}: does not run the development preview build"
 done
 

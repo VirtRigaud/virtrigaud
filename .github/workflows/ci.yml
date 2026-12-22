@@ -117,6 +117,21 @@ jobs:
       - name: Download dependencies
         run: ./hack/retry.sh go mod download
 
+      # The development-build programs of a preview are reproducible: build
+      # them twice from the same clean commit, in two directories, and compare
+      # every digest. Run before the tests, which may leave files in the tree
+      # (a release-mode build refuses a dirty one). Builds nothing that ships.
+      - name: Development builds are reproducible (two builds, two paths)
+        env:
+          REPRO_VERSION: v0.5.0-beta.1
+        run: |
+          set -euo pipefail
+          git worktree add --detach "${RUNNER_TEMP}/repro-b" HEAD
+          bash hack/build-dev-preview.sh --release-mode "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-a"
+          (cd "${RUNNER_TEMP}/repro-b" && bash hack/build-dev-preview.sh --release-mode "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-b")
+          bash hack/build-dev-preview.sh --compare "${RUNNER_TEMP}/repro-out-a" "${RUNNER_TEMP}/repro-out-b"
+          git worktree remove --force "${RUNNER_TEMP}/repro-b"
+
       # Everything but the controller package (hack/test-dev.sh, scope
       # `rest`); the controller package runs in the shards of the job below.
       - name: Vet and test (development build, every package but the controller's)
