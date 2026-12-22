@@ -793,11 +793,40 @@ gate's reason (`EntryChanged` when only the stored authorisation differs);
 as for every held Create, it ends only on the host's signed retirement, a
 Delete or a force-delete. The same decision is made before an operation the
 host accepted under an earlier manager term is adopted (delivered again
-under the new term, which lets its next steps run): when it does not hold,
-the operation is not adopted and not closed (what it already did is
-unknown); it is held with `OperationOutcomeUnknown` naming the network
-reason, never delivered again, and a Delete supersedes a held power-on or
-restart.
+under the new term, which lets its next steps run), and before the request
+of an operation the host waits for after its agent restarted is delivered
+again: when it does not hold, the operation is not adopted and not closed
+(what it already did is unknown); it is held with `OperationOutcomeUnknown`
+naming the network reason, never delivered again, and a Delete supersedes a
+held power-on or restart.
+
+**Waiting for the host's report.** A refusal that comes only from a host
+report that is not available yet is not a refusal of the operation's
+authorisation. That is the case when the manager holds no verified answer
+from the host younger than the host answer lifetime (two heartbeats) and
+none it holds shows an agent that takes network authorisations, or when the
+Host's `AgentAnswerVerified` is not `True` (for example after the host's
+agent or the manager restarted, before the host re-reports its network
+capability). The operation is then held waiting: nothing is delivered,
+adopted or closed; Ready is `False` with reason `WaitingForHostReport` and a
+message naming the host; `NetworkAuthorized` is `HostCannotEnforce`; the
+VM's phase stays `Provisioning` (or its power state) and is never `Failed`.
+The gate is decided again every 30 seconds, and at once when the Host's
+reported labels or its `AgentAnswerVerified` status change; once the host's
+verified report shows it can carry the authorisation, the operation goes
+ahead. During the wait a Delete of the VM supersedes a waiting power-on or
+restart (it is never delivered) and the signed Delete follows; a waiting
+Create is not superseded (as for any Create in flight), and
+`virtrigaud.io/force-delete=true` releases the VM. A waiting power-on whose
+host signed it holds no record of it is superseded once the spec no longer
+asks the VM to run. The wait is bounded: after one hour from
+when `NetworkAuthorized` became `HostCannotEnforce`, the operation is held
+with `OperationOutcomeUnknown` (the VM is `Failed`), still never delivered,
+so a cause that lasts is visible; a host that reports again still ends it.
+A definite refusal (a current verified answer from an older agent, a Host
+that is gone, being deleted or in another pool, a verified report without
+the VM's entries, an agent's refusal, a changed or revoked entry) is held as
+described above at once.
 
 **Lab check** (two namespaces). A `MACOnly` or `Strict` entry gets an entry
 label only on a host whose net helper enforces TAP filters (`network.nft`

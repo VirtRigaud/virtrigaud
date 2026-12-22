@@ -393,7 +393,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		if sent {
 			// A delivery its host's agent refused for its network
 			// authorisation is decided now, not delivered again later.
-			if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+			if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared, true); done || err != nil {
 				return step, res, err
 			}
 			return r.noSignedAnswer(ctx, vm, a, "the host has no record of it after it was delivered; it is delivered again later")
@@ -410,7 +410,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		// Create, PowerOn or Reboot of a Cloud Hypervisor VM is delivered
 		// again only if its network gate still holds, with the same
 		// authorisation, on the same host (redeliveryNetworkGate).
-		if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared); done || err != nil {
+		if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared, false); done || err != nil {
 			return step, res, err
 		}
 		if networkRefusedCreate(ia, a) {

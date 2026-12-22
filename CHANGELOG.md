@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-21 23:47] - An in-flight operation waits for its host's network report instead of turning Failed (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_network_auth.go`, `internal/controller/virtualmachine_operation_identity_kinds.go`: the network gate of an adoption (`adoptionNetworkGate`: an operation held from an earlier manager term, or one whose host waits for its request after its agent restarted) and of a redelivery (`redeliveryNetworkGate`: an operation the host signed it holds no record of) no longer treats a host report that is not available yet as a definite refusal. The only refusal may be that the manager holds no verified host answer younger than `hostAnswerTTL` and none it holds shows an agent that takes network authorisations, or that the Host's `AgentAnswerVerified` is not `True`. The attempt is then held waiting (`waitForHostNetworkReport`): nothing is delivered, adopted or closed. Ready is `False/WaitingForHostReport` with a message naming the host, and `NetworkAuthorized` is `HostCannotEnforce`. The phase is not `Failed`. The gate is decided again every 30 seconds and when the Host's verified network report changes. As with `WaitingForHostReady` (`supersedableHoldReasons`), a Delete supersedes a waiting PowerOn or Reboot, and force-delete releases the VM. A waiting PowerOn whose host signed it holds no record of it is superseded once the spec no longer asks the VM to run. The wait is bounded by `hostReportWaitBound` (one hour, `sentAttemptDeadline`), measured from the `NetworkAuthorized` transition to `HostCannotEnforce` and not from the attempt's Sent time. After that, the attempt is held `OperationOutcomeUnknown` (phase `Failed`) and is still ended by a host that reports again. Before this, a Create resumed on a host whose agent had just restarted was held `OperationOutcomeUnknown` (phase `Failed`) for tens of seconds, until the host reported again. Definite refusals are held as before: a current verified answer from an older agent; a Host that is gone, being deleted or in another pool; a verified report without the VM's entries; an agent's refusal; a changed or revoked entry.
+- `internal/controller/virtualmachine_network_auth.go`: the `OperationOutcomeUnknown` message of a refused adoption no longer says the operation is held "from an earlier manager term"; the same gate also guards the redelivery to a host whose agent restarted, with no change of term.
+- `hack/helper-nocgo.sh`: `bin/vrtg-helper` is built with `-trimpath`, as the other development host-agent binaries are, so the checkout path is not embedded and the build is reproducible across checkouts.
+- `docs/network-catalogue.md`: document the wait for the host's report, what a Delete or force-delete does during it, its re-decision triggers and its bound.
+
+### Added
+- `internal/k8s/conditions.go`: reason `WaitingForHostReport` (Ready=False on a VM whose in-flight operation waits for its host's network report).
+
+### Why
+After a host agent restart, before the host re-reported its network capability, VMs whose Create was resuming showed phase `Failed` with a message about a manager term change that had not happened, then converged by themselves. A report that is not available yet is not a decision: the gate now waits for it, fail-closed.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-21 14:01] - A Create interrupted by an agent restart or a host power loss resumes, and a dirty failure no longer strands its VM (development builds only)
 **Author:** @wrkode (William Rizzo)
 
