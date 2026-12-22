@@ -198,6 +198,129 @@ oras copy --platform linux/amd64 \
 python3 -I hack/inspect-image.py kubectl ./kubectl
 ```
 
+## Development builds
+
+The development builds of a technology preview (built with
+[`hack/build-dev-preview.sh`](../hack/build-dev-preview.sh) and the host
+helper build) are not release artefacts, and nothing above changes for the
+release. They have their own attribution, which covers both the Go code
+compiled into them and the components of the per-host agent's host bundle
+that are not Go modules. No workflow publishes development artefacts yet;
+the attribution is generated and checked so that it exists before any of them
+is distributed.
+
+### Development components
+
+| Component | Programs | Distributed as |
+|-----------|----------|----------------|
+| `manager-dev` | `cmd/manager` | `manager-dev-linux-amd64`, development image `virtrigaud-dev/manager` |
+| `provider-cloudhypervisor-dev` | `cmd/provider-cloudhypervisor` | `provider-cloudhypervisor-dev-linux-amd64`, development image `virtrigaud-dev/provider-cloudhypervisor` |
+| `cli-dev` | `cmd/vrtg` | `vrtg-dev-linux-amd64` |
+| `authority-signer-dev` | `cmd/vrtg-authority-signer` | `vrtg-authority-signer-dev-linux-amd64` |
+| `agent-dev` | `cmd/vrtg-agent`, `cmd/vrtg-helper` | `vrtg-agent-dev-linux-amd64`; both in the host bundle |
+
+Each is attributed for `linux/amd64` without cgo and with the development
+build tag, so modules that only the development code imports are included.
+The dev aggregate is their union plus the host bundle's other components:
+
+```bash
+make generate-dev-notices        # dist/third-party-dev/<component>/ and dist/third-party-dev/dev/
+make verify-dev-notices          # generate twice, compare, and check the development binaries
+```
+
+`dev/` holds the same three files as a release location (`THIRD_PARTY_NOTICES`,
+`third-party-components.json`, `LICENSE`). A development pipeline is meant to
+publish them as `THIRD_PARTY_NOTICES-dev` and `third-party-components-dev.json`
+and to ship them in the host bundle; neither exists yet.
+
+Go modules of the development builds go through the same review record
+(`licenses.json`) as the release ones. `make verify-notices` runs go-licenses
+over the development components too, with their build tag.
+`make verify-dev-notices`, which runs in the *Test (development build)* CI
+job, builds the preview programs and checks each of them, and the host
+helper built in that job, with `check-binary`: a module compiled into a
+development binary but not attributed fails the job.
+
+### Components that are not Go modules
+
+[`hack/third-party-notices/host-components.json`](../hack/third-party-notices/host-components.json)
+is the reviewed record of the other components of the host bundle. For each
+one it records what it is, where in the bundle it is, the upstream file and
+its pinned SHA-256, where its source code is, its licences and its licence
+files, each with the URL it was taken from. The licence texts are stored
+under `hack/third-party-notices/texts/`, named by their SHA-256, and
+generation refuses a text whose content does not match its name.
+
+| Component | Where | Licences |
+|-----------|-------|----------|
+| musl 1.2.6 | statically linked into `vrtg-launcher` (pinned in [`hack/launcher-toolchain.sh`](../hack/launcher-toolchain.sh)) | MIT |
+| libgcc | runtime routines the GCC driver links into `vrtg-launcher`, if the program uses any | GPL-3.0-or-later WITH GCC-exception-3.1 |
+| Cloud Hypervisor v55.0 | the upstream static release binary, unmodified | Apache-2.0, BSD-3-Clause, plus the Rust packages below |
+| CloudHv EDK II firmware `ch-13b4963ec4` | the upstream `CLOUDHV.fd`, unmodified | BSD-2-Clause-Patent, MIT |
+| OpenSSL 3.5.1 | compiled into the firmware (its cryptographic library, used by the iSCSI driver) | Apache-2.0 |
+| LZMA SDK 19.00 | compiled into the firmware (LZMA decompression) | public domain |
+
+The pins in the record are checked against the ones the code uses (the
+Cloud Hypervisor and firmware digests of the launcher profile, the musl pin
+of the toolchain script) by the tests of `hack/third-party-notices`.
+
+The firmware's entry comes from its build description at the pinned commit:
+the fork's release workflow builds `OvmfPkg/CloudHv/CloudHvX64.dsc`, which,
+of the EDK II submodules, compiles in OpenSSL only. Brotli, Oniguruma,
+libfdt, MIPI SyS-T, Mbed TLS, libspdm and jansson are not referenced by that
+platform.
+
+Facts a reviewer should know about these components:
+
+- libgcc comes from the build host's GCC, whose version is not pinned. The
+  record reproduces the GCC 13.3.0 licence texts. libatomic is not linked.
+- Three Rust packages are under MPL-2.0 only (`epoll`, `fdt`, `option-ext`).
+  MPL-2.0 requires the source of the covered files to be available to
+  recipients of the executable; the record's conditions point to their
+  crates.io archives at the versions the Cargo.lock pins.
+- The accepted licence list of the record is separate from the Go list and
+  includes BSD-2-Clause-Patent, MPL-2.0, GPL-3.0-or-later WITH
+  GCC-exception-3.1 and the LZMA SDK's public-domain dedication. Whether the
+  host bundle redistributes the upstream Cloud Hypervisor binary and firmware
+  at all is a maintainer decision that is still open; the attribution is
+  ready for the case where it does.
+
+Not included, and listed as such in the notices: `qemu-img` (its
+redistribution has not been reviewed; the prebuilt launcher carries no
+qemu-img digest, so the prebuilt bundle supports raw images only, see
+[the static qemu-img and its profiles](per-host-agent-development.md#the-static-qemu-img-and-its-profiles-development-builds)),
+`ch-remote` and the Linux kernel headers (the launcher includes musl's
+headers only).
+
+### The Rust packages of Cloud Hypervisor
+
+[`hack/third-party-notices/cloud-hypervisor-crates.json`](../hack/third-party-notices/cloud-hypervisor-crates.json)
+lists every package of the `Cargo.lock` of the Cloud Hypervisor release tag:
+its version, source, the checksum the `Cargo.lock` pins, the licence its
+`Cargo.toml` declares, and its licence, notice and `AUTHORS` files. It is the
+whole lockfile, so it also names packages that the x86-64 Linux build does
+not compile in (Windows import libraries, for example); nothing that is
+compiled in is left out. Generation refuses a package without a licence file
+or whose declared licence cannot be met with the accepted list (an `OR`
+needs one accepted operand, an `AND` all of them).
+
+The list is generated, not written by hand:
+
+```bash
+hack/third-party-notices/update-cloud-hypervisor-crates.sh /tmp/ch-crates
+```
+
+The script downloads the `Cargo.lock` at the tag's commit and accepts it only
+with its pinned SHA-256, downloads every crates.io package with
+[`hack/fetch-pinned.sh`](../hack/fetch-pinned.sh) and accepts it only with the
+SHA-256 the `Cargo.lock` pins for it, and reads the archives without building
+or running anything. A git package (one) and the five crates.io packages that
+ship no licence file get their licence files from their upstream
+repositories at a pinned commit, each file pinned by SHA-256 in the script;
+the notices say so for each of them. When the Cloud Hypervisor pin moves,
+update `CH_VERSION`, `CH_COMMIT`, `LOCK_SHA256` and those file pins, run the
+script and review the diff.
+
 ## Helm charts
 
 The chart archives carry the repository `LICENSE` (`<chart>/LICENSE`) in

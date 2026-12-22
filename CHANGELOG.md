@@ -51,6 +51,31 @@ A development build that cannot be rebuilt to the same bytes cannot be verified 
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-22 18:00] - Third-party attribution for the development builds and the host bundle components
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/third-party-notices/components.go`: development components `manager-dev`, `provider-cloudhypervisor-dev`, `cli-dev`, `authority-signer-dev` and `agent-dev` (`vrtg-agent`, `vrtg-helper`), attributed for linux/amd64 without cgo and with the development build tag. `generate -aggregate dev` writes their union.
+- `hack/third-party-notices/host.go`, `host-components.json`, `texts/host/`: the reviewed record of the host bundle's non-Go components (musl 1.2.6, libgcc, Cloud Hypervisor v55.0, the CloudHv EDK II firmware `ch-13b4963ec4`, and the OpenSSL 3.5.1 and LZMA SDK 19.00 code compiled into it), with upstream files, pinned digests, source locations and licence texts stored by SHA-256. The dev aggregate includes them, lists `qemu-img`, `ch-remote` and the Linux kernel headers as not included, and states the licence conditions that apply (MPL-2.0 source availability, the GCC Runtime Library Exception). Generation refuses a changed text, a component or crate without a licence file, and a licence that is not in the record's accepted list.
+- `hack/third-party-notices/cargo.go`, `update-cloud-hypervisor-crates.sh`, `cloud-hypervisor-crates.json`, `texts/cloud-hypervisor-crates/`: a `crates` command and its update script, which attribute every package of the Cloud Hypervisor v55.0 `Cargo.lock` (264 packages and 25 workspace members) from crates.io archives accepted only with their `Cargo.lock` checksums, plus pinned upstream licence files for the one git package and the five packages that ship none.
+- `hack/verify-dev-notices.sh`, `Makefile` (`generate-dev-notices`, `verify-dev-notices`), `.github/workflows/ci.yml`: the development test job generates the dev attribution twice, compares the outputs, and checks every preview program and the host helper against it with `check-binary`.
+- `hack/third-party-notices/dev_test.go`, `testdata/dev-aggregate.golden`: a golden dev aggregate; `check-binary` accepts a development binary only against an inventory collected with its build tag; the record's pins match the launcher profile, `hack/cloud-hypervisor-static.sh`, `hack/launcher-toolchain.sh` and the update script; no stored text is unreferenced; licence expression, Cargo.lock and crate archive handling, and the record's refusals.
+
+### Changed
+- `hack/third-party-notices/main.go`, `collect.go`, `render.go`: components may carry build tags; `classify` (`make verify-notices`) also runs go-licenses over the development components. The release attribution output is byte-identical to before.
+- `hack/third-party-notices/licenses.json`: `github.com/godbus/dbus/v5` (BSD-2-Clause) and `go.etcd.io/bbolt` (MIT), which only development builds compile in.
+- `.pre-commit-config.yaml`, `hack/third-party-notices/texts/.gitattributes`: licence texts are kept byte for byte (no whitespace or line-ending rewriting).
+- `docs/licensing.md`: new section "Development builds".
+
+### Why
+The development artefacts of the Cloud Hypervisor preview (binaries, images and the host bundle with the upstream Cloud Hypervisor binary and firmware) need third-party attribution before any of them is distributed. Release artefacts and their attribution are unchanged; `qemu-img` stays unbundled.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-22 15:00] - Source-only release mode, for v0.5.0-beta.1
 **Author:** @wrkode (William Rizzo)
 
