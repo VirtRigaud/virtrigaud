@@ -1982,7 +1982,7 @@
       "files": [
         {
           "path": "COPYRIGHT",
-          "kind": "license",
+          "kind": "notice",
           "sha256": "779951f48fee980e71c6bb48815f343929ec5e99cfda7e741856eb4e25c2624c"
         },
         {
@@ -2115,7 +2115,7 @@
       "files": [
         {
           "path": "COPYRIGHT",
-          "kind": "license",
+          "kind": "notice",
           "sha256": "3290ae0fbc9ddb77d2239121d710f0bb9d31b3b4744e6d97fe01e652b4c1870b"
         },
         {
@@ -2974,7 +2974,7 @@
       "files": [
         {
           "path": "AUTHORS",
-          "kind": "license",
+          "kind": "notice",
           "sha256": "d027e91dbc9cdbb2f1190068e498bd6b61cff022b6a032b191021ba658d96111"
         }
       ]
@@ -2988,7 +2988,7 @@
       "files": [
         {
           "path": "COPYRIGHT",
-          "kind": "license",
+          "kind": "notice",
           "sha256": "90eb64f0279b0d9432accfa6023ff803bc4965212383697eee27a0f426d5f8d5"
         },
         {
@@ -3012,7 +3012,7 @@
       "files": [
         {
           "path": "COPYRIGHT",
-          "kind": "license",
+          "kind": "notice",
           "sha256": "92b81db30f7ab6d693e0af5661a40d273ca1947e891123ed823924192c10cbc7"
         },
         {
@@ -3036,7 +3036,7 @@
       "files": [
         {
           "path": "COPYRIGHT",
-          "kind": "license",
+          "kind": "notice",
           "sha256": "90eb64f0279b0d9432accfa6023ff803bc4965212383697eee27a0f426d5f8d5"
         },
         {
@@ -3221,7 +3221,7 @@
       "files": [
         {
           "path": "COPYRIGHT",
-          "kind": "license",
+          "kind": "notice",
           "sha256": "377c2e7c53250cc5905c0b0532d35973392af16ffb9596a41d99d202cf3617c9"
         },
         {

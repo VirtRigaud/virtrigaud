@@ -86,7 +86,7 @@
       "sha256": "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59",
       "pin": "internal/agent/launcher/profile/cloudhypervisor.go",
       "sourceCode": "https://github.com/cloud-hypervisor/cloud-hypervisor/tree/v55.0 (commit 96bd3afd6d618102dcd4ca4782276468bb62f3ab)",
-      "note": "Not built here. The project's own crates are under Apache-2.0 AND BSD-3-Clause; the Rust packages it links are listed below with their own licences.",
+      "note": "Not built here. Upstream's release workflow (.github/workflows/release.yaml at the tag) builds cloud-hypervisor-static for the x86_64-unknown-linux-musl target with --features mshv and the Rust 1.89.0 toolchain, through houseabsolute/actions-rust-cross (whether that ran cargo or cross is not recorded there). The project's own crates are under Apache-2.0 AND BSD-3-Clause; the packages of its Cargo.lock are listed below with their own licences. The binary also contains the Rust runtime (rust-std, rust-musl and llvm-libunwind below), which no Cargo.lock lists. Its .comment section also names GCC (Ubuntu 15.2.0-16ubuntu1) 15.2.0, the C compiler of the build machine (used, for example, by build scripts that compile C or assembly such as ring's); whether that compiler's libgcc is linked in is not determined.",
       "files": [
         {
           "path": "LICENSES/Apache-2.0.txt",
@@ -102,6 +102,93 @@
         }
       ],
       "cratesFile": "cloud-hypervisor-crates.json"
+    },
+    {
+      "name": "rust-std",
+      "version": "1.89.0",
+      "artefacts": [
+        "host bundle cloud-hypervisor (the Rust standard library, core, alloc, compiler_builtins and their dependencies, statically linked by the upstream build)"
+      ],
+      "licenses": [
+        "MIT",
+        "Apache-2.0",
+        "Apache-2.0 WITH LLVM-exception"
+      ],
+      "upstream": "the x86_64-unknown-linux-musl standard library of Rust 1.89.0 (the binary's .comment section names rustc 1.89.0 (29483883e 2025-08-04))",
+      "pin": "hack/third-party-notices/update-cloud-hypervisor-crates.sh",
+      "sourceCode": "https://github.com/rust-lang/rust/tree/1.89.0 (commit 29483883eed69d5fb4db01964cdf2af4d86e9cb2)",
+      "note": "Rust is MIT OR Apache-2.0 except as COPYRIGHT notes. compiler_builtins 0.1.160, a workspace member below, declares MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0) (library/compiler-builtins/LICENSE.txt). The crate list is every package of library/Cargo.lock at the tag, so it also names packages for other targets (Windows, SGX, UEFI, WASI).",
+      "files": [
+        {
+          "path": "COPYRIGHT",
+          "kind": "notice",
+          "sha256": "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af",
+          "url": "https://raw.githubusercontent.com/rust-lang/rust/29483883eed69d5fb4db01964cdf2af4d86e9cb2/COPYRIGHT"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "kind": "license",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "url": "https://raw.githubusercontent.com/rust-lang/rust/29483883eed69d5fb4db01964cdf2af4d86e9cb2/LICENSE-APACHE"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "kind": "license",
+          "sha256": "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1",
+          "url": "https://raw.githubusercontent.com/rust-lang/rust/29483883eed69d5fb4db01964cdf2af4d86e9cb2/LICENSE-MIT"
+        },
+        {
+          "path": "library/compiler-builtins/LICENSE.txt",
+          "kind": "license",
+          "sha256": "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b",
+          "url": "https://raw.githubusercontent.com/rust-lang/rust/29483883eed69d5fb4db01964cdf2af4d86e9cb2/library/compiler-builtins/LICENSE.txt"
+        }
+      ],
+      "cratesFile": "rust-std-crates.json"
+    },
+    {
+      "name": "rust-musl",
+      "version": "1.2.3",
+      "artefacts": [
+        "host bundle cloud-hypervisor (the C library and start files of Rust's self-contained x86_64-unknown-linux-musl target, statically linked by the upstream build)"
+      ],
+      "licenses": [
+        "MIT"
+      ],
+      "upstream": "https://musl.libc.org/releases/musl-1.2.3.tar.gz",
+      "sha256": "7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4",
+      "pin": "Rust 1.89.0 src/ci/docker/scripts/musl-toolchain.sh (MUSL_VER=1.2.3, musl-cross-make commit fe915821b652a7fa37b34a596f47d8e20bc72338, whose hashes/musl-1.2.3.tar.gz.sha1 matches this file)",
+      "sourceCode": "https://musl.libc.org/releases/musl-1.2.3.tar.gz",
+      "note": "The version is that of Rust's build scripts at the tag (src/ci/docker/host-x86_64/dist-x86_64-musl builds the target with musl-toolchain.sh). This assumes the upstream build linked the musl that Rust ships for the target (rustc's self-contained linking); it could instead have used a musl of the build machine (the workflow installs Ubuntu's musl-tools), the binary does not record the musl version, and whether Rust patched musl in this build path is not stated in musl-toolchain.sh. The binary's .comment section names GCC (GNU) 9.4.0; which objects it comes from is not determined.",
+      "files": [
+        {
+          "path": "COPYRIGHT",
+          "kind": "license",
+          "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
+          "url": "https://musl.libc.org/releases/musl-1.2.3.tar.gz (musl-1.2.3/COPYRIGHT)"
+        }
+      ]
+    },
+    {
+      "name": "llvm-libunwind",
+      "version": "Rust 1.89.0 src/llvm-project (commit 9b1bf4cf041c1c1fe62cf03891ac90431615e780)",
+      "artefacts": [
+        "host bundle cloud-hypervisor (the libunwind.a of Rust's self-contained x86_64-unknown-linux-musl target, statically linked by the upstream build)"
+      ],
+      "licenses": [
+        "Apache-2.0 WITH LLVM-exception"
+      ],
+      "upstream": "libunwind of the rust-lang/llvm-project submodule of Rust 1.89.0, as built by Rust's release build for the target",
+      "sourceCode": "https://github.com/rust-lang/llvm-project/tree/9b1bf4cf041c1c1fe62cf03891ac90431615e780/libunwind",
+      "note": "The binary contains libunwind symbol names. LICENSE.TXT also carries the legacy libunwind licence (University of Illinois/NCSA or MIT, at the user's choice) for code contributed before the relicensing. Like rust-musl, this assumes the upstream build linked the libunwind that Rust ships for the target.",
+      "files": [
+        {
+          "path": "libunwind/LICENSE.TXT",
+          "kind": "license",
+          "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+          "url": "https://raw.githubusercontent.com/rust-lang/llvm-project/9b1bf4cf041c1c1fe62cf03891ac90431615e780/libunwind/LICENSE.TXT"
+        }
+      ]
     },
     {
       "name": "cloud-hypervisor-firmware",
@@ -187,7 +274,12 @@
     },
     {
       "name": "Linux kernel headers",
-      "reason": "not compiled in: the launcher includes musl's headers only, no <linux/...> header."
+      "reason": "not compiled into the launcher: it includes musl's headers only, no <linux/...> header. Rust packages generated from kernel headers (for example kvm-bindings) are attributed under their own licences in the Cloud Hypervisor crate list."
     }
-  ]
+  ],
+  "licenseStatements": {
+    "r-efi@5.3.0": "the package ships only AUTHORS, which states its licence (MIT OR Apache-2.0 OR LGPL-2.1-or-later), reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1 license headers, and names the copyright holders; its repository at the recorded commit has no other licence file. A UEFI-only package of the Rust standard library's lockfile.",
+    "r-efi-alloc@2.1.0": "the package ships only AUTHORS, which states its licence (MIT OR Apache-2.0 OR LGPL-2.1-or-later), reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1 license headers, and names the copyright holders; its repository at the recorded commit has no other licence file. A UEFI-only package of the Rust standard library's lockfile.",
+    "r-efi@6.0.0": "the package ships only AUTHORS, which states its licence (MIT OR Apache-2.0 OR LGPL-2.1-or-later), reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1 license headers, and names the copyright holders; its repository at the recorded commit has no other licence file. A UEFI-target package of the Cloud Hypervisor lockfile."
+  }
 }
