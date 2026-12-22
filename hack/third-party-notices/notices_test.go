@@ -415,11 +415,11 @@ func TestParsePlatform(t *testing.T) {
 }
 
 func TestSelectComponents(t *testing.T) {
-	got, err := selectComponents(releaseComponents(), []string{"manager"}, []string{"linux/arm64"})
+	got, err := selectComponents(allComponents(), releaseComponents(), []string{"manager"}, []string{"linux/arm64"})
 	if err != nil || len(got) != 1 || len(got[0].Platforms) != 1 || got[0].Platforms[0].GOARCH != "arm64" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if _, err := selectComponents(releaseComponents(), []string{"nope"}, nil); err == nil {
+	if _, err := selectComponents(allComponents(), releaseComponents(), []string{"nope"}, nil); err == nil {
 		t.Error("want an error for an unknown component")
 	}
 }

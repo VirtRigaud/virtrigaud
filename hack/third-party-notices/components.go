@@ -67,6 +67,9 @@ type Component struct {
 	Packages []string
 	// Platforms are the release build configurations.
 	Platforms []Platform
+	// Tags are the build tags the component is built with; empty for a
+	// release component.
+	Tags []string
 }
 
 var (
@@ -127,10 +130,90 @@ func releaseComponents() []Component {
 	}
 }
 
-// selectComponents returns the named components, in the given order, or all
-// of them when names is empty. A platform list, when given, replaces the
-// release platforms of every selected component.
-func selectComponents(all []Component, names, platforms []string) ([]Component, error) {
+// devBuildTag is the build tag of the development builds
+// (internal/devgate.BuildTag). Only the development components name it: no
+// release component is built with it.
+const devBuildTag = "virtrigaud_dev"
+
+// Aggregate names that select a component set when no component is named.
+const (
+	// AggregateRelease is the union of the release components.
+	AggregateRelease = "release"
+	// AggregateDev is the union of the development components, with the
+	// non-Go components of the host bundle.
+	AggregateDev = "dev"
+)
+
+// devPlatforms are the build configurations of the development builds:
+// hack/build-dev-preview.sh and hack/helper-nocgo.sh build linux/amd64
+// only, without cgo.
+var devPlatforms = []Platform{{GOOS: "linux", GOARCH: "amd64", CGO: "0"}}
+
+// devComponents mirrors hack/build-dev-preview.sh (the programs it builds,
+// each published as <program>-dev-linux-amd64 and, for the manager and the
+// Cloud Hypervisor provider, as a development image) and the host bundle
+// (the per-host agent and its privileged helper). They are development
+// builds: never release artefacts.
+func devComponents() []Component {
+	tags := []string{devBuildTag}
+	return []Component{
+		{
+			Name:      "manager-dev",
+			Artefacts: []string{"dev file manager-dev-linux-amd64", "dev image virtrigaud-dev/manager"},
+			Packages:  []string{"./cmd/manager"},
+			Platforms: devPlatforms,
+			Tags:      tags,
+		},
+		{
+			Name:      "provider-cloudhypervisor-dev",
+			Artefacts: []string{"dev file provider-cloudhypervisor-dev-linux-amd64", "dev image virtrigaud-dev/provider-cloudhypervisor"},
+			Packages:  []string{"./cmd/provider-cloudhypervisor"},
+			Platforms: devPlatforms,
+			Tags:      tags,
+		},
+		{
+			Name:      "cli-dev",
+			Artefacts: []string{"dev file vrtg-dev-linux-amd64"},
+			Packages:  []string{"./cmd/vrtg"},
+			Platforms: devPlatforms,
+			Tags:      tags,
+		},
+		{
+			Name:      "authority-signer-dev",
+			Artefacts: []string{"dev file vrtg-authority-signer-dev-linux-amd64"},
+			Packages:  []string{"./cmd/vrtg-authority-signer"},
+			Platforms: devPlatforms,
+			Tags:      tags,
+		},
+		{
+			Name:      "agent-dev",
+			Artefacts: []string{"dev file vrtg-agent-dev-linux-amd64", "host bundle vrtg-agent", "host bundle vrtg-helper"},
+			Packages:  []string{"./cmd/vrtg-agent", "./cmd/vrtg-helper"},
+			Platforms: devPlatforms,
+			Tags:      tags,
+		},
+	}
+}
+
+// allComponents returns the release and the development components.
+func allComponents() []Component {
+	return append(releaseComponents(), devComponents()...)
+}
+
+// defaultComponents returns the components an aggregate covers when no
+// component is named: the development components for AggregateDev, the
+// release components otherwise.
+func defaultComponents(aggregate string) []Component {
+	if aggregate == AggregateDev {
+		return devComponents()
+	}
+	return releaseComponents()
+}
+
+// selectComponents returns the named components of all, in the given
+// order, or defaults when names is empty. A platform list, when given,
+// replaces the platforms of every selected component.
+func selectComponents(all, defaults []Component, names, platforms []string) ([]Component, error) {
 	var plats []Platform
 	for _, s := range platforms {
 		p, err := ParsePlatform(s)
@@ -145,7 +228,7 @@ func selectComponents(all []Component, names, platforms []string) ([]Component, 
 	}
 	var out []Component
 	if len(names) == 0 {
-		out = append(out, all...)
+		out = append(out, defaults...)
 	}
 	for _, n := range names {
 		c, ok := byName[n]

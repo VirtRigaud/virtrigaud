@@ -63,6 +63,9 @@ type LegalFile struct {
 	Kind string `json:"kind"`
 	// SHA256 is the hex digest of the file content.
 	SHA256 string `json:"sha256"`
+	// URL is where a non-Go component's file was taken from; empty for a
+	// Go module, whose files come from the module cache.
+	URL string `json:"url,omitempty"`
 
 	content []byte
 }
@@ -182,7 +185,11 @@ func (r Runner) collect(ctx context.Context, c Component) ([]*Module, error) {
 	mods := map[string]*Module{}
 	for _, p := range c.Platforms {
 		env := []string{"GOOS=" + p.GOOS, "GOARCH=" + p.GOARCH, "CGO_ENABLED=" + p.CGO, "GOFLAGS=-mod=readonly"}
-		args := append([]string{"list", "-deps", "-json=ImportPath,Dir,Standard,Module"}, c.Packages...)
+		args := []string{"list", "-deps", "-json=ImportPath,Dir,Standard,Module"}
+		if len(c.Tags) > 0 {
+			args = append(args, "-tags", strings.Join(c.Tags, ","))
+		}
+		args = append(args, c.Packages...)
 		out, err := r.run(ctx, env, args...)
 		if err != nil {
 			return nil, fmt.Errorf("component %s, platform %s: %w", c.Name, p, err)
