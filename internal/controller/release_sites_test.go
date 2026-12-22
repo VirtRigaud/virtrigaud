@@ -118,7 +118,9 @@ var releaseSites = map[releaseSite]int{
 	// The same evidence as the driveSigned site above (the host signed
 	// NO_RECORD of the PowerOn, and the spec no longer asks the VM to run),
 	// reached while the redelivery waits for the host's network report
-	// (waitForHostNetworkReport): superseded, never delivered again.
+	// (waitForHostNetworkReport) and only on the same path (not for an
+	// attempt this reconcile delivered, sent, so after the ledger's
+	// retireUnknown): superseded, never delivered again.
 	{"virtualmachine_network_auth.go", "redeliveryNetworkGate", "supersedeForPowerChange"}: 1, // signed NO_RECORD, power intent withdrawn
 	// Host ledger (development builds): a host-signed retirement answer of
 	// the attempt's op_id in the ledger's adopted session, covered by the

@@ -584,16 +584,22 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 // (waitForHostNetworkReport), a hold a Delete supersedes (a PowerOn or
 // Reboot) and force-delete releases. A PowerOn the spec no longer asks for
 // is superseded instead (supersedeForPowerChange), as it would be after the
-// gate.
+// gate, but only when sent is false: sent is true when this reconcile
+// already delivered the attempt, and driveSigned then decides the gate
+// before the host ledger is asked whether it retires the operation
+// (retireUnknown), which precedes the supersede it makes itself.
 func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
-	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
+	prepared contracts.PreparedOperation, sent bool) (step attemptStep, res ctrl.Result, done bool, err error) {
 	g, reason, why, refused, err := r.storedNetworkRefusal(ctx, vm, ia, a, prepared)
 	if err != nil || !refused {
 		return stepWaiting, ctrl.Result{}, err != nil, err
 	}
 	if g.hostReportPending {
-		if powerIntentWithdrawn(vm, ia.networkRefusal, a) {
+		// Only where driveSigned would supersede it too: not for an attempt
+		// this reconcile delivered (sent), whose NO_RECORD the ledger's
+		// retirement has not been asked about.
+		if !sent && powerIntentWithdrawn(vm, ia.networkRefusal, a) {
 			res, err := r.supersedeForPowerChange(ctx, vm, ia.providerCR, a)
 			return stepWaiting, res, true, err
 		}
@@ -752,13 +758,18 @@ const hostReportWaitBound = sentAttemptDeadline
 // on every reconcile, so a host that reports again ends it.
 func (r *VirtualMachineReconciler) waitForHostNetworkReport(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	a *infravirtrigaudiov1beta1.OperationAttempt, g networkGate) (attemptStep, ctrl.Result) {
-	since := r.now()
+	// The wait began when NetworkAuthorized turned HostCannotEnforce (now,
+	// when it is not that yet). A transition time in the future (a status
+	// write can set it) never restarts the wait: it counts as past the
+	// bound, as a Sent time in the future does for redeliverAwaiting.
+	now := r.now()
+	since := now
 	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionNetworkAuthorized); c != nil &&
-		c.Status == metav1.ConditionFalse && c.Reason == k8s.ReasonNetworkHostCannotEnforce && c.LastTransitionTime.Time.Before(since) {
+		c.Status == metav1.ConditionFalse && c.Reason == k8s.ReasonNetworkHostCannotEnforce {
 		since = c.LastTransitionTime.Time
 	}
 	r.noteNetworkCondition(vm, g)
-	if r.now().Sub(since) > hostReportWaitBound {
+	if since.After(now) || now.Sub(since) > hostReportWaitBound {
 		msg := fmt.Sprintf(msgNetworkHostReportWaitSpent, a.Kind, a.Attempt, a.HostID, hostReportWaitBound,
 			g.decision.Message, operationHoldRecovery)
 		if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil ||

@@ -374,7 +374,7 @@ func TestRedeliveryNetworkGate_HostReportUnknownWaits(t *testing.T) {
 	require.True(t, found)
 	sends := len(stub.sent())
 	ia := identityAttempt{providerCR: prov, sender: stub, reader: stub, result: &attemptResult{}}
-	step, _, done, err := r.redeliveryNetworkGate(context.Background(), vm, ia, a, prepared)
+	step, _, done, err := r.redeliveryNetworkGate(context.Background(), vm, ia, a, prepared, false)
 	require.NoError(t, err)
 	assert.True(t, done)
 	assert.Equal(t, stepHeld, step)
@@ -539,10 +539,64 @@ func TestRedeliveryNetworkGate_HostReportUnknownPowerWithdrawn(t *testing.T) {
 	require.True(t, found)
 	sends := len(stub.sent())
 	ia := identityAttempt{providerCR: prov, sender: stub, reader: stub, result: &attemptResult{}}
-	_, _, done, err := r.redeliveryNetworkGate(context.Background(), vm, ia, a, prepared)
+	_, _, done, err := r.redeliveryNetworkGate(context.Background(), vm, ia, a, prepared, false)
 	require.NoError(t, err)
 	assert.True(t, done)
 	assert.Len(t, stub.sent(), sends, "nothing is delivered")
 	got := findAttempt(idVM(t, r), contracts.OperationKindPowerOn)
 	assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded, got.Outcome)
+}
+
+// TestAdoptionNetworkGate_WaitBoundFutureTransition: a NetworkAuthorized
+// transition time in the future never restarts the wait: it counts as past
+// the bound, so the attempt is held as OperationOutcomeUnknown, nothing
+// delivered.
+func TestAdoptionNetworkGate_WaitBoundFutureTransition(t *testing.T) {
+	r, stub, req := adoptionWorld(t)
+	a := findAttempt(idVM(t, r), contracts.OperationKindPowerOn)
+	setHostAgentAPI(t, r, 0, time.Time{})
+	reconcileN(t, r, req, 1)
+	assertWaitingForHostReport(t, idVM(t, r), a.OpID)
+
+	vm := idVM(t, r)
+	for i := range vm.Status.Conditions {
+		if vm.Status.Conditions[i].Type == k8s.ConditionNetworkAuthorized {
+			vm.Status.Conditions[i].LastTransitionTime = metav1.NewTime(time.Now().Add(time.Hour))
+		}
+	}
+	require.NoError(t, r.Status().Update(context.Background(), vm))
+	reconcileN(t, r, req, 2)
+	assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "nothing is delivered")
+	vm = idVM(t, r)
+	c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady)
+	require.NotNil(t, c)
+	assert.Equal(t, k8s.ReasonOperationOutcomeUnknown, c.Reason)
+	assert.Contains(t, c.Message, "has waited for its host "+gateHost)
+	assert.Equal(t, infravirtrigaudiov1beta1.VirtualMachinePhaseFailed, derivePhase(vm))
+}
+
+// TestRedeliveryNetworkGate_SentPowerWithdrawnWaits: for an attempt this
+// reconcile delivered (sent), the gate never supersedes a PowerOn whose
+// power intent is withdrawn (that is decided only after the host ledger's
+// retirement is asked about): it waits for the host's report.
+func TestRedeliveryNetworkGate_SentPowerWithdrawnWaits(t *testing.T) {
+	r, stub, _ := adoptionWorld(t)
+	setHostAgentAPI(t, r, 0, time.Time{})
+	setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+		vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOff
+	})
+	vm := idVM(t, r)
+	a := findAttempt(vm, contracts.OperationKindPowerOn)
+	prov := providerOf(t, r)
+	prepared, found, err := r.loadIntent(context.Background(), vm, a.OpID, prov.Namespace)
+	require.NoError(t, err)
+	require.True(t, found)
+	sends := len(stub.sent())
+	ia := identityAttempt{providerCR: prov, sender: stub, reader: stub, result: &attemptResult{}}
+	step, _, done, err := r.redeliveryNetworkGate(context.Background(), vm, ia, a, prepared, true)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Equal(t, stepHeld, step)
+	assert.Len(t, stub.sent(), sends, "nothing is delivered")
+	assertWaitingForHostReport(t, idVM(t, r), a.OpID)
 }
