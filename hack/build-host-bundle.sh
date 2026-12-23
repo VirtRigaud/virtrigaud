@@ -153,6 +153,7 @@ GCC="${GCC%%$'\n'*}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 downloads="${PINNED_SOURCES_DIR:-${REPO_ROOT}/bin/host-bundle-downloads}"
+[[ "${downloads}" == /* ]] || downloads="${REPO_ROOT}/${downloads}"
 
 # Everything below runs in a checkout of the commit in a new repository
 # (hack/commit-checkout.sh): what the checks above cannot see is not compiled
