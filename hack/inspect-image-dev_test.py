@@ -391,6 +391,12 @@ class DevImageTest(unittest.TestCase):
             got, out = self.run_inspect("--dev", component, self.archive)
             self.assertEqual(got, 2, out)
             self.assertRegex(out, "the first 13 layers are not the layers of the pinned base image")
+        for text in ("FROM a\n", 2 * ("FROM a@sha256:" + "0" * 64 + "\n")):
+            with open(os.path.join(self.dev_images, "manager.Dockerfile"), "w", encoding="utf-8") as f:
+                f.write(text)
+            got, out = self.inspect_dev("manager")
+            self.assertEqual(got, 2, out)
+            self.assertIn("does not pin one base image by digest", out)
         with open(os.path.join(DEV_IMAGES, "base", "index.json"), "rb") as f:
             digest = sha256(f.read())
         other = "0" * 64
@@ -507,6 +513,13 @@ class DevImageTest(unittest.TestCase):
                                         "names the platform"),
             "a platform key": (doc("index", first_manifest(platform={"os": "linux", "architecture": "amd64", "OS": "x"})),
                                "names the platform"),
+            "an index of another type": (doc("index", with_keys(mediaType=MANIFEST)), "is not an OCI image index"),
+            "an index of another version": (doc("index", with_keys(schemaVersion=1)), "is not an OCI image index"),
+            "a manifest of another type": (doc("manifest", with_keys(mediaType=OCI + "index.v1+json")), "is not an OCI image manifest"),
+            "a manifest of another version": (doc("manifest", with_keys(schemaVersion=1)), "is not an OCI image manifest"),
+            "layers that are not a list": (doc("manifest", with_keys(layers={})), "are not a list"),
+            "a size that is not an integer": (doc("manifest", lambda d: with_keys(config=dict(
+                d["config"], size=float(d["config"]["size"])))(d)), "bad size"),
             "a layout key": (doc("layout", with_keys(x=1)), keys % "x"),
             "a layout version": (doc("layout", with_keys(imageLayoutVersion="2")), "layout version"),
             "a duplicate key in the index": (raw("index", b'"manifests":[]'), "index.json has an object with a duplicate key"),
