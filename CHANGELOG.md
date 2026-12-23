@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-23 14:00] - Host bundle: refuse a preview built from a changed tree
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `hack/build-host-bundle.sh`: `--preview DIR` accepted the agent of a preview built from a tree with changes. When the user's git settings hid the changes, the agent was stamped as unmodified and the bundle passed its verifier. The builder now refuses a preview whose files do not match its checksums, or that records another version or commit or a tree with changes. It also checks the form of gcc's version line before it downloads or builds anything.
+- `hack/build-dev-preview.sh`: programs built from a tree with changes are stamped as modified whatever the git settings and index flags hide, or the build fails.
+
+### Added
+- `hack/build-dev-preview.sh`: `--check-build VERSION COMMIT DIR` checks an output directory against a version, a commit and a tree without changes.
+
+### Changed
+- `internal/agent/hostbundle`: the version lines of gcc on Alpine Linux, Gentoo and openSUSE are accepted. The limits on ELF section and program headers have tests that fail without them.
+- `docs/per-host-agent-development.md`, `RELEASING.md`: describe these checks.
+
+### Why
+A bundle could contain code that is in no commit and still pass every check of the commit it names.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-23 10:00] - Host bundle tarball for the development builds, with a verifier
 **Author:** @wrkode (William Rizzo)
 

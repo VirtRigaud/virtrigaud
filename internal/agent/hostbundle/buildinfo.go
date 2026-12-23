@@ -58,10 +58,20 @@ var (
 	versionRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$`)
 	commitRE  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	goRE      = regexp.MustCompile(`^go[0-9]+\.[0-9]+(\.[0-9]+)?$`)
-	// gccRE is the first line of gcc --version as the distributions print it:
-	// "gcc (<vendor> <package version>) <version> [<date>] [(<vendor> <version>)]".
-	gccRE = regexp.MustCompile(`^gcc \((GCC|SUSE Linux|[A-Za-z]{1,16} [0-9][0-9A-Za-z.+~-]{0,40})\) [0-9]{1,3}(\.[0-9]{1,3}){1,2}( [0-9]{8})?( \([A-Z][A-Za-z ]{0,16} [0-9][0-9.-]{0,16}\))?$`)
+	// gccRE is the first line of gcc --version in the forms distributions
+	// print: "gcc (<vendor> [<package version>]) <version>", then optionally a
+	// date, a revision and Red Hat's package version. It admits no free text.
+	gccRE = regexp.MustCompile(`^gcc \((GCC|SUSE Linux|[A-Za-z]{1,16}( Hardened)? [0-9][0-9A-Za-z.+~_-]{0,40}( p[0-9]{1,3})?)\)` +
+		` [0-9]{1,3}(\.[0-9]{1,3}){1,2}( [0-9]{8})?( \[revision [0-9a-f]{40}\])?( \(Red Hat [0-9][0-9.-]{0,16}\))?$`)
 )
+
+// CheckGCC refuses a version line of gcc that BUILD-INFO.txt could not record.
+func CheckGCC(line string) error {
+	if !gccRE.MatchString(line) {
+		return fmt.Errorf("%w: gcc %q", ErrBuildInfo, line)
+	}
+	return nil
+}
 
 // check refuses values that cannot be rendered and read back.
 func (i Info) check() error {
