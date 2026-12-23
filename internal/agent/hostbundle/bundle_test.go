@@ -212,7 +212,25 @@ func (f *fixture) entries(files contents) []rawEntry {
 	return out
 }
 
-// tarball writes raw entries as a gzip-compressed archive.
+// store wraps data in a gzip member without compressing it: the race detector
+// makes compression take most of these tests' time.
+func store(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// tarball writes raw entries as an archive in a gzip member.
 func tarball(t *testing.T, es []rawEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -234,11 +252,7 @@ func tarball(t *testing.T, es []rawEntry) []byte {
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	tgz, err := compress(buf.Bytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tgz
+	return store(t, buf.Bytes())
 }
 
 // find returns the entry of path p.
@@ -287,7 +301,11 @@ func TestPackAndVerify(t *testing.T) {
 			if !bytes.Equal(a, b) {
 				t.Fatal("two packs of the same inputs differ")
 			}
-			if !bytes.Equal(a, tarball(t, f.entries(f.files))) {
+			raw, err := decompress(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(store(t, raw), tarball(t, f.entries(f.files))) {
 				t.Fatal("the test tarball is not the packed one: the mutations below would not start from a valid bundle")
 			}
 			if got, err := CheckListing(a); err != nil || got != form {
@@ -521,10 +539,7 @@ func TestContentRefusals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tgz, err := compress(append(raw, make([]byte, 512)...))
-		if err != nil {
-			t.Fatal(err)
-		}
+		tgz := store(t, append(raw, make([]byte, 512)...))
 		if _, err := Verify(tgz, f.src); !errors.Is(err, ErrTarball) {
 			t.Errorf("Verify = %v, want %v", err, ErrTarball)
 		}
