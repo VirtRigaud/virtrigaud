@@ -142,20 +142,20 @@ func TestDevCatalogMatchesTheProfiles(t *testing.T) {
 
 // TestQemuImgManifestParses: the manifest the artefact build writes is a
 // valid host-components manifest of the qemu-img component, with the file
-// digest the catalog knows.
+// digest the catalog knows and no system extension.
 func TestQemuImgManifestParses(t *testing.T) {
 	cat := map[string]*CatalogEntry{}
 	for _, e := range DefaultCatalog() {
 		cat[e.Name] = &e
 	}
 	sum := sha256.Sum256([]byte("qemu-img"))
-	m := artefact.NewManifest("qemu-img", profile.QemuImgVersion, "qemu-img-"+profile.QemuImgVersion+"-x86_64-static", "qemu-img", sum)
+	m := artefact.NewManifest("qemu-img", profile.QemuImgVersion, "qemu-img", sum)
 	b, err := m.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := parseManifest(b, cat)
-	if p.reason != "" || p.component != "qemu-img" || p.decl.version != profile.QemuImgVersion || p.decl.source != artefact.Source {
+	if p.reason != "" || p.component != "qemu-img" || p.decl.version != profile.QemuImgVersion || p.decl.source != artefact.Source || p.decl.artifactName != "" {
 		t.Fatalf("parsed %+v", p)
 	}
 	if got := p.decl.fileDigests["qemu-img"]; string(got) != string(sum[:]) {
