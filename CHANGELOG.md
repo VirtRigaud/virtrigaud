@@ -25,6 +25,29 @@ A security review of the runtime file check asked for these corrections.
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-23 16:00] - Host inventory: report the files the launcher runs (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `internal/agent/inventory/catalog_dev.go`: in a development agent the component `cloud-hypervisor` is now the binary and the firmware the launcher runs, under `/usr/lib/virtrigaud`. Its version is `55.0` only when the binary has the digest compiled into the agent, and the firmware must have its own. A copy in `/usr/bin` is ignored. The host helper and the launcher are now required; `qemu-img` stays optional. The catalog of a release build does not change.
+- `internal/agent/inventory`: for the helper, the launcher and `qemu-img`, the version a manifest declares counts as observed when the manifest declares the digest of every reported file and all match. The system extension's release file is the fallback.
+- `internal/agent/daemon`: the development agent asks the `vmm` host helper (`CHECK_RUNTIME`) for the digests of the programs it cannot read, again for 10 seconds while the helper gives no answer. A helper that is stopped, busy, too old or not configured makes the components unhealthy (`socket_unanswered`), never ready and never absent. A file the launcher would refuse is unhealthy (`self_test_failed`).
+- `proto/provider/v1/host_answer.proto`: comments only. The signed inventory's format and values do not change.
+- `docs/per-host-agent-development.md`, `docs/host-inventory-manager.md`, `packaging/host-bundle/README`, `test/agent-lab/ch-boot/README.md`: the new catalog, its states and the order for changing a host's components. The helpers must be restarted after their binary is replaced.
+
+### Fixed
+- `internal/agent/inventory`: a host could become Ready with any file in `/usr/bin/cloud-hypervisor` and a versioned extension, without the runtime, the launcher or the helper, unless the manager's allow-list caught it.
+- `internal/agent/inventory`: an installed `qemu-img` of mode `0711`, the mode it must have, made the whole inventory unreadable. Any other file the agent cannot read still does.
+
+### Why
+The inventory described a copy of the hypervisor that no VM runs, so a Ready host could be unable to start a VM and a working one could not become Ready.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-23 14:00] - Host bundle: refuse a preview built from a changed tree
 **Author:** @wrkode (William Rizzo)
 
