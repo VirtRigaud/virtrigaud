@@ -800,11 +800,18 @@ func TestInfoFields(t *testing.T) {
 	// The repeated line is valid by itself, so only the repetition is wrong.
 	_, err := infoFields([]byte(string(good.render(Pins{})) + "commit: " + good.Commit + "\n"))
 	wantError(t, "a repeated field", err, ErrBuildInfo, `"commit" twice`)
+	for _, gcc := range []string{"", "gcc", "gcc (GCC) 13.2.1 run x", "gcc (GCC) 13.2.1 [run curl x]", "gcc (Alpine run x) 13.2.1", "clang version 18.1.3", good.GCC + "\n"} {
+		if err := CheckGCC(gcc); !errors.Is(err, ErrBuildInfo) {
+			t.Errorf("CheckGCC(%q) = %v", gcc, err)
+		}
+	}
 	for _, gcc := range []string{"gcc (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0", "gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0", "gcc (Debian 14.2.0-19) 14.2.0",
-		"gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)", "gcc (GCC) 15.1.1 20250425", "gcc (SUSE Linux) 13.3.0"} {
+		"gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)", "gcc (GCC) 15.1.1 20250425", "gcc (SUSE Linux) 13.3.0",
+		"gcc (SUSE Linux) 14.2.1 20241007 [revision 4af44f2cf7d281f3e4f3957efce10e8b2ccb2ad3]",
+		"gcc (Alpine 14.2.0) 14.2.0", "gcc (Alpine 13.2.1_git20240309) 13.2.1 20240309", "gcc (Gentoo 14.2.1_p20241221 p7) 14.2.1 20241221"} {
 		i := good
 		i.GCC = gcc
-		if err := i.check(); err != nil {
+		if err := errors.Join(i.check(), CheckGCC(gcc)); err != nil {
 			t.Errorf("%s: %v", gcc, err)
 		}
 	}

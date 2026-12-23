@@ -174,7 +174,8 @@ with `-trimpath -buildvcs=true`, so one commit gives the same bytes in any
 directory. A tree without changes is not built in place: the script checks
 the commit out in a new repository without the tags of yours, because the Go
 toolchain stamps a module version derived from the tags it finds. A tree with
-changes is built in place, recorded as `dirty: true`, and in a linked
+changes is built in place, recorded as `dirty: true` and stamped as modified in
+the programs, whatever the git settings and index flags hide, and in a linked
 `git worktree` refused, since the toolchain stamps no commit there. With
 `--require-clean` (about the tree only; this script is not a release build) it
 also refuses a working tree with uncommitted or untracked files or gitignored

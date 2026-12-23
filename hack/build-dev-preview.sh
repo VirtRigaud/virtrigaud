@@ -34,6 +34,9 @@
 #       every program; the two must be different directories. Prints the
 #       first program whose digest differs. Exit 0 only when every digest is
 #       identical.
+#   hack/build-dev-preview.sh --check-build VERSION COMMIT DIR
+#       Check that DIR is a complete, unchanged output directory (as --compare
+#       does) that records VERSION, COMMIT and a tree without changes.
 #   hack/build-dev-preview.sh --check-dir DIR
 #       Check that DIR holds none of the programs the preview never ships and
 #       no subdirectory.
@@ -183,6 +186,15 @@ case "${1:-}" in
     compare "$2" "$3"
     exit 0
     ;;
+--check-build)
+    [[ $# -eq 4 ]] || usage
+    verify_dir "$4"
+    for want in "version=$2+dev" "commit=$3" "dirty=false"; do
+        got="$(sed -n "s/^${want%%=*}: //p" "$4/${INFO}")"
+        [[ "${got}" == "${want#*=}" ]] || die "$4: ${INFO} records ${want%%=*} '${got}', want '${want#*=}'"
+    done
+    exit 0
+    ;;
 --check-dir)
     [[ $# -eq 2 ]] || usage
     [[ -d "$2" ]] || die "$2 is not a directory"
@@ -263,6 +275,16 @@ if [[ "${DIRTY}" == false ]]; then
     source hack/commit-checkout.sh
     checkout_commit "${REPO_ROOT}" "${COMMIT}" "${checkout}/src" || die "cannot check out ${COMMIT}"
     cd "${checkout}/src"
+else
+    # Go stamps "modified" from git status: make it see what tree-changes.sh
+    # saw. A fresh index has no assume-unchanged or skip-worktree flag, and
+    # these settings win over those of the user, the system and the repository.
+    index="$(mktemp -d)"
+    trap 'rm -rf "${index}"' EXIT
+    export GIT_INDEX_FILE="${index}/index" GIT_CONFIG_COUNT=2 \
+        GIT_CONFIG_KEY_0=status.showUntrackedFiles GIT_CONFIG_VALUE_0=all \
+        GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false
+    git read-tree HEAD || die "cannot read the files of ${COMMIT}"
 fi
 
 LDFLAGS="-s -w -X 'github.com/projectbeskar/virtrigaud/internal/version.Version=${VERSION}+dev' -X 'github.com/projectbeskar/virtrigaud/internal/version.GitSHA=${COMMIT}' -X 'main.version=${VERSION}+dev'"
@@ -281,6 +303,8 @@ for p in "${PROGRAMS[@]}"; do
     # tree is built in place.
     go version -m "${bin}" | grep -q -E "^[[:space:]]+build[[:space:]]+vcs.revision=${COMMIT}$" ||
         die "${bin##*/} carries no stamp of commit ${COMMIT}; build a tree with changes in a clone (git clone), not in a linked git worktree"
+    go version -m "${bin}" | grep -q -E "^[[:space:]]+build[[:space:]]+vcs.modified=${DIRTY}$" ||
+        die "${bin##*/} is not stamped vcs.modified=${DIRTY}, as the tree is"
 done
 
 check_never "${OUT}"

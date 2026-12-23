@@ -81,6 +81,26 @@ func TestReadSections(t *testing.T) {
 		return b
 	}
 	const strtab = elfHeaderSize + elfSectionSize
+	// table is good with n well-formed headers of one kind, in a table that lies
+	// in the file: only their number can be refused. num and off are where the
+	// ELF header holds that number and the table's offset.
+	table := func(num, off, n int) []byte {
+		b := good()
+		size, old := elfProgSize, []byte(nil)
+		if num == 60 {
+			size, old = elfSectionSize, b[elfHeaderSize:strtab+elfSectionSize]
+		}
+		headers := make([]byte, n*size)
+		copy(headers, old)
+		le.PutUint16(b[num:], uint16(n))
+		le.PutUint64(b[off:], uint64(len(b)))
+		return append(b, headers...)
+	}
+	for _, b := range [][]byte{table(60, 40, maxSections), table(56, 32, maxProgs)} {
+		if _, err := readSections(b); err != nil {
+			t.Errorf("the largest accepted table: %v", err)
+		}
+	}
 	for name, tc := range map[string]struct {
 		data []byte
 		want error
@@ -90,7 +110,7 @@ func TestReadSections(t *testing.T) {
 		"a compressed section":          {edit(func(b []byte) { le.PutUint64(b[elfHeaderSize+8:], uint64(elf.SHF_COMPRESSED)) }), ErrSections, "section 0 is compressed"},
 		"a .zdebug section":             {sectionELF([]byte(".zdebug_info\x00"), 0), ErrSections, "is compressed"},
 		"extended section numbering":    {edit(func(b []byte) { le.PutUint16(b[60:], 0) }), ErrSections, "without a number"},
-		"too many sections":             {edit(func(b []byte) { le.PutUint16(b[60:], maxSections+1) }), ErrSections, "129 section headers"},
+		"too many sections":             {table(60, 40, maxSections+1), ErrSections, "129 section headers"},
 		"a section table off the end":   {edit(func(b []byte) { le.PutUint64(b[40:], uint64(len(b)-elfSectionSize)) }), ErrSections, "section headers at"},
 		"a section table at the top":    {edit(func(b []byte) { le.PutUint64(b[40:], ^uint64(0)-8) }), ErrSections, "section headers at"},
 		"another section header size":   {edit(func(b []byte) { le.PutUint16(b[58:], 40) }), ErrSections, "section headers"},
@@ -101,7 +121,7 @@ func TestReadSections(t *testing.T) {
 		"a name off the end":            {edit(func(b []byte) { le.PutUint32(b[strtab:], 100) }), ErrSections, "has no name"},
 		"a long name":                   {sectionELF(append(bytes.Repeat([]byte("A"), maxSectionNameLen), 0), 0), ErrSections, "long name"},
 		"a name without an end":         {sectionELF([]byte("abc"), 0), ErrSections, "long name"},
-		"too many program headers":      {edit(func(b []byte) { le.PutUint16(b[56:], maxProgs+1) }), ErrSections, "65 program headers"},
+		"too many program headers":      {table(56, 32, maxProgs+1), ErrSections, "65 program headers"},
 		"program headers off the end":   {edit(func(b []byte) { le.PutUint16(b[56:], 1); le.PutUint64(b[32:], uint64(len(b))) }), ErrSections, "program headers"},
 		"a 32-bit file":                 {edit(func(b []byte) { b[elf.EI_CLASS] = byte(elf.ELFCLASS32) }), artefact.ErrNotELF, ""},
 		"a big-endian file":             {edit(func(b []byte) { b[elf.EI_DATA] = byte(elf.ELFDATA2MSB) }), artefact.ErrNotELF, ""},

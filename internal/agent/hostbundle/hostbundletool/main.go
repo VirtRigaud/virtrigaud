@@ -20,6 +20,8 @@ limitations under the License.
 //
 //	hostbundletool pins
 //	    print the pinned upstream files, "<name> <sha256> <url>" per line
+//	hostbundletool gcc -gcc S
+//	    check that a bundle can record the compiler's version line
 //	hostbundletool layout -form F
 //	    print the exact entries of a bundle, "<type> <mode> <path>" per line
 //	hostbundletool pack -form F -version V -commit C -epoch N -go G -gcc S
@@ -52,7 +54,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("a command is required: pins, layout, pack, list or verify")
+		return errors.New("a command is required: pins, gcc, layout, pack, list or verify")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	repo := fs.String("repo", ".", "the root of the source tree")
@@ -95,6 +97,8 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "cloud-hypervisor %s %s\nfirmware %s %s\n",
 			p.Hypervisor.SHA256, p.Hypervisor.URL, p.Firmware.SHA256, p.Firmware.URL)
 		return err
+	case "gcc":
+		return hostbundle.CheckGCC(info.GCC)
 	case "layout":
 		f, err := hostbundle.ParseForm(*form)
 		if err != nil {

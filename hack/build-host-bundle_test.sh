@@ -212,7 +212,7 @@ check 1 "outside the allowlist" "the upstream files in a without-upstream bundle
 # go.mod's, so nothing can be downloaded or built.
 repo="${work}/repo"
 mkdir -p "${repo}/hack" "${work}/stubbin"
-cp "${here}/build-host-bundle.sh" "${here}/tree-changes.sh" "${here}/commit-checkout.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
+cp "${here}/build-host-bundle.sh" "${here}/build-dev-preview.sh" "${here}/tree-changes.sh" "${here}/commit-checkout.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
 [[ ! -f "${here}/release-source-only.txt" ]] || cp "${here}/release-source-only.txt" "${repo}/hack/"
 printf 'module example.test/x\n\ngo 1.1.1\n' >"${repo}/go.mod"
 printf 'bin/\nignored.go\n' >"${repo}/.gitignore"
@@ -287,6 +287,31 @@ cp "${work}/index" "${repo}/.git/index"
 check 1 "clean checkout" "build: a clean repository named by GIT_DIR does not stand in for this one" \
 	env GIT_DIR="${here}/../.git" PATH="${work}/stubbin:${PATH}" bash "${repo}/hack/build-host-bundle.sh" --upstream omit "${v}" "${work}/o"
 git -C "${repo}" checkout -q -- go.mod
+# preview DIR VERSION COMMIT DIRTY: an output directory of build-dev-preview.sh.
+preview() {
+	rm -rf "$1"
+	mkdir "$1"
+	local name
+	while read -r name; do echo "${name}" >"$1/${name}"; done < <(bash "${repo}/hack/build-dev-preview.sh" --list)
+	printf '%s\n' "version: $2+dev" "commit: $3" "dirty: $4" >"$1/BUILD-INFO-dev.txt"
+	(cd "$1" && sha256sum -- * >"${work}/sums" && mv "${work}/sums" checksums-dev.txt)
+}
+p="${work}/preview"
+head="$(git -C "${repo}" rev-parse HEAD)"
+withpreview() { build --upstream omit --preview "${p}" "${v}" "${work}/o"; }
+preview "${p}" "${v}" "${head}" false
+check 1 "go.mod requires go1.1.1" "build: a clean preview of this commit gets past the preview check" withpreview
+preview "${p}" "${v}" "${head}" true
+check 1 "records dirty 'true'" "build: a preview built from a dirty tree is refused" withpreview
+preview "${p}" "${v}" "$(printf '%040d' 0)" false
+check 1 "records commit" "build: a preview of another commit is refused" withpreview
+preview "${p}" v0.5.0-beta.2 "${head}" false
+check 1 "records version" "build: a preview of another version is refused" withpreview
+preview "${p}" "${v}" "${head}" false
+echo changed >>"${p}/vrtg-agent-dev-linux-amd64"
+check 1 "do not match checksums-dev.txt" "build: a preview whose agent changed is refused" withpreview
+rm "${p}/checksums-dev.txt"
+check 1 "has no checksums-dev.txt" "build: a preview without checksums is refused" withpreview
 for q in qemu-img qemu-img-build; do
 	mkdir -p "${repo}/bin/${q}"
 	check 1 "bin/${q} is present" "build: bin/${q} is refused" build --upstream include "${v}" "${work}/o"
@@ -297,12 +322,15 @@ done
 printf 'module example.test/x\n\ngo 1.2.3\n' >"${repo}/go.mod"
 git -C "${repo}" commit -q -a -m go
 git -C "${repo}" tag "${v}"
-printf '#!/bin/sh\nif [ "$1 $2" = "env GOVERSION" ]; then echo go1.2.3; exit 0; fi\necho "stub go in $PWD: $(git tag | wc -l) tags, $(tail -n 1 go.mod)" >&2\nexit 1\n' >"${work}/stubbin/go"
+printf '#!/bin/sh\nif [ "$1 $2" = "env GOVERSION" ]; then echo go1.2.3; exit 0; fi\necho "stub go in $PWD: $(git tag | wc -l) tags, $(tail -n 1 go.mod): $*" >&2\nexit 1\n' >"${work}/stubbin/go"
 printf 'go.mod filter=hide\n' >"${repo}/.git/info/attributes"
 git -C "${repo}" config filter.hide.clean "cat >/dev/null; git cat-file blob HEAD:go.mod"
 echo "// planted" >>"${repo}/go.mod"
 check 1 "/src: 0 tags, go 1.2.3" "build: the tools run in a checkout of the commit, without its tags or a hidden edit" \
 	build --upstream omit "${v}" "${work}/o"
+# The first tool to run checks the compiler's version line, before any download.
+check 1 "unknown form" "build: the form of gcc's version line is checked before anything is built" build --upstream omit "${v}" "${work}/o"
+check 1 "hostbundletool gcc -gcc gcc" "build: ... by the packer's own rule" build --upstream omit "${v}" "${work}/o"
 if [[ -e "${work}/o" ]]; then
 	: >"${work}/out"
 	bad "build: a refused build leaves no output"

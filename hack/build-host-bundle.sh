@@ -33,7 +33,9 @@
 #
 #   --preview DIR       take the agent from DIR, the output of
 #                       hack/build-dev-preview.sh for the same commit and
-#                       VERSION, instead of building it again
+#                       VERSION, instead of building it again. Refused unless
+#                       its files match its checksums and it records that
+#                       commit, that version and a tree without changes.
 #
 # The bundle holds the agent (hack/build-dev-preview.sh), the launcher
 # (hack/launcher.sh check, with the Cloud Hypervisor and firmware digests
@@ -133,6 +135,8 @@ qemu="$(compgen -G 'bin/qemu-img*' || true)"
 [[ -z "${qemu}" ]] ||
 	die "${qemu%%$'\n'*} is present; remove it or build in a fresh clone (a host bundle never holds or pins qemu-img)"
 COMMIT="$(git rev-parse --verify HEAD)"
+[[ -z "${PREVIEW}" ]] || bash hack/build-dev-preview.sh --check-build "${VERSION}" "${COMMIT}" "${PREVIEW}" ||
+	die "${PREVIEW} is not a preview of this version and commit built from a tree without changes"
 # Only a warning, and not in BUILD-INFO.txt: tags can differ between two clones
 # of one commit, whose bundles must not.
 [[ "$(git rev-parse -q --verify "refs/tags/${VERSION}^{commit}" || true)" == "${COMMIT}" ]] ||
@@ -164,6 +168,8 @@ source hack/commit-checkout.sh
 checkout_commit "${REPO_ROOT}" "${COMMIT}" "${tmp}/src" || die "cannot check out ${COMMIT}"
 cd "${tmp}/src"
 EPOCH="$(git log -1 --format=%ct)"
+# Before anything is downloaded or built: pack accepts only a known form.
+go run "${TOOL}" gcc -gcc "${GCC}" || die "the version line of gcc has an unknown form (gccRE in internal/agent/hostbundle)"
 
 # The upstream files: downloaded against the pins that the launcher's profile
 # and the component record share, then installed under bin/ for the launcher.

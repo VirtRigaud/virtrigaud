@@ -7093,9 +7093,13 @@ digests in either form, so it accepts no other hypervisor or firmware.
 
 **What the builder refuses.** A working tree with uncommitted or untracked
 files or an ignored Go, C or assembly source, whatever the git settings, exclude
-files and index flags say; a tree that git cannot read; a Go version other than `go.mod`'s; a stable version; and a
-tree with a `bin/qemu-img*`. The build then runs in a new checkout of the
-commit in a temporary directory, so nothing else in the working tree is used.
+files and index flags say; a tree that git cannot read; a Go version other than
+`go.mod`'s; a gcc whose version line it does not know how to record; a stable
+version; and a tree with a `bin/qemu-img*`. With `--preview DIR` it takes the
+agent from an output of `hack/build-dev-preview.sh`, and refuses one that does
+not match its checksums or that records another version or commit or a tree with
+changes. The build then runs in a new checkout of the commit in a temporary
+directory, so nothing else in the working tree is used.
 No option skips a check. The Cloud Hypervisor files are downloaded in both
 forms and accepted only with their pinned SHA-256.
 
@@ -7106,6 +7110,7 @@ bundle in two clones and compares the files. The build machine's gcc compiles
 the launcher. Its version is not pinned, only recorded in `BUILD-INFO.txt`, so
 a machine with another gcc or binutils may give another launcher, another helper
 (it carries the launcher's digest) and another bundle.
+
 **What the verifier checks.** `hack/verify-host-bundle.sh` runs in a clean
 checkout of the bundle's commit and treats the tarball as untrusted. It never
 runs anything from it, and it writes the agent and the helper to a temporary
@@ -7127,8 +7132,10 @@ directory, for the module check in step 5, only after everything else passed:
 5. The attribution names every program and upstream file in the bundle, and
    every Go module compiled into the agent and the helper.
 
-It does not prove who built a bundle, and a bundle is not signed. A commit
-stamp and a pin can be forged together: to know that a bundle is what the source
+It does not prove who built a bundle, and a bundle is not signed. The Go
+toolchain's stamp is only what `git status` said where the program was built, so
+a program built without these scripts can be stamped unmodified although it was
+not, and a commit stamp and a pin can be forged together: to know that a bundle is what the source
 builds, build it yourself and compare the two files. Nor can it see that a
 launcher carries some qemu-img digest; the builder refuses to make one.
 

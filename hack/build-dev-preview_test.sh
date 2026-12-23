@@ -322,10 +322,12 @@ case "\$1 \$2" in
 env*) ;;
 build*)
     { ls -A | grep -v -x .git; cat data.txt; echo "tags: \$(git tag | wc -l)"; } >"${work}/built"
+    # As the Go toolchain does.
+    if [[ -n "\$(git status --porcelain)" ]]; then echo true; else echo false; fi >"${work}/modified"
     while [[ "\$1" != -o ]]; do shift; done
     echo program >"\$2"
     ;;
-"version -m") printf '\\tbuild\\t-tags=virtrigaud_dev\\n\\tbuild\\tvcs.revision=%s\\n' "\$(git -C "${repo}" rev-parse HEAD)" ;;
+"version -m") printf '\\tbuild\\t-tags=virtrigaud_dev\\n\\tbuild\\tvcs.revision=%s\\n\\tbuild\\tvcs.modified=%s\\n' "\$(git -C "${repo}" rev-parse HEAD)" "\$(cat "${work}/modified")" ;;
 *) exit 1 ;;
 esac
 STUB
@@ -362,6 +364,46 @@ touch "${repo}/planted.go"
 check 0 "a dirty tree is built without --require-clean" stubbed v0.5.0-beta.1 "${work}/p5"
 check 0 "it is recorded as dirty" says_info "dirty: true" "${work}/p5"
 check 0 "it is built in place" grep -q -x planted.go "${work}/built"
+# The program must say modified too, whatever hides the change from git.
+is_modified() { [[ "$(cat "${work}/modified")" == true ]]; }
+check 0 "its programs are stamped modified" is_modified
+git -C "${repo}" config status.showUntrackedFiles no
+check 0 "a dirty tree is built with status.showUntrackedFiles=no" stubbed v0.5.0-beta.1 "${work}/p6"
+check 0 "its programs are stamped modified all the same" is_modified
+check 0 "and it is recorded as dirty" says_info "dirty: true" "${work}/p6"
+git -C "${repo}" config --unset status.showUntrackedFiles
+rm "${repo}/planted.go"
+for flag in assume-unchanged skip-worktree; do
+    git -C "${repo}" update-index "--${flag}" data.txt
+    echo edited >"${repo}/data.txt"
+    check 0 "a tree with an edit hidden by --${flag} is built" stubbed v0.5.0-beta.1 "${work}/p-${flag}"
+    check 0 "its programs are stamped modified (--${flag})" is_modified
+    check 0 "and it is recorded as dirty (--${flag})" says_info "dirty: true" "${work}/p-${flag}"
+    git -C "${repo}" update-index "--no-${flag}" data.txt
+    git -C "${repo}" checkout -q -- data.txt
+done
+# An ignored file is not reported as a change: the build must not contain it.
+echo planted.go >"${repo}/.git/info/exclude"
+touch "${repo}/planted.go"
+check 0 "a tree with a file hidden by .git/info/exclude is built" stubbed v0.5.0-beta.1 "${work}/p7"
+check 0 "it is built from the commit, without that file" same
+rm "${repo}/planted.go"
+: >"${repo}/.git/info/exclude"
+
+# --- --check-build -----------------------------------------------------------
+head="$(git -C "${repo}" rev-parse HEAD)"
+check 2 "usage: --check-build needs a version, a commit and a directory" bdp --check-build v0.5.0-beta.1 "${head}"
+check 0 "--check-build accepts a clean build" bdp --check-build v0.5.0-beta.1 "${head}" "${work}/p1"
+check 1 "--check-build refuses a dirty build" bdp --check-build v0.5.0-beta.1 "${head}" "${work}/p5"
+says "records dirty 'true'" "the refusal says it is dirty"
+check 1 "--check-build refuses another version" bdp --check-build v0.5.0-beta.2 "${head}" "${work}/p1"
+says "records version" "the refusal names the version"
+check 1 "--check-build refuses another commit" bdp --check-build v0.5.0-beta.1 "$(git -C "${repo}" rev-parse HEAD~1)" "${work}/p1"
+says "records commit" "the refusal names the commit"
+cp -r "${work}/p5" "${work}/p8"
+sed -i 's/^dirty: true/dirty: false/' "${work}/p8/BUILD-INFO-dev.txt"
+check 1 "--check-build refuses an edited record" bdp --check-build v0.5.0-beta.1 "${head}" "${work}/p8"
+says "do not match" "the refusal names the checksums"
 
 echo "${pass} passed, ${fail} failed"
 [[ "${fail}" -eq 0 ]]
