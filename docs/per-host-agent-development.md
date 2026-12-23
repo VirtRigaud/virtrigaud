@@ -4594,7 +4594,7 @@ compares its digest, or reports it for the manager to compare.
 | the launcher would refuse the file (mode, owner, directory), or the helper refuses to start the launcher | `UNHEALTHY` (`self_test_failed`) | `UNMANIFESTED` |
 | nothing usable | `UNHEALTHY` (`socket_unanswered`) | `UNMANIFESTED` when the agent sees something at the path, else `MISSING` when required |
 
-Nothing usable means a helper that is stopped, busy, out of time, older than
+Nothing usable means a helper that is stopped, busy, draining for a restart, out of time, older than
 the request or not authenticated, and an agent that runs without host helpers
 (`--dev-host-helper=off`). It is never read as good, nor as an absent file. The
 agent first asks again every 2 seconds for 10 seconds, so that the restart of a

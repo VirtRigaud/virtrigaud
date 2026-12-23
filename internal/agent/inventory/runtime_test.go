@@ -118,6 +118,8 @@ func requireState(t *testing.T, c *providerv1.HostComponent, st providerv1.Compo
 func TestRuntimeSourceRetries(t *testing.T) {
 	draining := goodAnswer()
 	draining[RuntimeCloudHypervisor] = RuntimeResult{State: RuntimeRefused, Transient: true}
+	unknown := goodAnswer()
+	unknown[RuntimeCloudHypervisor] = RuntimeResult{Transient: true}
 	refused := goodAnswer()
 	refused[RuntimeCloudHypervisor] = RuntimeResult{State: RuntimeRefused}
 	for name, tc := range map[string]struct {
@@ -126,10 +128,12 @@ func TestRuntimeSourceRetries(t *testing.T) {
 		state  providerv1.ComponentState
 		reason string
 	}{
-		"answered at once":       {steps: []step{{res: goodAnswer()}}, calls: 1, state: stReady},
-		"a restart is ridden":    {steps: []step{{err: errHelper}, {err: errHelper}, {res: draining}, {res: goodAnswer()}}, calls: 4, state: stReady},
-		"a refusal is not asked": {steps: []step{{res: refused}}, calls: 1, state: stUnhealthy, reason: ReasonSelfTestFailed},
-		"silent":                 {steps: []step{{err: errHelper}}, state: stUnhealthy, reason: ReasonSocketUnanswered},
+		"answered at once":               {steps: []step{{res: goodAnswer()}}, calls: 1, state: stReady},
+		"a restart is ridden":            {steps: []step{{err: errHelper}, {err: errHelper}, {res: draining}, {res: goodAnswer()}}, calls: 4, state: stReady},
+		"an unknown file is asked again": {steps: []step{{res: unknown}, {res: goodAnswer()}}, calls: 2, state: stReady},
+		"a file that stays unknown":      {steps: []step{{res: unknown}}, state: stUnhealthy, reason: ReasonSocketUnanswered},
+		"a refusal is not asked":         {steps: []step{{res: refused}}, calls: 1, state: stUnhealthy, reason: ReasonSelfTestFailed},
+		"silent":                         {steps: []step{{err: errHelper}}, state: stUnhealthy, reason: ReasonSocketUnanswered},
 		"an error with an answer is no answer": {steps: []step{{res: goodAnswer(), err: errHelper}},
 			state: stUnhealthy, reason: ReasonSocketUnanswered},
 		"an old answer does not count":  {steps: []step{{res: draining}, {err: errHelper}}, state: stUnhealthy, reason: ReasonSocketUnanswered},

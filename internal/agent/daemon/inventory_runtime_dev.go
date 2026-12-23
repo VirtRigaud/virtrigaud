@@ -66,8 +66,9 @@ func newRuntimeSource(helper runtimeChecker, log logr.Logger) *runtimeSource {
 }
 
 // CheckRuntime implements inventory.RuntimeSource. Every error, from a helper
-// that does not know the verb to one that is busy, stays an error: it says
-// nothing about the files.
+// that does not know the verb to one that is busy (for whatever reason: rate
+// limited, checking already, or draining for a restart), stays an error: it
+// says nothing about the files.
 func (s *runtimeSource) CheckRuntime(ctx context.Context) (map[inventory.RuntimeFile]inventory.RuntimeResult, error) {
 	files, err := s.helper.CheckRuntime(ctx)
 	if err != nil {
@@ -88,7 +89,7 @@ func (s *runtimeSource) CheckRuntime(ctx context.Context) (map[inventory.Runtime
 		case pb.RuntimeFileState_RUNTIME_FILE_STATE_ABSENT:
 			out[name], word = inventory.RuntimeResult{State: inventory.RuntimeAbsent}, "absent"
 		case pb.RuntimeFileState_RUNTIME_FILE_STATE_REFUSED:
-			out[name] = inventory.RuntimeResult{State: inventory.RuntimeRefused, Transient: transientRefusal(f.Reason)}
+			out[name] = refusedResult(f.Reason)
 			word = "refused/" + strings.ToLower(strings.TrimPrefix(f.Reason.String(), runtimeReasonPrefix))
 		case pb.RuntimeFileState_RUNTIME_FILE_STATE_OK:
 			out[name], word = inventory.RuntimeResult{State: inventory.RuntimeOK, SHA256: f.SHA256}, "ok"
@@ -99,17 +100,19 @@ func (s *runtimeSource) CheckRuntime(ctx context.Context) (map[inventory.Runtime
 	return out, nil
 }
 
-// transientRefusal reports whether a refusal is part of an installation or a
-// restart in progress: the file was being written, or the helper's binary was
-// replaced and the helper is not restarted yet.
-func transientRefusal(r pb.RuntimeFileReason) bool {
+// refusedResult is the inventory's result for a file refused with r. The
+// helper is asked again when an installation or a restart is in progress: the
+// file was being written, or the helper's binary was replaced and the helper is
+// not restarted yet. A helper that drains is about to restart: what it says
+// is about itself, so the file is unknown.
+func refusedResult(r pb.RuntimeFileReason) inventory.RuntimeResult {
 	switch r {
-	case pb.RuntimeFileReason_RUNTIME_FILE_REASON_CHANGED,
-		pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_CHANGED,
-		pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_DRAINING:
-		return true
+	case pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_DRAINING:
+		return inventory.RuntimeResult{State: inventory.RuntimeUnknown, Transient: true}
+	case pb.RuntimeFileReason_RUNTIME_FILE_REASON_CHANGED, pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_CHANGED:
+		return inventory.RuntimeResult{State: inventory.RuntimeRefused, Transient: true}
 	}
-	return false
+	return inventory.RuntimeResult{State: inventory.RuntimeRefused}
 }
 
 // runtimeErrorClass names an error for the log: a word of a closed set, never

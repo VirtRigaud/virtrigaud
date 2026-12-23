@@ -62,8 +62,8 @@ type RuntimeResult struct {
 	State RuntimeState
 	// SHA256 is the file's digest (RuntimeOK only).
 	SHA256 []byte
-	// Transient marks a refusal that a restart of the helper, or the end of
-	// an installation, lifts: the helper is asked again.
+	// Transient marks a refusal, or an unknown file, that a restart of the
+	// helper or the end of an installation settles: the helper is asked again.
 	Transient bool
 }
 
@@ -127,7 +127,7 @@ func (e *env) askRuntime(ctx context.Context) (map[RuntimeFile]RuntimeResult, er
 	}
 }
 
-// anyTransient reports whether some refusal may be lifted soon.
+// anyTransient reports whether some result may be settled soon.
 func anyTransient(res map[RuntimeFile]RuntimeResult) bool {
 	for _, r := range res {
 		if r.Transient {

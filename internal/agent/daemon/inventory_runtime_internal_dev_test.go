@@ -23,18 +23,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/inventory"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // fakeChecker answers CHECK_RUNTIME.
@@ -102,6 +108,84 @@ func TestRuntimeSourceErrors(t *testing.T) {
 		require.Len(t, lines, 1, word)
 		assert.Contains(t, lines[0], "no answer: "+word)
 		assert.NotContains(t, lines[0], secret)
+	}
+}
+
+// drainingChecker is a helper that drains for its restart until it was asked
+// drains times, then answers that every file is OK with digest sum.
+type drainingChecker struct {
+	draining func() ([]client.RuntimeFile, error)
+	drains   int
+	calls    int
+	sums     map[pb.RuntimeFile][]byte
+}
+
+func (d *drainingChecker) CheckRuntime(context.Context) ([]client.RuntimeFile, error) {
+	d.calls++
+	if d.calls <= d.drains {
+		return d.draining()
+	}
+	return d.answer(), nil
+}
+
+func (d *drainingChecker) answer() []client.RuntimeFile {
+	var out []client.RuntimeFile
+	for _, f := range role.RuntimeFiles() {
+		out = append(out, client.RuntimeFile{File: f, State: pb.RuntimeFileState_RUNTIME_FILE_STATE_OK, SHA256: d.sums[f]})
+	}
+	return out
+}
+
+// TestRuntimeSourceDrainingHelper: a helper that drains for its restart says
+// so for the whole request (BUSY), or for the launcher only. Either way the
+// launcher is unknown, never refused, good or absent, and the collector asks
+// again until the restarted helper answers.
+func TestRuntimeSourceDrainingHelper(t *testing.T) {
+	launcher := bytes.Repeat([]byte{7}, 32)
+	for name, whole := range map[string]bool{"the whole request is busy": true, "the launcher's reason": false} {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				drains int
+				state  providerv1.ComponentState
+				reason string
+			}{
+				{1, providerv1.ComponentState_COMPONENT_STATE_READY, ""},
+				{1 << 30, providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY, inventory.ReasonSocketUnanswered},
+			} {
+				h := &drainingChecker{drains: tc.drains, sums: map[pb.RuntimeFile][]byte{pb.RuntimeFile_RUNTIME_FILE_LAUNCHER: launcher}}
+				h.draining = func() ([]client.RuntimeFile, error) {
+					if whole {
+						return nil, &client.StatusError{Status: pb.Status_BUSY, Reason: role.ReasonDraining}
+					}
+					files := h.answer()
+					files[0] = client.RuntimeFile{File: pb.RuntimeFile_RUNTIME_FILE_LAUNCHER, State: pb.RuntimeFileState_RUNTIME_FILE_STATE_REFUSED,
+						Reason: pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_DRAINING}
+					return files, nil
+				}
+				root := t.TempDir()
+				dir := filepath.Join(root, inventory.ReadOnlyManifestDir)
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "launcher.json"), []byte(fmt.Sprintf(
+					`{"schemaVersion":1,"component":"virtrigaud-launcher","version":"1.0","files":{"vrtg-launcher":"sha256:%x"}}`, launcher)), 0o600))
+				window := time.Duration(0) // the default: longer than one pause
+				if tc.drains > 1 {
+					window = time.Nanosecond
+				}
+				c, err := inventory.New(inventory.Options{FS: inventory.OSFS{Root: root}, Host: inventory.SystemHost{}, Boot: clockfloor.SystemBootClock{},
+					Runtime: newRuntimeSource(h, logr.Discard()), RuntimeWindow: window})
+				require.NoError(t, err)
+				c.CollectNow(context.Background())
+				found := false
+				for _, comp := range c.Inventory(1).GetComponents() {
+					if comp.GetName() == "virtrigaud-launcher" {
+						found = true
+						assert.Equal(t, tc.state, comp.GetState())
+						assert.Equal(t, tc.reason, comp.GetStateReason())
+					}
+				}
+				assert.True(t, found)
+			}
+		})
 	}
 }
 
