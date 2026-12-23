@@ -1,0 +1,99 @@
+VirtRigaud host bundle: development build
+=========================================
+
+NOT FOR PRODUCTION USE. This is a development build of the host components of
+VirtRigaud's per-host agent (the clustered Cloud Hypervisor Provider, a
+technology preview). It is not a release artefact, and it makes no claim of
+fitness for a regulated environment.
+
+BUILD-INFO.txt records the version, the source commit, the toolchain and the
+form of this bundle. SHA256SUMS lists the digest of every other file.
+
+What is inside
+--------------
+
+  /usr/lib/virtrigaud/vrtg-agent       the per-host agent
+  /usr/lib/virtrigaud/vrtg-helper      the privileged host helper; it starts
+                                       only the launcher below (it carries that
+                                       launcher's SHA-256)
+  /usr/lib/virtrigaud/vrtg-launcher    the workload launcher; as a VM's
+                                       hypervisor it starts only the Cloud
+                                       Hypervisor and firmware files that
+                                       BUILD-INFO.txt names
+  /usr/lib/systemd/system/             the units, and a drop-in for
+                                       multi-user.target (see "Install")
+  /usr/lib/sysusers.d/, /usr/lib/tmpfiles.d/
+                                       the service users and directories
+  /usr/share/virtrigaud/host-components.d/
+                                       manifests of the three programs for the
+                                       agent's host inventory
+  /usr/share/virtrigaud/examples/helper.json
+                                       a sample helper configuration; the
+                                       helpers do not read it at this path
+  /usr/share/doc/virtrigaud-host-dev/  this file, BUILD-INFO.txt, SHA256SUMS,
+                                       LICENSE and the third-party attribution
+
+A bundle comes in one of two forms, named by "upstream-form" in BUILD-INFO.txt:
+
+  with-upstream      also holds the upstream Cloud Hypervisor release binary
+                     and firmware, unmodified, under
+                     /usr/lib/virtrigaud/runtimes/cloud-hypervisor/
+  without-upstream   holds neither; you fetch both (see "Install")
+
+The third-party attribution is that of all of VirtRigaud's development builds
+and of both forms, so it also lists components that are not in this bundle.
+
+What is not inside
+------------------
+
+  qemu-img              its redistribution has not been reviewed. The launcher
+                        carries no qemu-img digest, so it refuses every
+                        qemu-img, including one you build: THIS BUNDLE SUPPORTS
+                        RAW IMAGES ONLY. For qcow2 images, build qemu-img, the
+                        launcher and the helper from source, in that order.
+  trust configuration   /usr/share/virtrigaud/trust/ is yours to provide.
+  keys, certificates    none, of any kind.
+  /etc                  nothing. Until you write /etc/virtrigaud/helper.json
+                        the helpers refuse to start.
+  enablement links      no unit is enabled.
+
+Requirements
+------------
+
+x86-64, Linux 6.8 or newer (the agent refuses to start on an older kernel), and
+systemd 249 or newer.
+
+Verify before installing
+------------------------
+
+From a clean checkout of the commit BUILD-INFO.txt names, with the Go version
+of its go.mod:
+
+  hack/verify-host-bundle.sh <bundle>.tar.gz
+
+It checks that the bundle holds exactly the files that source tree says it
+must. It does not prove who built it: a bundle is not signed. To check that a
+bundle is what the source builds, build it yourself and compare the two files.
+
+Install
+-------
+
+As root, keeping the owners and modes of the archive and leaving the
+directories the host already has as they are:
+
+  tar --extract --gzip --same-owner --preserve-permissions \
+      --no-overwrite-dir --directory / --file <bundle>.tar.gz
+  cd / && sha256sum --check --strict \
+      usr/share/doc/virtrigaud-host-dev/SHA256SUMS
+
+For a without-upstream bundle, download the two files BUILD-INFO.txt names,
+check each SHA-256 against it, and install them with the path, mode and owner
+it gives (their directories root:root, mode 0755). The launcher refuses any
+other file.
+
+The drop-in for multi-user.target makes it start vrtg-vm-shutdown.service and
+vrtg-agent-boot-start.service at the next boot. The second one starts the agent
+only while vrtg-agent.service is enabled, which it is not until you enable it.
+
+Then follow docs/per-host-agent-development.md of the same commit for the
+helper configuration, the trust configuration, enrolment and the units.

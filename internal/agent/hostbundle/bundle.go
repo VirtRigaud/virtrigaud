@@ -1,0 +1,355 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package hostbundle
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/artefact"
+)
+
+// Refusals of a bundle's content.
+var (
+	// ErrDigest: a file does not have the digest recorded for it.
+	ErrDigest = errors.New("a digest mismatch")
+	// ErrContent: a file is not what the source tree says it must be.
+	ErrContent = errors.New("a file that differs from the source tree's")
+	// ErrCommit: the bundle is of another commit than the source tree.
+	ErrCommit = errors.New("the bundle is of another commit than this source tree")
+)
+
+var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// hexSum is the SHA-256 of data in hex.
+func hexSum(data []byte) string {
+	s := sha256.Sum256(data)
+	return hex.EncodeToString(s[:])
+}
+
+// Source is the trusted side: what a bundle is packed from or checked
+// against.
+type Source struct {
+	// Repo is the root of the source tree.
+	Repo string
+	// Commit is the source tree's commit.
+	Commit string
+	// Notices is the directory of the development attribution generated from
+	// the tree (the dev/ output of hack/third-party-notices).
+	Notices string
+	// Pins are the upstream pins (LoadPins).
+	Pins Pins
+}
+
+// Programs are the built and downloaded files a bundle is packed from.
+type Programs struct {
+	// Agent, Helper and Launcher are built from the source tree.
+	Agent, Helper, Launcher string
+	// Hypervisor and Firmware are the upstream files; empty for a bundle
+	// without them.
+	Hypervisor, Firmware string
+}
+
+// text returns the content of every entry the source tree determines alone:
+// the repository's files and the attribution.
+func (s Source) text(form Form) (contents, error) {
+	files := contents{}
+	for _, e := range layout(form) {
+		var p string
+		switch e.kind {
+		case kindRepo:
+			p = filepath.Join(s.Repo, filepath.FromSlash(e.source))
+		case kindNotices:
+			p = filepath.Join(s.Notices, e.source)
+		default:
+			continue
+		}
+		b, err := os.ReadFile(p) // #nosec G304 -- a file of the source tree or the attribution this build tool is given
+		if err != nil {
+			return nil, fmt.Errorf("read the source of %s: %w", e.path, err)
+		}
+		if len(b) == 0 {
+			return nil, fmt.Errorf("the source of %s (%s) is empty", e.path, p)
+		}
+		files[e.path] = b
+	}
+	return files, nil
+}
+
+// manifest is the host-components manifest of one program (schema 1). It has
+// no artifact: that field names a system extension image, and a tarball
+// installs none.
+type manifest struct {
+	SchemaVersion int               `json:"schemaVersion"`
+	Component     string            `json:"component"`
+	Version       string            `json:"version"`
+	Source        string            `json:"source"`
+	Files         map[string]string `json:"files"`
+}
+
+// addManifests renders every component's manifest into out, for the programs
+// in files.
+func addManifests(out, files contents, info Info) error {
+	for _, c := range components {
+		b, err := json.MarshalIndent(manifest{
+			SchemaVersion: artefact.ManifestSchemaVersion, Component: c.name, Version: info.Version + devSuffix, Source: "package",
+			Files: map[string]string{path.Base(c.path): "sha256:" + hexSum(files[c.path])},
+		}, "", "  ")
+		if err != nil {
+			return fmt.Errorf("render the manifest of %s: %w", c.name, err)
+		}
+		out[c.manifestPath()] = append(b, '\n')
+	}
+	return nil
+}
+
+// renderSums writes SHA256SUMS: every file but itself, in the layout's order,
+// as sha256sum prints it, relative to the bundle's root.
+func renderSums(form Form, files contents) []byte {
+	var b bytes.Buffer
+	for _, e := range layout(form) {
+		if e.kind != kindDir && e.kind != kindSums {
+			_, _ = fmt.Fprintf(&b, "%s  %s\n", hexSum(files[e.path]), e.path)
+		}
+	}
+	return b.Bytes()
+}
+
+// Pack builds the bundle info describes and returns the tarball, which has
+// passed every check of Verify.
+func Pack(src Source, progs Programs, info Info) ([]byte, error) {
+	if err := info.check(); err != nil {
+		return nil, err
+	}
+	files, err := src.text(info.Form)
+	if err != nil {
+		return nil, err
+	}
+	from := map[string]string{agentPath: progs.Agent, helperPath: progs.Helper, launcherPath: progs.Launcher}
+	if info.Form == FormWithUpstream {
+		from[hypervisorPath], from[firmwarePath] = progs.Hypervisor, progs.Firmware
+	} else if progs.Hypervisor != "" || progs.Firmware != "" {
+		return nil, fmt.Errorf("a %s bundle takes no upstream file", info.Form)
+	}
+	for p, name := range from {
+		if files[p], err = os.ReadFile(name); err != nil { // #nosec G304 -- a program the build names
+			return nil, fmt.Errorf("read %s: %w", p, err)
+		}
+	}
+	if err := addManifests(files, files, info); err != nil {
+		return nil, err
+	}
+	files[buildInfoPath] = info.render(src.Pins)
+	files[sumsPath] = renderSums(info.Form, files)
+	raw, err := writeTar(info.Form, files, info.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	tgz, err := compress(raw)
+	if err != nil {
+		return nil, fmt.Errorf("compress: %w", err)
+	}
+	if _, err := Verify(tgz, src); err != nil {
+		return nil, fmt.Errorf("the packed bundle fails its own check: %w", err)
+	}
+	return tgz, nil
+}
+
+// Bundle is a verified bundle.
+type Bundle struct {
+	// Info is the bundle's BUILD-INFO.txt.
+	Info  Info
+	files contents
+}
+
+// CheckListing checks the tarball's framing and every entry's header against
+// the exact layout of the form its BUILD-INFO.txt names, and nothing else of
+// the files' content. It returns the form.
+func CheckListing(tgz []byte) (Form, error) {
+	_, _, form, err := listing(tgz)
+	return form, err
+}
+
+// listing returns the unpacked archive, its files and its form.
+func listing(tgz []byte) ([]byte, contents, Form, error) {
+	if len(tgz) > MaxTarballBytes {
+		return nil, nil, "", fmt.Errorf("%w: more than %d bytes", ErrTarball, MaxTarballBytes)
+	}
+	raw, err := decompress(tgz)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	items, err := readTar(raw)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	var form Form
+	for _, it := range items {
+		if it.path == buildInfoPath {
+			i, err := infoFields(it.data)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			form = i.Form
+		}
+	}
+	if form == "" {
+		return nil, nil, "", fmt.Errorf("%w: %s", ErrMissing, buildInfoPath)
+	}
+	files, err := checkListing(items, form)
+	return raw, files, form, err
+}
+
+// Verify checks an untrusted tarball: first every header against the exact
+// layout, then every file against the source tree, which must be at the
+// bundle's commit. It returns the bundle only when everything passed.
+func Verify(tgz []byte, src Source) (*Bundle, error) {
+	raw, files, form, err := listing(tgz)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range layout(form) {
+		if err := checkNoQemuImg(e.path, files[e.path]); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkSums(form, files); err != nil {
+		return nil, err
+	}
+	info, err := parseInfo(files[buildInfoPath], src.Pins)
+	if err != nil {
+		return nil, err
+	}
+	if info.Commit != src.Commit {
+		return nil, fmt.Errorf("%w: %s, not %s", ErrCommit, info.Commit, src.Commit)
+	}
+	if err := checkPrograms(form, files, src.Pins, info); err != nil {
+		return nil, err
+	}
+	want, err := src.text(form)
+	if err != nil {
+		return nil, err
+	}
+	if err := addManifests(want, files, info); err != nil {
+		return nil, err
+	}
+	for _, e := range layout(form) {
+		w, ok := want[e.path]
+		switch {
+		case !ok || bytes.Equal(w, files[e.path]):
+		case e.kind == kindManifest:
+			return nil, fmt.Errorf("%w: %s does not describe the bundled /%s", ErrDigest, e.path, e.source)
+		default:
+			return nil, fmt.Errorf("%w: %s", ErrContent, e.path)
+		}
+	}
+	if err := checkCoverage(form, files); err != nil {
+		return nil, err
+	}
+	// Last: the archive is byte for byte what the packer writes for these
+	// files, so no header field and no padding carries anything else.
+	canonical, err := writeTar(form, files, info.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(canonical, raw) {
+		return nil, fmt.Errorf("%w: the archive differs from the one the packer writes for the same files", ErrTarball)
+	}
+	return &Bundle{Info: info, files: files}, nil
+}
+
+// checkSums requires SHA256SUMS to list exactly the bundle's files with their
+// digests, in order.
+func checkSums(form Form, files contents) error {
+	got := strings.Split(string(files[sumsPath]), "\n")
+	want := strings.Split(string(renderSums(form, files)), "\n")
+	for i, w := range want {
+		if i >= len(got) || got[i] != w {
+			_, name, _ := strings.Cut(w, "  ")
+			return fmt.Errorf("%w: SHA256SUMS does not have the digest of %q", ErrDigest, name)
+		}
+	}
+	if len(got) != len(want) {
+		return fmt.Errorf("%w: SHA256SUMS lists more than the bundle's files", ErrDigest)
+	}
+	return nil
+}
+
+// checkPrograms checks the bundle's programs and firmware, and that no other
+// file is a program.
+func checkPrograms(form Form, files contents, pins Pins, info Info) error {
+	upstream := map[string]Upstream{hypervisorPath: pins.Hypervisor, firmwarePath: pins.Firmware}
+	for _, e := range layout(form) {
+		data := files[e.path]
+		var err error
+		switch e.kind {
+		case kindGo:
+			err = checkGo(e.path, data, e.source, info)
+		case kindLauncher:
+			err = checkLauncher(data, pins)
+		case kindUpstreamELF:
+			if err = artefact.CheckStaticPIE(bytes.NewReader(data)); err == nil {
+				err = checkPin(data, upstream[e.path])
+			}
+		case kindUpstreamData:
+			err = checkPin(data, upstream[e.path])
+		default:
+			if bytes.HasPrefix(data, []byte("\x7fELF")) {
+				err = fmt.Errorf("%w: it is a program", ErrContent)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", e.path, err)
+		}
+	}
+	return checkHelperPin(files[helperPath], files[launcherPath])
+}
+
+// checkPin requires data to be the pinned upstream file.
+func checkPin(data []byte, u Upstream) error {
+	if got := hexSum(data); got != u.SHA256 {
+		return fmt.Errorf("%w: it is %s, the pin is %s", ErrDigest, got, u.SHA256)
+	}
+	return nil
+}
+
+// Extract writes the bundle's Go programs into dir, which must exist, for a
+// check that needs files. They are not executable, and an existing file is
+// never replaced.
+func (b *Bundle) Extract(dir string) error {
+	for _, p := range []string{agentPath, helperPath} {
+		name := filepath.Join(dir, path.Base(p))
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a fixed name in the directory the caller made
+		if err != nil {
+			return err
+		}
+		_, werr := f.Write(b.files[p])
+		if err := errors.Join(werr, f.Close()); err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	return nil
+}
