@@ -87,6 +87,12 @@ func (s *Server) dispatchVM(x *exchange) (status pb.Status, reason string, resp 
 			return pb.Status_BAD_REQUEST, role.ReasonInvalid, nil, true
 		}
 		return pb.Status_OK, role.ReasonNone, &pb.Response{Result: &pb.Response_Scan{Scan: s.vmm.scan(vm)}}, true
+	case role.VerbCheckRuntime:
+		if s.vmm == nil {
+			return 0, "", nil, false
+		}
+		status, reason, resp = s.dispatchCheckRuntime(ctx, x)
+		return status, reason, resp, true
 	case role.VerbReserveSlot, role.VerbWait, role.VerbSpawn:
 		if s.vmm == nil {
 			return 0, "", nil, false
@@ -165,6 +171,22 @@ func (s *Server) dispatchSlot(ctx context.Context, x *exchange) (pb.Status, stri
 	}
 	x.respFDs = []int{out.pidfd}
 	return out.status, out.reason, &pb.Response{Result: &pb.Response_Started{Started: out.started}}
+}
+
+// dispatchCheckRuntime answers CHECK_RUNTIME. The record's target holds every
+// file's outcome; the cause of a refusal, which names a path of the host, is
+// logged here and never answered.
+func (s *Server) dispatchCheckRuntime(ctx context.Context, x *exchange) (pb.Status, string, *pb.Response) {
+	out := s.vmm.checkRuntime(withRequester(ctx, func() bool { return peerGone(x.c) }))
+	if out.status != pb.Status_OK {
+		s.logRefusal(x, out.status, out.err)
+		return out.status, out.reason, nil
+	}
+	x.rec.Target = runtimeTarget(out.report)
+	for _, err := range out.refusals {
+		s.o.Log.Info("runtime file refused", "role", s.o.Role.String(), "verb", x.verb.String(), "cause", err.Error())
+	}
+	return out.status, out.reason, &pb.Response{Result: &pb.Response_Runtime{Runtime: out.report}}
 }
 
 // releaseSlots releases the slot of op (all slots when op is empty and all

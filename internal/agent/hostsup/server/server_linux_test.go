@@ -216,6 +216,7 @@ func verbs() map[role.Verb]*pb.Request {
 		role.VerbScanVMM:         {Verb: &pb.Request_ScanVmm{ScanVmm: &pb.ScanVMM{}}},
 		role.VerbReserveSlot:     {Verb: &pb.Request_ReserveSlot{ReserveSlot: &pb.ReserveSlot{}}},
 		role.VerbWait:            {Verb: &pb.Request_Wait{Wait: &pb.Wait{TimeoutMs: 1}}},
+		role.VerbCheckRuntime:    {Verb: &pb.Request_CheckRuntime{CheckRuntime: &pb.CheckRuntime{}}},
 		role.VerbSetProjectQuota: {Verb: &pb.Request_SetQuota{SetQuota: &pb.SetProjectQuota{}}},
 		role.VerbClearQuota:      {Verb: &pb.Request_ClearQuota{ClearQuota: &pb.ClearProjectQuota{}}},
 		role.VerbRelabel:         {Verb: &pb.Request_Relabel{Relabel: &pb.Relabel{}}},

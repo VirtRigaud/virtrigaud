@@ -19,6 +19,7 @@ limitations under the License.
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
@@ -29,6 +30,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 )
 
 // The launcher is pinned by its SHA-256, which the helper's build embeds.
@@ -81,8 +84,8 @@ type launcherCheck struct {
 
 // open opens and verifies the launcher; the caller owns the file.
 func (c launcherCheck) open() (*os.File, error) {
-	if len(c.pin) != sha256.Size {
-		return nil, fmt.Errorf("%w: no launcher digest is pinned in this build", ErrLauncherUnverified)
+	if err := c.checkPin(); err != nil {
+		return nil, err
 	}
 	if !filepath.IsAbs(c.path) || filepath.Clean(c.path) != c.path {
 		return nil, fmt.Errorf("%w: %q is not a clean absolute path", ErrLauncherUnverified, c.path)
@@ -99,11 +102,20 @@ func (c launcherCheck) open() (*os.File, error) {
 		return nil, fmt.Errorf("%w: open %s: %w", ErrLauncherUnverified, c.path, err)
 	}
 	f := os.NewFile(uintptr(fd), c.path)
-	if err := c.checkFile(f); err != nil {
+	if err := c.checkFile(context.Background(), f); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	return f, nil
+}
+
+// checkPin refuses a build that pins no launcher.
+func (c launcherCheck) checkPin() error {
+	if len(c.pin) != sha256.Size {
+		return refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_LAUNCHER_DIGEST,
+			fmt.Errorf("%w: no launcher digest is pinned in this build", ErrLauncherUnverified))
+	}
+	return nil
 }
 
 // checkChain checks root and every directory from it down to dir.
@@ -125,7 +137,7 @@ func (c launcherCheck) checkChain(root, dir string) error {
 		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 			return fmt.Errorf("%w: %s is not a directory (or is a symbolic link)", ErrLauncherUnverified, p)
 		}
-		if st.Uid != c.owner || st.Mode&0o022 != 0 {
+		if !trustedDir(&st, c.owner) {
 			return fmt.Errorf("%w: %s is not owned and writable by uid %d only", ErrLauncherUnverified, p, c.owner)
 		}
 		if i == len(parts) {
@@ -135,28 +147,35 @@ func (c launcherCheck) checkChain(root, dir string) error {
 	}
 }
 
-// checkFile checks the open launcher and its digest.
-func (c launcherCheck) checkFile(f *os.File) error {
+// trustedDir reports whether a directory is owned by owner and writable by it
+// only.
+func trustedDir(st *unix.Stat_t, owner uint32) bool {
+	return st.Uid == owner && st.Mode&0o022 == 0
+}
+
+// checkFile checks the open launcher and its digest. SPAWN and CHECK_RUNTIME
+// both decide with it; reading ends early once ctx is interrupted.
+func (c launcherCheck) checkFile(ctx context.Context, f *os.File) error {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil { // #nosec G115 -- a descriptor number
 		return fmt.Errorf("%w: stat: %w", ErrLauncherUnverified, err)
 	}
 	switch {
 	case st.Mode&unix.S_IFMT != unix.S_IFREG:
-		return fmt.Errorf("%w: not a regular file", ErrLauncherUnverified)
+		return refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_NOT_REGULAR, fmt.Errorf("%w: not a regular file", ErrLauncherUnverified))
 	case st.Uid != c.owner:
-		return fmt.Errorf("%w: owned by uid %d", ErrLauncherUnverified, st.Uid)
+		return refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_OWNER, fmt.Errorf("%w: owned by uid %d", ErrLauncherUnverified, st.Uid))
 	case st.Mode&0o022 != 0 || st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0:
-		return fmt.Errorf("%w: mode %#o", ErrLauncherUnverified, st.Mode&0o7777)
+		return refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_MODE, fmt.Errorf("%w: mode %#o", ErrLauncherUnverified, st.Mode&0o7777))
 	case st.Size > launcherMaxBytes:
-		return fmt.Errorf("%w: larger than %d bytes", ErrLauncherUnverified, launcherMaxBytes)
+		return refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_TOO_LARGE, fmt.Errorf("%w: larger than %d bytes", ErrLauncherUnverified, launcherMaxBytes))
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(f, 0, launcherMaxBytes+1)); err != nil {
+	if _, err := io.Copy(h, interruptible(ctx, io.NewSectionReader(f, 0, launcherMaxBytes+1))); err != nil {
 		return fmt.Errorf("%w: read: %w", ErrLauncherUnverified, err)
 	}
 	if subtle.ConstantTimeCompare(h.Sum(nil), c.pin) != 1 {
-		return fmt.Errorf("%w: its digest is not the pinned one", ErrLauncherUnverified)
+		return refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_LAUNCHER_DIGEST, fmt.Errorf("%w: its digest is not the pinned one", ErrLauncherUnverified))
 	}
 	return nil
 }

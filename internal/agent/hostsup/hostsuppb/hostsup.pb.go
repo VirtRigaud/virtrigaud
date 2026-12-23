@@ -32,7 +32,10 @@
 // Every verb is reserved here from the start, so that a helper and an agent
 // of different versions refuse an unknown verb by its number instead of
 // misreading it. A helper answers NOT_IMPLEMENTED for a verb it does not
-// serve yet.
+// serve yet. CHECK_RUNTIME came later: to an older helper it is an unknown
+// field, refused BAD_REQUEST (decode) with no request id, and an agent takes
+// that answer to mean that the helper does not support it. An older agent
+// never sends it, and no answer an older agent asks for changed.
 //
 // Evolution rules: additive only. A field number is never reused and never
 // changes type. A change of meaning raises the protocol version, which the

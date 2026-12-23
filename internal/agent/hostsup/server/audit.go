@@ -78,6 +78,7 @@ var messageIDs = map[role.Verb]string{
 	role.VerbScanVMM:         "6700f9b527574db1aa7727d1d420b644",
 	role.VerbReserveSlot:     "1b725d63dbba4a12b14da12d977800a6",
 	role.VerbWait:            "600a3949ea844d639ca93fdc38463e51",
+	role.VerbCheckRuntime:    "d8eae5c2980e40ebb4ccdfc889adf503",
 	role.VerbSetProjectQuota: "74d3b2ee85bf4edabe50337484b26354",
 	role.VerbClearQuota:      "686878cf632c480cb0faceaa7b84772e",
 	role.VerbRelabel:         "007e8329d7d34eb28bf2ba76fbfb1392",
