@@ -126,8 +126,7 @@ jobs:
           REPRO_VERSION: v0.5.0-beta.1
         run: |
           set -euo pipefail
-          # A clone, not a linked worktree: the Go toolchain stamps no commit
-          # in a worktree. The second build uses a fresh build cache.
+          # The second build runs from another clone, with a fresh build cache.
           git clone --quiet --no-hardlinks . "${RUNNER_TEMP}/repro-b"
           git -C "${RUNNER_TEMP}/repro-b" checkout --quiet "$(git rev-parse HEAD)"
           bash hack/build-dev-preview.sh --require-clean "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-a"
@@ -222,6 +221,36 @@ jobs:
 
       - name: Launcher mutation builds
         run: make launcher-mutation
+
+      # The host bundle: the refusals of its builder and verifier, then two
+      # builds of the same commit in two clones (each with its own launcher
+      # toolchain, the second with a fresh Go build cache), which must be the
+      # same file and pass the verifier; then every tampered copy must fail
+      # it. The clones hold no qemu-img, which the builder refuses. Nothing is
+      # uploaded: whether the upstream files in the bundle may be
+      # redistributed is not decided, and workflow artefacts of this public
+      # repository are public. The step runs after the pinned sources are
+      # saved, so the upstream files are not in that cache either.
+      - name: Build the host bundle twice, compare, verify and tamper with it
+        env:
+          REPRO_VERSION: v0.5.0-beta.1
+          PINNED_SOURCES_DIR: ${{ github.workspace }}/bin/pinned-sources
+        run: |
+          set -euo pipefail
+          bash hack/build-host-bundle_test.sh
+          cd "${RUNNER_TEMP}"
+          for d in bundle-a bundle-b/another/path; do
+            git clone --quiet --no-hardlinks "${GITHUB_WORKSPACE}" "${d}"
+            git -C "${d}" checkout --quiet "$(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD)"
+          done
+          (cd bundle-a && bash hack/build-host-bundle.sh --upstream include --preview ../repro-out-a "${REPRO_VERSION}" ../bundle-out-a)
+          (cd bundle-b/another/path && GOCACHE="${RUNNER_TEMP}/bundle-gocache-b" bash hack/build-host-bundle.sh --upstream include --preview "${RUNNER_TEMP}/repro-out-b" "${REPRO_VERSION}" "${RUNNER_TEMP}/bundle-out-b")
+          name="virtrigaud-host-dev-${REPRO_VERSION}-linux-amd64"
+          sha256sum "bundle-out-a/${name}.tar.gz" "bundle-out-b/${name}.tar.gz"
+          cmp "bundle-out-a/${name}.tar.gz" "bundle-out-b/${name}.tar.gz"
+          (cd bundle-b/another/path && bash hack/build-host-bundle_test.sh --bundle "${RUNNER_TEMP}/bundle-out-a/${name}.tar.gz")
+          (cd bundle-a && bash hack/build-host-bundle.sh --upstream omit --preview ../repro-out-a "${REPRO_VERSION}" ../bundle-out-omit)
+          rm -rf bundle-a bundle-b bundle-gocache-b bundle-out-a bundle-out-b bundle-out-omit
 
   # The controller package (envtest, race detector) took about 27 of the 45
   # minutes of the job above, nine tenths of it the one Ginkgo suite. It runs

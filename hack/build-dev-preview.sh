@@ -224,9 +224,12 @@ if [[ "${HAVE_GO}" != "go${REQUIRED_GO}" && "${HAVE_GO}" != "go${REQUIRED_GO}."*
     die "the installed Go is ${HAVE_GO} but go.mod requires go${REQUIRED_GO}; install that toolchain (a different one changes the bytes)"
 fi
 
+# git must read this repository, whatever the environment says.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 COMMIT="$(git rev-parse HEAD)"
 DIRTY=false
-if [[ -n "$(git status --porcelain)" ]]; then
+CHANGES="$(bash hack/tree-changes.sh)" || die "cannot compare the working tree with its commit"
+if [[ -n "${CHANGES}" ]]; then
     DIRTY=true
     if [[ "${REQUIRE_CLEAN}" == true ]]; then
         die "the working tree has uncommitted or untracked files; --require-clean needs a clean checkout"
@@ -235,7 +238,8 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 if [[ "${REQUIRE_CLEAN}" == true ]]; then
     # Ignored sources are compiled but are in no commit.
-    ignored="$(git ls-files --others --ignored --exclude-standard -- 'cmd/*.go' 'internal/*.go' 'api/*.go' 'sdk/*.go' | head -3)"
+    ignored="$(bash hack/tree-changes.sh --ignored 'cmd/*.go' 'internal/*.go' 'api/*.go' 'sdk/*.go' 'proto/*.go')" ||
+        die "cannot list the ignored files"
     [[ -z "${ignored}" ]] || die "gitignored Go source files would be compiled (e.g. ${ignored%%$'\n'*}); --require-clean needs none"
 fi
 AT_TAG=false
@@ -247,6 +251,19 @@ fi
 
 mkdir -p "${OUT}"
 OUT="$(cd "${OUT}" && pwd)"
+
+# Unless the tree is dirty, the programs are built from a checkout of the
+# commit in a new repository (hack/commit-checkout.sh), so nothing the checks
+# above cannot see is compiled in, and the tags of this repository do not
+# change the stamped module version.
+if [[ "${DIRTY}" == false ]]; then
+    checkout="$(mktemp -d)"
+    trap 'rm -rf "${checkout}"' EXIT
+    # shellcheck source=hack/commit-checkout.sh
+    source hack/commit-checkout.sh
+    checkout_commit "${REPO_ROOT}" "${COMMIT}" "${checkout}/src" || die "cannot check out ${COMMIT}"
+    cd "${checkout}/src"
+fi
 
 LDFLAGS="-s -w -X 'github.com/projectbeskar/virtrigaud/internal/version.Version=${VERSION}+dev' -X 'github.com/projectbeskar/virtrigaud/internal/version.GitSHA=${COMMIT}' -X 'main.version=${VERSION}+dev'"
 
@@ -260,10 +277,10 @@ for p in "${PROGRAMS[@]}"; do
     go version -m "${bin}" | grep -q -E "^[[:space:]]+build[[:space:]]+-tags=(.*,)?${TAG}(,.*)?$" ||
         die "${bin##*/} is not a ${TAG} build"
     # -buildvcs=true must have stamped this commit. The Go toolchain stamps
-    # nothing, without an error, in a linked git worktree; the binary would
-    # then differ from one built in a clone.
+    # nothing, without an error, in a linked git worktree, where only a dirty
+    # tree is built in place.
     go version -m "${bin}" | grep -q -E "^[[:space:]]+build[[:space:]]+vcs.revision=${COMMIT}$" ||
-        die "${bin##*/} carries no stamp of commit ${COMMIT}; build in a clone (git clone), not a linked git worktree"
+        die "${bin##*/} carries no stamp of commit ${COMMIT}; build a tree with changes in a clone (git clone), not in a linked git worktree"
 done
 
 check_never "${OUT}"

@@ -5,6 +5,37 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-23 10:00] - Host bundle tarball for the development builds, with a verifier
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/build-host-bundle.sh`: builds one reproducible tarball of the per-host agent's host components (agent, host helper, launcher, systemd units, component manifests, attribution). It builds in a new checkout of the commit and refuses a dirty tree, a stable version, a Go other than `go.mod`'s and a tree with a built qemu-img. `--upstream include|omit` is required: it says whether the bundle holds the upstream Cloud Hypervisor binary and firmware or only names them with their pins. The bundle supports raw images only, because it holds no qemu-img and its launcher carries no qemu-img digest.
+- `hack/verify-host-bundle.sh`: checks an untrusted bundle against the source tree. It checks an exact list of paths, types, modes and owners before any content, then every digest, pin, program and attribution, and refuses anything else.
+- `internal/agent/hostbundle`: the packer and the checks behind both scripts, with tests of each refusal.
+- `hack/build-host-bundle_test.sh`: tests of the refusals on synthetic trees; with `--bundle`, tampers with a real bundle.
+- `hack/commit-checkout.sh`: checks one commit out in a new repository without the user's git settings, attributes files, hooks or tags. The three development builders use it.
+- `hack/tree-changes.sh`: lists how a checkout differs from its commit, whatever the user's git settings, exclude files and index flags hide, and fails when git fails.
+- `packaging/host-bundle/README`: what the bundle holds, what it does not, and how to verify and install it.
+
+### Changed
+- `.github/workflows/ci.yml`: the development test job builds the bundle in two clones, compares the files, verifies the result and checks that tampered copies are refused. It uploads nothing.
+- `hack/build-dev-preview.sh`: builds a tree without changes from a new checkout of the commit. Before, the tags in the repository changed the module version stamped into the programs, so two clones of one commit could give different bytes. A clean linked worktree now works too.
+- `hack/build-dev-images.sh`: the user's and the system's git attributes files no longer change the files taken from the commit.
+- `hack/inspect-image-dev_test.py`: tests that case and the device minor number of an image's tar header.
+- `hack/build-dev-preview.sh`: `--require-clean` and the recorded `dirty` field use `hack/tree-changes.sh`, so an untracked file hidden by `status.showUntrackedFiles=no`, an edit hidden by an assume-unchanged or skip-worktree flag, or an ignored source added to the index is seen, and an index that git cannot read is an error instead of a clean tree. Gitignored Go files under `proto/` are refused too.
+- `hack/launcher-toolchain.sh`: rebuilds the musl toolchain when it was built with another gcc or linker.
+- `hack/release-tag_test.sh`: also runs `hack/build-dev-preview_test.sh`, which nothing ran before.
+- `docs/per-host-agent-development.md`, `docs/licensing.md`: describe the bundle, its two forms, what the verifier does and does not prove, and that a host installed from it does not become Ready yet.
+
+### Why
+The host components could only be installed by hand from separate builds. A single tarball that can be rebuilt and checked is the first step towards host packages for the development preview. Nothing is published yet.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-23 09:00] - Development container images, built and compared in CI, not published
 **Author:** @wrkode (William Rizzo)
 

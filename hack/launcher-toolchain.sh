@@ -13,6 +13,7 @@
 # installed and nothing outside the repository is written.
 #
 #   hack/launcher-toolchain.sh          build the toolchain if it is missing
+#                                       or was built with another gcc or ld
 #   hack/launcher-toolchain.sh --path   print the musl-gcc path
 #
 # MUSL_TARBALL, when set, names an already downloaded tarball to use instead
@@ -41,8 +42,10 @@ if [ "${1:-}" = "--path" ]; then
 	exit 0
 fi
 
-if [ -x "${MUSL_GCC}" ] && [ -f "${PREFIX}/.vrtg-sha256" ] &&
-	[ "$(cat "${PREFIX}/.vrtg-sha256")" = "${MUSL_SHA256}" ]; then
+# The stamp names the source and the host's compiler and linker, so a toolchain
+# built with another gcc is rebuilt rather than reused.
+stamp="$(printf '%s\n' "${MUSL_SHA256}" "$(gcc --version 2>/dev/null | head -n 1)" "$(ld --version 2>/dev/null | head -n 1)")"
+if [ -x "${MUSL_GCC}" ] && [ -f "${PREFIX}/.vrtg-stamp" ] && [ "$(cat "${PREFIX}/.vrtg-stamp")" = "${stamp}" ]; then
 	echo "launcher-toolchain: musl ${MUSL_VERSION} already built in ${PREFIX}"
 	exit 0
 fi
@@ -100,5 +103,5 @@ grep -q 'rcrt1.o' "${specs}" && grep -q -- '--no-dynamic-linker' "${specs}" || {
 	echo "launcher-toolchain: could not add static-pie support to ${specs}" >&2
 	exit 1
 }
-echo "${MUSL_SHA256}" >"${PREFIX}/.vrtg-sha256"
+echo "${stamp}" >"${PREFIX}/.vrtg-stamp"
 echo "launcher-toolchain: built musl ${MUSL_VERSION} in ${PREFIX}"

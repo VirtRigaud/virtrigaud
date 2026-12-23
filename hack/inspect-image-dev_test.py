@@ -606,6 +606,7 @@ class DevImageTest(unittest.TestCase):
             "a size behind a NUL": (header(issue[0], _124=b"\x000000001000\0"[:12]) + end, number % 124),
             "a modification time behind a NUL": (header(issue[0], _136=b"\x000000001000\0"[:12]) + end, number % 136),
             "a device number behind a NUL": (header(issue[0], _329=b"\x00000001\0"[:8]) + end, number % 329),
+            "a device minor behind a NUL": (header(issue[0], _337=b"\x00000001\0"[:8]) + end, number % 337),
             "a size with spaces": (header(issue[0], _124=b"          1\0") + end, number % 124),
             "a size without a NUL": (header(issue[0], _124=b"000000000001") + end, number % 124),
             "a short number": (header(issue[0], _108=b"0\0\0\0\0\0\0\0") + end, number % 108),
@@ -771,7 +772,7 @@ class BuildScriptTest(unittest.TestCase):
         # needs a clean tree.
         self.repo = os.path.join(self.dir, "repo")
         os.makedirs(os.path.join(self.repo, "hack"))
-        for f in ("build-dev-images.sh", "inspect-image.py", "retry.sh"):
+        for f in ("build-dev-images.sh", "commit-checkout.sh", "inspect-image.py", "retry.sh"):
             shutil.copy(os.path.join(HACK, f), os.path.join(self.repo, "hack", f))
         shutil.copy(os.path.join(REPO, "LICENSE"), self.repo)
         write_dev_images(os.path.join(self.repo, "packaging", "dev-images"), base())
@@ -821,9 +822,9 @@ class BuildScriptTest(unittest.TestCase):
                     f.write(data)
                 sums.write(f"{sha256(data)}  {name}\n")
 
-    def expect(self, status, pattern, *args):
+    def expect(self, status, pattern, *args, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(PATH=self.stub + os.pathsep + os.environ["PATH"], STUB=self.stub, RETRY_ATTEMPTS="1")
+        env.update(**extra, PATH=self.stub + os.pathsep + os.environ["PATH"], STUB=self.stub, RETRY_ATTEMPTS="1")
         r = subprocess.run(["bash", os.path.join(self.repo, "hack", "build-dev-images.sh"), *args], capture_output=True,
                            text=True, check=False, env=env)
         self.assertEqual(r.returncode, status, r.stdout + r.stderr)
@@ -921,6 +922,22 @@ class BuildScriptTest(unittest.TestCase):
                 with open(os.path.join(self.stub, "dockerfile-manager"), "rb") as f:
                     self.assertIn(f"{sha256(f.read())}  ./{dockerfile}", want)
 
+    # The attributes files of the user and the system are not configuration, so
+    # turning the configuration files off leaves them on.
+    def test_user_attributes_do_not_change_the_inputs(self):
+        home = os.path.join(self.dir, "home")
+        for d in (os.path.join(home, ".config", "git"), os.path.join(home, "xdg", "git")):
+            os.makedirs(d)
+            with open(os.path.join(d, "attributes"), "w", encoding="utf-8") as f:
+                f.write("*.Dockerfile text eol=crlf\n")
+        # GO_STUB needs no home. Both places git looks in are covered.
+        for extra in ({"HOME": home, "XDG_CONFIG_HOME": ""}, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "xdg")}):
+            with self.subTest(extra["XDG_CONFIG_HOME"]):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.expect(0, "nothing was pushed", self.preview, self.out, **extra)
+                with open(os.path.join(self.stub, "tree"), encoding="utf-8") as f:
+                    self.assertEqual(f.read().splitlines(), self.tree(self.commit))
+
     # The revision label is only right when everything comes from the commit.
     def test_refused_repositories(self):
         script = os.path.join(self.repo, "hack", "build-dev-images.sh")
@@ -931,6 +948,11 @@ class BuildScriptTest(unittest.TestCase):
         self.expect(1, "this script is not the one of commit", self.preview, self.out)
         with open(script, "w", encoding="utf-8") as f:
             f.write(text)
+        library = os.path.join(self.repo, "hack", "commit-checkout.sh")
+        with open(library, "a", encoding="utf-8") as f:
+            f.write("# changed\n")
+        self.expect(1, "this script is not the one of commit .*commit-checkout", self.preview, self.out)
+        self.git("checkout", "-q", "--", "hack/commit-checkout.sh")
         tree = os.path.join(self.repo, ".git", "objects")
         blob = self.git("rev-parse", "HEAD:LICENSE")
         os.rename(os.path.join(tree, blob[:2], blob[2:]), os.path.join(self.dir, "blob"))

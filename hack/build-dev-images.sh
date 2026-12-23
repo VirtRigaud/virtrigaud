@@ -166,23 +166,17 @@ cleanup() {
 trap cleanup EXIT
 
 # The revision label names the commit, so everything in the image must come
-# from it. No check of the working tree can show that: git status leaves out
-# what the configuration, the exclude file or an index flag hides. So the
-# commit is fetched into a new repository, which has its own configuration,
-# attributes and index, and no replacement objects or hooks of this one. A
-# fetch, unlike a local clone, also computes every object's name again, so a
-# missing or damaged object is an error.
+# from it, not from the working tree (hack/commit-checkout.sh).
 SRC="${work}/src"
-unset "${!GIT_@}"
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
-git init --quiet --template= -- "${SRC}"
-git -C "${SRC}" fetch --quiet --no-tags --depth 1 -- "${REPO_ROOT}" HEAD || die "cannot read commit ${COMMIT} here"
-git -C "${SRC}" checkout --quiet --detach FETCH_HEAD || die "cannot check out ${COMMIT}"
-[[ "$(git -C "${SRC}" rev-parse --verify HEAD)" == "${COMMIT}" ]] || die "the fetched commit is not ${COMMIT}"
-status="$(git -C "${SRC}" status --porcelain --ignored)" || die "cannot check the files of ${COMMIT}"
-[[ -z "${status}" ]] || die "the files checked out are not those of ${COMMIT}: ${status}"
-cmp -s "${REPO_ROOT}/hack/build-dev-images.sh" "${SRC}/hack/build-dev-images.sh" ||
-    die "this script is not the one of commit ${COMMIT}"
+# shellcheck source=hack/commit-checkout.sh
+source "${REPO_ROOT}/hack/commit-checkout.sh"
+error="$(checkout_commit "${REPO_ROOT}" "${COMMIT}" "${SRC}" 2>&1)" || die "${error}"
+# Again for its git environment, which the substitution above does not keep.
+git_environment
+for f in build-dev-images.sh commit-checkout.sh; do
+    cmp -s "${REPO_ROOT}/hack/${f}" "${SRC}/hack/${f}" ||
+        die "this script is not the one of commit ${COMMIT} (hack/${f})"
+done
 SOURCE_DATE_EPOCH="$(git -C "${SRC}" show -s --format=%ct "${COMMIT}")"
 [[ "${SOURCE_DATE_EPOCH}" =~ ^[0-9]+$ ]] || die "no commit time for ${COMMIT}"
 export SOURCE_DATE_EPOCH

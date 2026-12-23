@@ -6604,7 +6604,8 @@ delivers it ([details](clustered-agent-provider-development.md#renewed-certifica
 ## systemd units
 
 `packaging/systemd/` holds reference units, a `multi-user.target` drop-in and
-`sysusers.d` / `tmpfiles.d` fragments; they are not installed by anything.
+`sysusers.d` / `tmpfiles.d` fragments; nothing installs them on a host. The
+[host bundle](#host-bundle-development-builds) carries them at the paths below.
 They expect the binary at `/usr/lib/virtrigaud/vrtg-agent` (not under
 `/usr/libexec`, which some immutable hosts do not merge from a system
 extension) and install as:
@@ -6616,7 +6617,7 @@ extension) and install as:
 | `virtrigaud-agent.sysusers.conf` | `/usr/lib/sysusers.d/virtrigaud-agent.conf` |
 | `virtrigaud-agent.tmpfiles.conf` | `/usr/lib/tmpfiles.d/virtrigaud-agent.conf` |
 | `vrtg.slice`, `vrtg-helper-{scope,vmm,fs,net}.socket`, `vrtg-helper-{scope,vmm,fs,net}.service` (development builds only; see [Host helpers](#host-helpers-development-builds); the `net` socket is enabled only on hosts with VM networking) | `/usr/lib/systemd/system/` |
-| `packaging/helper/helper.json` (development sample, outside this directory) | `/usr/share/virtrigaud/helper.json` or `/etc/virtrigaud/helper.json` |
+| `packaging/helper/helper.json` (development sample, outside this directory) | `/usr/share/virtrigaud/helper.json` or `/etc/virtrigaud/helper.json`, edited for the host. The host bundle ships the sample only as `/usr/share/virtrigaud/examples/helper.json`, which nothing reads |
 
 Every unit that filters system calls sets `SystemCallErrorNumber=EPERM`: a
 filtered call fails with `EPERM` instead of killing the process (systemd's
@@ -7026,6 +7027,130 @@ drop-in that upholds the shutdown and boot-start units and never the agent
 or the signer, no `SystemCallLog=`, `Requires=` on the setup unit for the
 agent and the signer and none for the upheld units, and a boot-start unit
 that runs `vrtg-agent boot-start` with a preserved runtime directory. The CI lint job runs it.
+
+## Host bundle (development builds)
+
+`hack/build-host-bundle.sh` builds one tarball of the agent's host components,
+on your own machine. It is a development build, not for production use. Nothing
+publishes it, and CI builds it only to check it.
+
+```bash
+# in a clean checkout of the commit
+hack/build-host-bundle.sh --upstream include v0.6.0-beta.1 ./dist/host-bundle
+hack/verify-host-bundle.sh ./dist/host-bundle/virtrigaud-host-dev-v0.6.0-beta.1-linux-amd64.tar.gz
+```
+
+The version is a prerelease; the programs report it with `+dev`. The bundle is
+for x86-64 and Linux 6.8 or newer (see
+[Supported host kernels](#supported-host-kernels)).
+
+| Path | Mode | Content |
+|------|------|---------|
+| `/usr/lib/virtrigaud/vrtg-agent`, `vrtg-helper`, `vrtg-launcher` | `0755` | The programs. The agent hashes them for its inventory as its own user, so they are readable. |
+| `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/` | `0711` the binary, `0644` the firmware | The upstream Cloud Hypervisor binary and firmware, unmodified (`--upstream include` only). |
+| `/usr/lib/systemd/system/`, `/usr/lib/sysusers.d/`, `/usr/lib/tmpfiles.d/` | `0644` | The files of `packaging/systemd/` (see [systemd units](#systemd-units)). |
+| `/usr/share/virtrigaud/host-components.d/` | `0644` | [Component manifests](#component-manifests) of the agent, the helper and the launcher (`"source": "package"`). |
+| `/usr/share/virtrigaud/examples/helper.json` | `0644` | The sample helper configuration. |
+| `/usr/share/doc/virtrigaud-host-dev/` | `0644` | `README` (with the install steps), `BUILD-INFO.txt`, `SHA256SUMS`, `LICENSE`, `THIRD_PARTY_NOTICES` and `third-party-components.json`. |
+
+Cloud Hypervisor and its firmware have no component manifest: the inventory's
+catalog looks for the hypervisor in `/usr/bin` and does not know this firmware
+(see [What is collected](#what-is-collected)), so their manifests would make the
+host report a missing or an invalid component. `SHA256SUMS` and
+`BUILD-INFO.txt` carry both digests.
+
+**A host installed from the bundle does not become Ready yet.** Its inventory
+reports three components that the manager does not accept:
+
+- `cloud-hypervisor` is `MISSING` (`not_declared`): the catalog requires it and
+  looks only in `/usr/bin`, while the launcher runs it from
+  `/usr/lib/virtrigaud`;
+- `virtrigaud-helper` and `virtrigaud-launcher` are `INCOMPATIBLE`
+  (`version_unreadable`): the catalog reads their version only from the release
+  file of a system extension, and a tarball installs none.
+
+Any one of them makes the Host's `ComponentsReady` condition `False`, which
+makes its `Ready` condition `False` (see
+[Host inventory and readiness](host-inventory-manager.md)). The scheduler then
+places no VM on the host, and the manager holds the create and the power-on of
+every VM bound to it (`WaitingForHostReady`). Power-off, delete and
+orphan-on-delete are not held. No manager flag skips the check:
+`--insecure-skip-component-allow-list` skips only the comparison of digests.
+Until the catalog changes, the bundle serves to build, check and inspect the
+components, not to run VMs through the manager.
+
+**Raw images only.** The bundle holds no qemu-img, and its launcher carries no
+qemu-img digest, so it refuses every qemu-img, including one you build later.
+For qcow2 images build qemu-img, then the launcher, then the helper from the
+source: each carries the digest of the one before it.
+
+**The two forms.** Whether the project redistributes the upstream Cloud
+Hypervisor binary and firmware is not decided, so `--upstream` has no default.
+With `--upstream omit` the bundle holds neither, its name ends in
+`-without-upstream.tar.gz`, and its `BUILD-INFO.txt` names each file's URL,
+SHA-256, path and mode for the operator to fetch. The launcher carries both
+digests in either form, so it accepts no other hypervisor or firmware.
+
+**What the builder refuses.** A working tree with uncommitted or untracked
+files or an ignored Go, C or assembly source, whatever the git settings, exclude
+files and index flags say; a tree that git cannot read; a Go version other than `go.mod`'s; a stable version; and a
+tree with a `bin/qemu-img*`. The build then runs in a new checkout of the
+commit in a temporary directory, so nothing else in the working tree is used.
+No option skips a check. The Cloud Hypervisor files are downloaded in both
+forms and accepted only with their pinned SHA-256.
+
+**Reproducible.** The same commit gives the same bytes in any directory,
+whatever tags the repository has: the
+entries are sorted, owned by `0:0` and carry the commit's time. CI builds the
+bundle in two clones and compares the files. The build machine's gcc compiles
+the launcher. Its version is not pinned, only recorded in `BUILD-INFO.txt`, so
+a machine with another gcc or binutils may give another launcher, another helper
+(it carries the launcher's digest) and another bundle.
+**What the verifier checks.** `hack/verify-host-bundle.sh` runs in a clean
+checkout of the bundle's commit and treats the tarball as untrusted. It never
+runs anything from it, and it writes the agent and the helper to a temporary
+directory, for the module check in step 5, only after everything else passed:
+
+1. The entries, before any content: exactly the paths, types and modes of its
+   list, each once, owned by `0:0`. It refuses links, setuid and setgid files,
+   absolute and `..` names, and every other path, among them qemu-img, launcher
+   test programs, keys, trust configuration, `/etc` content and `.wants` links.
+2. The digests: every file matches `SHA256SUMS`, the three programs match their
+   manifests, the Cloud Hypervisor files match the launcher profile's pins, and
+   the launcher is the one whose digest the helper carries.
+3. The programs: all are static. The agent and the helper are development builds
+   stamped with this commit and an unmodified tree. The launcher is not a test
+   or mutation build and carries both upstream digests. No file holds qemu-img's
+   version banner.
+4. Every other file: byte for byte what the checkout holds or generates,
+   attribution included.
+5. The attribution names every program and upstream file in the bundle, and
+   every Go module compiled into the agent and the helper.
+
+It does not prove who built a bundle, and a bundle is not signed. A commit
+stamp and a pin can be forged together: to know that a bundle is what the source
+builds, build it yourself and compare the two files. Nor can it see that a
+launcher carries some qemu-img digest; the builder refuses to make one.
+
+`BUILD-INFO.txt` must name the checkout's commit, the commit's time and
+`go.mod`'s Go version. The C compiler it names is the builder's word: the
+verifier checks only its form and says that it is not verified. The gzip stream
+must be the one the packer writes. Its bytes may differ between Go versions,
+so verify with `go.mod`'s version, which the attribution check needs too.
+
+**Users and directories.** The next boot after extraction runs the bundle's
+`sysusers.d` and `tmpfiles.d` fragments. It creates the users
+`virtrigaud-agent` (564), `virtrigaud-signer` (565), `virtrigaud-anchor` (566)
+and `virtrigaud-answer-signer` (567) and their state directories under
+`/var/lib`, permanently, even if the agent is never enabled. Check that the ids
+are free before you extract it (`getent passwd 564 565 566 567; getent group
+564 565 566 567` prints nothing). The bundle's `README` lists the links and
+masked units that keep a boot from creating them.
+
+Extracting the bundle enables no unit. The `multi-user.target` drop-in still
+makes the host start `vrtg-vm-shutdown.service` and
+`vrtg-agent-boot-start.service` at the next boot; the second starts the agent
+only while `vrtg-agent.service` is enabled.
 
 ## Enrolment
 

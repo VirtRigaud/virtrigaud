@@ -171,8 +171,11 @@ ignores the Go environment file (`GOENV=off`), clears `GOFLAGS` and the other
 variables that change the output (it refuses a non-empty `GOFLAGS`, `GOEXPERIMENT` or
 `GOFIPS140` reported by `go env`), and builds
 with `-trimpath -buildvcs=true`, so one commit gives the same bytes in any
-directory. Build in a clone, not a linked `git worktree`: the Go toolchain
-stamps no commit in a worktree and the script refuses such a build. With
+directory. A tree without changes is not built in place: the script checks
+the commit out in a new repository without the tags of yours, because the Go
+toolchain stamps a module version derived from the tags it finds. A tree with
+changes is built in place, recorded as `dirty: true`, and in a linked
+`git worktree` refused, since the toolchain stamps no commit there. With
 `--require-clean` (about the tree only; this script is not a release build) it
 also refuses a working tree with uncommitted or untracked files or gitignored
 Go sources. To check two builds of one commit, run

@@ -58,7 +58,7 @@ says() {
 # (with the scripts it calls) into a throwaway git repository.
 repo="${work}/repo"
 mkdir -p "${repo}/hack"
-cp "${here}/build-dev-preview.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
+cp "${here}/build-dev-preview.sh" "${here}/tree-changes.sh" "${here}/commit-checkout.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
 [[ ! -f "${here}/release-source-only.txt" ]] || cp "${here}/release-source-only.txt" "${repo}/hack/"
 want_go="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
 want_go="${want_go#go}"
@@ -123,6 +123,21 @@ rm "${repo}/untracked"
 echo changed >>"${repo}/go.mod"
 check 1 "--require-clean refuses a modified file" bdp --require-clean v0.5.0-beta.1 "${work}/o7"
 (cd "${repo}" && git checkout -q -- go.mod)
+# git settings and index flags that hide a change from a plain git status.
+git -C "${repo}" config status.showUntrackedFiles no
+touch "${repo}/planted.go"
+check 1 "--require-clean refuses an untracked file hidden by status.showUntrackedFiles=no" bdp --require-clean v0.5.0-beta.1 "${work}/o6a"
+says "clean checkout" "the refusal is the tree's"
+rm "${repo}/planted.go"
+git -C "${repo}" config --unset status.showUntrackedFiles
+for flag in assume-unchanged skip-worktree; do
+    git -C "${repo}" update-index "--${flag}" go.mod
+    echo >>"${repo}/go.mod"
+    check 1 "--require-clean refuses a modified file hidden by --${flag}" bdp --require-clean v0.5.0-beta.1 "${work}/o6b"
+    says "clean checkout" "the refusal is the tree's (--${flag})"
+    git -C "${repo}" update-index "--no-${flag}" go.mod
+    git -C "${repo}" checkout -q -- go.mod
+done
 [[ ! -e "${work}/o6" && ! -e "${work}/o7" ]] || {
     fail=$((fail + 1))
     echo "FAIL a refused build left no output directory"
@@ -274,6 +289,79 @@ mkdir -p "${repo}/cmd/x"
 echo 'package main' >"${repo}/cmd/x/ignored_gen.go"
 check 1 "--require-clean refuses a gitignored Go source under cmd" bdp --require-clean v0.5.0-beta.1 "${work}/o11"
 says "gitignored" "the refusal names the gitignored source"
+rm "${repo}/cmd/x/ignored_gen.go"
+printf '*.go\n' >"${repo}/.git/info/exclude"
+echo 'package main' >"${repo}/cmd/x/planted.go"
+check 1 "--require-clean refuses a Go source hidden by .git/info/exclude" bdp --require-clean v0.5.0-beta.1 "${work}/o12"
+says "cmd/x/planted.go" "the refusal names the hidden source"
+git -C "${repo}" add -f cmd/x/planted.go
+check 1 "--require-clean refuses it when it is added to the index" bdp --require-clean v0.5.0-beta.1 "${work}/o13"
+says "cmd/x/planted.go" "the refusal names the added source"
+git -C "${repo}" rm -q --cached cmd/x/planted.go
+rm "${repo}/cmd/x/planted.go"
+: >"${repo}/.git/info/exclude"
+
+# --- git failing is not a clean tree -----------------------------------------
+cp "${repo}/.git/index" "${work}/index"
+echo garbage >"${repo}/.git/index"
+echo >>"${repo}/go.mod"
+check 1 "a tree whose index git cannot read is refused" bdp --require-clean v0.5.0-beta.1 "${work}/o14"
+says "cannot compare the working tree" "the refusal says git failed"
+check 1 "... also without --require-clean" bdp v0.5.0-beta.1 "${work}/o15"
+says "cannot compare the working tree" "the refusal says git failed (without --require-clean)"
+cp "${work}/index" "${repo}/.git/index"
+git -C "${repo}" checkout -q -- go.mod
+
+# --- a tree without changes is built from the commit alone -------------------
+# A stub go "builds" by recording the files, the line endings and the tags of
+# the directory it runs in.
+cat >"${work}/stubbin/go" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+"env GOVERSION") echo "go${want_go}" ;;
+env*) ;;
+build*)
+    { ls -A | grep -v -x .git; cat data.txt; echo "tags: \$(git tag | wc -l)"; } >"${work}/built"
+    while [[ "\$1" != -o ]]; do shift; done
+    echo program >"\$2"
+    ;;
+"version -m") printf '\\tbuild\\t-tags=virtrigaud_dev\\n\\tbuild\\tvcs.revision=%s\\n' "\$(git -C "${repo}" rev-parse HEAD)" ;;
+*) exit 1 ;;
+esac
+STUB
+printf 'line\n' >"${repo}/data.txt"
+git -C "${repo}" add data.txt
+git -C "${repo}" commit -q -m data
+git -C "${repo}" tag v0.5.0-beta.1
+printf '%s\n' .gitignore data.txt go.mod hack line "tags: 0" >"${work}/want"
+stubbed() { PATH="${work}/stubbin:${PATH}" bdp "$@"; }
+same() { diff "${work}/want" "${work}/built"; }
+check 0 "a clean tree is built" stubbed v0.5.0-beta.1 "${work}/p1"
+check 0 "it is built from the commit's files, without the repository's tags" same
+says_info() { grep -q -x "$1" "$2/BUILD-INFO-dev.txt"; }
+check 0 "it is recorded as clean" says_info "dirty: false" "${work}/p1"
+# An edit that a clean filter in .git hides from every comparison.
+printf 'data.txt filter=hide\n' >"${repo}/.git/info/attributes"
+git -C "${repo}" config filter.hide.clean "cat >/dev/null; echo line"
+printf 'edited\n' >"${repo}/data.txt"
+check 0 "a tree whose edit a filter hides is built" stubbed --require-clean v0.5.0-beta.1 "${work}/p2"
+check 0 "it is built from the commit's files" same
+rm "${repo}/.git/info/attributes"
+git -C "${repo}" config --unset filter.hide.clean
+git -C "${repo}" checkout -q -- data.txt
+# Attributes of the user, which are not configuration.
+mkdir -p "${work}/xdg/git"
+printf '*.txt text eol=crlf\n' >"${work}/xdg/git/attributes"
+XDG_CONFIG_HOME="${work}/xdg" check 0 "a clean tree is built with user attributes" stubbed --require-clean v0.5.0-beta.1 "${work}/p3"
+check 0 "the user's attributes do not change its files" same
+git -C "${repo}" worktree add -q "${work}/linked"
+check 0 "a clean linked worktree is built" env PATH="${work}/stubbin:${PATH}" bash "${work}/linked/hack/build-dev-preview.sh" --require-clean v0.5.0-beta.1 "${work}/p4"
+check 0 "it is built from the commit's files too" same
+# A tree with changes is built as it is, and recorded so.
+touch "${repo}/planted.go"
+check 0 "a dirty tree is built without --require-clean" stubbed v0.5.0-beta.1 "${work}/p5"
+check 0 "it is recorded as dirty" says_info "dirty: true" "${work}/p5"
+check 0 "it is built in place" grep -q -x planted.go "${work}/built"
 
 echo "${pass} passed, ${fail} failed"
 [[ "${fail}" -eq 0 ]]
