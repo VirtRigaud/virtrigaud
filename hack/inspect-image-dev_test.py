@@ -49,6 +49,7 @@ MANIFEST = OCI + "manifest.v1+json"
 LAYER = OCI + "layer.v1.tar+gzip"
 ENV = ["PATH=/usr/local/sbin:/usr/bin", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"]
 CREATED = "2026-12-23T07:46:58Z"
+REWRITTEN = {"buildkit/rewritten-timestamp": "1798012018"}  # CREATED as Unix time
 
 with open(os.path.join(REPO, "LICENSE"), "rb") as _f:
     LICENSE = _f.read()
@@ -172,6 +173,7 @@ class Image:
         self.edit = {}
         self.outer = []  # further members of the archive
         self.layer_type = LAYER
+        self.rewritten = True  # BuildKit's annotation on the added layers
 
     def layers(self):
         program = [] if self.program is None else [member(ENTRYPOINTS[self.component], self.program, self.program_mode)]
@@ -193,6 +195,8 @@ class Image:
         tars = self.layers()
         packed = [gzip.compress(t, mtime=0) if self.layer_type == LAYER else t for t in tars]
         descs = [put(t, self.layer_type) for t in packed]
+        if self.rewritten:
+            descs[len(self.base):] = [dict(d, annotations=REWRITTEN) for d in descs[len(self.base):]]
         config = put(document("config", {
             "created": CREATED, "os": "linux", "architecture": "amd64", "config": self.config,
             "history": [{"created_by": "x"} for _ in tars] + [{"created_by": "LABEL", "empty_layer": True}],
@@ -273,6 +277,7 @@ class DevImageTest(unittest.TestCase):
         img = Image()
         img.edit["index"] = lambda d: {**d, "manifests": [{k: d["manifests"][0][k] for k in ("mediaType", "digest", "size")}]}
         img.layer_type = LAYER[:-len("+gzip")]
+        img.rewritten = False
         self.expect(img, 0, "all checks passed")
 
     # The added layers hold the program, the attribution and their parent
@@ -500,7 +505,13 @@ class DevImageTest(unittest.TestCase):
             "an artifact type": (doc("manifest", with_keys(artifactType="x/y")), keys % "artifactType"),
             "manifest annotations": (doc("manifest", with_keys(annotations={"x": "y"})), keys % "annotations"),
             "a layer annotation": (doc("manifest", lambda d: with_keys(layers=[
-                dict(d["layers"][0], annotations={"x": "y"})] + d["layers"][1:])(d)), keys % "annotations"),
+                dict(d["layers"][0], annotations={"x": "y"})] + d["layers"][1:])(d)), "layer 0 has the annotations"),
+            "a second layer annotation": (doc("manifest", lambda d: with_keys(layers=d["layers"][:-1] + [
+                dict(d["layers"][-1], annotations=dict(REWRITTEN, x="y"))])(d)), "layer 3 has the annotations"),
+            "another rewrite time": (doc("manifest", lambda d: with_keys(layers=d["layers"][:-1] + [
+                dict(d["layers"][-1], annotations={"buildkit/rewritten-timestamp": "1"})])(d)), "layer 3 has the annotations"),
+            "a rewritten base layer": (doc("manifest", lambda d: with_keys(layers=[
+                dict(d["layers"][0], annotations=REWRITTEN)] + d["layers"][1:])(d)), "a layer of the base image has annotations"),
             "a layer with urls": (doc("manifest", lambda d: with_keys(layers=[
                 dict(d["layers"][0], urls=["https://example.com"])] + d["layers"][1:])(d)), keys % "urls"),
             "a configuration with data": (doc("manifest", lambda d: with_keys(config=dict(d["config"], data="e30="))(d)), keys % "data"),
@@ -634,7 +645,7 @@ class DevImageTest(unittest.TestCase):
             "a wrong size": (layers(lambda ls: [dict(ls[0], size=1)] + ls[1:]), "does not match its descriptor"),
             "a missing blob": (layers(lambda ls: [dict(ls[0], digest="sha256:" + zeros)] + ls[1:]), "has no blobs"),
             "a traversal digest": (layers(lambda ls: [dict(ls[0], digest="sha256:../../etc/passwd")] + ls[1:]), "bad digest"),
-            "swapped layers": (layers(lambda ls: ls[::-1]), "diff ID"),
+            "swapped layers": (layers(lambda ls: [ls[1], ls[0]] + ls[2:]), "diff ID"),
             "a dropped layer": (layers(lambda ls: ls[:-1]), "do not match"),
             "a zstd layer": (layers(lambda ls: [dict(ls[0], mediaType=OCI + "layer.v1.tar+zstd")] + ls[1:]), "media type"),
         })

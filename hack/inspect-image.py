@@ -97,6 +97,7 @@ or an unreadable image.
 """
 
 import argparse
+import datetime
 import gzip
 import hashlib
 import io
@@ -719,6 +720,8 @@ OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
 OCI_LAYER = "application/vnd.oci.image.layer.v1.tar"
 CREATED_ANNOTATION = "org.opencontainers.image.created"
+# BuildKit's record, on a layer it rewrote, of the time it rewrote it to.
+REWRITTEN_ANNOTATION = "buildkit/rewritten-timestamp"
 
 
 def strict_tar(f, size, what, max_members):
@@ -912,8 +915,14 @@ def load_dev_manifest(src):
     layers = manifest["layers"]
     if not isinstance(layers, list) or not isinstance(config["history"], list):
         raise UsageError("the layers or the history are not a list")
-    for d in layers:
-        check_descriptor(d, "a layer descriptor", (OCI_LAYER, OCI_LAYER + "+gzip"))
+    when = datetime.datetime.fromisoformat(created.get(CREATED_ANNOTATION, config["created"])[:-1] + "+00:00")
+    epoch = str(int(when.timestamp()))
+    for i, d in enumerate(layers):
+        check_descriptor(d, f"the descriptor of layer {i}", (OCI_LAYER, OCI_LAYER + "+gzip"), ("annotations",))
+        # rewrite-timestamp leaves this one annotation on the layers it
+        # changes, never on those of the base image (load_dev_layers).
+        if d.get("annotations", {REWRITTEN_ANNOTATION: epoch}) != {REWRITTEN_ANNOTATION: epoch}:
+            raise UsageError(f"layer {i} has the annotations {d['annotations']!a}, want only {REWRITTEN_ANNOTATION}={epoch}")
     for h in config["history"]:
         closed(h, "a history entry", (), ("created", "created_by", "comment", "empty_layer"))
     filled = sum(1 for h in config["history"] if h.get("empty_layer") is not True)
@@ -929,6 +938,8 @@ def load_dev_layers(src, descs, diff_ids, base):
     n = len(base.diff_ids)
     if diff_ids[:n] != base.diff_ids:
         raise UsageError(f"the first {n} layers are not the layers of the pinned base image {base.index}")
+    if any("annotations" in d for d in descs[:n]):
+        raise UsageError("a layer of the base image has annotations")
     if not n < len(diff_ids) <= n + DEV_MAX_ADDED_LAYERS:
         raise UsageError(f"the image adds {len(diff_ids) - n} layers to its base, want 1 to {DEV_MAX_ADDED_LAYERS}")
     layers, total = [], 0
