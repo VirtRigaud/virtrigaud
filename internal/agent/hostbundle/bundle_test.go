@@ -21,13 +21,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"debug/elf"
-	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -35,144 +35,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostbundle/hostbundletest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/artefact"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 )
 
 // repoRoot is this repository: the bundle's text files come from it.
 var repoRoot = filepath.Join("..", "..", "..")
 
-// synthELF is a minimal x86-64 ELF of type typ with one segment of type
-// segType that holds payload.
-func synthELF(typ elf.Type, segType elf.ProgType, payload []byte) []byte {
-	const ehsize, phentsize = 64, 56
-	le := binary.LittleEndian
-	b := make([]byte, ehsize+phentsize, ehsize+phentsize+len(payload))
-	copy(b, "\x7fELF")
-	b[4], b[5], b[6] = byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)
-	le.PutUint16(b[16:], uint16(typ))
-	le.PutUint16(b[18:], uint16(elf.EM_X86_64))
-	le.PutUint32(b[20:], uint32(elf.EV_CURRENT))
-	le.PutUint64(b[32:], ehsize)
-	le.PutUint16(b[52:], ehsize)
-	le.PutUint16(b[54:], phentsize)
-	le.PutUint16(b[56:], 1)
-	ph := b[ehsize:]
-	le.PutUint32(ph[0:], uint32(segType))
-	le.PutUint32(ph[4:], 4)
-	for _, off := range []int{8, 16, 24} {
-		le.PutUint64(ph[off:], ehsize+phentsize)
-	}
-	le.PutUint64(ph[32:], uint64(len(payload)))
-	le.PutUint64(ph[40:], uint64(len(payload)))
-	return append(b, payload...)
-}
-
-func staticPIE(payload string) []byte { return synthELF(elf.ET_DYN, elf.PT_LOAD, []byte(payload)) }
-
 // fixture is a complete valid bundle of synthetic programs.
 type fixture struct {
+	*hostbundletest.Programs
 	src   Source
 	info  Info
 	files contents
-	mod   string // the synthetic module the Go programs are built from
-}
-
-// goBuild builds pkg of the synthetic module as the real scripts do.
-func (f *fixture) goBuild(t *testing.T, pkg, ldflags string, extra ...string) []byte {
-	t.Helper()
-	out := filepath.Join(t.TempDir(), "p")
-	args := []string{"build", "-trimpath", "-buildvcs=true", "-tags", devTag, "-ldflags", ldflags, "-o", out}
-	env := append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOAMD64=v1", "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
-	for _, x := range extra {
-		if strings.HasPrefix(x, "CGO_ENABLED=") {
-			env = append(env, x)
-		} else {
-			args = append(args, x)
-		}
-	}
-	cmd := exec.Command("go", append(args, "./"+pkg)...)
-	cmd.Dir = f.mod
-	cmd.Env = env
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build %s: %v\n%s", pkg, err, b)
-	}
-	b, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-func (f *fixture) git(t *testing.T, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.test", "-c", "core.hooksPath=/dev/null"}, args...)...)
-	cmd.Dir = f.mod
-	b, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, b)
-	}
-	return strings.TrimSpace(string(b))
-}
-
-// helperLDFlags pins launcher in the synthetic helper.
-func (f *fixture) helperLDFlags(pin string) string {
-	return "-w -X main.launcherSHA256=" + pin + " -X main.version=" + f.info.Version + devSuffix
 }
 
 func newFixture(t *testing.T, form Form) *fixture {
 	t.Helper()
-	f := &fixture{mod: t.TempDir()}
-	write := func(name, text string) {
-		p := filepath.Join(f.mod, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if !goRE.MatchString(runtime.Version()) {
+		t.Skipf("the Go toolchain %s is not a release", runtime.Version())
 	}
-	write("go.mod", "module "+modulePath+"\n\ngo 1.21\n")
-	write("cmd/vrtg-agent/main.go", "package main\n\nvar version string\n\nfunc main() { println(version) }\n")
-	write("cmd/vrtg-helper/main.go", "package main\n\nvar version, launcherSHA256 string\n\nfunc main() { println(version, launcherSHA256) }\n")
-	write("cmd/other/main.go", "package main\n\nvar version string\n\nfunc main() { println(version) }\n")
-	f.git(t, "init", "-q")
-	f.git(t, "add", ".")
-	f.git(t, "commit", "-q", "-m", "init")
-	f.info = Info{Version: "v0.9.0-beta.1", Commit: f.git(t, "rev-parse", "HEAD"), Epoch: 1700000000, Form: form,
+	p := hostbundletest.New(t, "v0.9.0-beta.1")
+	f := &fixture{Programs: p}
+	f.info = Info{Version: p.Version, Commit: p.Commit, Epoch: hostbundletest.Epoch, Form: form,
 		GoVersion: runtime.Version(), GCC: "gcc (Test 13.3.0-1) 13.3.0"}
-	if !goRE.MatchString(f.info.GoVersion) {
-		t.Skipf("the Go toolchain %s is not a release", f.info.GoVersion)
-	}
-
-	hypervisor, firmware := staticPIE("a hypervisor"), []byte("a firmware")
-	f.src = Source{Repo: repoRoot, Commit: f.info.Commit, Epoch: f.info.Epoch, GoVersion: strings.TrimPrefix(f.info.GoVersion, "go"), Notices: t.TempDir(), Pins: Pins{
-		Hypervisor: Upstream{Version: "1", URL: "https://example.test/vmm", SHA256: hexSum(hypervisor)},
-		Firmware:   Upstream{Version: "2", URL: "https://example.test/fw", SHA256: hexSum(firmware)},
+	f.src = Source{Repo: repoRoot, Commit: p.Commit, Epoch: f.info.Epoch, GoVersion: strings.TrimPrefix(f.info.GoVersion, "go"), Notices: p.Notices, Pins: Pins{
+		Hypervisor: Upstream{Version: "1", URL: "https://example.test/vmm", SHA256: hexSum(p.Hypervisor)},
+		Firmware:   Upstream{Version: "2", URL: "https://example.test/fw", SHA256: hexSum(p.Firmware)},
 		Musl:       Upstream{Version: "3", URL: "https://example.test/musl", SHA256: strings.Repeat("ab", 32)},
 	}}
-	inv := fmt.Sprintf(`{"artefacts": ["host bundle vrtg-agent", "host bundle vrtg-helper"],
-"components": [
- {"name": "musl", "licenses": ["MIT"], "artefacts": ["host bundle /%s (statically linked)"]},
- {"name": "vmm", "licenses": ["MIT"], "sha256": %q, "artefacts": ["host bundle /%s (unmodified)"]},
- {"name": "fw", "licenses": ["MIT"], "sha256": %q, "artefacts": ["host bundle /%s"]}],
-"excluded": [{"name": "qemu-img"}]}
-`, launcherPath, hexSum(hypervisor), hypervisorPath, hexSum(firmware), firmwarePath)
-	for name, text := range map[string]string{"THIRD_PARTY_NOTICES": "notices\n", "third-party-components.json": inv} {
-		if err := os.WriteFile(filepath.Join(f.src.Notices, name), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	launcher := staticPIE("launcher " + unhex(t, f.src.Pins.Hypervisor.SHA256) + unhex(t, f.src.Pins.Firmware.SHA256) + " end")
 	files, err := f.src.text(form)
 	if err != nil {
 		t.Fatal(err)
 	}
-	files[agentPath] = f.goBuild(t, "cmd/vrtg-agent", "-s -w -X main.version="+f.info.Version+devSuffix)
-	files[launcherPath] = launcher
-	files[helperPath] = f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags(hexSum(launcher)))
+	files[agentPath], files[helperPath], files[launcherPath] = p.Agent, p.Helper, p.Launcher
 	if form == FormWithUpstream {
-		files[hypervisorPath], files[firmwarePath] = hypervisor, firmware
+		files[hypervisorPath], files[firmwarePath] = p.Hypervisor, p.Firmware
 	}
 	f.files = files
 	f.reseal(t, files)
@@ -192,7 +91,7 @@ func unhex(t *testing.T, s string) string {
 // someone who tampers with a bundle consistently would.
 func (f *fixture) reseal(t *testing.T, files contents) {
 	t.Helper()
-	if err := addManifests(files, files, f.info); err != nil {
+	if err := addManifests(files, files, f.src.Pins, f.info, noArtifact); err != nil {
 		t.Fatal(err)
 	}
 	files[buildInfoPath] = f.info.render(f.src.Pins)
@@ -470,7 +369,7 @@ func TestContentRefusals(t *testing.T) {
 	launcher := func(b []byte) func(*testing.T, contents) {
 		return func(t *testing.T, c contents) {
 			c[launcherPath] = b
-			c[helperPath] = f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags(hexSum(b)))
+			c[helperPath] = f.GoBuild(t, "cmd/vrtg-helper", f.HelperLDFlags(hexSum(b)))
 		}
 	}
 	for name, tc := range map[string]struct {
@@ -493,46 +392,57 @@ func TestContentRefusals(t *testing.T) {
 			c[sumsPath] = renderSums(FormWithUpstream, c)
 		}, false, ErrBuildInfo},
 		"a changed manifest": {func(_ *testing.T, c contents) {
-			p := components[1].manifestPath()
+			p := manifestDir + "/virtrigaud-helper.json"
 			c[p] = bytes.Replace(c[p], []byte(hexSum(c[helperPath])), []byte(hexSum(c[agentPath])), 1)
 			c[sumsPath] = renderSums(FormWithUpstream, c)
 		}, false, ErrDigest},
-		"qemu-img under a listed name":    {launcher(staticPIE("qemu-img version 10.1.0\n" + pins)), true, ErrQemuImg},
-		"qemu-img's copyright in a file":  {launcher(staticPIE("Copyright (c) 2003-2025 Fabrice Bellard and the QEMU Project developers" + pins)), true, ErrQemuImg},
-		"a dynamic launcher":              {launcher(synthELF(elf.ET_DYN, elf.PT_INTERP, []byte("/lib/ld.so\x00"+pins))), true, artefact.ErrDynamic},
-		"a launcher that is not PIE":      {launcher(synthELF(elf.ET_EXEC, elf.PT_LOAD, []byte(pins))), true, artefact.ErrNotPIE},
-		"a launcher test build":           {launcher(staticPIE("VRTG-LAUNCHER-UNPRIVILEGED-TEST-BUILD" + pins)), true, ErrProgram},
-		"a launcher mutation build":       {launcher(staticPIE("VRTG-LAUNCHER-MUTATION" + pins)), true, ErrProgram},
-		"a launcher without the pins":     {launcher(staticPIE("launcher")), true, ErrProgram},
-		"a launcher without the firmware": {launcher(staticPIE("launcher" + unhex(t, f.src.Pins.Hypervisor.SHA256))), true, ErrProgram},
+		"a changed hypervisor manifest": {func(_ *testing.T, c contents) {
+			p := manifestDir + "/cloud-hypervisor.json"
+			c[p] = bytes.Replace(c[p], []byte(hexSum(c[firmwarePath])), []byte(hexSum(c[agentPath])), 1)
+			c[sumsPath] = renderSums(FormWithUpstream, c)
+		}, false, ErrDigest},
+		"a manifest that names an extension": {func(t *testing.T, c contents) {
+			if err := addManifests(c, c, f.src.Pins, f.info, "virtrigaud-host-dev.raw"); err != nil {
+				t.Fatal(err)
+			}
+			c[sumsPath] = renderSums(FormWithUpstream, c)
+		}, false, ErrDigest},
+		"qemu-img under a listed name":    {launcher(hostbundletest.StaticPIE("qemu-img version 10.1.0\n" + pins)), true, ErrQemuImg},
+		"qemu-img's copyright in a file":  {launcher(hostbundletest.StaticPIE("Copyright (c) 2003-2025 Fabrice Bellard and the QEMU Project developers" + pins)), true, ErrQemuImg},
+		"a dynamic launcher":              {launcher(hostbundletest.SynthELF(elf.ET_DYN, elf.PT_INTERP, []byte("/lib/ld.so\x00"+pins))), true, artefact.ErrDynamic},
+		"a launcher that is not PIE":      {launcher(hostbundletest.SynthELF(elf.ET_EXEC, elf.PT_LOAD, []byte(pins))), true, artefact.ErrNotPIE},
+		"a launcher test build":           {launcher(hostbundletest.StaticPIE("VRTG-LAUNCHER-UNPRIVILEGED-TEST-BUILD" + pins)), true, ErrProgram},
+		"a launcher mutation build":       {launcher(hostbundletest.StaticPIE("VRTG-LAUNCHER-MUTATION" + pins)), true, ErrProgram},
+		"a launcher without the pins":     {launcher(hostbundletest.StaticPIE("launcher")), true, ErrProgram},
+		"a launcher without the firmware": {launcher(hostbundletest.StaticPIE("launcher" + unhex(t, f.src.Pins.Hypervisor.SHA256))), true, ErrProgram},
 		"a launcher that is a bomb":       {launcher(bombELF(1 << 20)), true, ErrSections},
 		"an agent that is a bomb":         {set(agentPath, bombELF(1<<20)), true, ErrSections},
-		"a dynamic agent":                 {set(agentPath, synthELF(elf.ET_EXEC, elf.PT_INTERP, []byte("/lib/ld.so\x00"))), true, artefact.ErrDynamic},
+		"a dynamic agent":                 {set(agentPath, hostbundletest.SynthELF(elf.ET_EXEC, elf.PT_INTERP, []byte("/lib/ld.so\x00"))), true, artefact.ErrDynamic},
 		"an agent that is not a program":  {set(agentPath, []byte("#!/bin/sh\n")), true, artefact.ErrNotELF},
-		"an agent that is not a Go build": {set(agentPath, synthELF(elf.ET_EXEC, elf.PT_LOAD, []byte("x"))), true, ErrProgram},
+		"an agent that is not a Go build": {set(agentPath, hostbundletest.SynthELF(elf.ET_EXEC, elf.PT_LOAD, []byte("x"))), true, ErrProgram},
 		"the helper as the agent":         {func(_ *testing.T, c contents) { c[agentPath] = c[helperPath] }, true, ErrProgram},
-		"another program as the agent":    {func(t *testing.T, c contents) { c[agentPath] = f.goBuild(t, "cmd/other", agentLD) }, true, ErrProgram},
+		"another program as the agent":    {func(t *testing.T, c contents) { c[agentPath] = f.GoBuild(t, "cmd/other", agentLD) }, true, ErrProgram},
 		"an agent of another version": {func(t *testing.T, c contents) {
-			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", "-s -w -X main.version=v0.9.0")
+			c[agentPath] = f.GoBuild(t, "cmd/vrtg-agent", "-s -w -X main.version=v0.9.0")
 		}, true, ErrProgram},
-		"an agent without the tag": {func(t *testing.T, c contents) { c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD, "-tags", "") }, true, ErrProgram},
+		"an agent without the tag": {func(t *testing.T, c contents) { c[agentPath] = f.GoBuild(t, "cmd/vrtg-agent", agentLD, "-tags", "") }, true, ErrProgram},
 		"an unstamped agent": {func(t *testing.T, c contents) {
-			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD, "-buildvcs=false")
+			c[agentPath] = f.GoBuild(t, "cmd/vrtg-agent", agentLD, "-buildvcs=false")
 		}, true, ErrProgram},
 		"an agent with cgo set": {func(t *testing.T, c contents) {
-			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD, "CGO_ENABLED=1")
+			c[agentPath] = f.GoBuild(t, "cmd/vrtg-agent", agentLD, "CGO_ENABLED=1")
 		}, true, ErrProgram},
 		"an agent without -trimpath": {func(t *testing.T, c contents) {
-			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD, "-trimpath=false")
+			c[agentPath] = f.GoBuild(t, "cmd/vrtg-agent", agentLD, "-trimpath=false")
 		}, true, ErrProgram},
 		"a helper with a long pin": {func(t *testing.T, c contents) {
-			c[helperPath] = f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags(strings.Repeat("a", maxGoString+1)))
+			c[helperPath] = f.GoBuild(t, "cmd/vrtg-helper", f.HelperLDFlags(strings.Repeat("a", maxGoString+1)))
 		}, true, ErrLauncherPin},
-		"a helper without a pin": {func(t *testing.T, c contents) { c[helperPath] = f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags("")) }, true, ErrLauncherPin},
+		"a helper without a pin": {func(t *testing.T, c contents) { c[helperPath] = f.GoBuild(t, "cmd/vrtg-helper", f.HelperLDFlags("")) }, true, ErrLauncherPin},
 		"a helper without symbols": {func(t *testing.T, c contents) {
-			c[helperPath] = f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags("")+" -s")
+			c[helperPath] = f.GoBuild(t, "cmd/vrtg-helper", f.HelperLDFlags("")+" -s")
 		}, true, ErrLauncherPin},
-		"a program as a unit": {set(unitDir+"/vrtg.slice", staticPIE("x")), true, ErrContent},
+		"a program as a unit": {set(unitDir+"/vrtg.slice", hostbundletest.StaticPIE("x")), true, ErrContent},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := maps.Clone(f.files)
@@ -547,11 +457,11 @@ func TestContentRefusals(t *testing.T) {
 	}
 
 	t.Run("a dirty build", func(t *testing.T) {
-		if err := os.WriteFile(filepath.Join(f.mod, "untracked"), nil, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(f.Module, "untracked"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		files := maps.Clone(f.files)
-		files[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD)
+		files[agentPath] = f.GoBuild(t, "cmd/vrtg-agent", agentLD)
 		f.reseal(t, files)
 		if _, err := Verify(tarball(t, f.entries(files)), f.src); !errors.Is(err, ErrProgram) {
 			t.Errorf("Verify = %v, want %v", err, ErrProgram)
@@ -597,7 +507,7 @@ func TestContentRefusals(t *testing.T) {
 	})
 	t.Run("a hypervisor that is not a static PIE", func(t *testing.T) {
 		files := maps.Clone(f.files)
-		files[hypervisorPath] = synthELF(elf.ET_EXEC, elf.PT_LOAD, []byte("x"))
+		files[hypervisorPath] = hostbundletest.SynthELF(elf.ET_EXEC, elf.PT_LOAD, []byte("x"))
 		p := f.src.Pins
 		p.Hypervisor.SHA256 = hexSum(files[hypervisorPath])
 		wantError(t, "a pinned hypervisor that is not a PIE", checkPrograms(f.info.Form, files, p, f.info), artefact.ErrNotPIE, hypervisorPath)
@@ -625,11 +535,11 @@ func TestContentRefusals(t *testing.T) {
 	})
 	t.Run("a program as a unit, by its reason", func(t *testing.T) {
 		files := maps.Clone(f.files)
-		files[unitDir+"/vrtg.slice"] = staticPIE("x")
+		files[unitDir+"/vrtg.slice"] = hostbundletest.StaticPIE("x")
 		wantError(t, "a program as a unit", checkPrograms(f.info.Form, files, f.src.Pins, f.info), ErrContent, "it is a program")
 	})
 	t.Run("a long pin, by its reason", func(t *testing.T) {
-		helper := f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags(strings.Repeat("a", maxGoString+1)))
+		helper := f.GoBuild(t, "cmd/vrtg-helper", f.HelperLDFlags(strings.Repeat("a", maxGoString+1)))
 		wantError(t, "a long pin", checkHelperPin(helper, f.files[launcherPath]), ErrLauncherPin, "has 257 bytes")
 	})
 	t.Run("a gzip stream the packer does not write", func(t *testing.T) {
@@ -645,6 +555,65 @@ func TestContentRefusals(t *testing.T) {
 		_, err = Verify(tgz, f.src)
 		wantError(t, "a longer archive", err, ErrTarball, "the archive differs")
 	})
+}
+
+// The allow-list of a bundle is the same in both forms: every component, each
+// one required, with the digests of its files, those of the upstream files
+// being the pins. A bundle that lacks a component, a file or a digest gives
+// none.
+func TestAllowList(t *testing.T) {
+	f := newFixture(t, FormWithoutUpstream)
+	b := &Bundle{Info: f.info, files: f.files}
+	got, err := b.AllowList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(name, version string, files ...string) string {
+		var list []string
+		for i := 0; i < len(files); i += 2 {
+			list = append(list, fmt.Sprintf(`{"name":%q,"digest":"sha256:%s"}`, files[i], files[i+1]))
+		}
+		return fmt.Sprintf(`{"name":%q,"version":%q,"alternatives":[{"artifactDigest":"none","files":[%s]}]}`, name, version, strings.Join(list, ","))
+	}
+	want := `{"version":1,"required":["cloud-hypervisor","virtrigaud-agent","virtrigaud-helper","virtrigaud-launcher"],"components":[` + strings.Join([]string{
+		entry("cloud-hypervisor", profile.CloudHypervisorVersion, "CLOUDHV.fd", hexSum(f.Firmware), "cloud-hypervisor", hexSum(f.Hypervisor)),
+		entry("virtrigaud-agent", "v0.9.0-beta.1+dev", "vrtg-agent", hexSum(f.Agent)),
+		entry("virtrigaud-helper", "v0.9.0-beta.1+dev", "vrtg-helper", hexSum(f.Helper)),
+		entry("virtrigaud-launcher", "v0.9.0-beta.1+dev", "vrtg-launcher", hexSum(f.Launcher)),
+	}, ",") + `]}`
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, got); err != nil || compact.String() != want {
+		t.Errorf("AllowList = %s, %v\nwant %s", compact.String(), err, want)
+	}
+	other := newFixture(t, FormWithUpstream)
+	other.files[agentPath], other.files[helperPath] = f.Agent, f.Helper // stamped with another commit
+	other.reseal(t, other.files)
+	if same, err := (&Bundle{files: other.files}).AllowList(); err != nil || !bytes.Equal(same, got) {
+		t.Errorf("the forms give two allow-lists (%v):\n%s\n%s", err, got, same)
+	}
+	for _, c := range components {
+		p := c.manifestPath()
+		for name, change := range map[string]func([]byte) []byte{
+			"absent":            func([]byte) []byte { return nil },
+			"another component": func(m []byte) []byte { return bytes.Replace(m, []byte(c.name), []byte("other"), 1) },
+			"a renamed file": func(m []byte) []byte {
+				return bytes.Replace(m, []byte(path.Base(c.paths[0])+`": "sha256`), []byte(`x": "sha256`), 1)
+			},
+			"no digest": func(m []byte) []byte { return bytes.Replace(m, []byte("sha256:"), nil, 1) },
+			"no file": func(m []byte) []byte {
+				return append(bytes.Clone(m[:bytes.Index(m, []byte(`"files"`))]), `"files": {}}`...)
+			},
+		} {
+			files := maps.Clone(f.files)
+			files[p] = change(files[p])
+			if bytes.Equal(files[p], f.files[p]) {
+				t.Fatalf("%s, %s: the change does nothing", c.name, name)
+			}
+			if l, err := (&Bundle{files: files}).AllowList(); !errors.Is(err, ErrAllowList) || l != nil {
+				t.Errorf("%s, %s: %v", c.name, name, err)
+			}
+		}
+	}
 }
 
 // The attribution must cover every program and upstream file.

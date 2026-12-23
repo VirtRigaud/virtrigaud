@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -42,6 +41,9 @@ var (
 	// ErrCommit: the bundle is of another commit than the source tree.
 	ErrCommit = errors.New("the bundle is of another commit than this source tree")
 )
+
+// digestPrefix starts a digest in a manifest and in the allow-list.
+const digestPrefix = "sha256:"
 
 var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -119,29 +121,39 @@ func (s Source) text(form Form) (contents, error) {
 	return files, nil
 }
 
-// manifest is the host-components manifest of one program (schema 1). It has
-// no artifact: that field names a system extension image, and a tarball
-// installs none.
-type manifest struct {
-	SchemaVersion int               `json:"schemaVersion"`
-	Component     string            `json:"component"`
-	Version       string            `json:"version"`
-	Source        string            `json:"source"`
-	Files         map[string]string `json:"files"`
-}
+// noArtifact is the artifact of a component a tarball installs: none. The
+// agent takes the name for a system extension that must be on the host.
+const noArtifact = ""
 
-// addManifests renders every component's manifest into out, for the programs
-// in files.
-func addManifests(out, files contents, info Info) error {
+// addManifests renders every component's manifest into out: the digests are
+// those of the programs in files and, for the upstream files, which a bundle
+// may not hold, the pins. artifact is the name of the system extension image
+// that delivers the components, or noArtifact.
+func addManifests(out, files contents, pins Pins, info Info, artifact string) error {
+	upstream := pins.byPath()
 	for _, c := range components {
-		b, err := json.MarshalIndent(manifest{
-			SchemaVersion: artefact.ManifestSchemaVersion, Component: c.name, Version: info.Version + devSuffix, Source: "package",
-			Files: map[string]string{path.Base(c.path): "sha256:" + hexSum(files[c.path])},
-		}, "", "  ")
+		m := artefact.Manifest{
+			SchemaVersion: artefact.ManifestSchemaVersion, Component: c.name, Version: c.version, Source: "package",
+			Files: map[string]string{},
+		}
+		if m.Version == "" {
+			m.Version = info.Version + devSuffix
+		}
+		if artifact != noArtifact {
+			m.Artifact = &artefact.ManifestArtifact{Name: artifact}
+		}
+		for _, p := range c.paths {
+			sum := hexSum(files[p])
+			if u, ok := upstream[p]; ok {
+				sum = u.SHA256
+			}
+			m.Files[path.Base(p)] = digestPrefix + sum
+		}
+		b, err := m.Marshal()
 		if err != nil {
 			return fmt.Errorf("render the manifest of %s: %w", c.name, err)
 		}
-		out[c.manifestPath()] = append(b, '\n')
+		out[c.manifestPath()] = b
 	}
 	return nil
 }
@@ -179,7 +191,7 @@ func Pack(src Source, progs Programs, info Info) ([]byte, error) {
 			return nil, fmt.Errorf("read %s: %w", p, err)
 		}
 	}
-	if err := addManifests(files, files, info); err != nil {
+	if err := addManifests(files, files, src.Pins, info, noArtifact); err != nil {
 		return nil, err
 	}
 	files[buildInfoPath] = info.render(src.Pins)
@@ -276,7 +288,7 @@ func Verify(tgz []byte, src Source) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := addManifests(want, files, info); err != nil {
+	if err := addManifests(want, files, src.Pins, info, noArtifact); err != nil {
 		return nil, err
 	}
 	for _, e := range layout(form) {
@@ -284,7 +296,7 @@ func Verify(tgz []byte, src Source) (*Bundle, error) {
 		switch {
 		case !ok || bytes.Equal(w, files[e.path]):
 		case e.kind == kindManifest:
-			return nil, fmt.Errorf("%w: %s does not describe the bundled /%s", ErrDigest, e.path, e.source)
+			return nil, fmt.Errorf("%w: %s does not describe the %s of this bundle", ErrDigest, e.path, e.source)
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrContent, e.path)
 		}
@@ -335,7 +347,7 @@ func checkSums(form Form, files contents) error {
 // checkPrograms checks the bundle's programs and firmware, and that no other
 // file is a program.
 func checkPrograms(form Form, files contents, pins Pins, info Info) error {
-	upstream := map[string]Upstream{hypervisorPath: pins.Hypervisor, firmwarePath: pins.Firmware}
+	upstream := pins.byPath()
 	for _, e := range layout(form) {
 		data := files[e.path]
 		var err error

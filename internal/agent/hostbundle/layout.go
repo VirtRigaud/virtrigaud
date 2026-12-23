@@ -97,7 +97,7 @@ const (
 	// kindUpstreamELF and kindUpstreamData are pinned upstream files.
 	kindUpstreamELF
 	kindUpstreamData
-	// kindManifest is the host-components manifest of one program.
+	// kindManifest is the host-components manifest of one component.
 	kindManifest
 	// kindRepo is a file of this repository, verbatim.
 	kindRepo
@@ -115,23 +115,31 @@ type entry struct {
 	mode fs.FileMode
 	// source is the package of a kindGo entry, the repository file of a
 	// kindRepo entry, the generated file of a kindNotices entry, or the
-	// program a kindManifest entry describes.
+	// component a kindManifest entry describes.
 	source string
 }
 
-// component is a program the agent's inventory knows by name.
-type component struct{ name, path string }
+// component is a component the agent's inventory knows by name, with the
+// complete set of its files. The base name of a file is its name in a
+// manifest and in the inventory.
+type component struct {
+	name string
+	// version is an upstream component's; empty for one built from this
+	// repository, whose version is the bundle's.
+	version string
+	paths   []string
+}
 
 // manifestPath is where the component's manifest is.
 func (c component) manifestPath() string { return manifestDir + "/" + c.name + ".json" }
 
-// components are the programs that get a manifest. Cloud Hypervisor and its
-// firmware get none yet, so a host installed from a bundle reports them as
-// undeclared. SHA256SUMS and BUILD-INFO.txt carry their digests.
+// components are the components that get a manifest, in either form: exactly
+// the ones the agent requires on a host (a test compares), sorted by name.
 var components = []component{
-	{"virtrigaud-agent", agentPath},
-	{"virtrigaud-helper", helperPath},
-	{"virtrigaud-launcher", launcherPath},
+	{"cloud-hypervisor", profile.CloudHypervisorVersion, []string{firmwarePath, hypervisorPath}},
+	{"virtrigaud-agent", "", []string{agentPath}},
+	{"virtrigaud-helper", "", []string{helperPath}},
+	{"virtrigaud-launcher", "", []string{launcherPath}},
 }
 
 // units are the files of packaging/systemd installed as systemd units.
@@ -175,7 +183,7 @@ func layout(form Form) []entry {
 		es = append(es, entry{unitDir + "/" + u, kindRepo, modeData, "packaging/systemd/" + u})
 	}
 	for _, c := range components {
-		es = append(es, entry{c.manifestPath(), kindManifest, modeData, c.path})
+		es = append(es, entry{c.manifestPath(), kindManifest, modeData, c.name})
 	}
 	if form == FormWithUpstream {
 		es = append(es, entry{hypervisorPath, kindUpstreamELF, modeWorkload, ""},

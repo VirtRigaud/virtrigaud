@@ -19,7 +19,10 @@ limitations under the License.
 package hostbundle
 
 import (
+	"fmt"
 	"path"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/server"
@@ -57,9 +60,10 @@ func TestRuntimeFilesMatchTheCatalog(t *testing.T) {
 	}
 }
 
-// The manifests name components of the agent's inventory catalog and the
-// files the catalog hashes, at the paths the bundle installs, so a host's
-// report never holds an unknown component because of the bundle.
+// The manifests declare exactly the components the agent requires, each at the
+// version its catalog knows and with all of its files, at the paths the bundle
+// installs: a host that has them is not Ready without one of them, and has no
+// unknown component because of the bundle.
 func TestManifestsMatchTheCatalog(t *testing.T) {
 	if "/"+manifestDir != inventory.ReadOnlyManifestDir {
 		t.Errorf("manifests are in /%s, the agent reads %s", manifestDir, inventory.ReadOnlyManifestDir)
@@ -67,18 +71,26 @@ func TestManifestsMatchTheCatalog(t *testing.T) {
 	if "/"+launcherPath != server.LauncherPath {
 		t.Errorf("the launcher is /%s, the helper starts %s", launcherPath, server.LauncherPath)
 	}
-	catalog := map[string]inventory.CatalogEntry{}
-	for _, e := range inventory.DefaultCatalog() {
-		catalog[e.Name] = e
-	}
+	var got, want []string
 	for _, c := range components {
-		e, ok := catalog[c.name]
-		if !ok || len(e.Files) != 1 || e.Files[0].Name != path.Base(c.path) {
-			t.Errorf("component %s (%s): catalog entry %+v", c.name, c.path, e)
+		for _, p := range c.paths {
+			got = append(got, fmt.Sprintf("%s %s %s /%s", c.name, c.version, path.Base(p), p))
+		}
+	}
+	for _, e := range inventory.DefaultCatalog() {
+		if !e.Required {
 			continue
 		}
-		if f := e.Files[0]; !f.Self && f.Path != "/"+c.path {
-			t.Errorf("component %s is /%s, the catalog looks for %s", c.name, c.path, f.Path)
+		for _, f := range e.Files {
+			if f.Self { // the running agent; the bundle's unit starts agentPath
+				f.Path = "/" + agentPath
+			}
+			want = append(want, fmt.Sprintf("%s %s %s %s", e.Name, e.PinnedVersion, f.Name, f.Path))
 		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the bundle declares\n%s\nthe agent requires\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
