@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-23 09:00] - Development container images, built and compared in CI, not published
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `packaging/dev-images/manager.Dockerfile`, `packaging/dev-images/provider-cloudhypervisor.Dockerfile`: development images of the manager and the Cloud Hypervisor Provider. Each copies the prebuilt development program and its attribution into the release manager image's base, pinned by digest. They run no command, use the user `65532:65532`, and their labels say that the image is a development build and not for production use.
+- `packaging/dev-images/base/`, `hack/update-dev-images-base.sh`: the base image's index, `linux/amd64` manifest and configuration, which tie the pinned digest to the diff IDs of the base image's layers, and the script that updates the digest and the documents together.
+- `hack/build-dev-images.sh`: builds both images from an output directory of `hack/build-dev-preview.sh` into local OCI archives with a pinned BuildKit, and checks each one against the SHA-256 of its program. The Dockerfiles and the attribution come from a fresh checkout of the programs' commit, never from the working tree. `--compare` checks two sets of images and compares their manifest digests; it refuses links to one file, but does not prove that the two were built separately. The script has no command that logs in to a registry or pushes.
+- `hack/inspect-image.py`: `--dev` checks a development image, as untrusted input. Its first layers must be the layers of the pinned base image; the added layers may hold only the one program, its three attribution files and their parent directories, owned by root with fixed modes. Links, special files, tar extension headers, header numbers in any other form than BuildKit's and data after the end of a tar are refused, as is any unexpected key in the image's JSON documents. User, working directory, environment, entrypoint and labels must have the expected values. The program's Go build information must carry the development build tag and the commit of the revision label, and `--program-sha256` compares the program itself. The release checks are unchanged.
+- `hack/inspect-image-dev_test.py`: tests on synthetic archives, run by `hack/inspect-image_test.sh`.
+- `internal/devgate/devimages_test.go`: the development image Dockerfiles may hold only the expected instructions and must pin the recorded base image, and the build script may run only the docker commands and build options it needs.
+
+### Changed
+- `.github/workflows/ci.yml`: the development test job builds both images twice and fails when a manifest digest differs. It keeps read-only permissions and uploads nothing.
+- `internal/devgate/launcher_release_test.go`, `hack/release-tag_test.sh`: the release paths may not name `build-dev-images` either.
+- `docs/licensing.md`, `docs/clustered-agent-provider-development.md`: the development images and how to update their base image.
+
+### Why
+A development preview needs images whose content is known exactly and that can be rebuilt, before any of them is published.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-22 21:00] - Development attribution: the Rust runtime of Cloud Hypervisor, stricter crate checks
 **Author:** @wrkode (William Rizzo)
 

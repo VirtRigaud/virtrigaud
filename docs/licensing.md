@@ -246,6 +246,89 @@ not attributed fails the job. Without `PREVIEW_DIR`, the script builds the
 programs itself, which needs a clone: in a linked worktree,
 `hack/build-dev-preview.sh` refuses the unstamped binaries.
 
+### Development images
+
+[`packaging/dev-images/`](../packaging/dev-images) holds one Dockerfile per
+development image: the manager and the Cloud Hypervisor Provider, for
+`linux/amd64`. They are **not for production use** and are not release
+artefacts. Nothing publishes them: CI builds them on its runner, checks them
+and deletes them.
+
+A development image is the prebuilt program and its three attribution files in
+`/usr/share/licenses/virtrigaud/` (the ones of `manager-dev` or
+`provider-cloudhypervisor-dev`), copied into the release manager image's base,
+pinned by digest. The Dockerfiles compile nothing, run no command and set the
+user `65532:65532`; a test in `internal/devgate` refuses anything else in
+them.
+
+```bash
+hack/build-dev-preview.sh --require-clean vX.Y.Z-beta.N ../preview-a   # in a clone, not a linked worktree
+hack/build-dev-images.sh ../preview-a ../images-a
+hack/build-dev-images.sh --compare ../images-a ../images-b             # ../images-b: a second, separate build
+```
+
+`hack/build-dev-images.sh` needs Docker with buildx, Go and Python 3. It
+writes one OCI image layout archive per image and has no option to push. The
+commit of the programs must be checked out. The image's revision label names
+that commit for everything in the image, so the Dockerfiles, the attribution
+and its generator come from a fresh checkout of it: uncommitted changes are never
+used, and the script refuses to run when it is not the commit's own version. It
+pins BuildKit, takes the timestamps from the commit
+(`SOURCE_DATE_EPOCH` with `rewrite-timestamp`) and turns the build attestations
+off, so that two builds of one commit give the same manifest digest. The *Test
+(development build)* CI job builds both images twice on one runner and fails
+when a digest differs. `--compare` refuses symbolic links and two names of one
+file, but it cannot tell a copy from a second build: it shows that two sets of
+images are equal, not that they were built separately.
+
+`hack/inspect-image.py --dev` checks such an archive, which it treats as
+untrusted input. It accepts only the shape that BuildKit writes for these
+images:
+
+- the first layers are the layers of the pinned base image, by diff ID;
+- the added layers hold only the program, the three attribution files and
+  their parent directories, owned by root with fixed modes. Anything else is
+  refused by its path: a second program, a `qemu-img`, a whiteout, a replaced
+  file. Links and every tar extension are refused by their type, and so is a
+  header with a number in any other form than BuildKit's, because tar readers
+  disagree on those;
+- the user, working directory, environment, entrypoint and labels have exactly
+  the expected values, and the image's JSON documents have no other keys;
+- the program's Go build information names the expected package, the
+  development build tag and the commit of the image's revision label. That is
+  what the file says about itself. With `--program-sha256`, which
+  `hack/build-dev-images.sh` uses, the program must also be the given one.
+
+The checks for release images are unchanged. They refuse a development image
+of the manager and do not know the Cloud Hypervisor Provider.
+
+```bash
+python3 -I hack/inspect-image.py --dev manager ../images-a/manager-dev-image.oci.tar
+```
+
+These checks show what an image holds and that it can be rebuilt. They say
+nothing about the security of the program in it.
+
+#### Updating the base image
+
+The base is pinned by the digest in the `FROM` line of both Dockerfiles.
+`packaging/dev-images/base/` holds the base image's index, its `linux/amd64`
+manifest and its configuration, byte for byte. Together they are one chain of
+digests from the `FROM` line to the diff IDs of the base image's layers, and
+the check follows it, so a digest that is updated without the documents (or
+the reverse) is refused. Update both with:
+
+```bash
+hack/update-dev-images-base.sh                  # what the tag nonroot names now
+hack/update-dev-images-base.sh sha256:<digest>  # a given build
+```
+
+The script needs curl and Python 3. It reads the registry without credentials
+and checks every document against its digest. Nothing updates the pin
+automatically, and no digest says what changed in the new base image: review
+that before the update is merged. BuildKit is pinned separately, in
+`hack/build-dev-images.sh`.
+
 ### Components that are not Go modules
 
 [`hack/third-party-notices/host-components.json`](../hack/third-party-notices/host-components.json)
