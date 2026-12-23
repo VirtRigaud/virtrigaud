@@ -25,6 +25,11 @@
 # third-party-components.json: a Go module compiled into a development
 # binary but not attributed fails the check. Nothing is published and
 # nothing outside the temporary directory is written.
+#
+# PREVIEW_DIR, when set, names the output directory of an earlier
+# build-dev-preview.sh run to check instead of building again (the build
+# must run in a clone: the Go toolchain stamps no commit in a linked
+# worktree, and build-dev-preview.sh refuses such a binary).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,9 +54,17 @@ go run ./hack/third-party-notices generate -o "${tmp}/b" -aggregate dev
 diff -r "${tmp}/a" "${tmp}/b"
 echo "verify-dev-notices: dev attribution generated twice with identical output"
 
-hack/build-dev-preview.sh "${PREVIEW_VERSION}" "${tmp}/preview"
+preview="${PREVIEW_DIR:-}"
+if [[ -z "${preview}" ]]; then
+	preview="${tmp}/preview"
+	hack/build-dev-preview.sh "${PREVIEW_VERSION}" "${preview}"
+fi
 bins=()
 while read -r name; do
-	bins+=("${tmp}/preview/${name}")
+	[[ -f "${preview}/${name}" ]] || {
+		echo "verify-dev-notices: ${preview} has no ${name}" >&2
+		exit 1
+	}
+	bins+=("${preview}/${name}")
 done < <(hack/build-dev-preview.sh --list)
 go run ./hack/third-party-notices check-binary -inventory "${tmp}/a/dev/third-party-components.json" "${bins[@]}" "$@"

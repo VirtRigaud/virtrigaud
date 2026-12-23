@@ -149,8 +149,11 @@ jobs:
 
       # The attribution of the development builds: generated twice with
       # identical output, and every development binary (the preview programs
-      # and the helper built above) checked against it (docs/licensing.md).
+      # of the reproducibility build above and the helper built above)
+      # checked against it (docs/licensing.md).
       - name: Check the development builds' third-party attribution
+        env:
+          PREVIEW_DIR: ${{ runner.temp }}/repro-out-a
         run: ./hack/verify-dev-notices.sh bin/vrtg-helper
 
       # The pinned source tarballs of the launcher toolchain and the static

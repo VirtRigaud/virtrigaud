@@ -239,9 +239,12 @@ Go modules of the development builds go through the same review record
 (`licenses.json`) as the release ones. `make verify-notices` runs go-licenses
 over the development components too, with their build tag.
 `hack/verify-dev-notices.sh`, which runs in the *Test (development build)* CI
-job, builds the preview programs and checks each of them, and the host
-helper built in that job, with `check-binary`: a module compiled into a
-development binary but not attributed fails the job.
+job, checks every preview program with `check-binary`, using the output of
+that job's reproducibility build (`PREVIEW_DIR`), together with the host
+helper built in the same job. A module compiled into a development binary but
+not attributed fails the job. Without `PREVIEW_DIR`, the script builds the
+programs itself, which needs a clone: in a linked worktree,
+`hack/build-dev-preview.sh` refuses the unstamped binaries.
 
 ### Components that are not Go modules
 

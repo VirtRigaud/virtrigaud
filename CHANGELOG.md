@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It refuses a git package file pinned at a commit other than the locked one.
   - It replaces the committed lists and texts only after both are generated.
 - `docs/licensing.md`: the Rust runtime entries. The claim of completeness now covers every package of the two lockfiles plus the runtime entries.
+- `hack/verify-dev-notices.sh`, `.github/workflows/ci.yml`, `Makefile`: the attribution check takes the preview programs from the development test job's reproducibility build (`PREVIEW_DIR`) and runs from the workflow. The Makefile targets are removed, because the Makefile must never run the preview build.
 
 ### Why
 An independent review found that the upstream static binary also contains the Rust standard library, musl and libunwind of its toolchain. It also found that notice files could stand in for a licence text.
