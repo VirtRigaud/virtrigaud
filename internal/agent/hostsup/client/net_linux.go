@@ -470,7 +470,7 @@ func (c *Client) listTaps(ctx context.Context) (tapList, error) {
 	for attempt := 0; attempt < tapListAttempts; attempt++ {
 		out, restart, err := c.listTapsPaged(ctx)
 		switch {
-		case err != nil && attempt == 0 && IsStatus(err, pb.Status_BAD_REQUEST, role.ReasonDecode):
+		case attempt == 0 && requestUndecoded(err):
 			// A helper of the first protocol refuses the page fields it
 			// does not know (strict decoding): it lists as before, until
 			// the next Identify.

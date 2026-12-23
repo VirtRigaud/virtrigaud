@@ -46,7 +46,10 @@ func (rc *recorder) answer(r role.Role, req *pb.Request) *pb.Response {
 	rc.reqs[r] = append(rc.reqs[r], req)
 	rc.mu.Unlock()
 	resp := rc.resp(r, req)
-	resp.RequestId = req.GetRequestId()
+	// Like the real server: a request it cannot decode has no id to echo.
+	if resp.GetStatus() != pb.Status_BAD_REQUEST || resp.GetReason() != role.ReasonDecode {
+		resp.RequestId = req.GetRequestId()
+	}
 	return resp
 }
 
