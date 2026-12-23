@@ -247,8 +247,7 @@ job, checks every preview program with `check-binary`, using the output of
 that job's reproducibility build (`PREVIEW_DIR`), together with the host
 helper built in the same job. A module compiled into a development binary but
 not attributed fails the job. Without `PREVIEW_DIR`, the script builds the
-programs itself, which needs a clone: in a linked worktree,
-`hack/build-dev-preview.sh` refuses the unstamped binaries.
+programs itself.
 
 ### Development images
 
@@ -266,7 +265,7 @@ user `65532:65532`; a test in `internal/devgate` refuses anything else in
 them.
 
 ```bash
-hack/build-dev-preview.sh --require-clean vX.Y.Z-beta.N ../preview-a   # in a clone, not a linked worktree
+hack/build-dev-preview.sh --require-clean vX.Y.Z-beta.N ../preview-a 
 hack/build-dev-images.sh ../preview-a ../images-a
 hack/build-dev-images.sh --compare ../images-a ../images-b             # ../images-b: a second, separate build
 ```

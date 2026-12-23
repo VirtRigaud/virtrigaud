@@ -212,7 +212,7 @@ check 1 "outside the allowlist" "the upstream files in a without-upstream bundle
 # go.mod's, so nothing can be downloaded or built.
 repo="${work}/repo"
 mkdir -p "${repo}/hack" "${work}/stubbin"
-cp "${here}/build-host-bundle.sh" "${here}/tree-changes.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
+cp "${here}/build-host-bundle.sh" "${here}/tree-changes.sh" "${here}/commit-checkout.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
 [[ ! -f "${here}/release-source-only.txt" ]] || cp "${here}/release-source-only.txt" "${repo}/hack/"
 printf 'module example.test/x\n\ngo 1.1.1\n' >"${repo}/go.mod"
 printf 'bin/\nignored.go\n' >"${repo}/.gitignore"
@@ -292,9 +292,17 @@ for q in qemu-img qemu-img-build; do
 	check 1 "bin/${q} is present" "build: bin/${q} is refused" build --upstream include "${v}" "${work}/o"
 	rm -r "${repo}/bin/${q}"
 done
-git -C "${repo}" worktree add -q "${work}/linked"
-check 1 "not in a linked git worktree" "build: a linked worktree is refused" \
-	env PATH="${work}/stubbin:${PATH}" bash "${work}/linked/hack/build-host-bundle.sh" --upstream omit "${v}" "${work}/o"
+# Past the refusals, everything runs in a checkout of the commit: with the Go
+# version it asks for, the stub fails the first tool and says what it sees.
+printf 'module example.test/x\n\ngo 1.2.3\n' >"${repo}/go.mod"
+git -C "${repo}" commit -q -a -m go
+git -C "${repo}" tag "${v}"
+printf '#!/bin/sh\nif [ "$1 $2" = "env GOVERSION" ]; then echo go1.2.3; exit 0; fi\necho "stub go in $PWD: $(git tag | wc -l) tags, $(tail -n 1 go.mod)" >&2\nexit 1\n' >"${work}/stubbin/go"
+printf 'go.mod filter=hide\n' >"${repo}/.git/info/attributes"
+git -C "${repo}" config filter.hide.clean "cat >/dev/null; git cat-file blob HEAD:go.mod"
+echo "// planted" >>"${repo}/go.mod"
+check 1 "/src: 0 tags, go 1.2.3" "build: the tools run in a checkout of the commit, without its tags or a hidden edit" \
+	build --upstream omit "${v}" "${work}/o"
 if [[ -e "${work}/o" ]]; then
 	: >"${work}/out"
 	bad "build: a refused build leaves no output"

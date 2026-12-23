@@ -252,6 +252,19 @@ fi
 mkdir -p "${OUT}"
 OUT="$(cd "${OUT}" && pwd)"
 
+# Unless the tree is dirty, the programs are built from a checkout of the
+# commit in a new repository (hack/commit-checkout.sh), so nothing the checks
+# above cannot see is compiled in, and the tags of this repository do not
+# change the stamped module version.
+if [[ "${DIRTY}" == false ]]; then
+    checkout="$(mktemp -d)"
+    trap 'rm -rf "${checkout}"' EXIT
+    # shellcheck source=hack/commit-checkout.sh
+    source hack/commit-checkout.sh
+    checkout_commit "${REPO_ROOT}" "${COMMIT}" "${checkout}/src" || die "cannot check out ${COMMIT}"
+    cd "${checkout}/src"
+fi
+
 LDFLAGS="-s -w -X 'github.com/projectbeskar/virtrigaud/internal/version.Version=${VERSION}+dev' -X 'github.com/projectbeskar/virtrigaud/internal/version.GitSHA=${COMMIT}' -X 'main.version=${VERSION}+dev'"
 
 for p in "${PROGRAMS[@]}"; do
@@ -264,10 +277,10 @@ for p in "${PROGRAMS[@]}"; do
     go version -m "${bin}" | grep -q -E "^[[:space:]]+build[[:space:]]+-tags=(.*,)?${TAG}(,.*)?$" ||
         die "${bin##*/} is not a ${TAG} build"
     # -buildvcs=true must have stamped this commit. The Go toolchain stamps
-    # nothing, without an error, in a linked git worktree; the binary would
-    # then differ from one built in a clone.
+    # nothing, without an error, in a linked git worktree, where only a dirty
+    # tree is built in place.
     go version -m "${bin}" | grep -q -E "^[[:space:]]+build[[:space:]]+vcs.revision=${COMMIT}$" ||
-        die "${bin##*/} carries no stamp of commit ${COMMIT}; build in a clone (git clone), not a linked git worktree"
+        die "${bin##*/} carries no stamp of commit ${COMMIT}; build a tree with changes in a clone (git clone), not in a linked git worktree"
 done
 
 check_never "${OUT}"

@@ -35,8 +35,8 @@
 #     the caller also asks for the ignored sources: they are compared with
 #     HEAD, so adding one to the index does not hide it;
 #   - GIT_DIR and the like in the environment.
-# Not covered: a clean filter set up in .git (.git/info/attributes with a
-# filter in the git configuration) that hides an edit.
+# A clean filter set up in .git can still hide an edit. That changes no build:
+# the builds take a clean tree's files from the commit (hack/commit-checkout.sh).
 #
 # Exit status: 0 when the comparison was made, whatever it found; another when
 # git failed (an unreadable index included), so a caller must check the status

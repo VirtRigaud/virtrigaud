@@ -7035,7 +7035,7 @@ on your own machine. It is a development build, not for production use. Nothing
 publishes it, and CI builds it only to check it.
 
 ```bash
-# in a clean clone of the commit, not a linked worktree
+# in a clean checkout of the commit
 hack/build-host-bundle.sh --upstream include v0.6.0-beta.1 ./dist/host-bundle
 hack/verify-host-bundle.sh ./dist/host-bundle/virtrigaud-host-dev-v0.6.0-beta.1-linux-amd64.tar.gz
 ```
@@ -7093,20 +7093,19 @@ digests in either form, so it accepts no other hypervisor or firmware.
 
 **What the builder refuses.** A working tree with uncommitted or untracked
 files or an ignored Go, C or assembly source, whatever the git settings, exclude
-files and index flags say; a tree that git cannot read; a linked worktree, where the Go toolchain
-stamps no commit; a Go version other than `go.mod`'s; a stable version; and a
-tree with a `bin/qemu-img*`, whose digest the launcher build would compile in.
+files and index flags say; a tree that git cannot read; a Go version other than `go.mod`'s; a stable version; and a
+tree with a `bin/qemu-img*`. The build then runs in a new checkout of the
+commit in a temporary directory, so nothing else in the working tree is used.
 No option skips a check. The Cloud Hypervisor files are downloaded in both
 forms and accepted only with their pinned SHA-256.
 
-**Reproducible.** The same commit gives the same bytes in any directory: the
+**Reproducible.** The same commit gives the same bytes in any directory,
+whatever tags the repository has: the
 entries are sorted, owned by `0:0` and carry the commit's time. CI builds the
 bundle in two clones and compares the files. The build machine's gcc compiles
 the launcher. Its version is not pinned, only recorded in `BUILD-INFO.txt`, so
 a machine with another gcc or binutils may give another launcher, another helper
-(it carries the launcher's digest) and another bundle. A musl toolchain left
-under `bin/` by another gcc or linker is rebuilt, not reused.
-
+(it carries the launcher's digest) and another bundle.
 **What the verifier checks.** `hack/verify-host-bundle.sh` runs in a clean
 checkout of the bundle's commit and treats the tarball as untrusted. It never
 runs anything from it, and it writes the agent and the helper to a temporary

@@ -43,16 +43,17 @@
 # bytes in any directory, with the same Go toolchain, gcc and binutils (go.mod
 # pins the first; the bundle's BUILD-INFO.txt records gcc's version).
 #
-# Refused: a working tree that is not clean, a linked git worktree (the Go
-# toolchain stamps no commit there), a Go other than go.mod's, and a tree with
-# a qemu-img under bin/. No qemu-img is ever bundled, and the launcher must
+# The build runs in a new checkout of the commit, in a temporary directory.
+#
+# Refused: a working tree that is not clean, a Go other than go.mod's, and a
+# tree with a qemu-img under bin/. No qemu-img is ever bundled, and the launcher must
 # not carry a digest of one, so the bundle supports raw images only.
 #
 # The Cloud Hypervisor binary and firmware are downloaded in both forms (the
-# launcher build takes their digests from the files installed under bin/) into
+# launcher build takes their digests from the files) into
 # PINNED_SOURCES_DIR, or bin/host-bundle-downloads, and accepted only with
 # their pinned SHA-256. Nothing is published, and nothing is written outside
-# the repository's bin/, PINNED_SOURCES_DIR, OUTDIR and a temporary directory
+# bin/host-bundle-downloads, PINNED_SOURCES_DIR, OUTDIR and a temporary directory
 # (and Go's own caches). No make target, Dockerfile or release workflow runs
 # this script.
 #
@@ -121,25 +122,17 @@ unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 bash hack/release-tag.sh require-prerelease "${VERSION}" ||
 	die "a host bundle is built for a prerelease version only"
 
-# check_tree: a clean checkout that the Go toolchain can stamp, with no source
-# file that is in no commit, and no qemu-img.
-check_tree() {
-	local found
-	[[ -d .git ]] ||
-		die "build in a clone (git clone), not in a linked git worktree or a source archive: the programs would carry no commit"
-	found="$(bash hack/tree-changes.sh)" || die "cannot compare the working tree with its commit"
-	[[ -z "${found}" ]] ||
-		die "the working tree has uncommitted or untracked files; a host bundle is built from a clean checkout"
-	found="$(bash hack/tree-changes.sh --ignored '*.go' '*.[csSh]' ':!bin/')" || die "cannot list the ignored files"
-	[[ -z "${found}" ]] ||
-		die "a gitignored source file (${found%%$'\n'*}) is in no commit and could be compiled in; remove it"
-	found="$(compgen -G 'bin/qemu-img*' || true)"
-	[[ -z "${found}" ]] ||
-		die "${found%%$'\n'*} is present, and the launcher build would compile a qemu-img digest in; remove it or build in a fresh clone (a host bundle never holds or pins qemu-img)"
-}
-check_tree
+# A clean checkout, with no source file that is in no commit, and no qemu-img.
+changes="$(bash hack/tree-changes.sh)" || die "cannot compare the working tree with its commit"
+[[ -z "${changes}" ]] ||
+	die "the working tree has uncommitted or untracked files; a host bundle is built from a clean checkout"
+ignored="$(bash hack/tree-changes.sh --ignored '*.go' '*.[csSh]' ':!bin/')" || die "cannot list the ignored files"
+[[ -z "${ignored}" ]] ||
+	die "a gitignored source file (${ignored%%$'\n'*}) is in no commit; remove it"
+qemu="$(compgen -G 'bin/qemu-img*' || true)"
+[[ -z "${qemu}" ]] ||
+	die "${qemu%%$'\n'*} is present; remove it or build in a fresh clone (a host bundle never holds or pins qemu-img)"
 COMMIT="$(git rev-parse --verify HEAD)"
-EPOCH="$(git log -1 --format=%ct "${COMMIT}")"
 # Only a warning, and not in BUILD-INFO.txt: tags can differ between two clones
 # of one commit, whose bundles must not.
 [[ "$(git rev-parse -q --verify "refs/tags/${VERSION}^{commit}" || true)" == "${COMMIT}" ]] ||
@@ -159,10 +152,20 @@ GCC="${GCC%%$'\n'*}"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
+downloads="${PINNED_SOURCES_DIR:-${REPO_ROOT}/bin/host-bundle-downloads}"
+
+# Everything below runs in a checkout of the commit in a new repository
+# (hack/commit-checkout.sh): what the checks above cannot see is not compiled
+# in, the tags of this repository do not change the stamped module version, and
+# no toolchain or program left under bin/ is reused.
+# shellcheck source=hack/commit-checkout.sh
+source hack/commit-checkout.sh
+checkout_commit "${REPO_ROOT}" "${COMMIT}" "${tmp}/src" || die "cannot check out ${COMMIT}"
+cd "${tmp}/src"
+EPOCH="$(git log -1 --format=%ct)"
 
 # The upstream files: downloaded against the pins that the launcher's profile
 # and the component record share, then installed under bin/ for the launcher.
-downloads="${PINNED_SOURCES_DIR:-${REPO_ROOT}/bin/host-bundle-downloads}"
 go run "${TOOL}" pins >"${tmp}/pins"
 fetched=0
 while read -r name sha url; do
@@ -204,10 +207,9 @@ go run "${TOOL}" pack -form "${FORM}" -version "${VERSION}" -commit "${COMMIT}" 
 	-agent "${PREVIEW}/vrtg-agent-dev-linux-amd64" -helper bin/vrtg-helper -launcher bin/vrtg-launcher \
 	"${upstream[@]}" -o "${tmp}/${NAME}.tar.gz"
 
-# Nothing changed under the build, and the finished file passes the check an
-# operator runs.
-check_tree
-[[ "$(git rev-parse --verify HEAD)" == "${COMMIT}" ]] || die "HEAD moved during the build"
+# The launcher build above found no qemu-img, and the finished file passes the
+# check an operator runs.
+! compgen -G 'bin/qemu-img*' || die "the build made a qemu-img"
 hack/verify-host-bundle.sh "${tmp}/${NAME}.tar.gz"
 
 mkdir -p "${OUT}"

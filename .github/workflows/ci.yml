@@ -126,8 +126,7 @@ jobs:
           REPRO_VERSION: v0.5.0-beta.1
         run: |
           set -euo pipefail
-          # A clone, not a linked worktree: the Go toolchain stamps no commit
-          # in a worktree. The second build uses a fresh build cache.
+          # The second build runs from another clone, with a fresh build cache.
           git clone --quiet --no-hardlinks . "${RUNNER_TEMP}/repro-b"
           git -C "${RUNNER_TEMP}/repro-b" checkout --quiet "$(git rev-parse HEAD)"
           bash hack/build-dev-preview.sh --require-clean "${REPRO_VERSION}" "${RUNNER_TEMP}/repro-out-a"

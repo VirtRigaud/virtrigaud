@@ -27,9 +27,7 @@
 # nothing outside the temporary directory is written.
 #
 # PREVIEW_DIR, when set, names the output directory of an earlier
-# build-dev-preview.sh run to check instead of building again (the build
-# must run in a clone: the Go toolchain stamps no commit in a linked
-# worktree, and build-dev-preview.sh refuses such a binary).
+# build-dev-preview.sh run to check instead of building again.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
