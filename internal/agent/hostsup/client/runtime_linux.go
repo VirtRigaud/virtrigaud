@@ -27,8 +27,8 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 )
 
-// ErrNotSupported: the helper is older than the verb asked, or does not serve
-// it. Nothing was checked: it says nothing about the host's files.
+// ErrNotSupported is returned for a helper that is older than the verb asked,
+// or does not serve it. Nothing was checked: it says nothing about the host's files.
 var ErrNotSupported = errors.New("the host helper does not support this request")
 
 // RuntimeFile is the vmm helper's check of one file its workloads run from.

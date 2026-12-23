@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -615,7 +616,7 @@ func TestServerCheckRuntime(t *testing.T) {
 		t.Errorf("audit record %v", rec)
 	}
 	// The cause, with the path, is in the helper's log only.
-	if causes := h.logs.records("runtime file refused"); len(causes) != 2 || !strings.Contains(causes[0]["cause"].(string), tr.paths[fCH]) {
+	if causes := h.logs.records("runtime file refused"); len(causes) != 2 || !strings.Contains(fmt.Sprint(causes[0]["cause"]), tr.paths[fCH]) {
 		t.Errorf("causes %v", causes)
 	}
 	// Two of the burst are used.

@@ -501,8 +501,8 @@ const (
 	ReasonNothingSpawned = "nothing_spawned"
 )
 
-// ReasonCheckRunning: another CHECK_RUNTIME runs; the helper runs one at a
-// time.
+// ReasonCheckRunning is the refusal of a CHECK_RUNTIME while another runs: the
+// helper runs one at a time.
 const ReasonCheckRunning = "check_running"
 
 // reasons is the closed reason set of every status.
