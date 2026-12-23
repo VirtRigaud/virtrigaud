@@ -7092,8 +7092,8 @@ SHA-256, path and mode for the operator to fetch. The launcher carries both
 digests in either form, so it accepts no other hypervisor or firmware.
 
 **What the builder refuses.** A working tree with uncommitted or untracked
-files, whatever the git settings and index flags say, or a gitignored Go, C or
-assembly source; a linked worktree, where the Go toolchain
+files or an ignored Go, C or assembly source, whatever the git settings, exclude
+files and index flags say; a tree that git cannot read; a linked worktree, where the Go toolchain
 stamps no commit; a Go version other than `go.mod`'s; a stable version; and a
 tree with a `bin/qemu-img*`, whose digest the launcher build would compile in.
 No option skips a check. The Cloud Hypervisor files are downloaded in both

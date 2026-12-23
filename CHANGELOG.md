@@ -13,12 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hack/verify-host-bundle.sh`: checks an untrusted bundle against the source tree. It checks an exact list of paths, types, modes and owners before any content, then every digest, pin, program and attribution, and refuses anything else.
 - `internal/agent/hostbundle`: the packer and the checks behind both scripts, with tests of each refusal.
 - `hack/build-host-bundle_test.sh`: tests of the refusals on synthetic trees; with `--bundle`, tampers with a real bundle.
-- `hack/tree-changes.sh`: lists how a checkout differs from its commit, whatever the user's git settings and index flags hide.
+- `hack/tree-changes.sh`: lists how a checkout differs from its commit, whatever the user's git settings, exclude files and index flags hide, and fails when git fails.
 - `packaging/host-bundle/README`: what the bundle holds, what it does not, and how to verify and install it.
 
 ### Changed
 - `.github/workflows/ci.yml`: the development test job builds the bundle in two clones, compares the files, verifies the result and checks that tampered copies are refused. It uploads nothing.
-- `hack/build-dev-preview.sh`: `--require-clean` and the recorded `dirty` field use `hack/tree-changes.sh`, so an untracked file hidden by `status.showUntrackedFiles=no`, or an edit hidden by an assume-unchanged or skip-worktree flag, is seen. Gitignored Go files under `proto/` are refused too.
+- `hack/build-dev-preview.sh`: `--require-clean` and the recorded `dirty` field use `hack/tree-changes.sh`, so an untracked file hidden by `status.showUntrackedFiles=no`, an edit hidden by an assume-unchanged or skip-worktree flag, or an ignored source added to the index is seen, and an index that git cannot read is an error instead of a clean tree. Gitignored Go files under `proto/` are refused too.
 - `hack/launcher-toolchain.sh`: rebuilds the musl toolchain when it was built with another gcc or linker.
 - `hack/release-tag_test.sh`: also runs `hack/build-dev-preview_test.sh`, which nothing ran before.
 - `docs/per-host-agent-development.md`, `docs/licensing.md`: describe the bundle, its two forms, what the verifier does and does not prove, and that a host installed from it does not become Ready yet.

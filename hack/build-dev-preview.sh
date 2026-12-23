@@ -224,6 +224,8 @@ if [[ "${HAVE_GO}" != "go${REQUIRED_GO}" && "${HAVE_GO}" != "go${REQUIRED_GO}."*
     die "the installed Go is ${HAVE_GO} but go.mod requires go${REQUIRED_GO}; install that toolchain (a different one changes the bytes)"
 fi
 
+# git must read this repository, whatever the environment says.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 COMMIT="$(git rev-parse HEAD)"
 DIRTY=false
 CHANGES="$(bash hack/tree-changes.sh)" || die "cannot compare the working tree with its commit"
@@ -236,7 +238,8 @@ if [[ -n "${CHANGES}" ]]; then
 fi
 if [[ "${REQUIRE_CLEAN}" == true ]]; then
     # Ignored sources are compiled but are in no commit.
-    ignored="$(git ls-files --others --ignored --exclude-standard -- 'cmd/*.go' 'internal/*.go' 'api/*.go' 'sdk/*.go' 'proto/*.go' | head -3)"
+    ignored="$(bash hack/tree-changes.sh --ignored 'cmd/*.go' 'internal/*.go' 'api/*.go' 'sdk/*.go' 'proto/*.go')" ||
+        die "cannot list the ignored files"
     [[ -z "${ignored}" ]] || die "gitignored Go source files would be compiled (e.g. ${ignored%%$'\n'*}); --require-clean needs none"
 fi
 AT_TAG=false

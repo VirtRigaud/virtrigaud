@@ -65,6 +65,7 @@ bundle="${tmp}/bundle.tar.gz"
 # of.
 cp -- "$1" "${bundle}"
 cd "${REPO_ROOT}"
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 
 go run "${TOOL}" list "${bundle}" || die "$1: refused by its entries"
 

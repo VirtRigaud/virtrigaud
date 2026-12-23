@@ -115,6 +115,8 @@ if [[ -e "${OUT}" ]]; then
 fi
 [[ "${OUT}" == /* ]] || OUT="${PWD}/${OUT}"
 cd "${REPO_ROOT}"
+# git must read this repository, whatever the environment says.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 
 bash hack/release-tag.sh require-prerelease "${VERSION}" ||
 	die "a host bundle is built for a prerelease version only"
@@ -128,7 +130,7 @@ check_tree() {
 	found="$(bash hack/tree-changes.sh)" || die "cannot compare the working tree with its commit"
 	[[ -z "${found}" ]] ||
 		die "the working tree has uncommitted or untracked files; a host bundle is built from a clean checkout"
-	found="$(git ls-files --others --ignored --exclude-standard -- '*.go' '*.[csSh]' ':!bin/')"
+	found="$(bash hack/tree-changes.sh --ignored '*.go' '*.[csSh]' ':!bin/')" || die "cannot list the ignored files"
 	[[ -z "${found}" ]] ||
 		die "a gitignored source file (${found%%$'\n'*}) is in no commit and could be compiled in; remove it"
 	found="$(compgen -G 'bin/qemu-img*' || true)"

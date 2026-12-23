@@ -270,6 +270,23 @@ check 1 "go.mod requires go1.1.1" "build: the restored tree passes the tree chec
 touch "${repo}/ignored.go"
 check 1 "gitignored source file (ignored.go)" "build: a gitignored Go source is refused" build --upstream omit "${v}" "${work}/o"
 rm "${repo}/ignored.go"
+printf '*.go\n' >"${repo}/.git/info/exclude"
+touch "${repo}/planted.go"
+check 1 "gitignored source file (planted.go)" "build: an untracked source hidden by .git/info/exclude is refused" build --upstream omit "${v}" "${work}/o"
+git -C "${repo}" add -f planted.go
+check 1 "gitignored source file (planted.go)" "build: ... also when it is added to the index" build --upstream omit "${v}" "${work}/o"
+git -C "${repo}" rm -q --cached planted.go
+rm "${repo}/planted.go"
+: >"${repo}/.git/info/exclude"
+cp "${repo}/.git/index" "${work}/index"
+echo garbage >"${repo}/.git/index"
+check 1 "cannot compare the working tree" "build: a tree whose index git cannot read is refused" build --upstream omit "${v}" "${work}/o"
+echo >>"${repo}/go.mod"
+check 1 "cannot compare the working tree" "build: ... also with a modified file" build --upstream omit "${v}" "${work}/o"
+cp "${work}/index" "${repo}/.git/index"
+check 1 "clean checkout" "build: a clean repository named by GIT_DIR does not stand in for this one" \
+	env GIT_DIR="${here}/../.git" PATH="${work}/stubbin:${PATH}" bash "${repo}/hack/build-host-bundle.sh" --upstream omit "${v}" "${work}/o"
+git -C "${repo}" checkout -q -- go.mod
 for q in qemu-img qemu-img-build; do
 	mkdir -p "${repo}/bin/${q}"
 	check 1 "bin/${q} is present" "build: bin/${q} is refused" build --upstream include "${v}" "${work}/o"

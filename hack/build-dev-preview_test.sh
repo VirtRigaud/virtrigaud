@@ -289,6 +289,28 @@ mkdir -p "${repo}/cmd/x"
 echo 'package main' >"${repo}/cmd/x/ignored_gen.go"
 check 1 "--require-clean refuses a gitignored Go source under cmd" bdp --require-clean v0.5.0-beta.1 "${work}/o11"
 says "gitignored" "the refusal names the gitignored source"
+rm "${repo}/cmd/x/ignored_gen.go"
+printf '*.go\n' >"${repo}/.git/info/exclude"
+echo 'package main' >"${repo}/cmd/x/planted.go"
+check 1 "--require-clean refuses a Go source hidden by .git/info/exclude" bdp --require-clean v0.5.0-beta.1 "${work}/o12"
+says "cmd/x/planted.go" "the refusal names the hidden source"
+git -C "${repo}" add -f cmd/x/planted.go
+check 1 "--require-clean refuses it when it is added to the index" bdp --require-clean v0.5.0-beta.1 "${work}/o13"
+says "cmd/x/planted.go" "the refusal names the added source"
+git -C "${repo}" rm -q --cached cmd/x/planted.go
+rm "${repo}/cmd/x/planted.go"
+: >"${repo}/.git/info/exclude"
+
+# --- git failing is not a clean tree -----------------------------------------
+cp "${repo}/.git/index" "${work}/index"
+echo garbage >"${repo}/.git/index"
+echo >>"${repo}/go.mod"
+check 1 "a tree whose index git cannot read is refused" bdp --require-clean v0.5.0-beta.1 "${work}/o14"
+says "cannot compare the working tree" "the refusal says git failed"
+check 1 "... also without --require-clean" bdp v0.5.0-beta.1 "${work}/o15"
+says "cannot compare the working tree" "the refusal says git failed (without --require-clean)"
+cp "${work}/index" "${repo}/.git/index"
+git -C "${repo}" checkout -q -- go.mod
 
 echo "${pass} passed, ${fail} failed"
 [[ "${fail}" -eq 0 ]]
