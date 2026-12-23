@@ -712,6 +712,8 @@ DEV_BASE_PACKAGE_DB_RE = re.compile(r"^var/lib/dpkg/status\.d/[a-z0-9][a-z0-9.+-
 DEV_BASE_SCRIPTS = frozenset(("etc/update-motd.d/10-uname",))
 # The one file of the base image that a later base layer replaces.
 DEV_BASE_REPLACED = frozenset(("usr/lib/os-release",))
+# The one absolute symlink of the base image (Debian's tzdata).
+DEV_BASE_ABSOLUTE_LINKS = {"usr/share/zoneinfo/localtime": "/etc/localtime"}
 DEV_ENV = frozenset(("PATH", "SSL_CERT_FILE"))
 
 # Bounds on an untrusted archive.
@@ -857,7 +859,7 @@ def dev_member_problems(name, m, kind, content, is_entry):
     out = []
     if any(k.startswith(("SCHILY.xattr.", "LIBARCHIVE.xattr.")) for k in m.pax_headers):
         out.append("has extended attributes")
-    if kind == "symlink" and symlink_escapes(name, m.linkname):
+    if kind == "symlink" and symlink_escapes(name, m.linkname) and DEV_BASE_ABSOLUTE_LINKS.get(name) != m.linkname:
         out.append(f"links to {m.linkname!a}, outside the image")
     if kind != "dir" and not is_entry and DEV_PROGRAM_RE.match(posixpath.basename(name)):
         out.append("is named like a program the image must not hold")

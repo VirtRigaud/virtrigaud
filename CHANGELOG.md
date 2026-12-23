@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-23 09:00] - Development container images, built and compared in CI, not published
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `packaging/dev-images/manager.Dockerfile`, `packaging/dev-images/provider-cloudhypervisor.Dockerfile`: development images of the manager and the Cloud Hypervisor Provider. Each copies the prebuilt development program and its attribution into the release manager image's base, pinned by digest. They run no command, use the user `65532:65532`, and their labels say that the image is a development build and not for production use.
+- `hack/build-dev-images.sh`: builds both images from an output directory of `hack/build-dev-preview.sh` into local OCI archives with a pinned BuildKit, and checks each one. `--compare` checks two sets of images and compares their manifest digests. The script never logs in to a registry and never pushes.
+- `hack/inspect-image.py`: `--dev` checks a development image. The image must hold exactly its one program, whose Go build information carries the development build tag and the commit of the revision label, plus its attribution and the base image's files. It refuses any other program, any `qemu-img`, missing notices and any user but `65532:65532`. The archive is untrusted input: every blob is checked against its digest, sizes are bounded, and whiteouts, hard links, replaced files, duplicate names and paths outside the image are refused in every layer. The release checks are unchanged.
+- `hack/inspect-image-dev_test.py`: tests on synthetic archives, run by `hack/inspect-image_test.sh`.
+- `internal/devgate/devimages_test.go`: the development image Dockerfiles may hold only the expected instructions, and the build script no publishing command.
+
+### Changed
+- `.github/workflows/ci.yml`: the development test job builds both images twice and fails when a manifest digest differs. It keeps read-only permissions and uploads nothing.
+- `internal/devgate/launcher_release_test.go`, `hack/release-tag_test.sh`: the release paths may not name `build-dev-images` either.
+- `docs/licensing.md`, `docs/clustered-agent-provider-development.md`: the development images.
+
+### Why
+A development preview needs images that hold exactly the reviewed programs and can be rebuilt, before any of them is published.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-22 21:00] - Development attribution: the Rust runtime of Cloud Hypervisor, stricter crate checks
 **Author:** @wrkode (William Rizzo)
 

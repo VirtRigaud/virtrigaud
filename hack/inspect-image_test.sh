@@ -15,7 +15,8 @@
 
 # Regression tests for hack/inspect-image.py with synthetic image fixtures:
 # root filesystem directories, docker export and docker save archives, and
-# OCI image layouts. No network, no container engine.
+# OCI image layouts. No network, no container engine. The tests of --dev
+# (development images) are in hack/inspect-image-dev_test.py, run at the end.
 
 set -euo pipefail
 
@@ -388,6 +389,8 @@ check 2 "missing --license file" inspect --config "${cfg}" --license "${work}/no
 check 2 "no arguments" inspect
 printf 'garbage' > "${work}/garbage.tar"
 check 2 "a file that is not an archive" inspect --config "${cfg}" manager "${work}/garbage.tar"
+
+check 0 "--dev: development images (hack/inspect-image-dev_test.py)" python3 "${here}/inspect-image-dev_test.py"
 
 echo "${pass} passed, ${fail} failed"
 [[ "${fail}" -eq 0 ]]

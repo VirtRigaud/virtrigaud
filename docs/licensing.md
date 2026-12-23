@@ -246,6 +246,50 @@ not attributed fails the job. Without `PREVIEW_DIR`, the script builds the
 programs itself, which needs a clone: in a linked worktree,
 `hack/build-dev-preview.sh` refuses the unstamped binaries.
 
+### Development images
+
+[`packaging/dev-images/`](../packaging/dev-images) holds one Dockerfile per
+development image: the manager and the Cloud Hypervisor Provider, for
+`linux/amd64`. They are **not for production use** and are not release
+artefacts. Nothing publishes them: CI builds them on its runner, checks them
+and deletes them.
+
+A development image is the prebuilt program and its three attribution files in
+`/usr/share/licenses/virtrigaud/` (the ones of `manager-dev` or
+`provider-cloudhypervisor-dev`), copied into the release manager image's base,
+pinned by digest. The Dockerfiles compile nothing, run no command and set the
+user `65532:65532`; a test in `internal/devgate` refuses anything else in
+them.
+
+```bash
+hack/build-dev-preview.sh --require-clean vX.Y.Z-beta.N ./preview-a   # in a clone, not a linked worktree
+hack/build-dev-images.sh ./preview-a ./images-a
+hack/build-dev-images.sh --compare ./images-a ./images-b              # ./images-b: a second, separate build
+```
+
+`hack/build-dev-images.sh` needs Docker with buildx, Go and Python 3. It
+writes one OCI image layout archive per image and never pushes. It pins
+BuildKit, takes the timestamps from the commit (`SOURCE_DATE_EPOCH` with
+`rewrite-timestamp`) and turns the build attestations off, so that two builds
+of one commit give the same manifest digest. The *Test (development build)*
+CI job builds both images twice and fails when a digest differs.
+
+`hack/inspect-image.py --dev` checks such an archive, which it treats as
+untrusted input. In every layer, not only in the merged filesystem, it allows
+the one expected program, its attribution and the base image's files, and
+nothing else: no second program, no `qemu-img`, no whiteout, hard link or
+replaced file. The program's Go build information must name the expected
+package, the development build tag and the commit of the image's revision
+label. The checks for release images are unchanged and refuse a development
+image.
+
+```bash
+python3 -I hack/inspect-image.py --dev manager ./images-a/manager-dev-image.oci.tar
+```
+
+These checks show what an image holds and that it can be rebuilt. They say
+nothing about the security of the program in it.
+
 ### Components that are not Go modules
 
 [`hack/third-party-notices/host-components.json`](../hack/third-party-notices/host-components.json)
