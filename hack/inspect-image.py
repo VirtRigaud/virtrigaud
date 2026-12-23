@@ -63,8 +63,9 @@ untrusted input, and only the exact shape BuildKit writes for these images is
 accepted:
 
   - tar files (the archive and the added layers) hold only plain ustar
-    headers of files and directories: no links, special files, pax or GNU
-    extension headers, and nothing after the end marker. Sizes, member and
+    headers of files and directories, with every number in the one form
+    BuildKit writes: no links, special files, pax or GNU extension headers,
+    old-style types, and nothing after the end marker. Sizes, member and
     layer counts are bounded, every blob must match its digest, and the
     archive holds nothing the manifest does not reference;
   - every JSON object (index, descriptors, manifest, configuration) has only
@@ -707,6 +708,8 @@ DEV_WORKDIR = "/"
 DEV_MAX_ARCHIVE = 384 << 20
 DEV_MAX_ARCHIVE_MEMBERS = 256
 DEV_MAX_DOCUMENT = 1 << 20
+# The history is free text that nothing else checks.
+DEV_MAX_HISTORY = 16 << 10
 DEV_MAX_LAYER = 256 << 20
 DEV_MAX_TOTAL = 384 << 20
 # The layers the image adds to its base (one COPY of the program, one of the
@@ -724,15 +727,53 @@ CREATED_ANNOTATION = "org.opencontainers.image.created"
 REWRITTEN_ANNOTATION = "buildkit/rewritten-timestamp"
 
 
+# The numeric fields of a ustar header as Go's archive/tar, and so BuildKit,
+# writes them: octal digits over the whole field and one NUL (the checksum: six
+# digits, NUL, space). Readers disagree on every other form: Python reads a
+# field that starts with a NUL as 0, Go and GNU tar skip the NUL and read the
+# digits behind it.
+USTAR_NUMBERS = tuple((offset, re.compile(pattern)) for offset, pattern in (
+    (100, rb"[0-7]{7}\0"),  # mode
+    (108, rb"[0-7]{7}\0"),  # uid
+    (116, rb"[0-7]{7}\0"),  # gid
+    (124, rb"[0-7]{11}\0"),  # size
+    (136, rb"[0-7]{11}\0"),  # mtime
+    (148, rb"[0-7]{6}\0 "),  # checksum
+    (329, rb"[0-7]{7}\0|\0{8}"),  # device major
+    (337, rb"[0-7]{7}\0|\0{8}"),  # device minor
+))
+
+
+def check_ustar_header(head, what):
+    """Refuse a header that is not in the one form USTAR_NUMBERS describes,
+    with a type of '0' (file) or '5' (directory), no link name, and names that
+    are padded with NULs only and end with at most one slash, and with none
+    for a file (some readers take a file named x/ for a directory)."""
+    if head[257:265] != b"ustar\x0000" or head[500:].strip(b"\0"):
+        raise UsageError(f"{what} has a header that is not plain ustar")
+    for offset, pattern in USTAR_NUMBERS:
+        if not pattern.match(head, offset):
+            raise UsageError(f"{what} has a number in another form than BuildKit's at offset {offset} of a header: "
+                             f"{head[offset:offset + 12]!a}")
+    kind = head[156:157]
+    if kind not in (tarfile.REGTYPE, tarfile.DIRTYPE):
+        raise UsageError(f"{what} has a member of the type {kind!a}; only files ('0') and directories ('5') are allowed")
+    name, prefix = head[:100].rstrip(b"\0"), head[345:500].rstrip(b"\0")
+    if not name or b"\0" in name + prefix or name.endswith(b"//") or (kind == tarfile.REGTYPE and name.endswith(b"/")):
+        raise UsageError(f"{what} has a member with a malformed name")
+    if head[157:257].strip(b"\0"):
+        raise UsageError(f"{what} has a file or directory with a link target")
+
+
 def strict_tar(f, size, what, max_members):
     """Yield (name, TarInfo, data offset) for every member of the tar in f.
 
     Tar readers disagree on extension headers (GNU long names, pax records
     and global pax headers, sparse maps), on what follows the end marker and
     on damaged headers. So this reads only what BuildKit writes for these
-    images: plain ustar headers of regular files and directories. Everything
-    else raises UsageError, before any extension is interpreted. A ustar name
-    is at most 256 bytes long."""
+    images: plain ustar headers of regular files and directories in one fixed
+    form (check_ustar_header). Everything else raises UsageError, before any
+    field is interpreted. A ustar name is at most 256 bytes long."""
     pos = count = 0
     while True:
         f.seek(pos)
@@ -744,14 +785,11 @@ def strict_tar(f, size, what, max_members):
         count += 1
         if count > max_members:
             raise UsageError(f"{what} has more than {max_members} members")
-        if head[257:265] != b"ustar\x0000" or head[500:].strip(b"\0"):
-            raise UsageError(f"{what} has a header that is not plain ustar")
+        check_ustar_header(head, what)
         m = tarfile.TarInfo.frombuf(head, "utf-8", "strict")
-        if m.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
-            raise UsageError(f"{what}: {m.name!a} has the member type {m.type!a}; only files and directories are allowed")
         pos += tarfile.BLOCKSIZE
-        if m.linkname or m.size < 0 or m.size > size - pos or (m.isdir() and m.size):
-            raise UsageError(f"{what}: {m.name!a} has a link target or an invalid size")
+        if m.size > size - pos or (m.isdir() and m.size):
+            raise UsageError(f"{what}: {m.name!a} has an invalid size")
         yield m.name[2:] if m.name.startswith("./") else m.name, m, pos
         pos += -(-m.size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
     while True:
@@ -925,6 +963,8 @@ def load_dev_manifest(src):
             raise UsageError(f"layer {i} has the annotations {d['annotations']!a}, want only {REWRITTEN_ANNOTATION}={epoch}")
     for h in config["history"]:
         closed(h, "a history entry", (), ("created", "created_by", "comment", "empty_layer"))
+    if len(json.dumps(config["history"])) > DEV_MAX_HISTORY:
+        raise UsageError(f"the history is larger than {DEV_MAX_HISTORY} bytes")
     filled = sum(1 for h in config["history"] if h.get("empty_layer") is not True)
     if config["rootfs"]["type"] != "layers" or len(config["rootfs"]["diff_ids"]) != len(layers) or filled != len(layers):
         raise UsageError("the layers of the manifest, the configuration and the history do not match")

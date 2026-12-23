@@ -32,6 +32,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zlib
 
 HACK = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HACK)
@@ -499,6 +500,10 @@ class DevImageTest(unittest.TestCase):
             "the configuration without a history": (doc("config", lambda d: {k: v for k, v in d.items() if k != "history"}),
                                                     r"lacks \['history'\]"),
             "a history key": (doc("config", with_keys(history=[{"x": 1}] * 4)), keys % "x"),
+            "a history of 40000 entries": (doc("config", lambda d: with_keys(
+                history=[{"empty_layer": True}] * 40000 + d["history"])(d)), "history is larger than"),
+            "a history with a long text": (doc("config", lambda d: with_keys(
+                history=d["history"] + [{"empty_layer": True, "comment": "x" * 20000}])(d)), "history is larger than"),
             "a short history": (doc("config", with_keys(history=[])), "history do not match"),
             "a rootfs key": (doc("config", lambda d: with_keys(rootfs=dict(d["rootfs"], DIFF_IDS=[]))(d)), keys % "DIFF_IDS"),
             "a creation time": (doc("config", with_keys(created="now")), "bad creation time"),
@@ -561,6 +566,15 @@ class DevImageTest(unittest.TestCase):
             return bytes(b)
         end = b"\0" * 1024
         negative = (-512 + (1 << 96)).to_bytes(12, "big")
+        number = "another form than BuildKit's at offset %d "
+        respaced = bytearray(header(issue[0]))
+        respaced[148:156] = b"0" + respaced[148:154] + b"\0"
+        # A second tar in the padded data of the attribution: GNU tar takes the
+        # first header for a directory with a size and goes on in the middle.
+        inner = layer([member("manager", b"#!evil\n", 0o6777, uid=65532), symlink("etc/passwd", "/host")])
+        notices = b"notices\n".ljust(512, b"\n") + inner
+        hidden = header(member("usr/")[0], _156=b"\0", _124=b"\x000000002000\0"[:12]) + layer(
+            [member(LICENSES + "THIRD_PARTY_NOTICES", notices)])
         cases = {
             "data after the end": (plain + plain, "data after its end marker"),
             "a damaged header": (bytes(damaged), "Header|not plain ustar"),
@@ -582,7 +596,27 @@ class DevImageTest(unittest.TestCase):
             "a header without a magic": (header(issue[0], _257=b"\0" * 8) + end, "not plain ustar"),
             "a star header": (header(issue[0], _508=b"tar\0") + end, "not plain ustar"),
             "a file with a link target": (header(issue[0], _157=b"x") + end, "link target"),
-            "a negative size": (header(issue[0], _124=negative) + end, "invalid size"),
+            "a negative base-256 size": (header(issue[0], _124=negative) + end, number % 124),
+            "a base-256 size": (header(issue[0], _124=b"\x80" + b"\0" * 11) + end, number % 124),
+            "a base-256 uid": (header(issue[0], _108=b"\x80" + b"\0" * 7) + end, number % 108),
+            # Python reads these as 0; Go and GNU tar read the digits.
+            "a uid behind a NUL": (header(issue[0], _108=b"\x00177774\0") + end, number % 108),
+            "a gid behind a NUL": (header(issue[0], _116=b"\x00177774\0") + end, number % 116),
+            "a mode behind a NUL": (header(issue[0], _100=b"\x00006777\0"[:8]) + end, number % 100),
+            "a size behind a NUL": (header(issue[0], _124=b"\x000000001000\0"[:12]) + end, number % 124),
+            "a modification time behind a NUL": (header(issue[0], _136=b"\x000000001000\0"[:12]) + end, number % 136),
+            "a device number behind a NUL": (header(issue[0], _329=b"\x00000001\0"[:8]) + end, number % 329),
+            "a size with spaces": (header(issue[0], _124=b"          1\0") + end, number % 124),
+            "a size without a NUL": (header(issue[0], _124=b"000000000001") + end, number % 124),
+            "a short number": (header(issue[0], _108=b"0\0\0\0\0\0\0\0") + end, number % 108),
+            "a checksum in another form": (bytes(respaced) + end, number % 148),
+            "a NUL type": (header(issue[0], _156=b"\0") + end, "type b'.*x00'"),
+            "an old-style directory that hides members": (hidden, number % 124),
+            "an old-style directory": (header(member("usr/")[0], _156=b"\0") + end, "type b'.*x00'"),
+            "a file named as a directory": (header(member("usr/")[0]) + end, "malformed name"),
+            "a directory with two slashes": (header(directory("usr")[0], _0=b"usr//") + end, "malformed name"),
+            "a name that goes on after a NUL": (header(issue[0], _0=b"manager\0x") + end, "malformed name"),
+            "no name": (header(issue[0], _0=b"\0" * 9) + end, "malformed name"),
             "a size beyond the end": (header(issue[0], _124=b"77777777777\0") + end, "invalid size"),
             "a directory with a size": (header(directory("usr")[0], _124=b"00000001000\0") + end, "invalid size"),
             "no end marker": (plain[:1024], "without an end marker"),
@@ -701,6 +735,7 @@ class DevImageTest(unittest.TestCase):
         self.assertEqual(self.run_inspect("--dev-images", self.dir, "manager", self.archive)[0], 2)
 
 
+# The stubs record what the script gives docker and go.
 DOCKER_STUB = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "${STUB}/docker.log"
 [[ "$1 $2" == "buildx build" ]] || exit 0
@@ -708,7 +743,7 @@ printf '%s\n' "${SOURCE_DATE_EPOCH}" > "${STUB}/epoch"
 for a in "$@"; do
     case "${a}" in
     type=oci,*) dest="${a#*dest=}"; dest="${dest%%,*}" ;;
-    *.Dockerfile) c="${a##*/}"; c="${c%.Dockerfile}" ;;
+    *.Dockerfile) c="${a##*/}"; c="${c%.Dockerfile}"; cp "${a}" "${STUB}/dockerfile-${c}" ;;
     esac
     ctx="${a}"
 done
@@ -717,6 +752,7 @@ stat -c '%a %n' "${ctx}"/{LICENSE,THIRD_PARTY_NOTICES,third-party-components.jso
 cp "${STUB}/${c}.tar" "${dest}"
 """
 GO_STUB = r"""#!/usr/bin/env bash
+{ find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | xargs sha256sum; } > "${STUB}/tree"
 while [[ $# -gt 0 ]]; do
     [[ "$1" == -component ]] && c="$2"
     [[ "$1" == -o ]] && o="$2"
@@ -830,24 +866,92 @@ class BuildScriptTest(unittest.TestCase):
         img.write(os.path.join(self.stub, "manager.tar"))
         self.expect(1, "(?s)/manager has the SHA-256 .*, want .*not a valid development image", self.preview, self.out)
 
+    def tree(self, commit):
+        """The files of commit, as the go stub records the tree it runs in."""
+        out = []
+        for name in sorted("./" + n for n in self.git("ls-tree", "-r", "--name-only", commit).splitlines()):
+            data = subprocess.run(["git", "-C", self.repo, "cat-file", "blob", f"{commit}:{name[2:]}"],
+                                  capture_output=True, check=True).stdout
+            out.append(f"{sha256(data)}  {name}")
+        return out
+
+    # The inputs are those of the commit, whatever the working tree holds and
+    # however git status is made to hide it.
+    def test_inputs_come_from_the_commit(self):
+        dockerfile = "packaging/dev-images/manager.Dockerfile"
+
+        def edit(name="packaging/dev-images/manager.Dockerfile", text="# edited\n", mode="a"):
+            with open(os.path.join(self.repo, name), mode, encoding="utf-8") as f:
+                f.write(text)
+
+        def untracked():
+            edit("hack/x.go", "package x\n", "w")
+
+        def replaced():
+            blob = self.git("rev-parse", "HEAD:" + dockerfile)
+            edit()
+            self.git("replace", blob, self.git("hash-object", "-w", dockerfile))
+        cases = {
+            "an edited file": edit,
+            "an untracked file": untracked,
+            "a staged file": lambda: (edit(), self.git("add", "-A")),
+            "status.showUntrackedFiles=no": lambda: (self.git("config", "status.showUntrackedFiles", "no"), untracked()),
+            "info/exclude": lambda: (edit(".git/info/exclude", "*.go\n"), untracked()),
+            "assume-unchanged": lambda: (self.git("update-index", "--assume-unchanged", dockerfile), edit()),
+            "skip-worktree": lambda: (self.git("update-index", "--skip-worktree", "LICENSE"), edit("LICENSE")),
+            "a corrupt index": lambda: (edit(), untracked(), edit(".git/index", "garbage", "w")),
+            "a replacement object": replaced,
+            "attributes and line endings": lambda: (self.git("config", "core.autocrlf", "true"),
+                                                    edit(".git/info/attributes", "* text eol=crlf\n*.Dockerfile export-ignore\n")),
+            "a post-checkout hook": lambda: (edit(".git/hooks/post-checkout", "#!/bin/sh\necho x > hack/y.go\n", "w"),
+                                             os.chmod(os.path.join(self.repo, ".git/hooks/post-checkout"), 0o755)),
+        }
+        want = self.tree(self.commit)
+        pristine = os.path.join(self.dir, "pristine")
+        shutil.copytree(self.repo, pristine, symlinks=True)
+        for name, change in cases.items():
+            with self.subTest(name):
+                shutil.rmtree(self.repo)
+                shutil.copytree(pristine, self.repo, symlinks=True)
+                shutil.rmtree(self.out, ignore_errors=True)
+                change()
+                self.expect(0, "nothing was pushed", self.preview, self.out)
+                with open(os.path.join(self.stub, "tree"), encoding="utf-8") as f:
+                    self.assertEqual(f.read().splitlines(), want)
+                with open(os.path.join(self.stub, "dockerfile-manager"), "rb") as f:
+                    self.assertIn(f"{sha256(f.read())}  ./{dockerfile}", want)
+
     # The revision label is only right when everything comes from the commit.
-    def test_inputs_must_be_of_the_commit(self):
-        dockerfile = os.path.join(self.repo, "packaging", "dev-images", "manager.Dockerfile")
-        with open(dockerfile, encoding="utf-8") as f:
+    def test_refused_repositories(self):
+        script = os.path.join(self.repo, "hack", "build-dev-images.sh")
+        with open(script, encoding="utf-8") as f:
             text = f.read()
-        with open(dockerfile, "a", encoding="utf-8") as f:
+        with open(script, "a", encoding="utf-8") as f:
             f.write("# changed\n")
-        self.expect(1, "uncommitted or untracked", self.preview, self.out)
-        with open(dockerfile, "w", encoding="utf-8") as f:
+        self.expect(1, "this script is not the one of commit", self.preview, self.out)
+        with open(script, "w", encoding="utf-8") as f:
             f.write(text)
-        untracked = os.path.join(self.repo, "hack", "x.go")
-        with open(untracked, "w", encoding="utf-8") as f:
-            f.write("package x\n")
-        self.expect(1, "uncommitted or untracked", self.preview, self.out)
-        os.remove(untracked)
+        tree = os.path.join(self.repo, ".git", "objects")
+        blob = self.git("rev-parse", "HEAD:LICENSE")
+        os.rename(os.path.join(tree, blob[:2], blob[2:]), os.path.join(self.dir, "blob"))
+        self.expect(1, "cannot read commit", self.preview, self.out)
+        os.rename(os.path.join(self.dir, "blob"), os.path.join(tree, blob[:2], blob[2:]))
+        # An object whose content does not have its name.
+        path = os.path.join(tree, blob[:2], blob[2:])
+        with open(path, "rb") as f:
+            good = f.read()
+        os.chmod(path, 0o644)
+        with open(path, "wb") as f:
+            f.write(zlib.compress(zlib.decompress(good).replace(b"Apache", b"apache")))
+        self.expect(1, "cannot read commit|cannot check out|not those of", self.preview, self.out)
+        with open(path, "wb") as f:
+            f.write(good)
         self.commit_all()
         self.expect(1, "not checked out here", self.preview, self.out)
-        self.assertEqual(self.log(), "")
+        with open(os.path.join(self.repo, ".git", "HEAD"), "w", encoding="utf-8") as f:
+            f.write("garbage\n")
+        self.expect(1, "cannot read the commit", self.preview, self.out)
+        self.assertNotIn("buildx build", self.log())
 
     def test_refusals(self):
         for args in ((), ("a",), ("--push", self.preview, self.out), ("--compare", "a"), (self.preview, self.out, "x")):

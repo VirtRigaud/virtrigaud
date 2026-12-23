@@ -269,9 +269,11 @@ hack/build-dev-images.sh --compare ../images-a ../images-b             # ../imag
 
 `hack/build-dev-images.sh` needs Docker with buildx, Go and Python 3. It
 writes one OCI image layout archive per image and has no option to push. The
-commit of the programs must be checked out and the working tree clean, because
-the image's revision label names that commit for everything in the image. The
-script pins BuildKit, takes the timestamps from the commit
+commit of the programs must be checked out. The image's revision label names
+that commit for everything in the image, so the Dockerfiles, the attribution
+and its generator come from a fresh checkout of it: uncommitted changes are never
+used, and the script refuses to run when it is not the commit's own version. It
+pins BuildKit, takes the timestamps from the commit
 (`SOURCE_DATE_EPOCH` with `rewrite-timestamp`) and turns the build attestations
 off, so that two builds of one commit give the same manifest digest. The *Test
 (development build)* CI job builds both images twice on one runner and fails
@@ -287,7 +289,9 @@ images:
 - the added layers hold only the program, the three attribution files and
   their parent directories, owned by root with fixed modes. Anything else is
   refused by its path: a second program, a `qemu-img`, a whiteout, a replaced
-  file. Links and every tar extension are refused by their type;
+  file. Links and every tar extension are refused by their type, and so is a
+  header with a number in any other form than BuildKit's, because tar readers
+  disagree on those;
 - the user, working directory, environment, entrypoint and labels have exactly
   the expected values, and the image's JSON documents have no other keys;
 - the program's Go build information names the expected package, the

@@ -22,9 +22,11 @@
 #       (packaging/dev-images/) from the programs in PREVIEW_DIR, the output
 #       of hack/build-dev-preview.sh for the commit checked out here, into
 #       OUTDIR (which must not exist, or be empty) as
-#       <component>-dev-image.oci.tar. The working tree must be clean: the
-#       Dockerfiles, the attribution and its generator come from it, and the
-#       image's revision label names the commit. Each image is checked with
+#       <component>-dev-image.oci.tar. Everything else an image holds or is
+#       made with (the Dockerfiles, the attribution and its generator) is
+#       taken from a fresh checkout of that commit, which the image's
+#       revision label names: changes in the working tree are not used, and this
+#       script itself must be the commit's. Each image is checked with
 #       hack/inspect-image.py --dev, against the SHA-256 of the program in
 #       PREVIEW_DIR.
 #   hack/build-dev-images.sh --compare DIR_A DIR_B
@@ -51,6 +53,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Where the checks are taken from: this tree, or the checkout of the commit.
+SRC="${REPO_ROOT}"
 
 COMPONENTS=(manager provider-cloudhypervisor)
 SUFFIX=dev-linux-amd64
@@ -76,7 +80,7 @@ inspect() {
     local out expect=()
     [[ -f "$2" && ! -L "$2" ]] || die "$2 does not exist or is not a regular file"
     [[ $# -lt 3 ]] || expect=(--program-sha256 "$3")
-    out="$(python3 -I "${REPO_ROOT}/hack/inspect-image.py" --dev "${expect[@]}" "$1" "$2")" || {
+    out="$(python3 -I "${SRC}/hack/inspect-image.py" --dev "${expect[@]}" "$1" "$2")" || {
         echo "${out}" >&2
         die "$2 is not a valid development image"
     }
@@ -150,13 +154,8 @@ fi
 mkdir -p "${OUT}"
 OUT="$(cd "${OUT}" && pwd)"
 cd "${REPO_ROOT}"
-# The revision label is the commit of the programs, so everything else in the
-# image must come from that commit too.
-[[ "$(git rev-parse HEAD)" == "${COMMIT}" ]] || die "the programs are of commit ${COMMIT}, which is not checked out here"
-[[ -z "$(git status --porcelain)" ]] ||
-    die "the working tree has uncommitted or untracked files; the image would not be of commit ${COMMIT}"
-SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
-export SOURCE_DATE_EPOCH
+head="$(git rev-parse --verify HEAD)" || die "cannot read the commit checked out here"
+[[ "${head}" == "${COMMIT}" ]] || die "the programs are of commit ${COMMIT}, which is not checked out here"
 
 work="$(mktemp -d)"
 builder="virtrigaud-dev-images-$$-${RANDOM}"
@@ -165,6 +164,32 @@ cleanup() {
     rm -rf "${work}"
 }
 trap cleanup EXIT
+
+# The revision label names the commit, so everything in the image must come
+# from it. No check of the working tree can show that: git status leaves out
+# what the configuration, the exclude file or an index flag hides. So the
+# commit is fetched into a new repository, which has its own configuration,
+# attributes and index, and no replacement objects or hooks of this one. A
+# fetch, unlike a local clone, also computes every object's name again, so a
+# missing or damaged object is an error.
+SRC="${work}/src"
+unset "${!GIT_@}"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
+git init --quiet --template= -- "${SRC}"
+git -C "${SRC}" fetch --quiet --no-tags --depth 1 -- "${REPO_ROOT}" HEAD || die "cannot read commit ${COMMIT} here"
+git -C "${SRC}" checkout --quiet --detach FETCH_HEAD || die "cannot check out ${COMMIT}"
+[[ "$(git -C "${SRC}" rev-parse --verify HEAD)" == "${COMMIT}" ]] || die "the fetched commit is not ${COMMIT}"
+status="$(git -C "${SRC}" status --porcelain --ignored)" || die "cannot check the files of ${COMMIT}"
+[[ -z "${status}" ]] || die "the files checked out are not those of ${COMMIT}: ${status}"
+cmp -s "${REPO_ROOT}/hack/build-dev-images.sh" "${SRC}/hack/build-dev-images.sh" ||
+    die "this script is not the one of commit ${COMMIT}"
+SOURCE_DATE_EPOCH="$(git -C "${SRC}" show -s --format=%ct "${COMMIT}")"
+[[ "${SOURCE_DATE_EPOCH}" =~ ^[0-9]+$ ]] || die "no commit time for ${COMMIT}"
+export SOURCE_DATE_EPOCH
+cd "${SRC}"
+# As in hack/build-dev-preview.sh: no Go setting from outside the commit.
+export GOENV=off GOFLAGS= GOWORK=off
+
 ./hack/retry.sh docker pull --quiet "${BUILDKIT_IMAGE}"
 docker buildx create --name "${builder}" --driver docker-container --driver-opt "image=${BUILDKIT_IMAGE}" --bootstrap
 

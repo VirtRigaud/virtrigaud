@@ -138,8 +138,7 @@ jobs:
       # The development images only copy the programs of the two builds above
       # into the pinned base image. Each build stages its own context and uses
       # its own builder; the manifest digests must be identical and the
-      # contents exact. Also before the tests: the build needs a clean tree.
-      # The images stay in local archives on this runner.
+      # contents exact. The images stay in local archives on this runner.
       - name: Development images are reproducible and hold only their program
         run: |
           set -euo pipefail
