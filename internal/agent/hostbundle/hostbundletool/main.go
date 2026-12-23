@@ -153,7 +153,7 @@ func read(names []string) ([]byte, error) {
 	if len(names) != 1 {
 		return nil, errors.New("exactly one tarball is required")
 	}
-	f, err := os.Open(names[0])
+	f, err := os.Open(names[0]) // #nosec G304 G703 -- the tarball the caller names; its content is what is checked
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +173,7 @@ func write(name string, data []byte) error {
 	if name == "" {
 		return errors.New("-o is required")
 	}
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // #nosec G302 G304 -- a build output the caller names, readable like any other
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // #nosec G302 G304 G703 -- a build output the caller names, readable like any other
 	if err != nil {
 		return err
 	}
