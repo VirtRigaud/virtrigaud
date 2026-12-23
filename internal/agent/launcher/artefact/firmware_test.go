@@ -35,7 +35,7 @@ import (
 func TestCheckFirmware(t *testing.T) {
 	data := []byte("firmware image\n")
 	good := writeArtefact(t, data, FirmwareMode)
-	m := NewManifest("CLOUDHV.fd", "x", "fw", "CLOUDHV.fd", sha256.Sum256(data))
+	m := NewManifest("CLOUDHV.fd", "x", "CLOUDHV.fd", sha256.Sum256(data))
 	if err := CheckFirmware(good, m, "CLOUDHV.fd"); err != nil {
 		t.Fatal(err)
 	}
