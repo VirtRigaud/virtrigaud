@@ -129,8 +129,8 @@ type CatalogEntry struct {
 	PinnedVersionFile string
 	// AttestedVersion lets the version a manifest declares count as the
 	// observed one, when the manifest declares the digest of every file
-	// reported and each one matches. It comes before the extension's release
-	// file, which stays the fallback.
+	// reported and each one matches. It is the only version source of an entry
+	// that sets it: without those digests the version is unreadable.
 	AttestedVersion bool
 	// OverlayPaths are the paths, relative to the root of a directory
 	// extension, whose presence means the extension overlays the component.

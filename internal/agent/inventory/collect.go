@@ -526,11 +526,11 @@ func (e *env) inspectFiles(ctx context.Context, h *hasher, entry *CatalogEntry) 
 }
 
 // observedVersion reads the installed version of entry as data, from the
-// first source that has one: the agent's own build, the compiled version of a
-// pinned file (then no other source counts), the version of a manifest whose
-// digests the files have, an extension-release file, an ELF package note, a
-// package database. Nothing is executed. decl is the zero value when no
-// manifest declares the component.
+// first source that has one: an extension-release file, an ELF package note, a
+// package database. An entry whose version is the agent's own build, is pinned
+// to a compiled digest, or is attested by a manifest whose digests the files
+// have, has that source only. Nothing is executed. decl is the zero value when
+// no manifest declares the component.
 func (e *env) observedVersion(entry *CatalogEntry, decl declaration, sums fileSums) string {
 	if entry.SelfVersion {
 		if versionRE.MatchString(e.agentVersion) {
@@ -546,8 +546,11 @@ func (e *env) observedVersion(entry *CatalogEntry, decl declaration, sums fileSu
 		}
 		return ""
 	}
-	if entry.AttestedVersion && sums.attest(decl) {
-		return decl.version
+	if entry.AttestedVersion {
+		if sums.attest(decl) {
+			return decl.version
+		}
+		return ""
 	}
 	if decl.artifactName != "" {
 		p := path.Join(e.layout.ExtensionReleaseDir, "extension-release."+strings.TrimSuffix(decl.artifactName, imageSuffix))

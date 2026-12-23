@@ -4573,11 +4573,16 @@ the launcher needs both or runs neither. Another firmware than the compiled one
 is `UNHEALTHY` (`file_digest_mismatch`), whatever the manifest declares.
 `hypervisor-firmware` in the table above is another file.
 
+The agent compares both files with the digests compiled into the agent, not with
+the launcher's, so install an agent and a launcher of the same build. If they
+differ, a host can be ready while its launcher refuses the files: the launcher
+checks them against its own digests before every start.
+
 **An attested version.** The version a manifest declares becomes the observed
 version only when the manifest also declares the digest of every file reported
 for the component, and all of them are equal to the digests found. Without
-that, the version is read from the extension's release file, and without one it
-is `version_unreadable`. So after a program is replaced, its manifest must
+that the component is `INCOMPATIBLE` (`version_unreadable`). The release file of
+a system extension is not used for these components. So after a program is replaced, its manifest must
 be replaced too. The version is still what the manifest says it is: the
 manager's allow-list compares name, version and digests together.
 
@@ -4597,9 +4602,11 @@ compares its digest, or reports it for the manager to compare.
 Nothing usable means a helper that is stopped, busy, draining for a restart, out of time, older than
 the request or not authenticated, and an agent that runs without host helpers
 (`--dev-host-helper=off`). It is never read as good, nor as an absent file. The
-agent first asks again every 2 seconds for 10 seconds, so that the restart of a
-helper does not make the host not ready; it does the same for a file that was
-being written and for a helper whose own binary was just replaced. One collection
+agent first asks again every 2 seconds for 10 seconds, so that a quick restart
+of a helper does not make the host not ready; it does the same for a file that
+was being written and for a helper whose own binary was just replaced. A helper
+that drains can wait up to 2 minutes for a running image conversion, so such a
+restart can make the host not ready for a while. One collection
 asks for at most 25 seconds. It runs in the background: heartbeats are
 answered from the last snapshot meanwhile, and the agent stops without waiting
 for it. The agent's log says what the helper answered whenever that changes.
@@ -4719,10 +4726,6 @@ nothing that starts a process.
   `/usr/lib/virtrigaud` have a compiled or attested version instead; in a
   release build, and for `guest-kernel` and `hypervisor-firmware`, nothing
   attests one.
-- When the version comes from the extension's release file and the manifest
-  declares no digest, the agent compares none for the launcher, the helper or
-  `qemu-img`. It reports what it found, and the manager's allow-list is then the
-  only comparison.
 - The collector runs inside the agent process, which also holds the signer's
   interface. A compromised agent can report any inventory, and a hostile
   manifest or component file reaches the agent's own parsers. Moving the
@@ -4741,14 +4744,22 @@ The manager reads its allow-list at start, and a component's manifest attests
 one build only, so change the managers first and the hosts one at a time:
 
 1. Give every manager an allow-list with the new builds beside the old ones, and
-   restart it. Do not add `virtrigaud-helper` and `virtrigaud-launcher` to
+   restart it. The allow-list has one entry per component and version, so for
+   `cloud-hypervisor` `55.0` add the new files as another alternative of the
+   entry it already has. Do not add `virtrigaud-helper` and `virtrigaud-launcher` to
    `required` yet: an older agent may not report them ready.
 2. On each host, install the new files **with their manifests**. Remove a
    manifest in `/etc/virtrigaud/host-components.d/` that declares the same
    component as one in the read-only directory: two declarations are
    `MANIFEST_INVALID` (`duplicate_declaration`). A `cloud-hypervisor` manifest
    made for `/usr/bin` must go too: it names the file `ch-remote`, which this
-   catalog does not have, so it is `MANIFEST_INVALID` (`parse_error`).
+   catalog does not have, so it is `MANIFEST_INVALID` (`parse_error`). On a host
+   prepared with `test/agent-lab/ch-boot/components.sh`, also remove the
+   directory extensions it made in `/var/lib/extensions` (`cloud-hypervisor`,
+   `virtrigaud-helper` and `virtrigaud-launcher`) and run
+   `systemd-sysext refresh` **before** you install the new files. An extension
+   that no manifest names is an unexpected one, which alone keeps the host not
+   ready, and a merged one hides the files installed under it.
 3. Restart the agent **and every host helper**
    (`systemctl restart vrtg-helper-{scope,vmm,fs}.service`, and
    `vrtg-helper-net.service` where networking is used), then wait for the Host

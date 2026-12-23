@@ -23,6 +23,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,9 +38,13 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck/hostchecktest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/client"
+	hsconfig "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/config"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/hostsup/hostsuppb"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/wire"
 	"github.com/projectbeskar/virtrigaud/internal/agent/inventory"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -85,6 +91,128 @@ func TestRuntimeSourceAnswers(t *testing.T) {
 	got, err := s.CheckRuntime(context.Background())
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+// TestRuntimeSourceRefusals: every refusal is asked about again only when an
+// installation or a restart in progress explains it, and is a refusal unless
+// it is about a draining helper.
+func TestRuntimeSourceRefusals(t *testing.T) {
+	special := map[pb.RuntimeFileReason]inventory.RuntimeResult{
+		pb.RuntimeFileReason_RUNTIME_FILE_REASON_CHANGED:         {State: inventory.RuntimeRefused, Transient: true},
+		pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_CHANGED:  {State: inventory.RuntimeRefused, Transient: true},
+		pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_DRAINING: {State: inventory.RuntimeUnknown, Transient: true},
+	}
+	for n := range pb.RuntimeFileReason_name {
+		reason := pb.RuntimeFileReason(n)
+		want, ok := special[reason]
+		if !ok {
+			want = inventory.RuntimeResult{State: inventory.RuntimeRefused}
+		}
+		s := newRuntimeSource(&fakeChecker{files: []client.RuntimeFile{{File: pb.RuntimeFile_RUNTIME_FILE_LAUNCHER,
+			State: pb.RuntimeFileState_RUNTIME_FILE_STATE_REFUSED, Reason: reason}}}, logr.Discard())
+		got, err := s.CheckRuntime(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, want, got[inventory.RuntimeLauncher], reason.String())
+	}
+}
+
+// serveHelpers answers IDENTIFY and CHECK_RUNTIME (qemu-img OK with sum, the
+// rest absent) on every required role's socket in a new directory.
+func serveHelpers(t *testing.T, configDigest, sum []byte) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "vhs") // short enough for a socket path
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	answer := func(r role.Role, req *pb.Request) *pb.Response {
+		resp := &pb.Response{RequestId: req.GetRequestId(), Status: pb.Status_OK}
+		if req.GetCheckRuntime() == nil {
+			resp.Result = &pb.Response_Identity{Identity: &pb.Identity{ProtocolVersion: uint32(wire.ProtocolVersion), Role: r.String(),
+				HelperVersion: "test", ConfigDigest: configDigest}}
+			return resp
+		}
+		rep := &pb.RuntimeReport{}
+		for _, f := range role.RuntimeFiles() {
+			res := &pb.RuntimeFileResult{File: f, State: pb.RuntimeFileState_RUNTIME_FILE_STATE_ABSENT}
+			if f == pb.RuntimeFile_RUNTIME_FILE_QEMU_IMG {
+				res.State, res.Sha256 = pb.RuntimeFileState_RUNTIME_FILE_STATE_OK, sum
+			}
+			rep.Files = append(rep.Files, res)
+		}
+		resp.Result = &pb.Response_Runtime{Runtime: rep}
+		return resp
+	}
+	for _, r := range role.Required() {
+		l, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: filepath.Join(dir, r.String()+".sock"), Net: "unixpacket"})
+		require.NoError(t, err)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				c, err := l.AcceptUnix()
+				if err != nil {
+					return
+				}
+				if msg, _, err := wire.Recv(c, wire.MaxRequest, 0); err == nil {
+					if req, err := wire.DecodeRequest(msg); err == nil {
+						if b, err := wire.EncodeResponse(answer(r, req)); err == nil {
+							_ = wire.Send(c, b, nil)
+						}
+					}
+				}
+				_ = c.Close()
+			}
+		}()
+		t.Cleanup(func() { _ = l.Close(); <-done })
+	}
+	return dir
+}
+
+// TestHostHelperModesGiveTheInventoryItsSource: with --dev-host-helper=identify
+// and storage alike, the inventory asks the vmm helper that identified; off, it
+// has no source, and helpers that do not identify leave none.
+func TestHostHelperModesGiveTheInventoryItsSource(t *testing.T) {
+	sample, err := os.ReadFile("../../../packaging/helper/helper.json")
+	require.NoError(t, err)
+	probe := &hostchecktest.Fake{Files: map[string]hostcheck.FileInfo{
+		"/":                     {Mode: fs.ModeDir | 0o755},
+		"/usr":                  {Mode: fs.ModeDir | 0o755},
+		"/usr/share":            {Mode: fs.ModeDir | 0o755},
+		"/usr/share/virtrigaud": {Mode: fs.ModeDir | 0o755},
+		hsconfig.ImagePath:      {Mode: 0o644},
+	}, Content: map[string][]byte{hsconfig.ImagePath: sample}}
+	hc, err := loadHelperConfig(probe)
+	require.NoError(t, err)
+	sum := bytes.Repeat([]byte{9}, 32)
+	dir := serveHelpers(t, hc.Digest(), sum)
+	old := newHelperClient
+	t.Cleanup(func() { newHelperClient = old })
+	newHelperClient = func(o client.Options) *client.Client {
+		o.Dir, o.ServerUID = dir, func(*net.UnixConn) (uint32, error) { return 0, nil }
+		o.Labels = hsconfig.HelperLabels{}
+		return client.New(o)
+	}
+	run := func(mode string) (*daemon, error) {
+		d := &daemon{o: Options{Config: &config.Config{DevHostHelper: mode}, Probe: probe}, log: logr.Discard()}
+		_, err := d.checkHostHelpers(context.Background())
+		return d, err
+	}
+	for _, mode := range []string{config.HostHelperIdentify, config.HostHelperStorage} {
+		d, err := run(mode)
+		require.NoError(t, err, mode)
+		require.NotNil(t, d.runtime, mode)
+		got, err := d.runtime.CheckRuntime(context.Background())
+		require.NoError(t, err, mode)
+		assert.Equal(t, inventory.RuntimeResult{State: inventory.RuntimeOK, SHA256: sum}, got[inventory.RuntimeQemuImg], mode)
+	}
+	d, err := run(config.HostHelperOff)
+	require.NoError(t, err)
+	assert.Nil(t, d.runtime)
+	dir = t.TempDir()
+	for _, mode := range []string{config.HostHelperIdentify, config.HostHelperStorage} {
+		d, err := run(mode)
+		require.Error(t, err, mode)
+		assert.Nil(t, d.runtime, mode)
+	}
 }
 
 // TestRuntimeSourceErrors: a helper that is too old, busy, out of time,

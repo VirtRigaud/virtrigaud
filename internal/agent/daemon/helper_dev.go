@@ -36,6 +36,9 @@ type helperIdentifier interface {
 	Identify(ctx context.Context, r role.Role) (*client.Identity, error)
 }
 
+// newHelperClient makes the helpers' client; tests replace it.
+var newHelperClient = client.New
+
 // checkHostHelpers identifies every host helper role when
 // --dev-host-helper=identify or storage: the helper configuration is read
 // (root-owned) and each helper must authenticate as root (with the
@@ -53,7 +56,7 @@ func (d *daemon) checkHostHelpers(ctx context.Context) (*hostHelpers, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := client.New(client.Options{Labels: hc.HelperLabels, ExpectedDigest: hc.Digest()})
+	c := newHelperClient(client.Options{Labels: hc.HelperLabels, ExpectedDigest: hc.Digest()})
 	if mode == config.HostHelperIdentify {
 		if err := identifyHelpers(ctx, c, d.log); err != nil {
 			return nil, err

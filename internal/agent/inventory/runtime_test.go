@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"testing"
 	"time"
@@ -156,6 +157,24 @@ func TestRuntimeSourceRetries(t *testing.T) {
 	}
 }
 
+// TestUnknownFileThatCannotBeRuledOut: without the helper's answer, an
+// undeclared file the agent cannot even look for counts as present, so it is
+// reported; one that is not there is not.
+func TestUnknownFileThatCannotBeRuledOut(t *testing.T) {
+	collect := func(err error) *providerv1.HostInventory {
+		tr := runtimeTree(t)
+		require.NoError(t, os.Remove(tr.path(ReadOnlyManifestDir+"/tool.json")))
+		return collectInventory(t, tr, func(o *Options) {
+			withRuntime(&scriptedSource{steps: []step{{err: errHelper}}})(o)
+			o.FS = lstatFailFS{FS: o.FS, prefix: "/opt/x", err: err}
+		})
+	}
+	requireState(t, component(t, collect(fs.ErrPermission), "tool"), stUnmanifested, ReasonPresentUndeclared)
+	for _, c := range collect(fs.ErrNotExist).GetComponents() {
+		assert.NotEqual(t, "tool", c.GetName())
+	}
+}
+
 // TestRuntimeAskingIsBounded: by default the helper is asked for less time
 // than the shortest interval between two collections and than their budget.
 func TestRuntimeAskingIsBounded(t *testing.T) {
@@ -220,7 +239,8 @@ func (n *notifyingSource) CheckRuntime(context.Context) (map[RuntimeFile]Runtime
 
 // TestAttestedVersion: a manifest's version is the observed one only when the
 // manifest declares the digest of the file and it matches; the extension's
-// release file is the fallback, and never replaces an attested version.
+// release file never gives an attested component a version, so another file
+// than the declared one, or one without a declared digest, is never ready.
 func TestAttestedVersion(t *testing.T) {
 	const release = ExtensionReleaseDir + "/extension-release.img"
 	withArtifact := func(tr *tree, files string) {
@@ -241,13 +261,14 @@ func TestAttestedVersion(t *testing.T) {
 		"digest differs": {mutate: func(tr *tree) {
 			tr.manifest(ReadOnlyManifestDir, "tool.json", manifestJSON("tool", "1.2", fmt.Sprintf(`"files":{"tool":%q}`, digestOf(nil))))
 		}, state: stIncompatible, reason: ReasonVersionUnreadable},
-		"attested before the release file": {mutate: func(tr *tree) {
+		"attested whatever the release file says": {mutate: func(tr *tree) {
 			withArtifact(tr, fmt.Sprintf(`,"files":{"tool":%q}`, digestOf(toolBytes)))
 		}, version: "1.2", state: stReady},
-		"the release file is the fallback": {mutate: func(tr *tree) { withArtifact(tr, "") }, version: "9.9", state: stReady},
-		"the fallback does not hide a wrong digest": {mutate: func(tr *tree) {
+		"a release file without a digest": {mutate: func(tr *tree) { withArtifact(tr, "") },
+			state: stIncompatible, reason: ReasonVersionUnreadable},
+		"a release file with a wrong digest": {mutate: func(tr *tree) {
 			withArtifact(tr, fmt.Sprintf(`,"files":{"tool":%q}`, digestOf(nil)))
-		}, version: "9.9", state: stUnhealthy, reason: ReasonFileDigestMismatch},
+		}, state: stIncompatible, reason: ReasonVersionUnreadable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tr := runtimeTree(t)

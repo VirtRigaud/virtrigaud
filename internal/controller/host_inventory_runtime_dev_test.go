@@ -138,6 +138,12 @@ func (h *devHost) manifest(component, version, artifact string, files map[string
 	h.write(h.manifestPath(component), string(b), 0o644)
 }
 
+// versionedExtension adds a directory extension "ext" of version.
+func (h *devHost) versionedExtension(version string) {
+	h.write(devExtensionDir+"/ext/usr/share/ext", "", 0o644)
+	h.write(inventory.ExtensionReleaseDir+"/extension-release.ext", "SYSEXT_VERSION_ID="+version+"\n", 0o644)
+}
+
 func (h *devHost) manifestPath(component string) string {
 	return inventory.ReadOnlyManifestDir + "/" + component + ".json"
 }
@@ -343,6 +349,16 @@ func TestDevInventory_RuntimeFiles(t *testing.T) {
 			component: compLauncher, state: incompatible, reason: inventory.ReasonVersionUnreadable},
 		"a launcher manifest without digests": {edit: func(h *devHost) { h.manifest(compLauncher, devVersion, "", nil) },
 			component: compLauncher, state: incompatible, reason: inventory.ReasonVersionUnreadable},
+		"another launcher, no digest, a versioned extension": {edit: func(h *devHost) {
+			h.answer[inventory.RuntimeLauncher] = good(sha("other"))
+			h.versionedExtension(devVersion)
+			h.manifest(compLauncher, devVersion, "ext", nil)
+		}, component: compLauncher, state: incompatible, reason: inventory.ReasonVersionUnreadable},
+		"another hypervisor, a versioned extension": {edit: func(h *devHost) {
+			h.answer[inventory.RuntimeCloudHypervisor] = good(sha("another"))
+			h.versionedExtension("55.0")
+			h.manifest(compCH, "55.0", "ext", nil)
+		}, state: incompatible, reason: inventory.ReasonVersionUnreadable},
 		"a false version of the right file": {edit: func(h *devHost) {
 			h.manifest(compHelper, "v9.9.9", "", map[string][]byte{"vrtg-helper": sha("helper")})
 		}, component: compHelper, state: ready, version: "v9.9.9", readyUnlisted: true,
