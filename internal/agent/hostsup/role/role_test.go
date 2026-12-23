@@ -58,7 +58,7 @@ func TestRoleTableComplete(t *testing.T) {
 	}
 	want := map[Role][]Verb{
 		Scope: {VerbIdentify, VerbEnsureScope, VerbScopeStatus},
-		VMM:   {VerbIdentify, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbSpawn, VerbScanVMM, VerbReserveSlot, VerbWait},
+		VMM:   {VerbIdentify, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers, VerbRemoveLeaf, VerbSpawn, VerbScanVMM, VerbReserveSlot, VerbWait, VerbCheckRuntime},
 		FS:    {VerbIdentify, VerbSetProjectQuota, VerbClearQuota, VerbRelabel},
 		Net:   {VerbIdentify, VerbTapEnsure, VerbTapOpen, VerbTapSetState, VerbTapDelete, VerbTapList},
 	}
@@ -102,6 +102,9 @@ func TestRoleTableComplete(t *testing.T) {
 	}
 	if r, _ := RateLimit(VerbEnsureScope); r != EnsureScopeRate || r.PerSec >= StateChangingRate.PerSec {
 		t.Errorf("ENSURE_SCOPE rate %+v", r)
+	}
+	if r, ok := RateLimit(VerbCheckRuntime); !ok || r != (Rate{PerSec: 1, Burst: 4}) {
+		t.Errorf("CHECK_RUNTIME rate %+v", r)
 	}
 	// Every status has a reason set; every reason fits the wire bound.
 	sd := pb.Status(0).Descriptor().Values()
@@ -169,13 +172,13 @@ func TestExpectedUnits(t *testing.T) {
 }
 
 // TestDeadline: WAIT's connection outlives its longest long-poll, the
-// kills' outlive their longest wait, the scope creation and SPAWN have their
-// own bounds;
+// kills' outlive their longest wait, the scope creation, SPAWN and
+// CHECK_RUNTIME have their own bounds;
 // every other verb has the default; the first message is awaited for less.
 func TestDeadline(t *testing.T) {
 	for _, v := range Verbs() {
 		d := Deadline(v)
-		long := v == VerbWait || v == VerbKillLeaf || v == VerbKillHelpers || v == VerbEnsureScope || v == VerbSpawn
+		long := v == VerbWait || v == VerbKillLeaf || v == VerbKillHelpers || v == VerbEnsureScope || v == VerbSpawn || v == VerbCheckRuntime
 		switch {
 		case v == VerbWait && d <= MaxWaitTimeout:
 			t.Errorf("WAIT deadline %v does not outlive the %v long-poll", d, MaxWaitTimeout)
@@ -185,11 +188,61 @@ func TestDeadline(t *testing.T) {
 			t.Errorf("ENSURE_SCOPE deadline %v", d)
 		case v == VerbSpawn && d != SpawnDeadline:
 			t.Errorf("SPAWN deadline %v", d)
+		case v == VerbCheckRuntime && d != CheckRuntimeDeadline:
+			t.Errorf("CHECK_RUNTIME deadline %v", d)
 		case !long && d != DefaultDeadline:
 			t.Errorf("%s deadline %v", v, d)
 		}
 		if FirstMessageTimeout >= d {
 			t.Errorf("%s: the first-message wait %v is not shorter than %v", v, FirstMessageTimeout, d)
+		}
+	}
+}
+
+// TestRuntimeFiles: the list of CHECK_RUNTIME is every defined file, once, in
+// the order of the enum; a result is valid only with exactly what its state
+// calls for.
+func TestRuntimeFiles(t *testing.T) {
+	vals := pb.RuntimeFile(0).Descriptor().Values()
+	files := RuntimeFiles()
+	if len(files) != vals.Len()-1 {
+		t.Fatalf("%d files listed, %d defined", len(files), vals.Len()-1)
+	}
+	for i, f := range files {
+		if f.Number() != vals.Get(i+1).Number() {
+			t.Errorf("file %d is %s", i, f)
+		}
+	}
+	const (
+		launcher = pb.RuntimeFile_RUNTIME_FILE_LAUNCHER
+		img      = pb.RuntimeFile_RUNTIME_FILE_QEMU_IMG
+		absent   = pb.RuntimeFileState_RUNTIME_FILE_STATE_ABSENT
+		refused  = pb.RuntimeFileState_RUNTIME_FILE_STATE_REFUSED
+		okState  = pb.RuntimeFileState_RUNTIME_FILE_STATE_OK
+		mode     = pb.RuntimeFileReason_RUNTIME_FILE_REASON_MODE
+		changed  = pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_CHANGED
+	)
+	sum := make([]byte, 32)
+	for i, tc := range []struct {
+		r    *pb.RuntimeFileResult
+		want bool
+	}{
+		{&pb.RuntimeFileResult{File: img, State: absent}, true},
+		{&pb.RuntimeFileResult{File: img, State: absent, Reason: mode}, false},
+		{&pb.RuntimeFileResult{File: img, State: absent, Sha256: sum}, false},
+		{&pb.RuntimeFileResult{File: img, State: refused, Reason: mode}, true},
+		{&pb.RuntimeFileResult{File: img, State: refused}, false},
+		{&pb.RuntimeFileResult{File: img, State: refused, Reason: mode, Sha256: sum}, false},
+		{&pb.RuntimeFileResult{File: img, State: refused, Reason: changed}, false},
+		{&pb.RuntimeFileResult{File: launcher, State: refused, Reason: changed}, true},
+		{&pb.RuntimeFileResult{File: img, State: okState, Sha256: sum}, true},
+		{&pb.RuntimeFileResult{File: img, State: okState}, false},
+		{&pb.RuntimeFileResult{File: img, State: okState, Sha256: sum[:31]}, false},
+		{&pb.RuntimeFileResult{File: img, State: okState, Sha256: sum, Reason: mode}, false},
+		{&pb.RuntimeFileResult{File: img}, false},
+	} {
+		if got := ValidRuntimeResult(tc.r); got != tc.want {
+			t.Errorf("case %d: %v valid %v, want %v", i, tc.r, got, tc.want)
 		}
 	}
 }

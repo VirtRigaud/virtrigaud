@@ -26,7 +26,8 @@ limitations under the License.
 //   - scope: the only role that talks to systemd (PID 1); it keeps the VM
 //     scope. It takes no parameters and no file descriptors. Reaching PID 1
 //     makes it host root whatever its capabilities.
-//   - vmm: leaf cgroups, kills, workload slots, spawn, wait and the VMM scan.
+//   - vmm: leaf cgroups, kills, workload slots, spawn, wait, the VMM scan
+//     and the check of the files workloads run from.
 //     Its unit hides /run, so it cannot reach PID 1 or the system bus
 //     directly.
 //   - fs: project quotas and relabelling under the configured pools. Its unit
@@ -122,6 +123,7 @@ const (
 	VerbScanVMM         Verb = 18
 	VerbReserveSlot     Verb = 19
 	VerbWait            Verb = 20
+	VerbCheckRuntime    Verb = 21
 	VerbSetProjectQuota Verb = 30
 	VerbClearQuota      Verb = 31
 	VerbRelabel         Verb = 32
@@ -135,7 +137,8 @@ const (
 // Verbs lists every verb.
 func Verbs() []Verb {
 	return []Verb{VerbIdentify, VerbEnsureScope, VerbScopeStatus, VerbCreateLeaf, VerbKillLeaf, VerbKillHelpers,
-		VerbRemoveLeaf, VerbSpawn, VerbScanVMM, VerbReserveSlot, VerbWait, VerbSetProjectQuota, VerbClearQuota, VerbRelabel,
+		VerbRemoveLeaf, VerbSpawn, VerbScanVMM, VerbReserveSlot, VerbWait, VerbCheckRuntime,
+		VerbSetProjectQuota, VerbClearQuota, VerbRelabel,
 		VerbTapEnsure, VerbTapOpen, VerbTapSetState, VerbTapDelete, VerbTapList}
 }
 
@@ -144,7 +147,7 @@ var verbNames = map[Verb]string{
 	VerbIdentify: "IDENTIFY", VerbEnsureScope: "ENSURE_SCOPE", VerbScopeStatus: "SCOPE_STATUS",
 	VerbCreateLeaf: "CREATE_LEAF", VerbKillLeaf: "KILL_LEAF", VerbKillHelpers: "KILL_HELPERS",
 	VerbRemoveLeaf: "REMOVE_LEAF", VerbSpawn: "SPAWN", VerbScanVMM: "SCAN_VMM", VerbReserveSlot: "RESERVE_SLOT",
-	VerbWait: "WAIT", VerbSetProjectQuota: "SET_PROJECT_QUOTA", VerbClearQuota: "CLEAR_PROJECT_QUOTA", VerbRelabel: "RELABEL",
+	VerbWait: "WAIT", VerbCheckRuntime: "CHECK_RUNTIME", VerbSetProjectQuota: "SET_PROJECT_QUOTA", VerbClearQuota: "CLEAR_PROJECT_QUOTA", VerbRelabel: "RELABEL",
 	VerbTapEnsure: "TAP_ENSURE", VerbTapOpen: "TAP_OPEN", VerbTapSetState: "TAP_SET_STATE", VerbTapDelete: "TAP_DELETE",
 	VerbTapList: "TAP_LIST",
 }
@@ -178,7 +181,7 @@ func VerbOf(r *pb.Request) Verb {
 var verbRole = map[Verb]Role{
 	VerbEnsureScope: Scope, VerbScopeStatus: Scope,
 	VerbCreateLeaf: VMM, VerbKillLeaf: VMM, VerbKillHelpers: VMM, VerbRemoveLeaf: VMM, VerbSpawn: VMM,
-	VerbScanVMM: VMM, VerbReserveSlot: VMM, VerbWait: VMM,
+	VerbScanVMM: VMM, VerbReserveSlot: VMM, VerbWait: VMM, VerbCheckRuntime: VMM,
 	VerbSetProjectQuota: FS, VerbClearQuota: FS, VerbRelabel: FS,
 	VerbTapEnsure: Net, VerbTapOpen: Net, VerbTapSetState: Net, VerbTapDelete: Net, VerbTapList: Net,
 }
@@ -299,6 +302,8 @@ func Deadline(v Verb) time.Duration {
 		return EnsureScopeDeadline
 	case VerbSpawn:
 		return SpawnDeadline
+	case VerbCheckRuntime:
+		return CheckRuntimeDeadline
 	}
 	return DefaultDeadline
 }
@@ -316,6 +321,9 @@ const (
 	// SpawnDeadline bounds a SPAWN: the launcher's verification, the start
 	// in the leaf, the launcher's report and the readiness sample.
 	SpawnDeadline = 20 * time.Second
+	// CheckRuntimeDeadline bounds a CHECK_RUNTIME: reading and hashing its
+	// four files, from a slow disk included.
+	CheckRuntimeDeadline = 15 * time.Second
 )
 
 // Workload slots.
@@ -352,6 +360,10 @@ var EnsureScopeRate = Rate{PerSec: 1, Burst: 5}
 // that changes while it is read starts again, a few times.
 var TapListRate = Rate{PerSec: 50, Burst: 200}
 
+// CheckRuntimeRate is CHECK_RUNTIME's rate: each request makes root read and
+// hash up to a few files, and the agent needs one a minute.
+var CheckRuntimeRate = Rate{PerSec: 1, Burst: 4}
+
 // RateLimit returns the rate limit of v; ok is false for a verb bounded by
 // the connection budget only. Every verb has one: the cheap reads, WAIT,
 // and each state-changing verb (StateChangingRate). A request over its
@@ -366,6 +378,8 @@ func RateLimit(v Verb) (Rate, bool) {
 		return Rate{PerSec: 20, Burst: 40}, true
 	case VerbEnsureScope:
 		return EnsureScopeRate, true
+	case VerbCheckRuntime:
+		return CheckRuntimeRate, true
 	}
 	if StateChanging(v) {
 		return StateChangingRate, true
@@ -487,6 +501,10 @@ const (
 	ReasonNothingSpawned = "nothing_spawned"
 )
 
+// ReasonCheckRunning: another CHECK_RUNTIME runs; the helper runs one at a
+// time.
+const ReasonCheckRunning = "check_running"
+
 // reasons is the closed reason set of every status.
 var reasons = map[pb.Status][]string{
 	pb.Status_STATUS_UNSPECIFIED:  {},
@@ -508,7 +526,7 @@ var reasons = map[pb.Status][]string{
 	pb.Status_SPAWN_FAILED:        {ReasonExec},
 	pb.Status_READINESS_FAILED:    {ReasonReadiness},
 	pb.Status_TIMEOUT:             {ReasonDeadline},
-	pb.Status_BUSY:                {ReasonRateLimited, ReasonLanesFull, ReasonControlReserved, ReasonSlotsFull, ReasonDraining},
+	pb.Status_BUSY:                {ReasonRateLimited, ReasonLanesFull, ReasonControlReserved, ReasonSlotsFull, ReasonDraining, ReasonCheckRunning},
 	pb.Status_NO_RESERVATION:      {ReasonReservation, ReasonNothingSpawned},
 	pb.Status_INTERNAL:            {ReasonInternal, ReasonScopeCreateFailed},
 }
