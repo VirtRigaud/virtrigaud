@@ -23,7 +23,9 @@ LABEL org.opencontainers.image.title="virtrigaud-dev/provider-cloudhypervisor" \
 
 WORKDIR /
 COPY --chown=0:0 --chmod=0755 provider-cloudhypervisor-dev-linux-amd64 /usr/local/bin/provider-cloudhypervisor
-COPY --chown=0:0 --chmod=0644 LICENSE THIRD_PARTY_NOTICES third-party-components.json /usr/share/licenses/virtrigaud/
+# No --chmod here: it would also apply to the directories COPY creates, and
+# 0644 would close them to the image's user. The script stages the files 0644.
+COPY --chown=0:0 LICENSE THIRD_PARTY_NOTICES third-party-components.json /usr/share/licenses/virtrigaud/
 USER 65532:65532
 
 ENTRYPOINT ["/usr/local/bin/provider-cloudhypervisor"]

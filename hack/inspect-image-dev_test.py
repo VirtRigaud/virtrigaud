@@ -366,6 +366,8 @@ class DevImageTest(unittest.TestCase):
         self.expect_cases(1, {
             "a setuid program": (lambda i: setattr(i, "program_mode", 0o4755), "want 0:0 and 0755"),
             "a program that is not executable": (lambda i: setattr(i, "program_mode", 0o644), "want 0:0 and 0755"),
+            # What COPY --chmod=0644 does to the directories it creates.
+            "a directory only root can enter": (lambda i: i.extra.append(directory(LICENSES[:-1], 0o644)), "want 0:0 and 0755"),
             "a directory writable by all": (lambda i: i.extra.append(directory(LICENSES[:-1], 0o777)), "want 0:0 and 0755"),
             "another user's directory": (lambda i: i.extra.append(directory(LICENSES[:-1], uid=65532)), "owner 65532:0"),
         })
@@ -711,6 +713,7 @@ for a in "$@"; do
     ctx="${a}"
 done
 ls "${ctx}" > "${STUB}/context-${c}"
+stat -c '%a %n' "${ctx}"/{LICENSE,THIRD_PARTY_NOTICES,third-party-components.json} | cut -d' ' -f1 | sort -u > "${STUB}/modes-${c}"
 cp "${STUB}/${c}.tar" "${dest}"
 """
 GO_STUB = r"""#!/usr/bin/env bash
@@ -815,6 +818,8 @@ class BuildScriptTest(unittest.TestCase):
             with open(os.path.join(self.stub, "context-" + c), encoding="utf-8") as f:
                 self.assertEqual(set(f.read().split()), {"LICENSE", "THIRD_PARTY_NOTICES", "third-party-components.json",
                                                          c + "-dev-linux-amd64"})
+            with open(os.path.join(self.stub, "modes-" + c), encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "644")
         self.expect(1, "is not empty", self.preview, self.out)
 
     # The build itself must have put the preview's program into the image: one

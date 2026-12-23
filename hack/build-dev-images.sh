@@ -175,7 +175,8 @@ for c in "${COMPONENTS[@]}"; do
     cp -- "${PREVIEW}/${c}-${SUFFIX}" "${ctx}/"
     # Also checks that every module compiled into the program is attributed.
     go run ./hack/third-party-notices generate -component "${c}-dev" -binary "${ctx}/${c}-${SUFFIX}" -o "${work}/notices"
-    cp -- "${work}/notices/${c}-dev/"{LICENSE,THIRD_PARTY_NOTICES,third-party-components.json} "${ctx}/"
+    # COPY keeps these modes.
+    install -m 0644 -- "${work}/notices/${c}-dev/"{LICENSE,THIRD_PARTY_NOTICES,third-party-components.json} "${ctx}/"
     echo "build-dev-images: ${c} (${VERSION}, commit ${COMMIT}, SOURCE_DATE_EPOCH ${SOURCE_DATE_EPOCH})"
     ./hack/retry.sh docker buildx build --builder "${builder}" --platform linux/amd64 \
         --no-cache --provenance=false --sbom=false --progress=plain \

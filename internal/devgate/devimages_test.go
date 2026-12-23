@@ -39,7 +39,7 @@ const (
 	// image the development images use, pinned by digest.
 	managerDockerfile = "build/Dockerfile.manager"
 	// attributionCopy is the one COPY of the attribution files.
-	attributionCopy = "COPY --chown=0:0 --chmod=0644 LICENSE THIRD_PARTY_NOTICES third-party-components.json /usr/share/licenses/virtrigaud/"
+	attributionCopy = "COPY --chown=0:0 LICENSE THIRD_PARTY_NOTICES third-party-components.json /usr/share/licenses/virtrigaud/"
 )
 
 // devImagePrograms maps the development images to the path of their one
@@ -202,21 +202,22 @@ func TestDevImageDockerfileCheckCatchesRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, change := range map[string][2]string{
-		"a RUN":                  {"USER ", "RUN [\"/manager\"]\nUSER "},
-		"an ADD":                 {"USER ", "ADD https://example.com/x /x\nUSER "},
-		"another COPY":           {"USER ", "COPY qemu-img /usr/bin/qemu-img\nUSER "},
-		"a second stage":         {"FROM ", "FROM golang:1.26 AS b\nFROM "},
-		"a COPY from an image":   {"COPY --chown=0:0 --chmod=0755", "COPY --from=ghcr.io/x/y --chown=0:0 --chmod=0755"},
-		"no digest":              {"@sha256:", ":"},
-		"another base":           {"FROM gcr.io/distroless/static", "FROM gcr.io/distroless/base"},
-		"root":                   {"USER 65532:65532", "USER 0:0"},
-		"no user":                {"USER 65532:65532", ""},
-		"another entrypoint":     {`["/manager"]`, `["/manager", "--dev"]`},
-		"no development label":   {"development build. NOT FOR PRODUCTION USE. ", ""},
-		"a frontend":             {"# Development image", "# syntax=docker/dockerfile:1\n# Development image"},
-		"the build tag":          {"# It only", "# -tags " + BuildTag + "\n# It only"},
-		"no attribution":         {"THIRD_PARTY_NOTICES ", ""},
-		"an environment setting": {"USER ", "ENV GODEBUG=x\nUSER "},
+		"a RUN":                      {"USER ", "RUN [\"/manager\"]\nUSER "},
+		"an ADD":                     {"USER ", "ADD https://example.com/x /x\nUSER "},
+		"another COPY":               {"USER ", "COPY qemu-img /usr/bin/qemu-img\nUSER "},
+		"a second stage":             {"FROM ", "FROM golang:1.26 AS b\nFROM "},
+		"a COPY from an image":       {"COPY --chown=0:0 --chmod=0755", "COPY --from=ghcr.io/x/y --chown=0:0 --chmod=0755"},
+		"no digest":                  {"@sha256:", ":"},
+		"another base":               {"FROM gcr.io/distroless/static", "FROM gcr.io/distroless/base"},
+		"root":                       {"USER 65532:65532", "USER 0:0"},
+		"no user":                    {"USER 65532:65532", ""},
+		"another entrypoint":         {`["/manager"]`, `["/manager", "--dev"]`},
+		"no development label":       {"development build. NOT FOR PRODUCTION USE. ", ""},
+		"a frontend":                 {"# Development image", "# syntax=docker/dockerfile:1\n# Development image"},
+		"the build tag":              {"# It only", "# -tags " + BuildTag + "\n# It only"},
+		"a mode for the attribution": {"COPY --chown=0:0 LICENSE", "COPY --chown=0:0 --chmod=0644 LICENSE"},
+		"no attribution":             {"THIRD_PARTY_NOTICES ", ""},
+		"an environment setting":     {"USER ", "ENV GODEBUG=x\nUSER "},
 	} {
 		if !strings.Contains(text, change[0]) {
 			t.Fatalf("%s: %q is not in the Dockerfile", name, change[0])
