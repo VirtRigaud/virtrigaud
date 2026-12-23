@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-23 17:00] - Runtime file check: ends with the helper, and what a change check can miss (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/hostsup/server/runtime_linux.go`: a running `CHECK_RUNTIME` no longer delays a restart or a stop of the host helper. It ends when the helper starts to drain or gets SIGTERM, and is answered `BUSY` (`draining`) without a report. A check asked of a draining helper is refused the same way, so the launcher's reason `HELPER_DRAINING` is no longer sent. `SPAWN`, `WAIT` and the kills are unchanged.
+- `docs/per-host-agent-development.md`: corrects the entry of 12:00 below, which says that a file that changes while it is read is refused. That check is best effort: it compares the file's size and timestamps. It can miss a write within one tick of the file system's clock, a write through an existing shared mapping, and a parent directory replaced after the file was opened. The answer describes the files at the time of the check.
+- `internal/agent/hostsup/client/net_linux.go`: a separate, older defect in `TAP_LIST`. The agent's fallback for a net helper that cannot page the list never ran, because a real helper answers a request it cannot decode without a request id, and the client refused that answer as malformed. The client now falls back. The test's helper answers as the real one does.
+
+### Added
+- `internal/agent/hostsup/server/runtime_linux_test.go`: tests that a parent directory swapped between the path walk and the open never gets the swapped file's digest answered, and that a drain and a stop end a running check.
+
+### Why
+A security review of the runtime file check asked for these corrections.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-23 14:00] - Host bundle: refuse a preview built from a changed tree
 **Author:** @wrkode (William Rizzo)
 

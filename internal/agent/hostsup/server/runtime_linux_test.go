@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -61,7 +62,6 @@ const (
 	rDigest     = pb.RuntimeFileReason_RUNTIME_FILE_REASON_LAUNCHER_DIGEST
 	rHelper     = pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_CHANGED
 	rIdentity   = pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_IDENTITY
-	rDraining   = pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_DRAINING
 )
 
 // runtimeTree is an installation of the runtime files below a test-owned
@@ -422,9 +422,9 @@ func TestCheckRuntimeLauncherAsSpawn(t *testing.T) {
 }
 
 // TestCheckRuntimeHelperState: the launcher is refused while a SPAWN would be
-// refused for the helper's own sake (binary changed, not identified, or
-// draining); an absent launcher stays absent; the other files do not depend
-// on it, and the check itself starts no drain.
+// refused for the helper's own sake (binary changed or not identified); the
+// other files do not depend on it. The check itself starts no drain, and a
+// draining helper refuses the whole check.
 func TestCheckRuntimeHelperState(t *testing.T) {
 	ctx := context.Background()
 	launcher := func(r result) map[pb.RuntimeFile]result { return map[pb.RuntimeFile]result{fLauncher: r} }
@@ -442,7 +442,7 @@ func TestCheckRuntimeHelperState(t *testing.T) {
 	h.b.selfErr = nil
 
 	// A launcher that changed: the check reports it, SPAWN refuses it and
-	// drains, and the restored file is then refused for the drain.
+	// drains; the draining helper then refuses the check.
 	good, err := os.ReadFile(tr.paths[fLauncher])
 	tr.do(err)
 	tr.do(os.WriteFile(tr.paths[fLauncher], []byte("changed"), 0o600))
@@ -452,9 +452,8 @@ func TestCheckRuntimeHelperState(t *testing.T) {
 	}
 	expectSpawn(t, "changed launcher", h.spawn(testOpID(1)), pb.Status_LAUNCHER_UNVERIFIED, role.ReasonLauncherDigest)
 	tr.do(os.WriteFile(tr.paths[fLauncher], good, 0o600))
-	tr.expectRuntime(h.b.checkRuntime(ctx), launcher(resRefused(rDraining)))
-	tr.do(os.Remove(tr.paths[fLauncher]))
-	tr.expectRuntime(h.b.checkRuntime(ctx), launcher(resAbsent))
+	tr.check.opened = func(f pb.RuntimeFile) { t.Errorf("a draining helper opened %s", f) }
+	expectStopped(t, "draining", h.b.checkRuntime(ctx))
 
 	// A check that finds the launcher good does not record it as verified: a
 	// launcher no SPAWN and no start verified is no change that drains.
@@ -515,6 +514,168 @@ func TestCheckRuntimeChangedWhileRead(t *testing.T) {
 				tr.expectRuntime(h.b.checkRuntime(context.Background()), map[pb.RuntimeFile]result{f: resRefused(rChanged)})
 			})
 		}
+	}
+}
+
+// expectStopped checks the answer of a helper that drains or stops.
+func expectStopped(t *testing.T, what string, o runtimeOutcome) {
+	t.Helper()
+	if o.status != pb.Status_BUSY || o.reason != role.ReasonDraining || o.report != nil || !role.ValidReason(o.status, o.reason) {
+		t.Errorf("%s: %+v", what, o)
+	}
+}
+
+// TestCheckRuntimeParentSwapped: when the directory above a file is swapped
+// for one with another good file, between the walk that checked it and the
+// open, the file read is the one that was checked: the other's digest is never
+// answered.
+func TestCheckRuntimeParentSwapped(t *testing.T) {
+	for _, f := range role.RuntimeFiles() {
+		t.Run(runtimeFileName(f), func(t *testing.T) {
+			tr := newRuntimeTree(t)
+			h := tr.backend(nil)
+			dir := filepath.Dir(tr.paths[f])
+			other := dir + ".other"
+			tr.do(os.Mkdir(other, 0o755))
+			swapped := []byte("the swapped file")
+			p := filepath.Join(other, filepath.Base(tr.paths[f]))
+			tr.do(os.WriteFile(p, swapped, 0o600))
+			mode := uint32(0o711)
+			if f == fFirmware {
+				mode = 0o644
+			}
+			tr.do(unix.Chmod(p, mode))
+			exchange := func() {
+				tr.do(unix.Renameat2(unix.AT_FDCWD, dir, unix.AT_FDCWD, other, unix.RENAME_EXCHANGE))
+			}
+			swaps := 0
+			tr.check.walked = func(got pb.RuntimeFile) {
+				if got == f {
+					swaps++
+					exchange()
+				}
+			}
+			tr.check.opened = func(got pb.RuntimeFile) {
+				if got == f {
+					exchange()
+				}
+			}
+			o := h.b.checkRuntime(context.Background())
+			if swaps != 1 {
+				t.Fatalf("%d swaps", swaps)
+			}
+			tr.expectRuntime(o, nil)
+			sum := sha256.Sum256(swapped)
+			for _, r := range o.report.GetFiles() {
+				if bytes.Equal(r.GetSha256(), sum[:]) {
+					t.Errorf("%s: the swapped file's digest is answered", r.GetFile())
+				}
+			}
+		})
+	}
+}
+
+// TestInterruptibleStopsReading: a reader stops at the next read once the
+// helper drains or stops.
+func TestInterruptibleStopsReading(t *testing.T) {
+	reads := 0
+	src := readerFunc(func(p []byte) (int, error) { reads++; return len(p), nil })
+	ctx := withStopping(context.Background(), func() bool { return reads >= 3 })
+	if _, err := io.Copy(io.Discard, interruptible(ctx, src)); !errors.Is(err, errHelperStopping) || reads != 3 {
+		t.Errorf("%d reads, %v", reads, err)
+	}
+}
+
+// parkedCheck serves a tree's backend and sends a CHECK_RUNTIME that parks on
+// its first open file until release; any later file it opens is an error.
+type parkedCheck struct {
+	path    string
+	sh      *spawnHarness
+	srv     *restartServer
+	release func()
+	answer  func() (*pb.Response, error)
+}
+
+func parkCheck(t *testing.T) *parkedCheck {
+	t.Helper()
+	tr := newRuntimeTree(t)
+	parked, gate := make(chan struct{}), make(chan struct{})
+	var first, once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	tr.check.opened = func(f pb.RuntimeFile) {
+		if f != fLauncher {
+			t.Errorf("the check went on to %s", f)
+		}
+		first.Do(func() {
+			close(parked)
+			<-gate
+		})
+	}
+	sh := tr.backend(nil)
+	path := filepath.Join(t.TempDir(), "vmm.sock")
+	shared, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: path, Net: "unixpacket"})
+	tr.do(err)
+	t.Cleanup(func() { _ = shared.Close() })
+	pc := &parkedCheck{path: path, sh: sh, release: release, srv: runVMMServer(t, shared, sh, time.Minute)}
+	t.Cleanup(release) // before the server's own cleanup waits for it
+	type result struct {
+		resp *pb.Response
+		err  error
+	}
+	got := make(chan result, 1)
+	go func() {
+		r, _, err := tryExchange(path, verbs()[role.VerbCheckRuntime], nil)
+		got <- result{r, err}
+	}()
+	pc.answer = func() (*pb.Response, error) { r := <-got; return r.resp, r.err }
+	select {
+	case <-parked:
+	case r := <-got:
+		t.Fatalf("answered %v, %v", r.resp, r.err)
+	}
+	return pc
+}
+
+// TestServerCheckRuntimeEndsForDrain: a SPAWN that finds the helper changed is
+// answered as ever while a check runs; the check then ends without reading
+// another file, is answered BUSY (draining), and the helper restarts.
+func TestServerCheckRuntimeEndsForDrain(t *testing.T) {
+	pc := parkCheck(t)
+	op := testOpID(1)
+	resp, _ := exchangeOn(t, pc.path, reserveReq(op), nil)
+	expect(t, "reserve", resp, pb.Status_OK, "")
+	pc.sh.self.set(true)
+	sfds := pc.sh.spawnFDs()
+	resp, _ = exchangeOn(t, pc.path, spawnRequest(op, pc.sh.gen, spawnReq(op, resp.GetSlot().GetReservationId(), len(sfds))), sfds)
+	expect(t, "SPAWN", resp, pb.Status_LAUNCHER_UNVERIFIED, role.ReasonHelperChanged)
+	pc.release()
+	resp, err := pc.answer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "the running check", resp, pb.Status_BUSY, role.ReasonDraining)
+	if resp.GetRuntime() != nil {
+		t.Errorf("a refusal with a report: %v", resp)
+	}
+	if err, ok := pc.srv.result(t, 10*time.Second); !ok || !errors.Is(err, ErrRestart) {
+		t.Errorf("Serve: %v (returned %v), want ErrRestart", err, ok)
+	}
+}
+
+// TestServerCheckRuntimeEndsForStop: the end of Serve's context (SIGTERM) ends
+// a running check the same way.
+func TestServerCheckRuntimeEndsForStop(t *testing.T) {
+	pc := parkCheck(t)
+	pc.srv.stop()
+	waitFor(t, "the stop", pc.sh.b.stopping.Load)
+	pc.release()
+	resp, err := pc.answer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "the running check", resp, pb.Status_BUSY, role.ReasonDraining)
+	if err, ok := pc.srv.result(t, 10*time.Second); !ok || err != nil {
+		t.Errorf("Serve: %v (returned %v)", err, ok)
 	}
 }
 

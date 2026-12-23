@@ -55,14 +55,17 @@ import (
 // opened by a path that can change between a check and its use; only a file
 // already known to be regular is opened for reading, through its own
 // descriptor, so a FIFO or a device is never opened. That descriptor is then
-// checked and hashed, and refused when it changed meanwhile. The launcher
-// checks the files again, on its own descriptors, before every start: this
-// verb reports, the launcher enforces.
+// checked and hashed, and refused when its timestamps or size show a change
+// meanwhile (best effort, see withFile). The answer describes the files at the
+// time of the check. The launcher checks them again, on its own descriptors,
+// before every start: this verb reports, the launcher enforces.
 //
 // It takes no lock another verb holds while it works, and changes no state:
 // it neither starts a drain nor records that the launcher verified. One check
 // runs at a time and another is answered BUSY at once, so checks hold at most
-// one of the connections SPAWN can use while they read.
+// one of the connections SPAWN can use while they read. A drain or a stop of
+// the helper ends a running check and refuses a new one, so a check does not
+// hold the helper back for longer than one read.
 
 // runtimeMaxBytes bounds a file hashed, and what is read of one that grows.
 const runtimeMaxBytes = 64 << 20
@@ -78,6 +81,9 @@ var errRuntimeAbsent = errors.New("not installed")
 
 // errRequesterGone: the agent closed the connection.
 var errRequesterGone = errors.New("the requester is gone")
+
+// errHelperStopping: the helper drains for a restart or stops.
+var errHelperStopping = errors.New("the helper drains or stops")
 
 // fileRefusal is a failed check of a file, with its closed reason.
 type fileRefusal struct {
@@ -117,6 +123,9 @@ type runtimeCheck struct {
 	// other files' too.
 	launcher launcherCheck
 	files    map[pb.RuntimeFile]runtimeFile
+	// walked, in tests, runs once the walk reached a regular file, before
+	// that file is opened for reading.
+	walked func(pb.RuntimeFile)
 	// opened, in tests, runs once a file is open, before it is read.
 	opened func(pb.RuntimeFile)
 }
@@ -147,6 +156,10 @@ func (v *vmmBackend) checkRuntime(ctx context.Context) runtimeOutcome {
 		return runtimeOutcome{status: pb.Status_BUSY, reason: role.ReasonCheckRunning}
 	}
 	defer r.running.Unlock()
+	ctx = withStopping(ctx, func() bool { return v.draining.Load() || v.stopping.Load() })
+	if err := interrupted(ctx); err != nil {
+		return interruptedOutcome(err)
+	}
 	out := runtimeOutcome{status: pb.Status_OK, reason: role.ReasonNone, report: &pb.RuntimeReport{}}
 	for _, file := range role.RuntimeFiles() {
 		var sum []byte
@@ -158,7 +171,7 @@ func (v *vmmBackend) checkRuntime(ctx context.Context) runtimeOutcome {
 		}
 		// An interrupted check says nothing about the files.
 		if ierr := interrupted(ctx); ierr != nil {
-			return runtimeOutcome{status: pb.Status_TIMEOUT, reason: role.ReasonDeadline, err: ierr}
+			return interruptedOutcome(ierr)
 		}
 		res := &pb.RuntimeFileResult{File: file}
 		switch {
@@ -175,8 +188,17 @@ func (v *vmmBackend) checkRuntime(ctx context.Context) runtimeOutcome {
 	return out
 }
 
+// interruptedOutcome is the answer of a check that did not finish: BUSY
+// (draining) when the helper drains or stops, else TIMEOUT.
+func interruptedOutcome(err error) runtimeOutcome {
+	if errors.Is(err, errHelperStopping) {
+		return runtimeOutcome{status: pb.Status_BUSY, reason: role.ReasonDraining, err: err}
+	}
+	return runtimeOutcome{status: pb.Status_TIMEOUT, reason: role.ReasonDeadline, err: err}
+}
+
 // launcherState checks the launcher as a SPAWN would find it: the helper's own
-// binary, the launcher file against the pinned digest, and the drain.
+// binary, and the launcher file against the pinned digest.
 func (v *vmmBackend) launcherState(ctx context.Context) ([]byte, error) {
 	sum, err := v.o.runtime.launcherFile(ctx)
 	switch {
@@ -188,8 +210,6 @@ func (v *vmmBackend) launcherState(ctx context.Context) ([]byte, error) {
 		return nil, refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_CHANGED, errors.New("the helper's binary changed on disk"))
 	case err != nil:
 		return nil, err
-	case v.draining.Load():
-		return nil, refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_DRAINING, errors.New("the helper drains for a restart"))
 	}
 	return sum, nil
 }
@@ -256,10 +276,21 @@ func checkFileStatus(st *unix.Stat_t, modes []uint32, owner uint32) error {
 }
 
 // withFile opens the file at path (openTrusted) and runs check on it with its
-// status, then refuses it when it changed since that status was read: a write,
-// a new mode or owner and its removal or replacement all change its ctime.
+// status, then refuses it when its size, mtime or ctime differ from that
+// status. This is best effort: it misses a change within the same tick of the
+// file system's clock as the one before it, a write through a mapping made
+// writable before, and a directory above the file replaced after the file was
+// opened (the file itself did not change). Only root can make such a change.
 func (r *runtimeCheck) withFile(file pb.RuntimeFile, path string, status func(*unix.Stat_t) error, check func(*os.File, *unix.Stat_t) error) error {
-	f, before, err := openTrusted(r.launcher.chainRoot, path, r.launcher.owner, status)
+	f, before, err := openTrusted(r.launcher.chainRoot, path, r.launcher.owner, func(st *unix.Stat_t) error {
+		if r.walked != nil {
+			r.walked(file)
+		}
+		if status == nil {
+			return nil
+		}
+		return status(st)
+	})
 	if err != nil {
 		return err
 	}
@@ -281,9 +312,9 @@ func (r *runtimeCheck) withFile(file pb.RuntimeFile, path string, status func(*u
 // openTrusted opens the regular file at the clean absolute path for reading,
 // with the status of the opened descriptor. Every directory from root ("" for
 // "/") down is opened by name under the one before it, never following a
-// symbolic link, and must be owned by owner and writable by it only. status,
-// when set, checks the file before it is opened (one its owner may not read
-// has a wrong mode, and is not merely unreadable).
+// symbolic link, and must be owned by owner and writable by it only. status
+// checks the file before it is opened (one its owner may not read has a wrong
+// mode, and is not merely unreadable).
 func openTrusted(root, path string, owner uint32, status func(*unix.Stat_t) error) (*os.File, *unix.Stat_t, error) {
 	if root == "" {
 		root = "/"
@@ -317,10 +348,8 @@ func openTrusted(root, path string, owner uint32, status func(*unix.Stat_t) erro
 	default:
 		return nil, nil, refuseFile(pb.RuntimeFileReason_RUNTIME_FILE_REASON_NOT_REGULAR, fmt.Errorf("%s: not a regular file", path))
 	}
-	if status != nil {
-		if err := status(st); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", path, err)
-		}
+	if err := status(st); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	// The descriptor is a regular file: opening it again for reading, through
 	// the helper's own entry for it, opens that inode and no other, so it
@@ -384,9 +413,21 @@ func retryEINTR(open func() (int, error)) (int, error) {
 	}
 }
 
-// interrupted is why a request's work must stop: its deadline passed, or the
-// peer that asked for it is gone.
+// stoppingKey carries a check for a helper that drains or stops in a context.
+type stoppingKey struct{}
+
+// withStopping returns ctx with stopping, which reports whether the helper
+// drains or stops.
+func withStopping(ctx context.Context, stopping func() bool) context.Context {
+	return context.WithValue(ctx, stoppingKey{}, stopping)
+}
+
+// interrupted is why a request's work must stop: the helper drains or stops,
+// the request's deadline passed, or the peer that asked for it is gone.
 func interrupted(ctx context.Context) error {
+	if stopping, ok := ctx.Value(stoppingKey{}).(func() bool); ok && stopping() {
+		return errHelperStopping
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

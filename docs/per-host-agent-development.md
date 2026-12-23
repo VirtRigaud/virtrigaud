@@ -5555,15 +5555,22 @@ Each file has one outcome:
 - `REFUSED`, with the first failed check: `DIRECTORY` (a component above the
   file is not a directory, or not root's, or writable by its group or others),
   `SYMLINK` (the file or a component above it), `NOT_REGULAR`, `OWNER` (not
-  root), `MODE`, `TOO_LARGE`, `CHANGED` (it changed while it was read) or
-  `UNREADABLE`. For the launcher also `LAUNCHER_DIGEST` (not the pinned one, or
-  none is pinned), `HELPER_CHANGED` (the helper's own binary changed on disk),
-  `HELPER_IDENTITY` (the helper could not identify its binary at start) and
-  `HELPER_DRAINING`: the helper then refuses `SPAWN` too.
+  root), `MODE`, `TOO_LARGE`, `CHANGED` (its size or timestamps changed while
+  it was read) or `UNREADABLE`. For the launcher also `LAUNCHER_DIGEST` (not the
+  pinned one, or none is pinned), `HELPER_CHANGED` (the helper's own binary
+  changed on disk) and `HELPER_IDENTITY` (the helper could not identify its
+  binary at start): the helper then refuses `SPAWN` too.
 - `OK`, with the file's SHA-256. Only the launcher's digest is compared with a
   pin here. For the other files the answer says what is installed, not that it
   is the right build: whoever asks must compare the digest, and the launcher
   compares it with its own pin before every start.
+
+The answer describes the files at the time of the check, not later. `CHANGED` is
+best effort: a write within the same tick of the file system's clock as the
+change before it, a write through a mapping that was made writable earlier, and
+a directory above the file that is replaced after the file was opened can all be
+missed. Only root can make such changes, and the launcher's own check before
+every start does not depend on this answer.
 
 The answer holds no path and no error text; the helper's journal does, and the
 audit record of the request lists every file's outcome. The path is walked one
@@ -5578,7 +5585,10 @@ the locks of `SPAWN`, `WAIT` and the kills. One check runs at a time, and
 another is answered `BUSY` (`check_running`) at once, so checks never hold more
 than one connection while they read, or more than one of the helper's two
 processors. Reading ends when the request's time is over or the agent hangs up
-(`TIMEOUT`, `deadline`, with no partial result).
+(`TIMEOUT`, `deadline`), and when the helper starts to drain or is stopped
+(`BUSY`, `draining`), so that a check does not hold up its restart; there is
+never a partial result. A check asked of a draining helper is refused the same
+way.
 
 The client's `CheckRuntime` refuses an answer that is not exactly this list. A
 helper older than the verb cannot decode the request; the client then returns

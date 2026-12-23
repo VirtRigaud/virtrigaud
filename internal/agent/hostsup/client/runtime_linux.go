@@ -53,8 +53,7 @@ type RuntimeFile struct {
 func (c *Client) CheckRuntime(ctx context.Context) ([]RuntimeFile, error) {
 	resp, err := c.call(ctx, role.VMM, &pb.Request{Verb: &pb.Request_CheckRuntime{CheckRuntime: &pb.CheckRuntime{}}})
 	switch {
-	case errors.Is(err, errRequestUndecoded),
-		IsStatus(err, pb.Status_BAD_REQUEST, role.ReasonDecode),
+	case requestUndecoded(err),
 		IsStatus(err, pb.Status_NOT_IMPLEMENTED, ""):
 		// The request has no content, so a helper that cannot decode it
 		// does not know its verb.

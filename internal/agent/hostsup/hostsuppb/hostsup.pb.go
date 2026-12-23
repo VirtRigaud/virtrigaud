@@ -524,7 +524,8 @@ const (
 	RuntimeFileReason_RUNTIME_FILE_REASON_MODE RuntimeFileReason = 5
 	// RUNTIME_FILE_REASON_TOO_LARGE: over the size bound.
 	RuntimeFileReason_RUNTIME_FILE_REASON_TOO_LARGE RuntimeFileReason = 6
-	// RUNTIME_FILE_REASON_CHANGED: the file changed while it was read.
+	// RUNTIME_FILE_REASON_CHANGED: the file's size or timestamps changed while
+	// it was read. Best effort: not every change shows in them.
 	RuntimeFileReason_RUNTIME_FILE_REASON_CHANGED RuntimeFileReason = 7
 	// RUNTIME_FILE_REASON_UNREADABLE: the file could not be opened or read.
 	RuntimeFileReason_RUNTIME_FILE_REASON_UNREADABLE RuntimeFileReason = 8
@@ -538,8 +539,8 @@ const (
 	// RUNTIME_FILE_REASON_HELPER_IDENTITY: the helper could not identify its
 	// own binary at its start: every SPAWN is refused.
 	RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_IDENTITY RuntimeFileReason = 11
-	// RUNTIME_FILE_REASON_HELPER_DRAINING: the helper drains for a restart:
-	// SPAWN is refused until then.
+	// RUNTIME_FILE_REASON_HELPER_DRAINING is not sent: a helper that drains or
+	// stops answers the whole request BUSY (draining).
 	RuntimeFileReason_RUNTIME_FILE_REASON_HELPER_DRAINING RuntimeFileReason = 12
 )
 

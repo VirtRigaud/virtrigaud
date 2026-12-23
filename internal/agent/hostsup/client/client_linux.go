@@ -89,6 +89,12 @@ var (
 	errRequestUndecoded = errors.New("the host helper could not decode the request")
 )
 
+// requestUndecoded reports whether err is a helper's refusal of a request it
+// could not decode: a verb or a field it is too old to know.
+func requestUndecoded(err error) bool {
+	return errors.Is(err, errRequestUndecoded) || IsStatus(err, pb.Status_BAD_REQUEST, role.ReasonDecode)
+}
+
 // StatusError is a helper's refusal.
 type StatusError struct {
 	// Status and Reason are the response's.
