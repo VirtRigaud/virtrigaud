@@ -231,9 +231,13 @@ hack/verify-dev-notices.sh [bin/vrtg-helper]   # generate twice, compare, and ch
 No make target runs these: the Makefile never builds a development program.
 
 `dev/` holds the same three files as a release location (`THIRD_PARTY_NOTICES`,
-`third-party-components.json`, `LICENSE`). A development pipeline is meant to
-publish them as `THIRD_PARTY_NOTICES-dev` and `third-party-components-dev.json`
-and to ship them in the host bundle; neither exists yet.
+`third-party-components.json`, `LICENSE`). The
+[host bundle](per-host-agent-development.md#host-bundle-development-builds)
+ships them under `/usr/share/doc/virtrigaud-host-dev/`, and its verifier
+requires them to be what the source tree generates and to cover every program,
+Go module and upstream file in the bundle. A development pipeline, which does
+not exist yet, is meant to publish them as `THIRD_PARTY_NOTICES-dev` and
+`third-party-components-dev.json`.
 
 Go modules of the development builds go through the same review record
 (`licenses.json`) as the release ones. `make verify-notices` runs go-licenses
@@ -375,8 +379,9 @@ Facts a reviewer should know about these components:
   includes BSD-2-Clause-Patent, MPL-2.0, GPL-3.0-or-later WITH
   GCC-exception-3.1 and the LZMA SDK's public-domain dedication. Whether the
   host bundle redistributes the upstream Cloud Hypervisor binary and firmware
-  at all is a maintainer decision that is still open; the attribution is
-  ready for the case where it does.
+  at all is a maintainer decision that is still open. The bundle's builder
+  makes both forms (`--upstream include` or `omit`, with no default); the
+  attribution is the same in both and covers the one that includes them.
 
 Not included, and listed as such in the notices: `qemu-img` (its
 redistribution has not been reviewed; the prebuilt launcher carries no

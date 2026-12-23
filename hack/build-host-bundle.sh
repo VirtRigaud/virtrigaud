@@ -137,6 +137,10 @@ check_tree() {
 check_tree
 COMMIT="$(git rev-parse --verify HEAD)"
 EPOCH="$(git log -1 --format=%ct "${COMMIT}")"
+# Only a warning, and not in BUILD-INFO.txt: tags can differ between two clones
+# of one commit, whose bundles must not.
+[[ "$(git rev-parse -q --verify "refs/tags/${VERSION}^{commit}" || true)" == "${COMMIT}" ]] ||
+	echo "build-host-bundle: warning: HEAD is not the commit of the tag ${VERSION}" >&2
 
 # The environment that changes the output is pinned as in
 # hack/build-dev-preview.sh.

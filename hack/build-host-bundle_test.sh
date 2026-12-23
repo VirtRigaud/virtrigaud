@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# Copyright 2026.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Regression tests for hack/build-host-bundle.sh and
+# hack/verify-host-bundle.sh.
+#
+#   hack/build-host-bundle_test.sh
+#       The builder's refusals, which all happen before anything is
+#       downloaded or built, in a synthetic repository; and the verifier's
+#       refusals by entry, on synthetic trees packed with GNU tar. No program
+#       is built but the checking tool.
+#   hack/build-host-bundle_test.sh --bundle TARBALL
+#       Tamper with a real bundle, which must pass the verifier in this
+#       checkout first: every change must make it fail, for the right reason.
+#
+# The verifier's checks of the content are tested case by case in
+# internal/agent/hostbundle.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+work="$(mktemp -d)"
+trap 'chmod -R u+rwX "${work}"; rm -rf "${work}"' EXIT
+export LC_ALL=C
+
+pass=0
+fail=0
+ok() {
+	pass=$((pass + 1))
+	echo "ok   $1"
+}
+bad() {
+	fail=$((fail + 1))
+	echo "FAIL $1"
+	sed 's/^/     /' "${work}/out"
+}
+# check WANT TEXT DESC CMD...: CMD exits WANT and says TEXT.
+check() {
+	local want="$1" text="$2" desc="$3" got=0
+	shift 3
+	"$@" >"${work}/out" 2>&1 || got=$?
+	if [[ "${got}" == "${want}" ]] && grep -q -F -- "${text}" "${work}/out"; then
+		ok "${desc}"
+	else
+		bad "${desc}: exit ${got} (want ${want}), or no '${text}' in the output"
+	fi
+}
+finish() {
+	echo "${pass} passed, ${fail} failed"
+	[[ "${fail}" -eq 0 ]]
+	exit
+}
+
+# pack DIR TARBALL [TAR_OPTION...]: the files of DIR as a host bundle is
+# packed: sorted, owned by 0:0, one time, plain ustar, gzip without a name.
+pack() {
+	local dir="$1" out="$2"
+	shift 2
+	(cd "${dir}" && find . -mindepth 1 -printf '%P\n' | grep -v -x -F -f "${work}/shared" | sort) >"${work}/names"
+	(cd "${dir}" && tar --create --format=ustar --no-recursion --owner=0 --group=0 --numeric-owner \
+		--mtime=@1700000000 --files-from="${work}/names" "$@") | gzip -n >"${out}"
+}
+# The directories of a host that a bundle has no entry for.
+cat >"${work}/shared" <<'EOF'
+usr
+usr/lib
+usr/lib/systemd
+usr/lib/systemd/system
+usr/lib/sysusers.d
+usr/lib/tmpfiles.d
+usr/share
+usr/share/doc
+EOF
+
+lib=usr/lib/virtrigaud
+units=usr/lib/systemd/system
+verify() { bash "${here}/verify-host-bundle.sh" "$@"; }
+
+# tamper BASE: every change below to the tree BASE must be refused by its
+# entries. The tree is copied for each one.
+tamper() {
+	local base="$1" t="${work}/t"
+	# refused TEXT DESC [TAR_OPTION...]: the tree t is refused with TEXT.
+	refused() {
+		local text="$1" desc="$2"
+		shift 2
+		pack "${t}" "${work}/t.tar.gz" "$@"
+		check 1 "${text}" "${desc}" verify "${work}/t.tar.gz"
+		fresh
+	}
+	fresh() {
+		chmod -R u+rwX "${t}" 2>/dev/null || true
+		rm -rf "${t}"
+		cp -a "${base}" "${t}"
+	}
+	fresh
+	install -D -m 0711 /dev/null "${t}/${lib}/runtimes/qemu-img/10.1.0/qemu-img"
+	refused "qemu-img" "a planted qemu-img is refused"
+	chmod 0700 "${t}/${lib}/vrtg-helper"
+	refused "vrtg-helper has mode 0700, want 0755" "a wrong mode is refused"
+	touch "${t}/${lib}/extra"
+	refused "outside the allowlist: ${lib}/extra" "an extra path is refused"
+	chmod u+s "${t}/${lib}/vrtg-helper"
+	refused "setuid or setgid" "a setuid program is refused"
+	chmod g+s "${t}/${lib}/vrtg-helper"
+	refused "setuid or setgid" "a setgid program is refused"
+	ln -s vrtg-agent "${t}/${lib}/current"
+	refused "symbolic or hard link" "an extra symlink is refused"
+	ln -sf /etc/passwd "${t}/${units}/vrtg.slice"
+	refused "symbolic or hard link" "a listed file replaced by a symlink is refused"
+	ln -f "${t}/${units}/vrtg-agent.service" "${t}/${units}/vrtg.slice"
+	refused "symbolic or hard link" "a hard link is refused"
+	refused "unsafe path name" "a traversal name is refused" --transform "s,^${units}/vrtg.slice\$,../vrtg.slice,"
+	refused "unsafe path name" "an absolute name is refused" --absolute-names --transform "s,^${units}/vrtg.slice\$,/etc/vrtg.slice,"
+	refused "duplicate entry" "a duplicate entry is refused" --transform "s,^${units}/vrtg-agent.service\$,${units}/vrtg.slice,"
+	refused "is owned by 1000:0" "another owner is refused" --owner=1000
+	rm "${t}/${units}/vrtg.slice"
+	refused "is missing: ${units}/vrtg.slice" "a missing file is refused"
+	mkdir -p "${t}/${lib}/dev" && touch "${t}/${lib}/dev/vrtg-launcher-selftest"
+	refused "launcher test program" "a launcher test program is refused"
+	mkdir -p "${t}/usr/share/virtrigaud/trust" && touch "${t}/usr/share/virtrigaud/trust/host-ca.pem"
+	refused "trust configuration" "trust configuration is refused"
+	touch "${t}/usr/share/virtrigaud/host.key"
+	refused "a key or certificate" "a key is refused"
+	mkdir -p "${t}/etc/virtrigaud" && touch "${t}/etc/virtrigaud/helper.json"
+	refused "configuration under /etc" "content under /etc is refused"
+	mkdir "${t}/${units}/multi-user.target.wants" && ln -s ../vrtg-agent.service "${t}/${units}/multi-user.target.wants/"
+	refused "enablement link" "an enablement link is refused"
+}
+
+if [[ "${1:-}" == --bundle ]]; then
+	[[ $# -eq 2 && -f "$2" ]] || {
+		echo "usage: $0 [--bundle TARBALL]" >&2
+		exit 2
+	}
+	check 0 "every check passed" "the real bundle passes" verify "$2"
+	[[ "${fail}" -eq 0 ]] || finish
+	real="${work}/real"
+	mkdir "${real}"
+	# The verifier just accepted every entry: plain files and directories with
+	# relative names.
+	tar --extract --gzip --preserve-permissions --no-same-owner --directory "${real}" --file "$2"
+	tamper "${real}"
+	# A changed program and a fake qemu-img under a listed name pass the entry
+	# check, so these two go through the whole verifier.
+	printf 'x' >>"${real}/${lib}/vrtg-agent"
+	pack "${real}" "${work}/changed.tar.gz"
+	check 1 "SHA256SUMS does not have the digest of \"${lib}/vrtg-agent\"" "a changed program is refused" verify "${work}/changed.tar.gz"
+	printf 'qemu-img version 10.1.0\n' >"${real}/${lib}/vrtg-launcher"
+	pack "${real}" "${work}/changed.tar.gz"
+	check 1 "a file holds qemu-img: ${lib}/vrtg-launcher" "qemu-img under another name is refused" verify "${work}/changed.tar.gz"
+	finish
+fi
+[[ $# -eq 0 ]] || {
+	echo "usage: $0 [--bundle TARBALL]" >&2
+	exit 2
+}
+
+# --- the verifier: entries ---------------------------------------------------
+tool() { (cd "${here}/.." && go run ./internal/agent/hostbundle/hostbundletool "$@"); }
+check 2 "usage" "verify: no argument" verify
+check 2 "usage" "verify: an option" verify --help
+check 1 "is not a file" "verify: a missing file" verify "${work}/missing"
+head -c 4096 /dev/zero >"${work}/zero"
+check 1 "malformed host bundle tarball" "verify: a file that is not a tarball" verify "${work}/zero"
+
+# synthetic DIR FORM: a tree with every entry of a bundle, its files dummies.
+synthetic() {
+	local dir="$1" form="$2" type mode path
+	mkdir -p "${dir}"
+	tool layout -form "${form}" >"${work}/layout"
+	while read -r type mode path; do
+		case "${type}" in
+		d) install -d -m "${mode}" "${dir}/${path}" ;;
+		f)
+			mkdir -p "$(dirname "${dir}/${path}")"
+			echo "dummy" >"${dir}/${path}"
+			chmod "${mode}" "${dir}/${path}"
+			;;
+		esac
+	done <"${work}/layout"
+	printf '%s\n' "version: v0.9.0-beta.1+dev" "commit: $(printf '%040d' 0)" "source-date-epoch: 1700000000" \
+		"go: go1.26.12" "gcc: gcc" "upstream-form: ${form}" >"${dir}/usr/share/doc/virtrigaud-host-dev/BUILD-INFO.txt"
+}
+for form in with-upstream without-upstream; do
+	synthetic "${work}/${form}" "${form}"
+	pack "${work}/${form}" "${work}/${form}.tar.gz"
+	check 0 "exactly those of a ${form} bundle" "the entries of a synthetic ${form} tree are accepted" tool list "${work}/${form}.tar.gz"
+	# The entries pass, so what refuses the dummies is a later step.
+	check 1 "exactly those of a ${form} bundle" "a synthetic ${form} tree is refused all the same" verify "${work}/${form}.tar.gz"
+done
+tamper "${work}/with-upstream"
+# Each form's allowlist is its own.
+sed 's/^upstream-form: .*/upstream-form: without-upstream/' -i "${work}/with-upstream/usr/share/doc/virtrigaud-host-dev/BUILD-INFO.txt"
+pack "${work}/with-upstream" "${work}/mixed.tar.gz"
+check 1 "outside the allowlist" "the upstream files in a without-upstream bundle are refused" verify "${work}/mixed.tar.gz"
+
+# --- the builder: refusals ---------------------------------------------------
+# The script finds its repository from its own location, so the test copies it
+# into a throwaway repository. go is a stub that reports another version than
+# go.mod's, so nothing can be downloaded or built.
+repo="${work}/repo"
+mkdir -p "${repo}/hack" "${work}/stubbin"
+cp "${here}/build-host-bundle.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
+[[ ! -f "${here}/release-source-only.txt" ]] || cp "${here}/release-source-only.txt" "${repo}/hack/"
+printf 'module example.test/x\n\ngo 1.1.1\n' >"${repo}/go.mod"
+printf 'bin/\nignored.go\n' >"${repo}/.gitignore"
+printf '#!/bin/sh\nif [ "$1 $2" = "env GOVERSION" ]; then echo go1.2.3; exit 0; fi\necho "stub go: $*" >&2\nexit 1\n' >"${work}/stubbin/go"
+chmod +x "${work}/stubbin/go"
+git -C "${repo}" init -q
+git -C "${repo}" config user.email test@example.test
+git -C "${repo}" config user.name test
+git -C "${repo}" add -A
+git -C "${repo}" commit -q -m init
+build() { PATH="${work}/stubbin:${PATH}" bash "${repo}/hack/build-host-bundle.sh" "$@"; }
+v=v0.5.0-beta.1
+
+check 2 "usage" "build: no arguments" build
+check 2 "usage" "build: the upstream form is required" build "${v}" "${work}/o"
+check 2 "usage" "build: another upstream form" build --upstream yes "${v}" "${work}/o"
+check 2 "usage" "build: an unknown option" build --allow-dirty --upstream omit "${v}" "${work}/o"
+check 2 "usage" "build: no output directory" build --upstream omit "${v}"
+check 1 "prerelease version only" "build: a stable version is refused" build --upstream omit v0.4.3 "${work}/o"
+check 1 "is not a directory" "build: a missing preview directory is refused" build --upstream omit --preview "${work}/missing" "${v}" "${work}/o"
+mkdir "${work}/full" && touch "${work}/full/x"
+check 1 "is not empty" "build: a non-empty output directory is refused" build --upstream omit "${v}" "${work}/full"
+# Control: the clean tree gets past the tree checks, to the toolchain check.
+check 1 "go.mod requires go1.1.1" "build: a Go other than go.mod's is refused" build --upstream omit "${v}" "${work}/o"
+touch "${repo}/untracked"
+check 1 "clean checkout" "build: an untracked file is refused" build --upstream omit "${v}" "${work}/o"
+rm "${repo}/untracked"
+echo >>"${repo}/go.mod"
+check 1 "clean checkout" "build: a modified file is refused" build --upstream omit "${v}" "${work}/o"
+git -C "${repo}" checkout -q -- go.mod
+touch "${repo}/ignored.go"
+check 1 "gitignored source file (ignored.go)" "build: a gitignored Go source is refused" build --upstream omit "${v}" "${work}/o"
+rm "${repo}/ignored.go"
+for q in qemu-img qemu-img-build; do
+	mkdir -p "${repo}/bin/${q}"
+	check 1 "bin/${q} is present" "build: bin/${q} is refused" build --upstream include "${v}" "${work}/o"
+	rm -r "${repo}/bin/${q}"
+done
+git -C "${repo}" worktree add -q "${work}/linked"
+check 1 "not in a linked git worktree" "build: a linked worktree is refused" \
+	env PATH="${work}/stubbin:${PATH}" bash "${work}/linked/hack/build-host-bundle.sh" --upstream omit "${v}" "${work}/o"
+if [[ -e "${work}/o" ]]; then
+	: >"${work}/out"
+	bad "build: a refused build leaves no output"
+else
+	ok "build: a refused build leaves no output"
+fi
+finish

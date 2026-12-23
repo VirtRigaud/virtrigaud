@@ -72,7 +72,7 @@ type attribution struct {
 	} `json:"excluded"`
 }
 
-// ErrAttribution: a file the attribution does not cover.
+// ErrAttribution means a file the attribution does not cover.
 var ErrAttribution = errors.New("not covered by the third-party attribution")
 
 // LoadPins reads the pins from the reviewed component record under repo and

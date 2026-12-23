@@ -47,7 +47,7 @@ type Info struct {
 	GCC string
 }
 
-// ErrBuildInfo: BUILD-INFO.txt is not what the builder writes.
+// ErrBuildInfo means BUILD-INFO.txt is not what the builder writes.
 var ErrBuildInfo = errors.New("a malformed BUILD-INFO.txt")
 
 var (
