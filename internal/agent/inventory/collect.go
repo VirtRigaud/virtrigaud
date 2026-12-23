@@ -27,6 +27,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -95,6 +96,11 @@ type env struct {
 	// hashFile and hashTotal are the hashing limits (MaxHashFileBytes and
 	// MaxHashTotalBytes; tests lower them).
 	hashFile, hashTotal int64
+	// runtime answers for the runtime files; nil when no host helper is
+	// configured. runtimeWindow and runtimePause time its retries (tests
+	// shorten them).
+	runtime                     RuntimeSource
+	runtimeWindow, runtimePause time.Duration
 }
 
 // claim is one manifest that was read.
@@ -111,11 +117,15 @@ type extension struct {
 	image bool // a regular file to hash; everything else is listed without a digest
 }
 
-// hasher hashes files within the per-file and per-collection limits.
+// hasher hashes files within the per-file and per-collection limits, and
+// holds what the helper answered for this collection.
 type hasher struct {
 	fs        FS
 	perFile   int64
 	remaining int64
+	// runtime is the helper's answer about the runtime files; a file it does
+	// not name is unknown.
+	runtime map[RuntimeFile]RuntimeResult
 }
 
 // hashResult is the outcome of hashing one file.
@@ -185,7 +195,11 @@ func (e *env) collect(ctx context.Context) (*collected, error) {
 	for _, c := range claims {
 		groups[keyOf(c)] = append(groups[keyOf(c)], c)
 	}
-	h := &hasher{fs: e.fs, perFile: e.hashFile, remaining: e.hashTotal}
+	runtime, err := e.askRuntime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	h := &hasher{fs: e.fs, perFile: e.hashFile, remaining: e.hashTotal, runtime: runtime}
 	declared := map[string]string{}
 	var comps []*providerv1.HostComponent
 	for i := range e.catalog {
@@ -441,12 +455,45 @@ type fileSums struct {
 	missing bool // a non-optional file is absent
 	present bool // some file is present
 	limit   bool // some file exceeded a hashing limit
+	unknown bool // the helper gave no answer about some file
+	refused bool // the launcher or the helper would refuse some file
 }
 
-// inspectFiles hashes the catalog files of entry.
+// add records the digest of a present file.
+func (s *fileSums) add(name string, sum []byte) {
+	s.present = true
+	s.digests[name] = sum
+	s.files = append(s.files, &providerv1.ComponentFile{Name: name, Sha256: sum})
+}
+
+// attest reports whether d declares the digest of every file found, each one
+// the digest found.
+func (s fileSums) attest(d declaration) bool {
+	if len(s.digests) == 0 || s.missing || s.limit || s.unknown || s.refused {
+		return false
+	}
+	for name, got := range s.digests {
+		if want, ok := d.fileDigests[name]; !ok || !equalDigest(got, want) {
+			return false
+		}
+	}
+	return true
+}
+
+// pinned reports whether f was found with its compiled digest.
+func (s fileSums) pinned(f CatalogFile) bool {
+	return f.SHA256 != "" && hex.EncodeToString(s.digests[f.Name]) == f.SHA256
+}
+
+// inspectFiles hashes the catalog files of entry, or takes the helper's
+// answer for the ones the agent cannot read.
 func (e *env) inspectFiles(ctx context.Context, h *hasher, entry *CatalogEntry) (fileSums, error) {
 	s := fileSums{digests: map[string][]byte{}}
 	for _, f := range entry.Files {
+		if f.Runtime != "" {
+			e.inspectRuntimeFile(&s, f, h.runtime[f.Runtime])
+			continue
+		}
 		p := f.Path
 		if f.Self {
 			p = e.layout.AgentExecutable
@@ -471,9 +518,7 @@ func (e *env) inspectFiles(ctx context.Context, h *hasher, entry *CatalogEntry) 
 		case res == hashLimit:
 			s.present, s.limit = true, true
 		default:
-			s.present = true
-			s.digests[f.Name] = sum
-			s.files = append(s.files, &providerv1.ComponentFile{Name: f.Name, Sha256: sum})
+			s.add(f.Name, sum)
 		}
 	}
 	sort.Slice(s.files, func(i, j int) bool { return s.files[i].Name < s.files[j].Name })
@@ -481,17 +526,31 @@ func (e *env) inspectFiles(ctx context.Context, h *hasher, entry *CatalogEntry) 
 }
 
 // observedVersion reads the installed version of entry as data, from the
-// first source that has one: the agent's own build, an extension-release
-// file, an ELF package note, a package database. Nothing is executed.
-func (e *env) observedVersion(entry *CatalogEntry, artifactName string) string {
+// first source that has one: the agent's own build, the compiled version of a
+// pinned file (then no other source counts), the version of a manifest whose
+// digests the files have, an extension-release file, an ELF package note, a
+// package database. Nothing is executed. decl is the zero value when no
+// manifest declares the component.
+func (e *env) observedVersion(entry *CatalogEntry, decl declaration, sums fileSums) string {
 	if entry.SelfVersion {
 		if versionRE.MatchString(e.agentVersion) {
 			return e.agentVersion
 		}
 		return ""
 	}
-	if artifactName != "" {
-		p := path.Join(e.layout.ExtensionReleaseDir, "extension-release."+strings.TrimSuffix(artifactName, imageSuffix))
+	if entry.PinnedVersion != "" {
+		for _, f := range entry.Files {
+			if f.Name == entry.PinnedVersionFile && sums.pinned(f) {
+				return entry.PinnedVersion
+			}
+		}
+		return ""
+	}
+	if entry.AttestedVersion && sums.attest(decl) {
+		return decl.version
+	}
+	if decl.artifactName != "" {
+		p := path.Join(e.layout.ExtensionReleaseDir, "extension-release."+strings.TrimSuffix(decl.artifactName, imageSuffix))
 		if f, err := e.fs.Open(p, false); err == nil {
 			data, tooLarge, rerr := readLimited(f, maxExtensionReleaseBytes)
 			_ = f.Close()
@@ -574,8 +633,18 @@ func (e *env) declaredComponent(ctx context.Context, h *hasher, entry *CatalogEn
 		c.State, c.StateReason = providerv1.ComponentState_COMPONENT_STATE_MISSING, ReasonNotInstalled
 		return c, nil
 	}
-	c.ObservedVersion = e.observedVersion(entry, decl.artifactName)
 	c.ArtifactSha256, c.Files = artifact, sums.files
+	// Without a digest there is no version to judge: what is wrong with the
+	// file, or with asking about it, is said instead.
+	switch {
+	case sums.unknown:
+		c.State, c.StateReason = providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY, ReasonSocketUnanswered
+		return c, nil
+	case sums.refused:
+		c.State, c.StateReason = providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY, ReasonSelfTestFailed
+		return c, nil
+	}
+	c.ObservedVersion = e.observedVersion(entry, decl, sums)
 	// The first defect, in the order of the states.
 	rng, err := parseRange(entry.Range)
 	if err != nil {
@@ -588,7 +657,7 @@ func (e *env) declaredComponent(ctx context.Context, h *hasher, entry *CatalogEn
 	case !rng.contains(c.ObservedVersion):
 		c.State, c.StateReason, c.RequiredRange = providerv1.ComponentState_COMPONENT_STATE_INCOMPATIBLE, ReasonVersionOutOfRange, entry.Range
 	default:
-		if reason := unhealthyReason(decl, artifact, sums, artifactLimit); reason != "" {
+		if reason := unhealthyReason(entry, decl, artifact, sums, artifactLimit); reason != "" {
 			c.State, c.StateReason = providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY, reason
 		} else {
 			c.State = providerv1.ComponentState_COMPONENT_STATE_READY
@@ -600,12 +669,17 @@ func (e *env) declaredComponent(ctx context.Context, h *hasher, entry *CatalogEn
 // unhealthyReason returns the first UNHEALTHY reason that applies, in the
 // order of the closed set (the overlay reason is applied by markOverlays),
 // or "".
-func unhealthyReason(decl declaration, artifact []byte, sums fileSums, artifactLimit bool) string {
+func unhealthyReason(entry *CatalogEntry, decl declaration, artifact []byte, sums fileSums, artifactLimit bool) string {
 	if decl.artifactDigest != nil && !artifactLimit && !equalDigest(decl.artifactDigest, artifact) {
 		return ReasonArtifactDigestMismatch
 	}
 	for name, want := range decl.fileDigests {
 		if got, ok := sums.digests[name]; ok && !equalDigest(got, want) {
+			return ReasonFileDigestMismatch
+		}
+	}
+	for _, f := range entry.Files {
+		if _, ok := sums.digests[f.Name]; ok && f.SHA256 != "" && !sums.pinned(f) {
 			return ReasonFileDigestMismatch
 		}
 	}
@@ -627,7 +701,7 @@ func (e *env) undeclaredComponent(ctx context.Context, h *hasher, entry *Catalog
 	if sums.present {
 		return &providerv1.HostComponent{
 			Name: entry.Name, State: providerv1.ComponentState_COMPONENT_STATE_UNMANIFESTED, StateReason: ReasonPresentUndeclared,
-			ManifestOrigin: none, ObservedVersion: e.observedVersion(entry, ""), Files: sums.files,
+			ManifestOrigin: none, ObservedVersion: e.observedVersion(entry, declaration{}, sums), Files: sums.files,
 		}, nil
 	}
 	if entry.Required {

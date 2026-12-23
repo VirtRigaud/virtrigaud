@@ -18,6 +18,12 @@ limitations under the License.
 
 package inventory
 
+import (
+	"slices"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
+)
+
 // The host paths of the development-only components (the units, the helper
 // and the launcher's profile table name the same paths; a test compares).
 const (
@@ -26,33 +32,58 @@ const (
 	// LauncherPath is the workload launcher.
 	LauncherPath = "/usr/lib/virtrigaud/vrtg-launcher"
 	// QemuImgVersion is the static qemu-img's version.
-	QemuImgVersion = "10.1.0"
+	QemuImgVersion = profile.QemuImgVersion
 	// QemuImgPath is the static qemu-img.
-	QemuImgPath = "/usr/lib/virtrigaud/runtimes/qemu-img/" + QemuImgVersion + "/qemu-img"
+	QemuImgPath = profile.QemuImgPath
 )
 
-// devCatalog returns the components of a development build: the host
-// helper, the launcher and the static qemu-img. None is required: a host
-// without them omits them from its report (it is not reported MISSING). A
-// reported component must be on the manager's allow-list, or the host's
-// components are not ready; so a lab whose hosts install them lists them
-// first.
-func devCatalog() []CatalogEntry {
-	return []CatalogEntry{
-		{
-			Name: "virtrigaud-helper", Range: ">=0.0.0",
+// Names in the development catalog.
+const (
+	// nameHypervisor names the component and its binary.
+	nameHypervisor = "cloud-hypervisor"
+	// nameQemuImg names the component and its binary.
+	nameQemuImg = "qemu-img"
+)
+
+// devCatalog returns the catalog of a development build: base with Cloud
+// Hypervisor described as the two files the launcher runs, and with the host
+// helper, the launcher and the static qemu-img added.
+//
+// Cloud Hypervisor is its binary and its firmware, at the paths the
+// launcher's profile compiles in and with the digests it pins; a copy anywhere
+// else, such as /usr/bin, is neither looked at nor a reason to be ready. The
+// launcher needs both files, so the firmware is a file of the component. The
+// programs are mode 0711 and the agent cannot read them: the helper checks and
+// hashes them.
+//
+// All but qemu-img are required: without one of them no VM starts. qemu-img
+// serves the conversion of images only; a host without it omits it.
+func devCatalog(base []CatalogEntry) []CatalogEntry {
+	out := slices.DeleteFunc(base, func(e CatalogEntry) bool { return e.Name == nameHypervisor })
+	return append(out,
+		CatalogEntry{
+			Name: nameHypervisor, Required: true, Range: "=" + profile.CloudHypervisorVersion,
+			PinnedVersion: profile.CloudHypervisorVersion, PinnedVersionFile: nameHypervisor,
+			Files: []CatalogFile{
+				{Name: nameHypervisor, Path: profile.CloudHypervisorPath, Runtime: RuntimeCloudHypervisor, SHA256: profile.CloudHypervisorReleaseSHA256},
+				{Name: "CLOUDHV.fd", Path: profile.CloudHypervisorFirmwarePath, Runtime: RuntimeFirmware, SHA256: profile.CloudHypervisorFirmwareSHA256},
+			},
+			OverlayPaths: []string{profile.CloudHypervisorPath[1:], profile.CloudHypervisorFirmwarePath[1:]},
+		},
+		CatalogEntry{
+			Name: "virtrigaud-helper", Required: true, Range: ">=0.0.0", AttestedVersion: true,
 			Files:        []CatalogFile{{Name: "vrtg-helper", Path: HelperPath}},
 			OverlayPaths: []string{HelperPath[1:]},
 		},
-		{
-			Name: "virtrigaud-launcher", Range: ">=0.0.0",
-			Files:        []CatalogFile{{Name: "vrtg-launcher", Path: LauncherPath}},
+		CatalogEntry{
+			Name: "virtrigaud-launcher", Required: true, Range: ">=0.0.0", AttestedVersion: true,
+			Files:        []CatalogFile{{Name: "vrtg-launcher", Path: LauncherPath, Runtime: RuntimeLauncher}},
 			OverlayPaths: []string{LauncherPath[1:]},
 		},
-		{
-			Name: "qemu-img", Range: ">=" + QemuImgVersion,
-			Files:        []CatalogFile{{Name: "qemu-img", Path: QemuImgPath}},
+		CatalogEntry{
+			Name: nameQemuImg, Range: ">=" + QemuImgVersion, AttestedVersion: true,
+			Files:        []CatalogFile{{Name: nameQemuImg, Path: QemuImgPath, Runtime: RuntimeQemuImg}},
 			OverlayPaths: []string{QemuImgPath[1:]},
 		},
-	}
+	)
 }

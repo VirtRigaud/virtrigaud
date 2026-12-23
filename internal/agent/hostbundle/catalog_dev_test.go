@@ -24,7 +24,38 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/server"
 	"github.com/projectbeskar/virtrigaud/internal/agent/inventory"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/artefact"
 )
+
+// The bundle installs the files the inventory asks the helper about at the
+// catalog's paths, with the modes the launcher and the helper require.
+func TestRuntimeFilesMatchTheCatalog(t *testing.T) {
+	want := map[inventory.RuntimeFile]entry{
+		inventory.RuntimeLauncher:        {mode: modeProgram, kind: kindLauncher},
+		inventory.RuntimeCloudHypervisor: {mode: artefact.WorkloadMode, kind: kindUpstreamELF},
+		inventory.RuntimeFirmware:        {mode: artefact.FirmwareMode, kind: kindUpstreamData},
+	}
+	installed := map[string]entry{}
+	for _, e := range layout(FormWithUpstream) {
+		installed["/"+e.path] = e
+	}
+	found := 0
+	for _, c := range inventory.DefaultCatalog() {
+		for _, f := range c.Files {
+			w, ok := want[f.Runtime]
+			if !ok {
+				continue
+			}
+			found++
+			if e := installed[f.Path]; e.mode != w.mode || e.kind != w.kind {
+				t.Errorf("%s: the bundle has %+v at %s", f.Runtime, e, f.Path)
+			}
+		}
+	}
+	if found != len(want) {
+		t.Errorf("%d of %d runtime files in the catalog", found, len(want))
+	}
+}
 
 // The manifests name components of the agent's inventory catalog and the
 // files the catalog hashes, at the paths the bundle installs, so a host's

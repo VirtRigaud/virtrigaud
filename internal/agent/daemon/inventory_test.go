@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/inventory"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -68,7 +69,14 @@ func TestHostInventoryAnswered(t *testing.T) {
 		}
 	}
 	require.NotNil(t, ch)
-	assert.Equal(t, providerv1.ComponentState_COMPONENT_STATE_READY, ch.GetState())
+	if config.DevBuild {
+		// The launcher runs none of these files, and no host helper is
+		// configured to check the ones it does run.
+		assert.Equal(t, providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY, ch.GetState())
+		assert.Equal(t, inventory.ReasonSocketUnanswered, ch.GetStateReason())
+	} else {
+		assert.Equal(t, providerv1.ComponentState_COMPONENT_STATE_READY, ch.GetState())
+	}
 	assert.Nil(t, r.inventoryOf(0), "no inventory unless asked for")
 	assert.Nil(t, r.hello().GetInventory(), "never in the internal service")
 	assert.GreaterOrEqual(t, r.hello().GetAgentApiVersion(), uint32(2), "version 2 added the inventory")

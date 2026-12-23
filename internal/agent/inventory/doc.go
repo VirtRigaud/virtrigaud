@@ -41,8 +41,11 @@ limitations under the License.
 // package tool, no version flag. Versions are read as data, from an
 // extension-release file, an ELF note or a package database (read by a
 // parser in Go; no cgo). Every parser works on bounded input and is fuzzed.
-// Digests are computed by the agent over what it finds, never copied from a
-// manifest. Nothing it reports is a path, a secret, a command line or a Go
+// Digests are computed over what is found, never copied from a manifest: by
+// the agent or, for the programs of a development build that only root can
+// read, by the privileged host helper (RuntimeSource). That the helper finds a
+// file well installed does not make it the right one: its digest is compared.
+// Nothing it reports is a path, a secret, a command line or a Go
 // error string: every reason is a member of a closed set.
 //
 // # What it is not

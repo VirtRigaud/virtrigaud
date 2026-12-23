@@ -92,6 +92,16 @@ type Options struct {
 	// Notify replaces the directory watch with a channel of change
 	// notifications (tests).
 	Notify <-chan struct{}
+	// Runtime asks the privileged host helper about the files the agent
+	// cannot read (CatalogFile.Runtime); nil when no helper is configured:
+	// nothing is then known about them, and a component that needs one is
+	// never ready.
+	Runtime RuntimeSource
+	// RuntimeWindow replaces how long Runtime is asked again while it gives no
+	// usable answer (tests); zero uses the default of 10 seconds.
+	RuntimeWindow time.Duration
+	// runtimePause replaces the pause between two requests (tests).
+	runtimePause time.Duration
 	// probes replaces the feature probes (tests).
 	probes []probe
 	// hashFile and hashTotal replace the hashing limits (tests).
@@ -161,6 +171,13 @@ func New(o Options) (*Collector, error) {
 		fs: o.FS, host: o.Host, layout: o.Layout, catalog: o.Catalog, byName: map[string]*CatalogEntry{},
 		agentVersion: o.AgentVersion, maxBytes: o.MaxInventoryBytes, probes: o.probes,
 		hashFile: o.hashFile, hashTotal: o.hashTotal,
+		runtime: o.Runtime, runtimeWindow: o.RuntimeWindow, runtimePause: o.runtimePause,
+	}
+	if e.runtimeWindow == 0 {
+		e.runtimeWindow = runtimeRetryWindow
+	}
+	if e.runtimePause == 0 {
+		e.runtimePause = runtimeRetryPause
 	}
 	if e.hashFile == 0 {
 		e.hashFile = MaxHashFileBytes

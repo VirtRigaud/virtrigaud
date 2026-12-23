@@ -162,14 +162,15 @@ func healthyTree(t *testing.T) *tree {
 	return tr
 }
 
-// newCollector returns a collector over tr with a healthy host.
+// newCollector returns a collector over tr with a healthy host and the catalog
+// of a release build, whatever this build is.
 func newCollector(t *testing.T, tr *tree, mutate func(*Options)) (*Collector, *fakeBoot) {
 	t.Helper()
 	boot := &fakeBoot{now: time.Hour}
 	l := DefaultLayout()
 	l.AgentExecutable = agentExe
 	o := Options{
-		FS: OSFS{Root: tr.root}, Host: healthyHost(), Boot: boot, Layout: l, AgentVersion: "v0.1.0",
+		FS: OSFS{Root: tr.root}, Host: healthyHost(), Boot: boot, Layout: l, AgentVersion: "v0.1.0", Catalog: baseCatalog(),
 		Log: logr.Discard(), AllowShortTimings: true,
 	}
 	if mutate != nil {

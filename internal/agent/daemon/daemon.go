@@ -720,6 +720,9 @@ type daemon struct {
 	// stor is the local storage of the fakestorage executor; nil for every
 	// other executor (and in a release build).
 	stor *agentStorage
+	// runtime asks the vmm helper about the files the host inventory cannot
+	// read; nil without host helpers (and in a release build).
+	runtime inventory.RuntimeSource
 }
 
 // Run runs the agent until ctx ends or a stop signal arrives on signals, and
@@ -1209,7 +1212,8 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 // newInventory returns the host inventory collector: the host's own manifests,
 // extensions and kernel, or the tree under Options.InventoryRoot, with the
 // host's VM limit from the helper configuration (agentStorage.maxVMs; 0
-// without one).
+// without one) and the vmm helper's check of the runtime files (without one
+// nothing is known about them).
 func (d *daemon) newInventory() (*inventory.Collector, error) {
 	layout := inventory.DefaultLayout()
 	if d.o.InventoryRoot != "" {
@@ -1224,6 +1228,7 @@ func (d *daemon) newInventory() (*inventory.Collector, error) {
 		FS: inventory.OSFS{Root: d.o.InventoryRoot}, Host: inventory.SystemHost{}, Boot: boot, Layout: layout,
 		AgentVersion: d.o.Version, Log: d.log.WithName("inventory"), Interval: interval,
 		AllowShortTimings: d.o.InventoryRoot != "", WatchRoot: d.o.InventoryRoot, MaxVMs: d.stor.maxVMs(),
+		Runtime: d.runtime,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("host inventory: %w", err)
