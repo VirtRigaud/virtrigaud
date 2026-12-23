@@ -21,7 +21,6 @@ import (
 	"compress/zlib"
 	"debug/elf"
 	"encoding/binary"
-	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -117,16 +116,17 @@ func TestReadSections(t *testing.T) {
 	}
 }
 
-// Checking a bundle whose program claims to inflate to 256 MiB takes memory for the
+// Checking a bundle whose program inflates to 128 MiB takes memory for the
 // bundle, not for what the program claims.
 func TestVerifyMemoryIsBounded(t *testing.T) {
 	f := newFixture(t, FormWithoutUpstream)
+	bomb := bombELF(128 << 20)
 	for _, p := range []string{agentPath, helperPath, launcherPath} {
 		files := contents{}
 		for k, v := range f.files {
 			files[k] = v
 		}
-		files[p] = bombELF(256 << 20)
+		files[p] = bomb
 		f.reseal(t, files)
 		tgz := tarball(t, f.entries(files))
 		var before, after runtime.MemStats
@@ -134,25 +134,18 @@ func TestVerifyMemoryIsBounded(t *testing.T) {
 		_, err := Verify(tgz, f.src)
 		runtime.ReadMemStats(&after)
 		wantError(t, p, err, ErrSections, p)
-		if used := after.TotalAlloc - before.TotalAlloc; used > 128<<20 {
+		if used := after.TotalAlloc - before.TotalAlloc; used > 64<<20 {
 			t.Errorf("%s: checking a bundle of %d bytes allocated %d bytes", p, len(tgz), used)
 		}
 	}
 }
 
-// symbolValue agrees with package debug/elf on a real Go program: this test.
+// symbolValue agrees with package debug/elf on a Go program.
 func TestSymbolValue(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := newFixture(t, FormWithoutUpstream).files[helperPath]
 	secs, err := readSections(data)
 	if err != nil {
-		t.Skipf("the test binary has other headers than a bundled program: %v", err)
+		t.Fatal(err)
 	}
 	ef, err := elf.NewFile(bytes.NewReader(data))
 	if err != nil {
@@ -160,19 +153,21 @@ func TestSymbolValue(t *testing.T) {
 	}
 	syms, err := ef.Symbols()
 	if err != nil {
-		t.Skipf("the test binary has no symbols: %v", err)
+		t.Fatal(err)
 	}
-	const name = "runtime.buildVersion"
+	found := false
 	for _, s := range syms {
-		if s.Name == name {
-			if got, err := symbolValue(data, secs, name); err != nil || got != s.Value {
+		if s.Name == helperPinSymbol {
+			found = true
+			if got, err := symbolValue(data, secs, helperPinSymbol); err != nil || got != s.Value {
 				t.Fatalf("symbolValue = %#x, %v, want %#x", got, err, s.Value)
 			}
-			if _, err := symbolValue(data, secs, name+"x"); err == nil {
-				t.Fatal("a symbol that does not exist is found")
-			}
-			return
 		}
 	}
-	t.Fatalf("no symbol %s", name)
+	if !found {
+		t.Fatalf("debug/elf finds no %s", helperPinSymbol)
+	}
+	if _, err := symbolValue(data, secs, helperPinSymbol+"x"); err == nil {
+		t.Fatal("a symbol that does not exist is found")
+	}
 }

@@ -282,7 +282,8 @@ func link(name string, typ byte, target string) rawEntry {
 	return rawEntry{hdr: tar.Header{Format: tar.FormatUSTAR, Typeflag: typ, Name: name, Linkname: target, Mode: 0o777, ModTime: time.Unix(1700000000, 0)}}
 }
 
-// A valid bundle of either form passes, and packing is deterministic.
+// A valid bundle of either form passes. Verify packs the files again and compares
+// the bytes, so this also shows that packing is deterministic.
 func TestPackAndVerify(t *testing.T) {
 	for _, form := range []Form{FormWithUpstream, FormWithoutUpstream} {
 		t.Run(string(form), func(t *testing.T) {
@@ -302,13 +303,6 @@ func TestPackAndVerify(t *testing.T) {
 			a, err := Pack(f.src, progs, f.info)
 			if err != nil {
 				t.Fatal(err)
-			}
-			b, err := Pack(f.src, progs, f.info)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(a, b) {
-				t.Fatal("two packs of the same inputs differ")
 			}
 			raw, err := decompress(a)
 			if err != nil {
@@ -431,9 +425,21 @@ func TestListingRefusals(t *testing.T) {
 		wantError(t, p+" over its bound", err, ErrEntry, fmt.Sprintf("%s has %d bytes, more than %d", p, n+1, n))
 	}
 	files := maps.Clone(f.files)
-	files[buildInfoPath] = append(bytes.Clone(files[buildInfoPath]), make([]byte, maxListBytes)...)
+	files[buildInfoPath] = append(bytes.Clone(files[buildInfoPath]), bytes.Repeat([]byte("commit: x\n"), maxListBytes/10+1)...)
 	_, err := CheckListing(tarball(t, f.entries(files)))
 	wantError(t, "a BUILD-INFO.txt over its bound", err, ErrEntry, fmt.Sprintf("more than %d", maxListBytes))
+	// Refusals another check would also make: the reason tells them apart.
+	for name, tc := range map[string]struct {
+		mutate func(*testing.T, []rawEntry) []rawEntry
+		text   string
+	}{
+		"setuid":                {edit(helperPath, func(h *tar.Header) { h.Mode |= 0o4000 }), "is setuid or setgid"},
+		"setgid":                {edit(helperPath, func(h *tar.Header) { h.Mode |= 0o2000 }), "is setuid or setgid"},
+		"a link name on a file": {edit(unit, func(h *tar.Header) { h.Linkname = "/etc/passwd" }), "has a link name"},
+	} {
+		_, err := CheckListing(tarball(t, tc.mutate(t, f.entries(f.files))))
+		wantError(t, name, err, ErrEntry, tc.text)
+	}
 	// The upstream files are extra in the other form.
 	other := *f
 	other.info.Form = FormWithoutUpstream
@@ -609,6 +615,22 @@ func TestContentRefusals(t *testing.T) {
 		f.reseal(t, files)
 		_, err := Verify(tarball(t, f.entries(files)), src)
 		wantError(t, "an uncovered firmware", err, ErrAttribution, firmwarePath)
+	})
+	t.Run("a digest list with one line more", func(t *testing.T) {
+		files := maps.Clone(f.files)
+		files[sumsPath] = append(bytes.Clone(files[sumsPath]), "x\n"...)
+		wantError(t, "a line of text", checkSums(f.info.Form, files), ErrDigest, "does not have the digest")
+		files[sumsPath] = append(bytes.Clone(f.files[sumsPath]), '\n')
+		wantError(t, "an empty line", checkSums(f.info.Form, files), ErrDigest, "lists more")
+	})
+	t.Run("a program as a unit, by its reason", func(t *testing.T) {
+		files := maps.Clone(f.files)
+		files[unitDir+"/vrtg.slice"] = staticPIE("x")
+		wantError(t, "a program as a unit", checkPrograms(f.info.Form, files, f.src.Pins, f.info), ErrContent, "it is a program")
+	})
+	t.Run("a long pin, by its reason", func(t *testing.T) {
+		helper := f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags(strings.Repeat("a", maxGoString+1)))
+		wantError(t, "a long pin", checkHelperPin(helper, f.files[launcherPath]), ErrLauncherPin, "has 257 bytes")
 	})
 	t.Run("a gzip stream the packer does not write", func(t *testing.T) {
 		_, err := Verify(tarball(t, f.entries(f.files)), f.src)

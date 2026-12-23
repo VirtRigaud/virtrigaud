@@ -26,7 +26,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/artefact"
 )
 
-// ErrSections: an ELF file whose tables could make a parser use memory or
+// ErrSections means an ELF file whose tables could make a parser use memory or
 // time out of proportion to its size.
 var ErrSections = errors.New("an ELF file with unexpected program or section headers")
 
