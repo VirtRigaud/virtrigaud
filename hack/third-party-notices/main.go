@@ -22,6 +22,11 @@ limitations under the License.
 //	classify       compare go-licenses' classification with the review record,
 //	               or rewrite the record from it (-update)
 //	check-binary   check that every module in a Go binary is attributed
+//	crates         list what to download for a Cargo.lock, or write the
+//	               crate list of its packages from the downloaded archives
+//
+// The dev aggregate (generate -aggregate dev) covers the development
+// builds and adds the non-Go components of host-components.json.
 //
 // It uses only the go command and the module cache: run `go mod download`
 // first when the cache is empty. See docs/licensing.md.
@@ -30,6 +35,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -55,10 +62,12 @@ func main() {
 
 func usage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, `usage:
-  third-party-notices generate -o DIR [-component a,b] [-platform os/arch[+cgo],...] [-aggregate NAME] [-review FILE]
+  third-party-notices generate -o DIR [-component a,b] [-platform os/arch[+cgo],...] [-aggregate NAME] [-review FILE] [-host FILE]
   third-party-notices generate -o DIR -component NAME -binary PATH
   third-party-notices classify -go-licenses PATH [-update] [-review FILE]
-  third-party-notices check-binary -inventory FILE BINARY...`)
+  third-party-notices check-binary -inventory FILE BINARY...
+  third-party-notices crates -lock Cargo.lock -list
+  third-party-notices crates -lock Cargo.lock -lock-url URL -dir DIR -o FILE -texts DIR`)
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -79,6 +88,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		agg := fs.String("aggregate", "", "also write the union of the components under this name")
 		bin := fs.String("binary", "", "a built binary of the one selected component: take the platform from it, then check it against the result")
 		self := fs.String("self", "github.com/projectbeskar/virtrigaud", "the project's module path")
+		host := fs.String("host", defaultHostRecord, "record of the non-Go components of the dev aggregate, relative to -C")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -86,7 +96,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return errors.New("generate: -o is required")
 		}
 		if *bin == "" {
-			return generate(ctx, Runner{Dir: *dir}, reviewFile(*dir, *review), *out, split(*comps), split(*plats), *agg, stderr)
+			return generate(ctx, Runner{Dir: *dir}, reviewFile(*dir, *review), reviewFile(*dir, *host), *out, split(*comps), split(*plats), *agg, stderr)
 		}
 		if len(split(*comps)) != 1 || *plats != "" || *agg != "" {
 			return errors.New("generate: -binary needs exactly one -component and no -platform or -aggregate")
@@ -95,7 +105,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if err := generate(ctx, Runner{Dir: *dir}, reviewFile(*dir, *review), *out, split(*comps), []string{p.String()}, "", stderr); err != nil {
+		if err := generate(ctx, Runner{Dir: *dir}, reviewFile(*dir, *review), "", *out, split(*comps), []string{p.String()}, "", stderr); err != nil {
 			return err
 		}
 		inv, err := readInventory(filepath.Join(*out, split(*comps)[0], InventoryFile))
@@ -121,6 +131,43 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return errors.New("classify: -go-licenses is required")
 		}
 		return classify(ctx, Runner{Dir: *dir}, reviewFile(*dir, *review), *gl, *update, stdout, stderr)
+	case "crates":
+		lock := fs.String("lock", "", "the Cargo.lock to attribute")
+		list := fs.Bool("list", false, "print what to download (crates.io URL, pinned SHA-256, archive name; git packages) and exit")
+		lockURL := fs.String("lock-url", "", "where the Cargo.lock was downloaded from (recorded)")
+		crateDir := fs.String("dir", "", "directory of the downloaded .crate archives and git package files")
+		out := fs.String("o", "", "crate list to write")
+		texts := fs.String("texts", "", "directory of the licence texts, stored by SHA-256")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if *lock == "" {
+			return errors.New("crates: -lock is required")
+		}
+		lockBytes, err := os.ReadFile(*lock) // #nosec G304 G703 -- the Cargo.lock named on the command line of this build tool
+		if err != nil {
+			return err
+		}
+		pkgs, err := parseCargoLock(bytes.NewReader(lockBytes))
+		if err != nil {
+			return err
+		}
+		if *list {
+			return crateFetchList(pkgs, stdout)
+		}
+		if *lockURL == "" || *crateDir == "" || *out == "" || *texts == "" {
+			return errors.New("crates: -lock-url, -dir, -o and -texts are required")
+		}
+		sum := sha256.Sum256(lockBytes)
+		cl, err := buildCrateList(pkgs, *crateDir, LockRef{URL: *lockURL, SHA256: hex.EncodeToString(sum[:])})
+		if err != nil {
+			return err
+		}
+		if err := writeCrateList(cl, *out, *texts); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stdout, "wrote %s (%d crates, %d workspace members); review the diff before committing\n", *out, len(cl.Crates), len(cl.Workspace))
+		return nil
 	case "check-binary":
 		invPath := fs.String("inventory", "", "third-party-components.json to check against")
 		self := fs.String("self", "github.com/projectbeskar/virtrigaud", "the project's module path")
@@ -152,15 +199,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 }
 
-// generate writes the attribution of the selected components.
-func generate(ctx context.Context, r Runner, reviewPath, out string, comps, plats []string, aggregate string, stderr io.Writer) error {
+// generate writes the attribution of the selected components. The dev
+// aggregate also carries the non-Go components of hostPath.
+func generate(ctx context.Context, r Runner, reviewPath, hostPath, out string, comps, plats []string, aggregate string, stderr io.Writer) error {
 	rev, err := loadReview(reviewPath)
 	if err != nil {
 		return err
 	}
-	selected, err := selectComponents(releaseComponents(), comps, plats)
+	selected, err := selectComponents(allComponents(), defaultComponents(aggregate), comps, plats)
 	if err != nil {
 		return err
+	}
+	var host *HostRecord
+	if aggregate == AggregateDev {
+		for _, c := range selected {
+			if len(c.Tags) == 0 {
+				return fmt.Errorf("generate: the %s aggregate covers development components only; %s is a release component", AggregateDev, c.Name)
+			}
+		}
+		if host, err = loadHostRecord(hostPath); err != nil {
+			return err
+		}
 	}
 	std, err := r.stdlib(ctx)
 	if err != nil {
@@ -189,14 +248,19 @@ func generate(ctx context.Context, r Runner, reviewPath, out string, comps, plat
 		}
 	}
 	if aggregate != "" {
-		if err := mergeInventories(aggregate, invs).write(filepath.Join(out, aggregate), projectLicense); err != nil {
+		agg := mergeInventories(aggregate, invs)
+		if host != nil {
+			host.attach(agg)
+		}
+		if err := agg.write(filepath.Join(out, aggregate), projectLicense); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// classify runs go-licenses over every component and platform and compares
+// classify runs go-licenses over every component (release and
+// development) and platform and compares
 // the result with the review record, or rewrites the record.
 func classify(ctx context.Context, r Runner, reviewPath, goLicenses string, update bool, stdout, stderr io.Writer) error {
 	rev, err := loadReview(reviewPath)
@@ -209,16 +273,20 @@ func classify(ctx context.Context, r Runner, reviewPath, goLicenses string, upda
 	}
 	var all []*Module
 	var csv bytes.Buffer
-	for _, c := range releaseComponents() {
+	for _, c := range allComponents() {
 		mods, err := r.collect(ctx, c)
 		if err != nil {
 			return err
 		}
 		all = append(all, mods...)
+		goflags := "GOFLAGS=-mod=readonly"
+		if len(c.Tags) > 0 {
+			goflags += " -tags=" + strings.Join(c.Tags, ",")
+		}
 		for _, p := range c.Platforms {
 			cmd := exec.CommandContext(ctx, goLicenses, append(append([]string{"report"}, c.Packages...), "--ignore", self)...) // #nosec G204 G702 -- goLicenses is the path of the go-licenses tool given to this build tool; arguments are the release package list, passed as argv without a shell
 			cmd.Dir = r.Dir
-			cmd.Env = append(os.Environ(), "GOOS="+p.GOOS, "GOARCH="+p.GOARCH, "CGO_ENABLED="+p.CGO, "GOFLAGS=-mod=readonly")
+			cmd.Env = append(os.Environ(), "GOOS="+p.GOOS, "GOARCH="+p.GOARCH, "CGO_ENABLED="+p.CGO, goflags)
 			var errBuf bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &csv, &errBuf
 			if err := cmd.Run(); err != nil {
@@ -252,7 +320,7 @@ func classify(ctx context.Context, r Runner, reviewPath, goLicenses string, upda
 			}
 		}
 		if !found {
-			problems = append(problems, fmt.Sprintf("%s: in the review record but in no release artefact; run make update-notices-review", path))
+			problems = append(problems, fmt.Sprintf("%s: in the review record but in no release or development artefact; run make update-notices-review", path))
 		}
 	}
 	if err := report(dedupe(problems), stderr); err != nil {

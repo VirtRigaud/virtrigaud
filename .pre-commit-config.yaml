@@ -2,6 +2,10 @@
 # See https://pre-commit.com for more information
 # See https://pre-commit.com/hooks.html for more hooks
 
+# Licence texts are reproduced byte for byte and stored by SHA-256
+# (hack/third-party-notices/texts/): no hook may rewrite them.
+exclude: ^hack/third-party-notices/texts/
+
 repos:
 - repo: https://github.com/pre-commit/pre-commit-hooks
   rev: v4.6.0

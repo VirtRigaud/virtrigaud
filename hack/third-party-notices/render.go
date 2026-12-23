@@ -49,8 +49,19 @@ type Inventory struct {
 	Platforms []string `json:"platforms"`
 	// StandardLibrary is the Go standard library and runtime.
 	StandardLibrary StdLib `json:"standardLibrary"`
+	// Tags are the build tags of the components; empty for release
+	// components.
+	Tags []string `json:"tags,omitempty"`
 	// Modules are the third-party Go modules, sorted by path and version.
 	Modules []*Module `json:"modules"`
+	// Components are the non-Go components of the artefacts (the
+	// development host bundle only), from host-components.json.
+	Components []*HostComponent `json:"components,omitempty"`
+	// Excluded are the programs no artefact of the inventory contains.
+	Excluded []Exclusion `json:"excluded,omitempty"`
+	// Conditions are, per licence identifier the non-Go components use,
+	// what distribution needs beyond reproducing the texts.
+	Conditions map[string]string `json:"conditions,omitempty"`
 }
 
 // newInventory builds the inventory of a component.
@@ -60,7 +71,8 @@ func newInventory(c Component, std StdLib, mods []*Module) *Inventory {
 		plats = append(plats, p.String())
 	}
 	sort.Strings(plats)
-	return &Inventory{Schema: inventoryVer, Component: c.Name, Artefacts: c.Artefacts, Platforms: plats, StandardLibrary: std, Modules: mods}
+	return &Inventory{Schema: inventoryVer, Component: c.Name, Artefacts: c.Artefacts, Platforms: plats, StandardLibrary: std,
+		Tags: append([]string(nil), c.Tags...), Modules: mods}
 }
 
 // mergeInventories combines components into one inventory named name. A
@@ -72,6 +84,11 @@ func mergeInventories(name string, invs []*Inventory) *Inventory {
 		out.Artefacts = append(out.Artefacts, inv.Artefacts...)
 		for _, p := range inv.Platforms {
 			out.Platforms = append(out.Platforms, inv.Component+":"+p)
+		}
+		for _, t := range inv.Tags {
+			if !contains(out.Tags, t) {
+				out.Tags = append(out.Tags, t)
+			}
 		}
 		out.StandardLibrary = inv.StandardLibrary
 		for _, m := range inv.Modules {
@@ -90,6 +107,7 @@ func mergeInventories(name string, invs []*Inventory) *Inventory {
 	}
 	sort.Strings(out.Artefacts)
 	sort.Strings(out.Platforms)
+	sort.Strings(out.Tags)
 	for _, m := range out.Modules {
 		sort.Strings(m.Platforms)
 	}
@@ -116,7 +134,11 @@ func (inv *Inventory) noticesBytes() []byte {
 
 	w("Third-party software notices: VirtRigaud %s\n\n", inv.Component)
 	w("This file covers: %s.\n", strings.Join(inv.Artefacts, ", "))
-	w("Build configurations: %s.\n\n", strings.Join(inv.Platforms, ", "))
+	w("Build configurations: %s.\n", strings.Join(inv.Platforms, ", "))
+	if len(inv.Tags) > 0 {
+		w("Build tags: %s. These are development builds, not release artefacts.\n", strings.Join(inv.Tags, ", "))
+	}
+	w("\n")
 	w("VirtRigaud is licensed under the Apache License, Version 2.0. The\n")
 	w("artefacts above also contain the third-party Go modules listed below, each\n")
 	w("under its own licence. This file reproduces the licence, notice and patent\n")
@@ -136,6 +158,9 @@ func (inv *Inventory) noticesBytes() []byte {
 		}
 	}
 	w("\n")
+	if len(inv.Components) > 0 || len(inv.Excluded) > 0 {
+		inv.renderComponents(w)
+	}
 
 	type text struct {
 		content []byte
@@ -159,6 +184,23 @@ func (inv *Inventory) noticesBytes() []byte {
 		for _, f := range m.Files {
 			if f.Kind != KindNotice {
 				add(m.key(), f)
+			}
+		}
+	}
+	for _, c := range inv.Components {
+		for _, f := range c.Files {
+			if f.Kind != KindNotice {
+				add(c.Name+" "+c.Version, f)
+			}
+		}
+		if c.Crates == nil {
+			continue
+		}
+		for _, cr := range c.Crates.Crates {
+			for _, f := range cr.Files {
+				if f.Kind != KindNotice {
+					add(c.Name+" "+c.Version+", crate "+cr.key(), f)
+				}
 			}
 		}
 	}
@@ -191,10 +233,101 @@ func (inv *Inventory) noticesBytes() []byte {
 			}
 		}
 	}
+	emit := func(owner string, f LegalFile) {
+		if f.Kind != KindNotice {
+			return
+		}
+		notices++
+		w("\n%s\n%s: %s\n%s\n\n", ruleLight, owner, f.Path, ruleLight)
+		b.Write(f.content)
+		if len(f.content) > 0 && f.content[len(f.content)-1] != '\n' {
+			b.WriteByte('\n')
+		}
+	}
+	for _, c := range inv.Components {
+		for _, f := range c.Files {
+			emit(c.Name+" "+c.Version, f)
+		}
+		if c.Crates == nil {
+			continue
+		}
+		for _, cr := range c.Crates.Crates {
+			for _, f := range cr.Files {
+				emit(c.Name+" "+c.Version+", crate "+cr.key(), f)
+			}
+		}
+	}
 	if notices == 0 {
 		w("\nNone of the modules above ships a NOTICE file.\n")
 	}
 	return b.Bytes()
+}
+
+// renderComponents writes the index of the non-Go components: what each
+// is and where it comes from, the Rust packages of a crate list, the
+// programs not included and the conditions of the licences used.
+func (inv *Inventory) renderComponents(w func(string, ...any)) {
+	w("%s\nOther components\n%s\n\n", ruleHeavy, ruleHeavy)
+	w("These artefacts also contain the following components that are not Go\n")
+	w("modules. Their licence and notice files are reproduced below with the Go\n")
+	w("modules' texts.\n\n")
+	for _, c := range inv.Components {
+		w("%s %s (%s)\n", c.Name, c.Version, strings.Join(c.Licenses, ", "))
+		w("    in: %s\n", strings.Join(c.Artefacts, "; "))
+		if c.SHA256 != "" {
+			w("    upstream: %s (sha256 %s)\n", c.Upstream, c.SHA256)
+		} else {
+			w("    upstream: %s\n", c.Upstream)
+		}
+		w("    source code: %s\n", c.SourceCode)
+		if c.Note != "" {
+			w("    %s\n", c.Note)
+		}
+		for _, f := range c.Files {
+			w("    %s from %s\n", f.Path, f.URL)
+		}
+		w("\n")
+	}
+	for _, c := range inv.Components {
+		if c.Crates == nil {
+			continue
+		}
+		w("%s\nRust packages of %s %s\n%s\n\n", ruleLight, c.Name, c.Version, ruleLight)
+		w("Every package of the Cargo.lock at %s\n", c.Crates.Lock.URL)
+		w("(sha256 %s). The list is the whole lockfile, so it also names\n", c.Crates.Lock.SHA256)
+		w("packages that the x86-64 Linux build does not compile in. Declared licences\n")
+		w("are the packages' own (Cargo.toml); the reproduced texts are authoritative.\n\n")
+		w("Workspace members, under the licence of %s: %s.\n\n", c.Name, strings.Join(c.Crates.Workspace, ", "))
+		for _, cr := range c.Crates.Crates {
+			w("%s %s (%s)\n", cr.Name, cr.Version, cr.License)
+			if cr.Source != cratesIOSource {
+				w("    source: %s\n", cr.Source)
+			}
+			if cr.Repository != "" {
+				w("    the published package ships no licence file; repository/ files from %s\n", cr.Repository)
+			}
+		}
+		w("\n")
+	}
+	if len(inv.Excluded) > 0 {
+		w("%s\nNot included\n%s\n\n", ruleLight, ruleLight)
+		for _, e := range inv.Excluded {
+			w("%s: %s\n", e.Name, e.Reason)
+		}
+		w("\n")
+	}
+	if len(inv.Conditions) > 0 {
+		ids := make([]string, 0, len(inv.Conditions))
+		for id := range inv.Conditions {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		w("%s\nLicence conditions\n%s\n\n", ruleLight, ruleLight)
+		for _, id := range ids {
+			w("%s: %s\n", id, inv.Conditions[id])
+		}
+		w("\n")
+	}
 }
 
 // write stores the notices, the inventory and the project licence in dir.

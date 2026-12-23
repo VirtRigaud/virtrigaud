@@ -5,6 +5,32 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-22 21:00] - Development attribution: the Rust runtime of Cloud Hypervisor, stricter crate checks
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/third-party-notices/host-components.json`, `rust-std-crates.json`, `texts/`: the Rust runtime that the upstream Cloud Hypervisor v55.0 binary links and no `Cargo.lock` of Cloud Hypervisor lists. The entries are the Rust 1.89.0 standard library (with every package of its `library/Cargo.lock`, 35 packages and 18 workspace members, and the `compiler_builtins` licence), musl 1.2.3 from Rust's x86_64-unknown-linux-musl target, and LLVM libunwind. They are taken from upstream's release workflow, Rust's build scripts at the tag and the binary's `.comment` section; what could not be determined is stated in the records.
+- `host-components.json` (`licenseStatements`): the three `r-efi` packages, whose only legal file is an `AUTHORS` file that states their licence, are accepted by name with the reason. A stale entry is refused.
+
+### Changed
+- `hack/third-party-notices/cargo.go`, `host.go`: a crate's `AUTHORS` and `COPYRIGHT` files are notices and no longer count as its licence file. A crate that declares `A AND B` needs a licence file matching each operand. A crate archive with more than 64 legal files is refused.
+- `hack/third-party-notices/update-cloud-hypervisor-crates.sh`:
+  - It also regenerates the standard library's crate list.
+  - It resolves a relative download directory against the caller's directory.
+  - It refuses a git package file pinned at a commit other than the locked one.
+  - It replaces the committed lists and texts only after both are generated.
+- `docs/licensing.md`: the Rust runtime entries. The claim of completeness now covers every package of the two lockfiles plus the runtime entries.
+- `hack/verify-dev-notices.sh`, `.github/workflows/ci.yml`, `Makefile`: the attribution check takes the preview programs from the development test job's reproducibility build (`PREVIEW_DIR`) and runs from the workflow. The Makefile targets are removed, because the Makefile must never run the preview build.
+
+### Why
+An independent review found that the upstream static binary also contains the Rust standard library, musl and libunwind of its toolchain. It also found that notice files could stand in for a licence text.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-22 20:00] - Development-artefact tag list, classifier and release-path guards
 **Author:** @wrkode (William Rizzo)
 
@@ -44,6 +70,31 @@ Development-preview artefacts will be published through a separate workflow with
 
 ### Why
 A development build that cannot be rebuilt to the same bytes cannot be verified by the people who run it. Two builds of one commit, in two directories with separate build caches, gave identical digests for all five programs.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-22 18:00] - Third-party attribution for the development builds and the host bundle components
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/third-party-notices/components.go`: development components `manager-dev`, `provider-cloudhypervisor-dev`, `cli-dev`, `authority-signer-dev` and `agent-dev` (`vrtg-agent`, `vrtg-helper`), attributed for linux/amd64 without cgo and with the development build tag. `generate -aggregate dev` writes their union.
+- `hack/third-party-notices/host.go`, `host-components.json`, `texts/host/`: the reviewed record of the host bundle's non-Go components (musl 1.2.6, libgcc, Cloud Hypervisor v55.0, the CloudHv EDK II firmware `ch-13b4963ec4`, and the OpenSSL 3.5.1 and LZMA SDK 19.00 code compiled into it), with upstream files, pinned digests, source locations and licence texts stored by SHA-256. The dev aggregate includes them, lists `qemu-img`, `ch-remote` and the Linux kernel headers as not included, and states the licence conditions that apply (MPL-2.0 source availability, the GCC Runtime Library Exception). Generation refuses a changed text, a component or crate without a licence file, and a licence that is not in the record's accepted list.
+- `hack/third-party-notices/cargo.go`, `update-cloud-hypervisor-crates.sh`, `cloud-hypervisor-crates.json`, `texts/cloud-hypervisor-crates/`: a `crates` command and its update script, which attribute every package of the Cloud Hypervisor v55.0 `Cargo.lock` (264 packages and 25 workspace members) from crates.io archives accepted only with their `Cargo.lock` checksums, plus pinned upstream licence files for the one git package and the five packages that ship none.
+- `hack/verify-dev-notices.sh`, `.github/workflows/ci.yml`: the development test job (no make target: the Makefile never builds a development program) generates the dev attribution twice, compares the outputs, and checks every preview program and the host helper against it with `check-binary`.
+- `hack/third-party-notices/dev_test.go`, `testdata/dev-aggregate.golden`: a golden dev aggregate; `check-binary` accepts a development binary only against an inventory collected with its build tag; the record's pins match the launcher profile, `hack/cloud-hypervisor-static.sh`, `hack/launcher-toolchain.sh` and the update script; no stored text is unreferenced; licence expression, Cargo.lock and crate archive handling, and the record's refusals.
+
+### Changed
+- `hack/third-party-notices/main.go`, `collect.go`, `render.go`: components may carry build tags; `classify` (`make verify-notices`) also runs go-licenses over the development components. The release attribution output is byte-identical to before.
+- `hack/third-party-notices/licenses.json`: `github.com/godbus/dbus/v5` (BSD-2-Clause) and `go.etcd.io/bbolt` (MIT), which only development builds compile in.
+- `.pre-commit-config.yaml`, `hack/third-party-notices/texts/.gitattributes`: licence texts are kept byte for byte (no whitespace or line-ending rewriting).
+- `docs/licensing.md`: new section "Development builds".
+
+### Why
+The development artefacts of the Cloud Hypervisor preview (binaries, images and the host bundle with the upstream Cloud Hypervisor binary and firmware) need third-party attribution before any of them is distributed. Release artefacts and their attribution are unchanged; `qemu-img` stays unbundled.
 
 ### Impact
 - [ ] Breaking change

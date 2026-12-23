@@ -1,0 +1,285 @@
+{
+  "schema": 1,
+  "accepted": [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-2-Clause-Patent",
+    "BSD-3-Clause",
+    "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "ISC",
+    "LicenseRef-LZMA-SDK-public-domain",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib"
+  ],
+  "conditions": {
+    "GPL-3.0-or-later WITH GCC-exception-3.1": "libgcc is licensed under the GPL version 3 or later with the GCC Runtime Library Exception, version 3.1; both texts are reproduced below and the exception's conditions are those of COPYING.RUNTIME.",
+    "LicenseRef-LZMA-SDK-public-domain": "the LZMA SDK 19.00, on which the firmware's LZMA decompression library is based, was placed in the public domain by its author (LZMA-SDK-README.txt, reproduced below).",
+    "MPL-2.0": "MPL-2.0 section 3.2 requires that Covered Software distributed in Executable Form is also made available in Source Code Form; the source of each MPL-2.0 package listed above is its crates.io archive at the version and checksum the Cargo.lock pins (https://static.crates.io/crates/<name>/<name>-<version>.crate)."
+  },
+  "components": [
+    {
+      "name": "musl",
+      "version": "1.2.6",
+      "artefacts": [
+        "host bundle /usr/lib/virtrigaud/vrtg-launcher (statically linked C library)"
+      ],
+      "licenses": [
+        "MIT"
+      ],
+      "upstream": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+      "sha256": "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
+      "pin": "hack/launcher-toolchain.sh",
+      "sourceCode": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+      "note": "The launcher is a static PIE linked against this musl build; COPYRIGHT also names the files musl takes under other permissive terms.",
+      "files": [
+        {
+          "path": "COPYRIGHT",
+          "kind": "license",
+          "sha256": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b",
+          "url": "https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.6"
+        }
+      ]
+    },
+    {
+      "name": "libgcc",
+      "version": "build host GCC",
+      "artefacts": [
+        "host bundle /usr/lib/virtrigaud/vrtg-launcher (runtime support routines the GCC driver links in, if any)"
+      ],
+      "licenses": [
+        "GPL-3.0-or-later WITH GCC-exception-3.1"
+      ],
+      "upstream": "libgcc.a of the build host's GCC, through the musl-gcc wrapper of hack/launcher-toolchain.sh",
+      "sourceCode": "https://gcc.gnu.org/",
+      "note": "The GCC version is the build host's and is not pinned; the texts below are those of GCC 13.3.0. libatomic is not linked.",
+      "files": [
+        {
+          "path": "COPYING3",
+          "kind": "license",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+          "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-13.3.0/COPYING3"
+        },
+        {
+          "path": "COPYING.RUNTIME",
+          "kind": "license",
+          "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+          "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-13.3.0/COPYING.RUNTIME"
+        }
+      ]
+    },
+    {
+      "name": "cloud-hypervisor",
+      "version": "55.0",
+      "artefacts": [
+        "host bundle /usr/lib/virtrigaud/runtimes/cloud-hypervisor/55.0/cloud-hypervisor (the upstream static x86-64 release binary, unmodified)"
+      ],
+      "licenses": [
+        "Apache-2.0",
+        "BSD-3-Clause"
+      ],
+      "upstream": "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static",
+      "sha256": "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59",
+      "pin": "internal/agent/launcher/profile/cloudhypervisor.go",
+      "sourceCode": "https://github.com/cloud-hypervisor/cloud-hypervisor/tree/v55.0 (commit 96bd3afd6d618102dcd4ca4782276468bb62f3ab)",
+      "note": "Not built here. Upstream's release workflow (.github/workflows/release.yaml at the tag) builds cloud-hypervisor-static for the x86_64-unknown-linux-musl target with --features mshv and the Rust 1.89.0 toolchain, through houseabsolute/actions-rust-cross (whether that ran cargo or cross is not recorded there). The project's own crates are under Apache-2.0 AND BSD-3-Clause; the packages of its Cargo.lock are listed below with their own licences. The binary also contains the Rust runtime (rust-std, rust-musl and llvm-libunwind below), which no Cargo.lock lists. Its .comment section also names GCC (Ubuntu 15.2.0-16ubuntu1) 15.2.0, the C compiler of the build machine (used, for example, by build scripts that compile C or assembly such as ring's); whether that compiler's libgcc is linked in is not determined.",
+      "files": [
+        {
+          "path": "LICENSES/Apache-2.0.txt",
+          "kind": "license",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "url": "https://raw.githubusercontent.com/cloud-hypervisor/cloud-hypervisor/96bd3afd6d618102dcd4ca4782276468bb62f3ab/LICENSES/Apache-2.0.txt"
+        },
+        {
+          "path": "LICENSES/BSD-3-Clause.txt",
+          "kind": "license",
+          "sha256": "a6d3ebd1c2f37d4fd83d0676621f695fc0cc2d8c6e646cdbb831b46e0650c208",
+          "url": "https://raw.githubusercontent.com/cloud-hypervisor/cloud-hypervisor/96bd3afd6d618102dcd4ca4782276468bb62f3ab/LICENSES/BSD-3-Clause.txt"
+        }
+      ],
+      "cratesFile": "cloud-hypervisor-crates.json"
+    },
+    {
+      "name": "rust-std",
+      "version": "1.89.0",
+      "artefacts": [
+        "host bundle cloud-hypervisor (the Rust standard library, core, alloc, compiler_builtins and their dependencies, statically linked by the upstream build)"
+      ],
+      "licenses": [
+        "MIT",
+        "Apache-2.0",
+        "Apache-2.0 WITH LLVM-exception"
+      ],
+      "upstream": "the x86_64-unknown-linux-musl standard library of Rust 1.89.0 (the binary's .comment section names rustc 1.89.0 (29483883e 2025-08-04))",
+      "pin": "hack/third-party-notices/update-cloud-hypervisor-crates.sh",
+      "sourceCode": "https://github.com/rust-lang/rust/tree/1.89.0 (commit 29483883eed69d5fb4db01964cdf2af4d86e9cb2)",
+      "note": "Rust is MIT OR Apache-2.0 except as COPYRIGHT notes. compiler_builtins 0.1.160, a workspace member below, declares MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0) (library/compiler-builtins/LICENSE.txt). The crate list is every package of library/Cargo.lock at the tag, so it also names packages for other targets (Windows, SGX, UEFI, WASI).",
+      "files": [
+        {
+          "path": "COPYRIGHT",
+          "kind": "notice",
+          "sha256": "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af",
+          "url": "https://raw.githubusercontent.com/rust-lang/rust/29483883eed69d5fb4db01964cdf2af4d86e9cb2/COPYRIGHT"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "kind": "license",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "url": "https://raw.githubusercontent.com/rust-lang/rust/29483883eed69d5fb4db01964cdf2af4d86e9cb2/LICENSE-APACHE"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "kind": "license",
+          "sha256": "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1",
+          "url": "https://raw.githubusercontent.com/rust-lang/rust/29483883eed69d5fb4db01964cdf2af4d86e9cb2/LICENSE-MIT"
+        },
+        {
+          "path": "library/compiler-builtins/LICENSE.txt",
+          "kind": "license",
+          "sha256": "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b",
+          "url": "https://raw.githubusercontent.com/rust-lang/rust/29483883eed69d5fb4db01964cdf2af4d86e9cb2/library/compiler-builtins/LICENSE.txt"
+        }
+      ],
+      "cratesFile": "rust-std-crates.json"
+    },
+    {
+      "name": "rust-musl",
+      "version": "1.2.3",
+      "artefacts": [
+        "host bundle cloud-hypervisor (the C library and start files of Rust's self-contained x86_64-unknown-linux-musl target, statically linked by the upstream build)"
+      ],
+      "licenses": [
+        "MIT"
+      ],
+      "upstream": "https://musl.libc.org/releases/musl-1.2.3.tar.gz",
+      "sha256": "7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4",
+      "pin": "Rust 1.89.0 src/ci/docker/scripts/musl-toolchain.sh (MUSL_VER=1.2.3, musl-cross-make commit fe915821b652a7fa37b34a596f47d8e20bc72338, whose hashes/musl-1.2.3.tar.gz.sha1 matches this file)",
+      "sourceCode": "https://musl.libc.org/releases/musl-1.2.3.tar.gz",
+      "note": "The version is that of Rust's build scripts at the tag (src/ci/docker/host-x86_64/dist-x86_64-musl builds the target with musl-toolchain.sh). This assumes the upstream build linked the musl that Rust ships for the target (rustc's self-contained linking); it could instead have used a musl of the build machine (the workflow installs Ubuntu's musl-tools), the binary does not record the musl version, and whether Rust patched musl in this build path is not stated in musl-toolchain.sh. The binary's .comment section names GCC (GNU) 9.4.0; which objects it comes from is not determined.",
+      "files": [
+        {
+          "path": "COPYRIGHT",
+          "kind": "license",
+          "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
+          "url": "https://musl.libc.org/releases/musl-1.2.3.tar.gz (musl-1.2.3/COPYRIGHT)"
+        }
+      ]
+    },
+    {
+      "name": "llvm-libunwind",
+      "version": "Rust 1.89.0 src/llvm-project (commit 9b1bf4cf041c1c1fe62cf03891ac90431615e780)",
+      "artefacts": [
+        "host bundle cloud-hypervisor (the libunwind.a of Rust's self-contained x86_64-unknown-linux-musl target, statically linked by the upstream build)"
+      ],
+      "licenses": [
+        "Apache-2.0 WITH LLVM-exception"
+      ],
+      "upstream": "libunwind of the rust-lang/llvm-project submodule of Rust 1.89.0, as built by Rust's release build for the target",
+      "sourceCode": "https://github.com/rust-lang/llvm-project/tree/9b1bf4cf041c1c1fe62cf03891ac90431615e780/libunwind",
+      "note": "The binary contains libunwind symbol names. LICENSE.TXT also carries the legacy libunwind licence (University of Illinois/NCSA or MIT, at the user's choice) for code contributed before the relicensing. Like rust-musl, this assumes the upstream build linked the libunwind that Rust ships for the target.",
+      "files": [
+        {
+          "path": "libunwind/LICENSE.TXT",
+          "kind": "license",
+          "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+          "url": "https://raw.githubusercontent.com/rust-lang/llvm-project/9b1bf4cf041c1c1fe62cf03891ac90431615e780/libunwind/LICENSE.TXT"
+        }
+      ]
+    },
+    {
+      "name": "cloud-hypervisor-firmware",
+      "version": "ch-13b4963ec4",
+      "artefacts": [
+        "host bundle /usr/lib/virtrigaud/runtimes/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd (the upstream release file, unmodified)"
+      ],
+      "licenses": [
+        "BSD-2-Clause-Patent",
+        "MIT"
+      ],
+      "upstream": "https://github.com/cloud-hypervisor/edk2/releases/download/ch-13b4963ec4/CLOUDHV.fd",
+      "sha256": "f46ebc32e6b32fb58b83e10e9bf89df5ea7f103b4f8fc3999b6557b513d62b4e",
+      "pin": "internal/agent/launcher/profile/cloudhypervisor.go",
+      "sourceCode": "https://github.com/cloud-hypervisor/edk2/tree/ch-13b4963ec4 (commit 13b4963ec478ce891f9833536c1ffe82f3b2c1a6, with its git submodules)",
+      "note": "EDK II CloudHv firmware, built upstream by OvmfPkg/build.sh -p OvmfPkg/CloudHv/CloudHvX64.dsc -a X64 -b DEBUG (the fork's release workflow). OvmfPkg/License.txt names the OvmfPkg files under MIT (the Xen headers and XenBusDxe); the image contains the Xen reset vector module. Of the submodules, the build compiles in OpenSSL (BaseCryptLib, used by the iSCSI driver); the other submodule libraries (Brotli, Oniguruma, libfdt, MIPI SyS-T, Mbed TLS, libspdm, jansson) are not referenced by the CloudHvX64 platform or flash description.",
+      "files": [
+        {
+          "path": "License.txt",
+          "kind": "license",
+          "sha256": "50ce20c9cfdb0e19ee34fe0a51fc0afe961f743697b068359ab2f862b494df80",
+          "url": "https://raw.githubusercontent.com/cloud-hypervisor/edk2/13b4963ec478ce891f9833536c1ffe82f3b2c1a6/License.txt"
+        },
+        {
+          "path": "OvmfPkg/License.txt",
+          "kind": "license",
+          "sha256": "7e194e33a79425bfdc3814511b0bddb58823c90ddc95dfb54e8a9a23f4a7dc0a",
+          "url": "https://raw.githubusercontent.com/cloud-hypervisor/edk2/13b4963ec478ce891f9833536c1ffe82f3b2c1a6/OvmfPkg/License.txt"
+        }
+      ]
+    },
+    {
+      "name": "openssl",
+      "version": "3.5.1",
+      "artefacts": [
+        "host bundle CLOUDHV.fd (compiled into the firmware's cryptographic library)"
+      ],
+      "licenses": [
+        "Apache-2.0"
+      ],
+      "upstream": "the CryptoPkg/Library/OpensslLib/openssl submodule of the firmware source",
+      "sourceCode": "https://github.com/openssl/openssl/tree/aea7aaf2abb04789f5868cbabec406ea43aa84bf",
+      "note": "Version from the submodule's VERSION.dat.",
+      "files": [
+        {
+          "path": "LICENSE.txt",
+          "kind": "license",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+          "url": "https://raw.githubusercontent.com/openssl/openssl/aea7aaf2abb04789f5868cbabec406ea43aa84bf/LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "name": "lzma-sdk",
+      "version": "19.00",
+      "artefacts": [
+        "host bundle CLOUDHV.fd (the firmware's LZMA decompression library, MdeModulePkg/Library/LzmaCustomDecompressLib)"
+      ],
+      "licenses": [
+        "LicenseRef-LZMA-SDK-public-domain"
+      ],
+      "upstream": "MdeModulePkg/Library/LzmaCustomDecompressLib of the firmware source",
+      "sourceCode": "https://github.com/cloud-hypervisor/edk2/tree/ch-13b4963ec4/MdeModulePkg/Library/LzmaCustomDecompressLib",
+      "note": "Part of the EDK II tree, not a submodule.",
+      "files": [
+        {
+          "path": "MdeModulePkg/Library/LzmaCustomDecompressLib/LZMA-SDK-README.txt",
+          "kind": "license",
+          "sha256": "4f872a23afb2c30182182d639bcef958f7cdee84c86689645e4279c13423bdaf",
+          "url": "https://raw.githubusercontent.com/cloud-hypervisor/edk2/13b4963ec478ce891f9833536c1ffe82f3b2c1a6/MdeModulePkg/Library/LzmaCustomDecompressLib/LZMA-SDK-README.txt"
+        }
+      ]
+    }
+  ],
+  "excluded": [
+    {
+      "name": "qemu-img",
+      "reason": "not in any development artefact: its redistribution has not been reviewed. The prebuilt launcher carries no qemu-img digest, so its qemu-img profiles refuse every file and the prebuilt host bundle supports raw images only; build qemu-img, the launcher and the helper from the tag's source for qcow2 (docs/per-host-agent-development.md)."
+    },
+    {
+      "name": "ch-remote",
+      "reason": "not in the host bundle: the agent drives Cloud Hypervisor through its API socket."
+    },
+    {
+      "name": "Linux kernel headers",
+      "reason": "not compiled into the launcher: it includes musl's headers only, no <linux/...> header. Rust packages generated from kernel headers (for example kvm-bindings) are attributed under their own licences in the Cloud Hypervisor crate list."
+    }
+  ],
+  "licenseStatements": {
+    "r-efi@5.3.0": "the package ships only AUTHORS, which states its licence (MIT OR Apache-2.0 OR LGPL-2.1-or-later), reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1 license headers, and names the copyright holders; its repository at the recorded commit has no other licence file. A UEFI-only package of the Rust standard library's lockfile.",
+    "r-efi-alloc@2.1.0": "the package ships only AUTHORS, which states its licence (MIT OR Apache-2.0 OR LGPL-2.1-or-later), reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1 license headers, and names the copyright holders; its repository at the recorded commit has no other licence file. A UEFI-only package of the Rust standard library's lockfile.",
+    "r-efi@6.0.0": "the package ships only AUTHORS, which states its licence (MIT OR Apache-2.0 OR LGPL-2.1-or-later), reproduces the MIT permission notice and the Apache-2.0 and LGPL-2.1 license headers, and names the copyright holders; its repository at the recorded commit has no other licence file. A UEFI-target package of the Cloud Hypervisor lockfile."
+  }
+}

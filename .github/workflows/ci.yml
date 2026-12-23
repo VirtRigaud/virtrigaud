@@ -147,6 +147,15 @@ jobs:
       - name: Build and test the host helper without cgo
         run: make build-helper test-helper-nocgo
 
+      # The attribution of the development builds: generated twice with
+      # identical output, and every development binary (the preview programs
+      # of the reproducibility build above and the helper built above)
+      # checked against it (docs/licensing.md).
+      - name: Check the development builds' third-party attribution
+        env:
+          PREVIEW_DIR: ${{ runner.temp }}/repro-out-a
+        run: ./hack/verify-dev-notices.sh bin/vrtg-helper
+
       # The pinned source tarballs of the launcher toolchain and the static
       # qemu-img, kept between runs so that an unreachable upstream host
       # (musl.libc.org, zlib.net, ...) does not fail the job. The cache holds

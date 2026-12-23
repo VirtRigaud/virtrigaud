@@ -198,6 +198,176 @@ oras copy --platform linux/amd64 \
 python3 -I hack/inspect-image.py kubectl ./kubectl
 ```
 
+## Development builds
+
+The development builds of a technology preview (built with
+[`hack/build-dev-preview.sh`](../hack/build-dev-preview.sh) and the host
+helper build) are not release artefacts, and nothing above changes for the
+release. They have their own attribution, which covers both the Go code
+compiled into them and the components of the per-host agent's host bundle
+that are not Go modules. No workflow publishes development artefacts yet;
+the attribution is generated and checked so that it exists before any of them
+is distributed.
+
+### Development components
+
+| Component | Programs | Distributed as |
+|-----------|----------|----------------|
+| `manager-dev` | `cmd/manager` | `manager-dev-linux-amd64`, development image `virtrigaud-dev/manager` |
+| `provider-cloudhypervisor-dev` | `cmd/provider-cloudhypervisor` | `provider-cloudhypervisor-dev-linux-amd64`, development image `virtrigaud-dev/provider-cloudhypervisor` |
+| `cli-dev` | `cmd/vrtg` | `vrtg-dev-linux-amd64` |
+| `authority-signer-dev` | `cmd/vrtg-authority-signer` | `vrtg-authority-signer-dev-linux-amd64` |
+| `agent-dev` | `cmd/vrtg-agent`, `cmd/vrtg-helper` | `vrtg-agent-dev-linux-amd64`; both in the host bundle |
+
+Each is attributed for `linux/amd64` without cgo and with the development
+build tag, so modules that only the development code imports are included.
+The dev aggregate is their union plus the host bundle's other components:
+
+```bash
+go run ./hack/third-party-notices generate -o dist/third-party-dev -aggregate dev   # <component>/ and dev/
+hack/verify-dev-notices.sh [bin/vrtg-helper]   # generate twice, compare, and check the development binaries
+```
+
+No make target runs these: the Makefile never builds a development program.
+
+`dev/` holds the same three files as a release location (`THIRD_PARTY_NOTICES`,
+`third-party-components.json`, `LICENSE`). A development pipeline is meant to
+publish them as `THIRD_PARTY_NOTICES-dev` and `third-party-components-dev.json`
+and to ship them in the host bundle; neither exists yet.
+
+Go modules of the development builds go through the same review record
+(`licenses.json`) as the release ones. `make verify-notices` runs go-licenses
+over the development components too, with their build tag.
+`hack/verify-dev-notices.sh`, which runs in the *Test (development build)* CI
+job, checks every preview program with `check-binary`, using the output of
+that job's reproducibility build (`PREVIEW_DIR`), together with the host
+helper built in the same job. A module compiled into a development binary but
+not attributed fails the job. Without `PREVIEW_DIR`, the script builds the
+programs itself, which needs a clone: in a linked worktree,
+`hack/build-dev-preview.sh` refuses the unstamped binaries.
+
+### Components that are not Go modules
+
+[`hack/third-party-notices/host-components.json`](../hack/third-party-notices/host-components.json)
+is the reviewed record of the other components of the host bundle. For each
+one it records what it is, where in the bundle it is, the upstream file and
+its pinned SHA-256, where its source code is, its licences and its licence
+files, each with the URL it was taken from. The licence texts are stored
+under `hack/third-party-notices/texts/`, named by their SHA-256, and
+generation refuses a text whose content does not match its name.
+
+| Component | Where | Licences |
+|-----------|-------|----------|
+| musl 1.2.6 | statically linked into `vrtg-launcher` (pinned in [`hack/launcher-toolchain.sh`](../hack/launcher-toolchain.sh)) | MIT |
+| libgcc | runtime routines the GCC driver links into `vrtg-launcher`, if the program uses any | GPL-3.0-or-later WITH GCC-exception-3.1 |
+| Cloud Hypervisor v55.0 | the upstream static release binary, unmodified | Apache-2.0, BSD-3-Clause, plus the Rust packages below |
+| Rust 1.89.0 standard library | linked into the Cloud Hypervisor binary (`std`, `core`, `alloc`, `compiler_builtins` and their dependencies) | MIT OR Apache-2.0; `compiler_builtins` MIT AND Apache-2.0 WITH LLVM-exception |
+| musl 1.2.3 (Rust's x86_64-unknown-linux-musl target) | linked into the Cloud Hypervisor binary | MIT |
+| LLVM libunwind (Rust 1.89.0's `src/llvm-project`) | linked into the Cloud Hypervisor binary | Apache-2.0 WITH LLVM-exception |
+| CloudHv EDK II firmware `ch-13b4963ec4` | the upstream `CLOUDHV.fd`, unmodified | BSD-2-Clause-Patent, MIT |
+| OpenSSL 3.5.1 | compiled into the firmware (its cryptographic library, used by the iSCSI driver) | Apache-2.0 |
+| LZMA SDK 19.00 | compiled into the firmware (LZMA decompression) | public domain |
+
+The pins in the record are checked against the ones the code uses (the
+Cloud Hypervisor and firmware digests of the launcher profile, the musl pin
+of the toolchain script) by the tests of `hack/third-party-notices`.
+
+The firmware's entry comes from its build description at the pinned commit:
+the fork's release workflow builds `OvmfPkg/CloudHv/CloudHvX64.dsc`, which,
+of the EDK II submodules, compiles in OpenSSL only. Brotli, Oniguruma,
+libfdt, MIPI SyS-T, Mbed TLS, libspdm and jansson are not referenced by that
+platform.
+
+Facts a reviewer should know about these components:
+
+- libgcc comes from the build host's GCC, whose version is not pinned. The
+  record reproduces the GCC 13.3.0 licence texts. libatomic is not linked.
+- Four Rust packages are under MPL-2.0 only: `epoll`, `fdt` and `option-ext`
+  in the Cloud Hypervisor lockfile, and `fortanix-sgx-abi` (an SGX-target
+  package) in the standard library's.
+  MPL-2.0 requires the source of the covered files to be available to
+  recipients of the executable; the record's conditions point to their
+  crates.io archives at the versions the Cargo.lock pins.
+- The accepted licence list of the record is separate from the Go list and
+  includes BSD-2-Clause-Patent, MPL-2.0, GPL-3.0-or-later WITH
+  GCC-exception-3.1 and the LZMA SDK's public-domain dedication. Whether the
+  host bundle redistributes the upstream Cloud Hypervisor binary and firmware
+  at all is a maintainer decision that is still open; the attribution is
+  ready for the case where it does.
+
+Not included, and listed as such in the notices: `qemu-img` (its
+redistribution has not been reviewed; the prebuilt launcher carries no
+qemu-img digest, so the prebuilt bundle supports raw images only, see
+[the static qemu-img and its profiles](per-host-agent-development.md#the-static-qemu-img-and-its-profiles-development-builds)),
+`ch-remote` and the Linux kernel headers (the launcher includes musl's
+headers only).
+
+The Rust runtime entries come from upstream's release workflow at the tag,
+which builds `cloud-hypervisor-static` for `x86_64-unknown-linux-musl` with
+the Rust 1.89.0 toolchain, and from the binary's `.comment` section, which
+names `rustc 1.89.0 (29483883e 2025-08-04)`. The musl version is the one
+Rust's own build scripts at that tag use for the target. The binary does not
+record it, so the entry assumes the build linked the musl and libunwind that
+Rust ships for the target. The records say what could not be determined: for
+example, the `.comment` section also names the build machine's GCC 15.2.0,
+and whether that GCC's libgcc is linked in is not determined.
+
+### The Rust packages of Cloud Hypervisor
+
+[`hack/third-party-notices/cloud-hypervisor-crates.json`](../hack/third-party-notices/cloud-hypervisor-crates.json)
+lists every package of the `Cargo.lock` of the Cloud Hypervisor release tag,
+and
+[`hack/third-party-notices/rust-std-crates.json`](../hack/third-party-notices/rust-std-crates.json)
+every package of the Rust 1.89.0 `library/Cargo.lock` (the standard library's
+own dependencies). Each entry has its version, source, the checksum the
+`Cargo.lock` pins, the licence its `Cargo.toml` declares, and its licence and
+notice files (`AUTHORS` and `COPYRIGHT` files count as notices). Each list is
+the whole lockfile, so it also names packages that the x86-64 Linux build
+does not compile in (Windows, SGX and UEFI packages, for example). The Rust
+code of the binary is therefore covered by every package of the two
+lockfiles plus the Rust runtime entries above. Generation refuses a package:
+
+- without a licence file. A package whose only legal file is a notice that
+  states its licence needs an entry with a reason in `licenseStatements` of
+  `host-components.json`; the three `r-efi` packages have one;
+- whose declared licence cannot be met with the accepted list (an `OR` needs
+  one accepted operand, an `AND` all of them);
+- that declares an `AND` without a licence file whose text matches each
+  operand.
+
+The list is generated, not written by hand:
+
+```bash
+hack/third-party-notices/update-cloud-hypervisor-crates.sh /tmp/ch-crates
+```
+
+For each of the two lockfiles, the script works in three steps:
+
+1. It downloads the lockfile at its tag's commit and accepts it only with its
+   pinned SHA-256.
+2. It downloads every crates.io package with
+   [`hack/fetch-pinned.sh`](../hack/fetch-pinned.sh) and accepts it only with
+   the SHA-256 the lockfile pins for it.
+3. It reads the archives, without building or running anything.
+
+Some licence files come from the packages' upstream repositories at a pinned
+commit, each file pinned by SHA-256 in the script:
+
+- the one git package's files, from its locked commit (the script refuses a
+  pin at any other commit);
+- the files of the crates.io packages that ship none: five in the Cloud
+  Hypervisor lockfile and one in the standard library's.
+
+The notices say so for each of these packages. Both lists are generated in
+the download directory and replace the committed ones only when both
+succeed. When the Cloud Hypervisor pin moves:
+
+1. Update `CH_VERSION`, `CH_COMMIT` and `CH_LOCK_SHA256`.
+2. Update the Rust toolchain of its release workflow: `RUST_VERSION`,
+   `RUST_COMMIT` and `RUST_LOCK_SHA256`.
+3. Update the file pins.
+4. Run the script and review the diff.
+
 ## Helm charts
 
 The chart archives carry the repository `LICENSE` (`<chart>/LICENSE`) in

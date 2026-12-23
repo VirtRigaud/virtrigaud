@@ -358,6 +358,12 @@
       "Apache-2.0",
       "BSD-3-Clause",
       "MIT"
+    ],
+    "github.com/godbus/dbus/v5": [
+      "BSD-2-Clause"
+    ],
+    "go.etcd.io/bbolt": [
+      "MIT"
     ]
   }
 }
