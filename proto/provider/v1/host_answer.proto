@@ -905,8 +905,10 @@ message HostComponent {
   // state_reason qualifies state, from a closed set; empty when state is
   // READY.
   string state_reason = 3;
-  // observed_version is the version the agent read for the installed
-  // component (never by running it); empty when it found none.
+  // observed_version is the version of the installed component, never read
+  // by running it; empty when none was found. The version a manifest
+  // declares counts only when the component's files have the digests that
+  // manifest declares.
   string observed_version = 4;
   // declared_version is the version the manifest declares; empty when no
   // usable manifest declares the component.
@@ -924,7 +926,9 @@ message HostComponent {
   // the agent: 32 bytes; empty when the component has no such artifact.
   bytes artifact_sha256 = 9;
   // files are the component's files that the agent executes or loads,
-  // sorted by name, each name once, with the digests the agent computed.
+  // sorted by name, each name once, with the digests computed on the host:
+  // by the agent, or by its privileged helper for a file the agent cannot
+  // read.
   repeated ComponentFile files = 10;
 }
 
@@ -940,7 +944,7 @@ enum ComponentState {
   // COMPONENT_STATE_INCOMPATIBLE: present, but its version is outside
   // required_range.
   COMPONENT_STATE_INCOMPATIBLE = 3;
-  // COMPONENT_STATE_UNHEALTHY: present and compatible, but a check failed
+  // COMPONENT_STATE_UNHEALTHY: a check failed or could not be made
   // (state_reason says which).
   COMPONENT_STATE_UNHEALTHY = 4;
   // COMPONENT_STATE_UNMANIFESTED: present, but no manifest declares it.

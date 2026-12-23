@@ -100,7 +100,7 @@ verified the answer. False reasons:
 | `ManifestOriginNotAccepted` | A component is declared by a manifest from a directory that is not accepted |
 | `ComponentMissing` | A declared or required component is not present |
 | `ComponentIncompatible` | A component's version is outside the range the agent requires |
-| `ComponentUnhealthy` | A component failed a check on the host |
+| `ComponentUnhealthy` | A component failed a check on the host, or the check could not be made (`socket_unanswered`: the host helper gave no answer) |
 | `AllowListUnverified` | The configured allow-list could not be put in force (below) |
 | `AllowListNotConfigured` | The manager has no allow-list (fail closed) |
 | `DigestNotAllowListed` | A component's digests match no allow-list alternative for its version, or its version has no entry |
@@ -209,7 +209,9 @@ A reported component is `Allowed` only if its artifact digest equals an alternat
 (both absent for `"none"`), its file names are exactly the alternative's (no extra, none
 missing) and every file digest is equal. An entry with no matching alternative gives
 `NotAllowed`; no entry for the component and version gives `NotListed`; a component that
-reports no digest at all gives `NotChecked`. Every component named in `required` must be
+reports no digest at all gives `NotChecked`. A development agent's
+`cloud-hypervisor` has version `55.0` and the files `cloud-hypervisor` and `CLOUDHV.fd`
+(see [What is collected](per-host-agent-development.md#what-is-collected)). Every component named in `required` must be
 reported ready; an allow-list must require at least one component (so that a host
 reporting nothing cannot pass). Unknown fields, repeated entries or file names, malformed names, versions
 or digests, and files larger than 1 MiB are refused.
