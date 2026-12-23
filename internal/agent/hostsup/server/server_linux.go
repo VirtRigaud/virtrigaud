@@ -243,7 +243,12 @@ func New(o Options) (*Server, error) {
 // started.
 func (s *Server) Serve(ctx context.Context) error {
 	ln := s.o.Listener
-	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	stop := context.AfterFunc(ctx, func() {
+		if s.vmm != nil {
+			s.vmm.stopping.Store(true)
+		}
+		_ = ln.Close()
+	})
 	defer stop()
 	// The closer runs outside the wait group: a close blocked on a FUSE
 	// file cannot be cancelled. It ends when closeQ is closed below, once

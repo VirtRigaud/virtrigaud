@@ -136,6 +136,9 @@ type vmmBackend struct {
 	draining  atomic.Bool
 	drainOnce sync.Once
 	drain     chan struct{}
+	// stopping is set once the server's context ended (SIGTERM): it ends a
+	// CHECK_RUNTIME; no other verb reads it.
+	stopping atomic.Bool
 	// startGate is held shared by every start into a helper leaf and
 	// exclusively by KILL_HELPERS of every operation, so that no workload
 	// starts while all of them are killed.

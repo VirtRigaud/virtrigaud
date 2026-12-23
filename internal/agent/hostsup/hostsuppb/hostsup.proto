@@ -543,7 +543,8 @@ enum RuntimeFileReason {
   RUNTIME_FILE_REASON_MODE = 5;
   // RUNTIME_FILE_REASON_TOO_LARGE: over the size bound.
   RUNTIME_FILE_REASON_TOO_LARGE = 6;
-  // RUNTIME_FILE_REASON_CHANGED: the file changed while it was read.
+  // RUNTIME_FILE_REASON_CHANGED: the file's size or timestamps changed while
+  // it was read. Best effort: not every change shows in them.
   RUNTIME_FILE_REASON_CHANGED = 7;
   // RUNTIME_FILE_REASON_UNREADABLE: the file could not be opened or read.
   RUNTIME_FILE_REASON_UNREADABLE = 8;
@@ -557,8 +558,8 @@ enum RuntimeFileReason {
   // RUNTIME_FILE_REASON_HELPER_IDENTITY: the helper could not identify its
   // own binary at its start: every SPAWN is refused.
   RUNTIME_FILE_REASON_HELPER_IDENTITY = 11;
-  // RUNTIME_FILE_REASON_HELPER_DRAINING: the helper drains for a restart:
-  // SPAWN is refused until then.
+  // RUNTIME_FILE_REASON_HELPER_DRAINING is not sent: a helper that drains or
+  // stops answers the whole request BUSY (draining).
   RUNTIME_FILE_REASON_HELPER_DRAINING = 12;
 }
 
