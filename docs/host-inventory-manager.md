@@ -211,7 +211,10 @@ missing) and every file digest is equal. An entry with no matching alternative g
 `NotAllowed`; no entry for the component and version gives `NotListed`; a component that
 reports no digest at all gives `NotChecked`. A development agent's
 `cloud-hypervisor` has version `55.0` and the files `cloud-hypervisor` and `CLOUDHV.fd`
-(see [What is collected](per-host-agent-development.md#what-is-collected)). Every component named in `required` must be
+(see [What is collected](per-host-agent-development.md#what-is-collected)). For
+hosts installed from a [host bundle](per-host-agent-development.md#host-bundle-development-builds),
+`hack/verify-host-bundle.sh --allow-list` checks the bundle and prints its
+allow-list. Every component named in `required` must be
 reported ready; an allow-list must require at least one component (so that a host
 reporting nothing cannot pass). Unknown fields, repeated entries or file names, malformed names, versions
 or digests, and files larger than 1 MiB are refused.

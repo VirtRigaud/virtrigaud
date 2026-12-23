@@ -4746,17 +4746,21 @@ one build only, so change the managers first and the hosts one at a time:
 1. Give every manager an allow-list with the new builds beside the old ones, and
    restart it. The allow-list has one entry per component and version, so for
    `cloud-hypervisor` `55.0` add the new files as another alternative of the
-   entry it already has. Do not add `virtrigaud-helper` and `virtrigaud-launcher` to
-   `required` yet: an older agent may not report them ready.
+   entry it already has. For a host bundle,
+   `hack/verify-host-bundle.sh --allow-list` prints the entries (see
+   [Host bundle](#host-bundle-development-builds)). While hosts with an older
+   agent remain, leave `virtrigaud-helper` and `virtrigaud-launcher` out of
+   `required`, which that output includes: such an agent may not report them
+   ready.
 2. On each host, install the new files **with their manifests**. Remove a
    manifest in `/etc/virtrigaud/host-components.d/` that declares the same
    component as one in the read-only directory: two declarations are
    `MANIFEST_INVALID` (`duplicate_declaration`). A `cloud-hypervisor` manifest
    made for `/usr/bin` must go too: it names the file `ch-remote`, which this
    catalog does not have, so it is `MANIFEST_INVALID` (`parse_error`). On a host
-   prepared with `test/agent-lab/ch-boot/components.sh`, also remove the
-   directory extensions it made in `/var/lib/extensions` (`cloud-hypervisor`,
-   `virtrigaud-helper` and `virtrigaud-launcher`) and run
+   prepared with an earlier version of `test/agent-lab/ch-boot/components.sh`,
+   also remove the directory extensions it made in `/var/lib/extensions`
+   (`cloud-hypervisor`, `virtrigaud-helper` and `virtrigaud-launcher`) and run
    `systemd-sysext refresh` **before** you install the new files. An extension
    that no manifest names is an unexpected one, which alone keeps the host not
    ready, and a merged one hides the files installed under it.
@@ -5669,8 +5673,9 @@ The answer describes the files at the time of the check, not later. `CHANGED` is
 best effort: a write within the same tick of the file system's clock as the
 change before it, a write through a mapping that was made writable earlier, and
 a directory above the file that is replaced after the file was opened can all be
-missed. Only root can make such changes, and the launcher's own check before
-every start does not depend on this answer.
+missed. Only root, or a process with a capability that gives it the same access,
+can make such changes, and the launcher's own check before every start does not
+depend on this answer.
 
 The answer holds no path and no error text; the helper's journal does, and the
 audit record of the request lists every file's outcome. The path is walked one
@@ -5967,8 +5972,7 @@ with the launcher's musl toolchain, fully static (a static PIE, so its
 code loads at a random address), and installs
 `bin/qemu-img/10.1.0/qemu-img` mode `0711` with its host-components manifest
 `bin/qemu-img/10.1.0/qemu-img.json` (component `qemu-img`, source
-`virtrigaud-build`, the binary's digest as both the artefact's and the
-catalog file's). Nothing is installed on the host and nothing outside the
+`virtrigaud-build`, the binary's digest). Nothing is installed on the host and nothing outside the
 repository is written. The artefact check
 (`internal/agent/launcher/artefact`, run by the script) refuses anything but
 a static x86-64 PIE (an interpreter or a `NEEDED` entry is a dynamic ELF; a
@@ -6072,10 +6076,18 @@ version 10.1.0 or later). The helper and the launcher are required.
 reporting it `MISSING` (and cannot convert qcow2 images). Every component a host
 reports must be on the manager's allow-list, or the host's components are not
 ready: a lab must list the helper, the launcher and, where it is installed,
-`qemu-img` first. Remove the `artifact` member from the manifest the artefact
-build writes: the inventory takes `artifact.name` for a system extension, and
-reports the component `MISSING` when no extension has that name. A release
-build's catalog has none of them.
+`qemu-img` first. The manifest the artefact build writes can be installed as it
+is. One written by an older build has an `artifact` member: the inventory takes
+its name for a system extension and reports the component `MISSING`, so build
+it again. The entry of `qemu-img` in the allow-list goes in `components` and not
+in `required`:
+
+```json
+{"name": "qemu-img", "version": "10.1.0", "alternatives": [
+  {"artifactDigest": "none", "files": [{"name": "qemu-img", "digest": "sha256:<digest in qemu-img.json>"}]}]}
+```
+
+A release build's catalog has none of these components.
 
 ### VM leaves and VMMs (development builds)
 
@@ -7221,38 +7233,50 @@ for x86-64 and Linux 6.8 or newer (see
 | `/usr/lib/virtrigaud/vrtg-agent`, `vrtg-helper`, `vrtg-launcher` | `0755` | The programs. The agent hashes them for its inventory as its own user, so they are readable. |
 | `/usr/lib/virtrigaud/runtimes/cloud-hypervisor/` | `0711` the binary, `0644` the firmware | The upstream Cloud Hypervisor binary and firmware, unmodified (`--upstream include` only). |
 | `/usr/lib/systemd/system/`, `/usr/lib/sysusers.d/`, `/usr/lib/tmpfiles.d/` | `0644` | The files of `packaging/systemd/` (see [systemd units](#systemd-units)). |
-| `/usr/share/virtrigaud/host-components.d/` | `0644` | [Component manifests](#component-manifests) of the agent, the helper and the launcher (`"source": "package"`). |
+| `/usr/share/virtrigaud/host-components.d/` | `0644` | [Component manifests](#component-manifests) of the agent, the helper, the launcher and Cloud Hypervisor with its firmware (`"source": "package"`). |
 | `/usr/share/virtrigaud/examples/helper.json` | `0644` | The sample helper configuration. |
 | `/usr/share/doc/virtrigaud-host-dev/` | `0644` | `README` (with the install steps), `BUILD-INFO.txt`, `SHA256SUMS`, `LICENSE`, `THIRD_PARTY_NOTICES` and `third-party-components.json`. |
 
-The bundle has no component manifest for Cloud Hypervisor and its firmware yet.
-`SHA256SUMS` and `BUILD-INFO.txt` carry both digests.
+**When a host installed from the bundle becomes Ready.** Its four components are
+`READY` in the agent's inventory when the installed files are the ones the
+manifests declare and the host helpers run. The Host's `ComponentsReady`
+condition, and with it `Ready`, is `True` only when the manager's
+[allow-list](host-inventory-manager.md#the-component-allow-list) has them too.
+Until then the scheduler places no VM on the host, and the manager holds the
+create and the power-on of every VM bound to it (`WaitingForHostReady`).
+Power-off, delete and orphan-on-delete are not held.
 
-**A host installed from the bundle does not become Ready as it is.** Its
-inventory reports `cloud-hypervisor` as `UNMANIFESTED` (`present_undeclared`),
-because no manifest declares it. Its helper and launcher are `READY` once their
-own manifests match and the host helpers run. An undeclared component makes the
-Host's `ComponentsReady` condition `False`, which makes its `Ready` condition
-`False` (see
-[Host inventory and readiness](host-inventory-manager.md)). The scheduler then
-places no VM on the host, and the manager holds the create and the power-on of
-every VM bound to it (`WaitingForHostReady`). Power-off, delete and
-orphan-on-delete are not held. No manager flag skips the check:
-`--insecure-skip-component-allow-list` skips only the comparison of digests.
+Print the allow-list from the bundle, not from a host:
 
-You can declare Cloud Hypervisor yourself, in
-`/etc/virtrigaud/host-components.d/cloud-hypervisor.json` (origin `WRITABLE`,
-which the manager accepts unless
-`--host-inventory-accepted-origins=read-only` is set):
-
-```json
-{"schemaVersion": 1, "component": "cloud-hypervisor", "version": "55.0", "source": "package",
- "files": {"cloud-hypervisor": "sha256:<digest of the binary>", "CLOUDHV.fd": "sha256:<digest of the firmware>"}}
+```bash
+hack/verify-host-bundle.sh --allow-list ./dist/host-bundle/virtrigaud-host-dev-v0.6.0-beta.1-linux-amd64.tar.gz >allow-list.json
 ```
 
-The manager also needs an [allow-list](host-inventory-manager.md#the-component-allow-list)
-with the components and digests of the bundle. Neither step has been tried on a
-host installed from a bundle.
+The allow-list goes to standard output only after every check of the bundle has
+passed, and everything else goes to standard error. It lists the agent, the
+helper, the launcher and Cloud Hypervisor (binary and firmware), and requires
+all four; a bundle that does not declare one of them gives no allow-list. It is
+the same for both forms of the bundle. For hosts that run other builds too, and
+for the order of an upgrade, see
+[Changing the components of a host](#changing-the-components-of-a-host-development-builds).
+
+- The bundle's manifests are in the read-only directory, so the manager can run
+  with `--host-inventory-accepted-origins=read-only`. A manifest in
+  `/etc/virtrigaud/host-components.d/` that declares one of the four is a second
+  declaration and makes the component `MANIFEST_INVALID`.
+- A bundle without the upstream files declares them all the same, with the
+  pinned digests. The host reports `cloud-hypervisor` as `MISSING`
+  (`not_installed`) until the operator installs both.
+- The allow-list has no `qemu-img`, because the bundle has none and its launcher
+  runs none. A host that needs it has another launcher and helper, built from
+  the source, so neither the bundle's manifests nor its allow-list describe that
+  host: write both for the programs you built, and add
+  [`qemu-img`](#the-static-qemu-img-and-its-profiles-development-builds).
+
+CI installs the files of a bundle in a directory and runs the agent's collector
+and the manager's readiness check on them, with the printed allow-list; a changed
+byte in any of the files makes the host not ready. The host helper's answer is
+simulated there. This has not been tried on a host installed from a bundle.
 
 **Raw images only.** The bundle holds no qemu-img, and its launcher carries no
 qemu-img digest, so it refuses every qemu-img, including one you build later.
@@ -7295,9 +7319,10 @@ directory, for the module check in step 5, only after everything else passed:
    list, each once, owned by `0:0`. It refuses links, setuid and setgid files,
    absolute and `..` names, and every other path, among them qemu-img, launcher
    test programs, keys, trust configuration, `/etc` content and `.wants` links.
-2. The digests: every file matches `SHA256SUMS`, the three programs match their
-   manifests, the Cloud Hypervisor files match the launcher profile's pins, and
-   the launcher is the one whose digest the helper carries.
+2. The digests: every file matches `SHA256SUMS`, the Cloud Hypervisor files
+   match the launcher profile's pins, the manifests declare exactly the three
+   programs and those pins, and the launcher is the one whose digest the helper
+   carries.
 3. The programs: all are static. The agent and the helper are development builds
    stamped with this commit and an unmodified tree. The launcher is not a test
    or mutation build and carries both upstream digests. No file holds qemu-img's
