@@ -4695,7 +4695,7 @@ networking):
 | Role | Unit and socket | Verbs | Capabilities (bounding = permitted) | Reaches PID 1 |
 |------|-----------------|-------|-------------------------------------|---------------|
 | `scope` | `vrtg-helper-scope.{service,socket}` | `IDENTIFY`, `ENSURE_SCOPE`, `SCOPE_STATUS` | `CAP_SETUID CAP_SETGID` (not effective) | yes: it keeps the VM scope through systemd |
-| `vmm` | `vrtg-helper-vmm.{service,socket}` | `IDENTIFY`, `CREATE_LEAF`, `KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF`, `RESERVE_SLOT`, `SPAWN`, `WAIT`, `SCAN_VMM` | `CAP_SETUID CAP_SETGID CAP_SETPCAP` (not effective) | no: `/run` is hidden (`TemporaryFileSystem=/run:ro`) |
+| `vmm` | `vrtg-helper-vmm.{service,socket}` | `IDENTIFY`, `CREATE_LEAF`, `KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF`, `RESERVE_SLOT`, `SPAWN`, `WAIT`, `SCAN_VMM`, `CHECK_RUNTIME` | `CAP_SETUID CAP_SETGID CAP_SETPCAP` (not effective) | no: `/run` is hidden (`TemporaryFileSystem=/run:ro`) |
 | `fs` | `vrtg-helper-fs.{service,socket}` | `IDENTIFY`, `SET_PROJECT_QUOTA`, `CLEAR_PROJECT_QUOTA`, `RELABEL` | `CAP_SYS_ADMIN CAP_FOWNER CAP_DAC_READ_SEARCH` | no: `/run` is hidden |
 | `net` | `vrtg-helper-net.{service,socket}` | `IDENTIFY`, `TAP_ENSURE`, `TAP_OPEN`, `TAP_SET_STATE`, `TAP_DELETE`, `TAP_LIST` (see [VM networking](#vm-networking-development-builds)) | `CAP_NET_ADMIN` | no: `/run` is hidden |
 
@@ -4703,12 +4703,13 @@ networking):
 verbs (see [Filesystem role](#filesystem-role)), the `scope` role's
 `ENSURE_SCOPE` and `SCOPE_STATUS`, the `vmm` role's `CREATE_LEAF`,
 `KILL_LEAF`, `KILL_HELPERS`, `REMOVE_LEAF` and `SCAN_VMM` (see
-[The VM scope](#the-vm-scope-development-builds)), and its `RESERVE_SLOT`,
+[The VM scope](#the-vm-scope-development-builds)), its `RESERVE_SLOT`,
 `SPAWN` and `WAIT` (see
-[Workload slots, SPAWN and WAIT](#workload-slots-spawn-and-wait-development-builds)).
-Every verb is in the protocol from the start, so that a helper and an agent
-of different versions refuse an unknown verb by its number; a verb a helper
-does not serve answers `NOT_IMPLEMENTED`. A verb of another
+[Workload slots, SPAWN and WAIT](#workload-slots-spawn-and-wait-development-builds))
+and its `CHECK_RUNTIME` (see
+[Runtime file check](#runtime-file-check-development-builds)).
+A helper and an agent of different versions refuse an unknown verb by its
+number; a verb a helper knows but does not serve answers `NOT_IMPLEMENTED`. A verb of another
 role answers `VERB_NOT_IN_ROLE`. A release build of `vrtg-helper` refuses every
 command and exits 1.
 
@@ -4756,10 +4757,12 @@ impersonation.
 - A connection must send its request within 1 s; after that the verb's own
   deadline applies: 5 s, or 35 s for `WAIT` (its long-poll is at most
   30 s), 65 s for `KILL_LEAF` and `KILL_HELPERS` (their wait is at most
-  60 s), 60 s for `ENSURE_SCOPE` and 20 s for `SPAWN`.
+  60 s), 60 s for `ENSURE_SCOPE`, 20 s for `SPAWN` and 15 s for
+  `CHECK_RUNTIME`.
 - Rate limits per verb, each verb its own bucket: `IDENTIFY`, `SCOPE_STATUS`
   and `SCAN_VMM` 10/s (burst 20), `WAIT` 20/s (burst 40), `ENSURE_SCOPE`
-  1/s (burst 5), every other state-changing verb 50/s (burst 100). On top of
+  1/s (burst 5), `CHECK_RUNTIME` 1/s (burst 4), every other state-changing
+  verb 50/s (burst 100). On top of
   that, the state-changing verbs of one role share a cap of 50/s (burst
   200), so the records that are always written stay bounded for the whole
   role. Over a limit, `BUSY` (`rate_limited`); the request changes nothing.
@@ -5525,6 +5528,62 @@ answer names) and `Wait`. The
 [helper workload runner](#the-helper-workload-runner-development-builds)
 calls them; the agent daemon runs the runner, for the image cache's qcow2
 conversions, with `--dev-host-helper=storage`.
+
+### Runtime file check (development builds)
+
+`CHECK_RUNTIME` lets the agent learn whether the files its VMs run from are
+installed as the launcher wants them, and which files they are. The agent
+cannot read them itself: the programs are mode `0711`, so that a process
+running one can be neither read nor dumped by its own uid, and only root can
+read them. The agent does not send this verb yet.
+
+The request has no arguments. The helper reads only paths compiled into it (the
+launcher's, and those of the launcher's
+[profile table](#the-workload-launcher-development-builds)), and answers this
+fixed list, in this order:
+
+| File | Mode | Size bound |
+|------|------|------------|
+| the launcher | no set-id bit, not writable by its group or others (as `SPAWN` requires) | 16 MiB |
+| Cloud Hypervisor | exactly `0711` | 64 MiB |
+| its firmware | `0644` or `0444` | 64 MiB |
+| `qemu-img` | exactly `0711` | 64 MiB |
+
+Each file has one outcome:
+
+- `ABSENT`: the file, or a directory above it, does not exist.
+- `REFUSED`, with the first failed check: `DIRECTORY` (a component above the
+  file is not a directory, or not root's, or writable by its group or others),
+  `SYMLINK` (the file or a component above it), `NOT_REGULAR`, `OWNER` (not
+  root), `MODE`, `TOO_LARGE`, `CHANGED` (it changed while it was read) or
+  `UNREADABLE`. For the launcher also `LAUNCHER_DIGEST` (not the pinned one, or
+  none is pinned), `HELPER_CHANGED` (the helper's own binary changed on disk),
+  `HELPER_IDENTITY` (the helper could not identify its binary at start) and
+  `HELPER_DRAINING`: the helper then refuses `SPAWN` too.
+- `OK`, with the file's SHA-256. Only the launcher's digest is compared with a
+  pin here. For the other files the answer says what is installed, not that it
+  is the right build: whoever asks must compare the digest, and the launcher
+  compares it with its own pin before every start.
+
+The answer holds no path and no error text; the helper's journal does, and the
+audit record of the request lists every file's outcome. The path is walked one
+directory at a time on descriptors, without following a symbolic link. Only a
+regular file is ever opened, so a FIFO or a device in its place cannot block
+the helper, and the opened descriptor is the one that is checked and hashed. The
+launcher goes through the same check of its pin, status and digest as in
+`SPAWN`.
+
+The verb changes nothing: it starts no workload and no drain. It takes none of
+the locks of `SPAWN`, `WAIT` and the kills. One check runs at a time, and
+another is answered `BUSY` (`check_running`) at once, so checks never hold more
+than one connection while they read, or more than one of the helper's two
+processors. Reading ends when the request's time is over or the agent hangs up
+(`TIMEOUT`, `deadline`, with no partial result).
+
+The client's `CheckRuntime` refuses an answer that is not exactly this list. A
+helper older than the verb cannot decode the request; the client then returns
+`ErrNotSupported`, which says nothing about the files. An older agent never sends
+the verb, and the answer to `IDENTIFY` did not change.
 
 ### The scope watcher and the real fence (development builds)
 
