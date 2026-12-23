@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-23 23:00] - Host bundle: a manifest for Cloud Hypervisor, and the manager's allow-list (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostbundle`: the host bundle holds a component manifest for Cloud Hypervisor and its firmware, with the pinned digests, in both forms of the bundle. A host installed from a bundle now declares every component its agent requires.
+- `hack/verify-host-bundle.sh`: `--allow-list` prints the manager's component allow-list for the bundle, to standard output and only after every check has passed. It requires the agent, the helper, the launcher and Cloud Hypervisor, and fails when the bundle does not declare all four.
+- `internal/controller/host_bundle_dev_test.go`: the files of a bundle go through the agent's collector, the manager's verification and the Host's `ComponentsReady` condition. It is True with the printed allow-list, and False after one changed byte in any file, a missing file or a changed manifest. CI also runs this on the real bundle it builds. The host helper is simulated.
+
+### Changed
+- `test/agent-lab/ch-boot`: `components.sh` declares the Cloud Hypervisor files the launcher runs. It no longer makes system extensions, among them the copy in `/usr/bin` that no VM ran, and removes the ones it made before. The lab no longer needs `ch-remote`.
+- `packaging/host-bundle/README`, `docs/per-host-agent-development.md`, `docs/host-inventory-manager.md`: how a host installed from a bundle becomes Ready, and how to list a `qemu-img` you built. Corrects who can make the changes the runtime file check can miss: root, and also a process with an equivalent capability.
+
+### Fixed
+- `internal/agent/launcher/artefact`, `hack/qemu-img-static.sh`: the manifest written for the static `qemu-img` no longer has an `artifact` member. The agent took its name for a system extension and reported an installed `qemu-img` as missing.
+
+### Why
+A host installed from the bundle could not become Ready without a manifest and an allow-list written by hand.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-23 17:00] - Runtime file check: ends with the helper, and what a change check can miss (development builds)
 **Author:** @wrkode (William Rizzo)
 
