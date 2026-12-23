@@ -455,7 +455,7 @@ manifest() { # MODE ARGS...
     echo "commit under test: ${RUN_COMMIT:-unset (set RUN_COMMIT)}"
     echo "agent reported version: $($K -n "$PROVIDER_NS" get host "$H" -o jsonpath='{.status.agentInventory.components[?(@.name=="virtrigaud-agent")].observedVersion}' 2>/dev/null)"
     echo "kernel: $(uname -r)"
-    for b in /usr/lib/virtrigaud/vrtg-agent /usr/lib/virtrigaud/vrtg-helper /usr/lib/virtrigaud/vrtg-launcher /usr/bin/cloud-hypervisor; do
+    for b in /usr/lib/virtrigaud/vrtg-agent /usr/lib/virtrigaud/vrtg-helper /usr/lib/virtrigaud/vrtg-launcher /usr/lib/virtrigaud/runtimes/cloud-hypervisor/*/cloud-hypervisor; do
       [ -e "$b" ] && echo "sha256 $(sha256sum "$b" | cut -d' ' -f1) $b"
     done
     echo "knobs: CONVERGE_TIMEOUT=$CONVERGE_TIMEOUT RUN_MAX_SECONDS=${RUN_MAX_SECONDS:-} LEAK_MAX_SECONDS=${LEAK_MAX_SECONDS:-} IMAGE=$IMAGE EXCLUDE_UIDS=$EXCLUDE_UIDS"

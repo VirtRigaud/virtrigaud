@@ -236,11 +236,9 @@ EOF
     json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"].pop("networkAuthorization", None)'
   fi
   for f in vrtg-helper-net.socket vrtg-helper-net.service; do install -m 0644 "$PKG/$f" "/etc/systemd/system/$f"; done
-  # components.sh delivers the helper as a merged system extension, which
-  # makes /usr read-only: install only a helper that differs, and then
-  # re-run components.sh (it re-merges and re-pins the digests).
+  # Install only a helper that differs, and then re-run components.sh (it
+  # declares the new digest and pins it again).
   if ! cmp -s "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper; then
-    systemd-sysext unmerge >/dev/null 2>&1 || true
     install -m 0755 -o root -g root "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper
     log "helper installed; run components.sh $H again before the workload"
   fi

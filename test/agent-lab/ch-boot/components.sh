@@ -4,11 +4,10 @@
 # docs/host-inventory-manager.md), and gives the manager an allow-list of
 # exactly what is installed:
 #   components.sh HOST
-# - Cloud Hypervisor (the pinned static binary and ch-remote), the host
-#   helper and the launcher are delivered as directory system extensions
-#   under /var/lib/extensions, each with an extension-release file that
-#   carries its version, and merged (systemd-sysext merge);
-# - a manifest per component in /etc/virtrigaud/host-components.d/;
+# - a manifest per component in /etc/virtrigaud/host-components.d/, with the
+#   digests of the files host-runtime.sh installed, at the paths the launcher
+#   and the units run them from. An earlier version of this script put copies
+#   in directory system extensions; they are removed;
 # - an allow-list of their versions and file digests, pinned by its SHA-256
 #   in the manager's flags; the manager and the agent are restarted.
 #
@@ -32,41 +31,28 @@ LAB=${LAB:-/root/lab}
 PROVIDER_NS=${PROVIDER_NS:-infra}
 PART=${PART:-all}
 K="kubectl --kubeconfig ${LAB_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
-EXT=/var/lib/extensions
+RT=/usr/lib/virtrigaud/runtimes/cloud-hypervisor
 MAN=/etc/virtrigaud/host-components.d
 # Must match host-runtime.sh and profile.CloudHypervisorVersion.
 CH_VERSION=55.0
 DEV_VERSION=${DEV_VERSION:-0.4.2}
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 digest() { echo "sha256:$(sha256sum "$1" | cut -d' ' -f1)"; }
+CH_BIN=$RT/$CH_VERSION/cloud-hypervisor
+CH_FW=$RT/firmware/ch-13b4963ec4/CLOUDHV.fd
 AL=$LAB/run/component-allow-list.json
 mkdir -p "$LAB/run"
 case "$PART" in all|host|manager) ;; *) echo "PART must be all, host or manager" >&2; exit 2 ;; esac
 
 if [ "$PART" != manager ]; then
 
-# 1. Directory extensions. A merged extension makes /usr read-only: unmerge
-#    first, so that a re-run can change them.
-systemd-sysext unmerge >/dev/null 2>&1 || true
-mkext() { # name version file:dest...
-  local name=$1 version=$2 d=$EXT/$1; shift 2
-  rm -rf "$d"
-  install -d -m 0755 "$d/usr/lib/extension-release.d"
-  printf 'ID=_any\nSYSEXT_VERSION_ID=%s\n' "$version" > "$d/usr/lib/extension-release.d/extension-release.$name"
-  for fd in "$@"; do
-    install -D -m 0755 -o root -g root "${fd%%:*}" "$d/${fd#*:}"
-  done
-}
-install -d -m 0755 "$EXT"
-mkext cloud-hypervisor "$CH_VERSION" "$LAB/dl/cloud-hypervisor-static:usr/bin/cloud-hypervisor" "$LAB/dl/ch-remote-static:usr/bin/ch-remote"
-mkext virtrigaud-helper "$DEV_VERSION" "/usr/lib/virtrigaud/vrtg-helper:usr/lib/virtrigaud/vrtg-helper"
-mkext virtrigaud-launcher "$DEV_VERSION" "/usr/lib/virtrigaud/vrtg-launcher:usr/lib/virtrigaud/vrtg-launcher"
-systemd-sysext merge
-systemd-sysext status --no-pager || true
-# The helpers verified their own binary and the launcher at start; the merge
-# put other files (the same content, other inodes) at those paths, and a
-# helper refuses to spawn once its binary changed on disk. Stop them: their
-# sockets start them again, on the merged files, at the next request.
+# 1. The extensions of an earlier version of this script hid the installed
+#    files under copies of them.
+for x in cloud-hypervisor virtrigaud-helper virtrigaud-launcher; do
+  [ ! -d "/var/lib/extensions/$x" ] || { rm -rf "/var/lib/extensions/$x"; systemd-sysext refresh; }
+done
+# A helper refuses the launcher once its own binary changed on disk. Stop the
+# helpers: their sockets start them again at the next request.
 systemctl stop vrtg-helper-scope.service vrtg-helper-vmm.service vrtg-helper-fs.service
 
 # 2. Manifests.
@@ -80,17 +66,17 @@ for _ in $(seq 1 60); do
   [ -n "$AGENT_VERSION" ] || sleep 2
 done
 [ -n "$AGENT_VERSION" ] || { echo "the Host reports no agent version" >&2; exit 1; }
-CH=$(digest /usr/bin/cloud-hypervisor); CHR=$(digest /usr/bin/ch-remote)
+CH=$(digest "$CH_BIN"); FW=$(digest "$CH_FW")
 HLP=$(digest /usr/lib/virtrigaud/vrtg-helper); LCH=$(digest /usr/lib/virtrigaud/vrtg-launcher)
 AGT=$(digest /usr/lib/virtrigaud/vrtg-agent)
 cat > "$MAN/cloud-hypervisor.json" <<EOF
-{"schemaVersion": 1, "component": "cloud-hypervisor", "version": "$CH_VERSION", "source": "sysext", "artifact": {"name": "cloud-hypervisor"}, "files": {"cloud-hypervisor": "$CH", "ch-remote": "$CHR"}}
+{"schemaVersion": 1, "component": "cloud-hypervisor", "version": "$CH_VERSION", "source": "package", "files": {"cloud-hypervisor": "$CH", "CLOUDHV.fd": "$FW"}}
 EOF
 cat > "$MAN/virtrigaud-helper.json" <<EOF
-{"schemaVersion": 1, "component": "virtrigaud-helper", "version": "$DEV_VERSION", "source": "sysext", "artifact": {"name": "virtrigaud-helper"}, "files": {"vrtg-helper": "$HLP"}}
+{"schemaVersion": 1, "component": "virtrigaud-helper", "version": "$DEV_VERSION", "source": "package", "files": {"vrtg-helper": "$HLP"}}
 EOF
 cat > "$MAN/virtrigaud-launcher.json" <<EOF
-{"schemaVersion": 1, "component": "virtrigaud-launcher", "version": "$DEV_VERSION", "source": "sysext", "artifact": {"name": "virtrigaud-launcher"}, "files": {"vrtg-launcher": "$LCH"}}
+{"schemaVersion": 1, "component": "virtrigaud-launcher", "version": "$DEV_VERSION", "source": "package", "files": {"vrtg-launcher": "$LCH"}}
 EOF
 cat > "$MAN/virtrigaud-agent.json" <<EOF
 {"schemaVersion": 1, "component": "virtrigaud-agent", "version": "$AGENT_VERSION", "source": "package", "files": {"vrtg-agent": "$AGT"}}
@@ -101,9 +87,9 @@ chmod 0644 "$MAN"/*.json
 cat > "$AL" <<EOF
 {
   "version": 1,
-  "required": ["cloud-hypervisor", "virtrigaud-agent"],
+  "required": ["cloud-hypervisor", "virtrigaud-agent", "virtrigaud-helper", "virtrigaud-launcher"],
   "components": [
-    {"name": "cloud-hypervisor", "version": "$CH_VERSION", "alternatives": [{"artifactDigest": "none", "files": [{"name": "cloud-hypervisor", "digest": "$CH"}, {"name": "ch-remote", "digest": "$CHR"}]}]},
+    {"name": "cloud-hypervisor", "version": "$CH_VERSION", "alternatives": [{"artifactDigest": "none", "files": [{"name": "cloud-hypervisor", "digest": "$CH"}, {"name": "CLOUDHV.fd", "digest": "$FW"}]}]},
     {"name": "virtrigaud-helper", "version": "$DEV_VERSION", "alternatives": [{"artifactDigest": "none", "files": [{"name": "vrtg-helper", "digest": "$HLP"}]}]},
     {"name": "virtrigaud-launcher", "version": "$DEV_VERSION", "alternatives": [{"artifactDigest": "none", "files": [{"name": "vrtg-launcher", "digest": "$LCH"}]}]},
     {"name": "virtrigaud-agent", "version": "$AGENT_VERSION", "alternatives": [{"artifactDigest": "none", "files": [{"name": "vrtg-agent", "digest": "$AGT"}]}]}
@@ -112,7 +98,7 @@ cat > "$AL" <<EOF
 EOF
 chmod 0644 "$AL"
 if [ "$PART" = host ]; then
-  # The agent's namespace was made before the merge: restart it to see /usr.
+  # A new collection, with the helpers' new answer.
   systemctl restart "vrtg-agent-$H"
   log "host part done for $H; allow-list $AL sha256 $(sha256sum "$AL" | cut -d' ' -f1)"
   exit 0
@@ -140,7 +126,7 @@ done
 systemctl daemon-reload
 # shellcheck disable=SC2086
 systemctl restart $units
-# The agent's namespace was made before the merge: restart it to see /usr.
+# A new collection, with the helpers' new answer.
 [ "$PART" = manager ] || systemctl restart "vrtg-agent-$H"
 log "components declared; allow-list sha256 $PIN"
 hosts=$H
