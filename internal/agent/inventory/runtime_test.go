@@ -157,10 +157,10 @@ func TestRuntimeSourceRetries(t *testing.T) {
 	}
 }
 
-// TestUnknownFileThatCannotBeRuledOut: without the helper's answer, an
+// TestUnknownRuntimeFileThatCannotBeRuledOut: without the helper's answer, an
 // undeclared file the agent cannot even look for counts as present, so it is
 // reported; one that is not there is not.
-func TestUnknownFileThatCannotBeRuledOut(t *testing.T) {
+func TestUnknownRuntimeFileThatCannotBeRuledOut(t *testing.T) {
 	collect := func(err error) *providerv1.HostInventory {
 		tr := runtimeTree(t)
 		require.NoError(t, os.Remove(tr.path(ReadOnlyManifestDir+"/tool.json")))
