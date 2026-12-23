@@ -28,6 +28,27 @@ A bundle could contain code that is in no commit and still pass every check of t
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-23 12:00] - Host helper: a read-only check of the runtime files (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/hostsup/hostsuppb/hostsup.proto`, `internal/agent/hostsup/role/`: the verb `CHECK_RUNTIME` (request number 21) of the host helper's `vmm` role. It has no arguments and answers a fixed list: the launcher, Cloud Hypervisor, its firmware and `qemu-img`. Each one is absent, refused with a reason from a closed set, or OK with its SHA-256. The answer holds no path and no error text. The rate is 1/s with a burst of 4.
+- `internal/agent/hostsup/server/runtime_linux.go`: the check. It reads only the paths compiled into the helper and applies the launcher's own file checks: directories owned by root and writable by root only, no symbolic link, a regular file of root's with the required mode, and a size bound. A file that changes while it is read is refused. The launcher goes through the check `SPAWN` uses. One check runs at a time and another is answered `BUSY` at once. The verb takes no lock of `SPAWN` or the kills, and changes nothing on the host.
+- `internal/agent/hostsup/client/runtime_linux.go`: `CheckRuntime` in the agent's client. A helper older than the verb gives the error `ErrNotSupported`. The agent does not call it yet.
+
+### Changed
+- `internal/agent/hostsup/server/launcher_linux.go`: the refusals of the launcher check carry a closed reason. What `SPAWN` accepts, refuses and answers is unchanged.
+- `docs/per-host-agent-development.md`: the new verb, its outcomes and limits.
+
+### Why
+The hypervisor programs are readable by root only, so the unprivileged agent cannot tell whether the installed files are the expected ones. The helper that starts them can.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-23 10:00] - Host bundle tarball for the development builds, with a verifier
 **Author:** @wrkode (William Rizzo)
 

@@ -83,6 +83,10 @@ var (
 	ErrConfig = errors.New("the host helper runs with another configuration")
 	// ErrProtocol: a malformed or mismatched response.
 	ErrProtocol = errors.New("malformed host helper response")
+	// errRequestUndecoded: the helper refused a request it could not decode,
+	// as one that does not know the request's verb does. Its answer names no
+	// request id, so it is an ErrProtocol too.
+	errRequestUndecoded = errors.New("the host helper could not decode the request")
 )
 
 // StatusError is a helper's refusal.
@@ -262,6 +266,9 @@ func (c *Client) callFDs(ctx context.Context, r role.Role, req *pb.Request, fds 
 	resp, err := wire.DecodeResponse(msg)
 	if err != nil {
 		return fail(fmt.Errorf("host helper %s: %w: %v", r, ErrProtocol, err))
+	}
+	if len(resp.GetRequestId()) == 0 && resp.GetStatus() == pb.Status_BAD_REQUEST && resp.GetReason() == role.ReasonDecode {
+		return fail(fmt.Errorf("host helper %s: %w: %w", r, errRequestUndecoded, ErrProtocol))
 	}
 	if !bytes.Equal(resp.GetRequestId(), id) {
 		return fail(fmt.Errorf("host helper %s: response to another request: %w", r, ErrProtocol))

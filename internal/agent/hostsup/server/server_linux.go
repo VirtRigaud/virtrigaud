@@ -33,7 +33,8 @@ limitations under the License.
 // counted in the periodic summary.
 //
 // This version serves IDENTIFY, the filesystem role's verbs (fs_linux.go),
-// the scope role's VM scope verbs and the vmm role's leaf and scan verbs.
+// the scope role's VM scope verbs and the vmm role's leaf, scan, workload and
+// runtime check verbs.
 // Every other verb of the role answers NOT_IMPLEMENTED; a verb of another
 // role answers VERB_NOT_IN_ROLE.
 package server

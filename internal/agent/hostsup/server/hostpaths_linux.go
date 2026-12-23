@@ -24,6 +24,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/role"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/sysdbus"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/peercred"
+	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 )
 
 // MaxProcs is every helper role's GOMAXPROCS, set at start whatever the
@@ -105,6 +106,10 @@ func RoleHostPaths(r role.Role) []HostPath {
 			// limits, and the helper's own executable (a change on disk
 			// makes it restart).
 			HostPath{Path: LauncherPath},
+			// CHECK_RUNTIME reads what the launcher runs.
+			HostPath{Path: profile.CloudHypervisorPath},
+			HostPath{Path: profile.CloudHypervisorFirmwarePath},
+			HostPath{Path: profile.QemuImgPath},
 			HostPath{Path: devNull},
 			HostPath{Path: procPID + "/task", OtherProcesses: true},
 			HostPath{Path: procPID + "/limits", OtherProcesses: true},

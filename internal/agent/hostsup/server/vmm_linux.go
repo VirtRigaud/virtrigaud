@@ -90,6 +90,9 @@ type VMMOptions struct {
 	// verifyLauncher opens the verified launcher (default: the launcher
 	// check of LauncherPath and LauncherSHA256).
 	verifyLauncher func() (*os.File, error)
+	// runtime checks the files CHECK_RUNTIME reports (default: the compiled
+	// paths, the launcher by the check SPAWN uses).
+	runtime *runtimeCheck
 	// getACL reads a descriptor's access ACL (default getACL).
 	getACL func(fd int) ([]byte, error)
 	// seccompFilters is the helper's own seccomp filter count
@@ -190,9 +193,12 @@ func newVMMBackend(o VMMOptions, cfg *config.Config) *vmmBackend {
 	if o.start == nil {
 		o.start = processStarter{}.start
 	}
+	lc := launcherCheck{path: o.LauncherPath, pin: o.LauncherSHA256}
 	if o.verifyLauncher == nil {
-		lc := launcherCheck{path: o.LauncherPath, pin: o.LauncherSHA256}
 		o.verifyLauncher = lc.open
+	}
+	if o.runtime == nil {
+		o.runtime = newRuntimeCheck(lc)
 	}
 	if o.getACL == nil {
 		o.getACL = getACL
