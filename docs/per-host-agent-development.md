@@ -7056,10 +7056,28 @@ for x86-64 and Linux 6.8 or newer (see
 Cloud Hypervisor and its firmware have no component manifest: the inventory's
 catalog looks for the hypervisor in `/usr/bin` and does not know this firmware
 (see [What is collected](#what-is-collected)), so their manifests would make the
-host report a missing or an invalid component. With or without the bundle, a
-host without `/usr/bin/cloud-hypervisor` reports `cloud-hypervisor` as
-`MISSING` until the catalog learns the path under `/usr/lib/virtrigaud`.
-`SHA256SUMS` and `BUILD-INFO.txt` carry both digests.
+host report a missing or an invalid component. `SHA256SUMS` and
+`BUILD-INFO.txt` carry both digests.
+
+**A host installed from the bundle does not become Ready yet.** Its inventory
+reports three components that the manager does not accept:
+
+- `cloud-hypervisor` is `MISSING` (`not_declared`): the catalog requires it and
+  looks only in `/usr/bin`, while the launcher runs it from
+  `/usr/lib/virtrigaud`;
+- `virtrigaud-helper` and `virtrigaud-launcher` are `INCOMPATIBLE`
+  (`version_unreadable`): the catalog reads their version only from the release
+  file of a system extension, and a tarball installs none.
+
+Any one of them makes the Host's `ComponentsReady` condition `False`, which
+makes its `Ready` condition `False` (see
+[Host inventory and readiness](host-inventory-manager.md)). The scheduler then
+places no VM on the host, and the manager holds the create and the power-on of
+every VM bound to it (`WaitingForHostReady`). Power-off, delete and
+orphan-on-delete are not held. No manager flag skips the check:
+`--insecure-skip-component-allow-list` skips only the comparison of digests.
+Until the catalog changes, the bundle serves to build, check and inspect the
+components, not to run VMs through the manager.
 
 **Raw images only.** The bundle holds no qemu-img, and its launcher carries no
 qemu-img digest, so it refuses every qemu-img, including one you build later.
@@ -7074,7 +7092,8 @@ SHA-256, path and mode for the operator to fetch. The launcher carries both
 digests in either form, so it accepts no other hypervisor or firmware.
 
 **What the builder refuses.** A working tree with uncommitted or untracked
-files or a gitignored Go or C source; a linked worktree, where the Go toolchain
+files, whatever the git settings and index flags say, or a gitignored Go, C or
+assembly source; a linked worktree, where the Go toolchain
 stamps no commit; a Go version other than `go.mod`'s; a stable version; and a
 tree with a `bin/qemu-img*`, whose digest the launcher build would compile in.
 No option skips a check. The Cloud Hypervisor files are downloaded in both
@@ -7085,7 +7104,8 @@ entries are sorted, owned by `0:0` and carry the commit's time. CI builds the
 bundle in two clones and compares the files. The build machine's gcc compiles
 the launcher. Its version is not pinned, only recorded in `BUILD-INFO.txt`, so
 a machine with another gcc or binutils may give another launcher, another helper
-(it carries the launcher's digest) and another bundle.
+(it carries the launcher's digest) and another bundle. A musl toolchain left
+under `bin/` by another gcc or linker is rebuilt, not reused.
 
 **What the verifier checks.** `hack/verify-host-bundle.sh` runs in a clean
 checkout of the bundle's commit and treats the tarball as untrusted. It never
@@ -7112,6 +7132,21 @@ It does not prove who built a bundle, and a bundle is not signed. A commit
 stamp and a pin can be forged together: to know that a bundle is what the source
 builds, build it yourself and compare the two files. Nor can it see that a
 launcher carries some qemu-img digest; the builder refuses to make one.
+
+`BUILD-INFO.txt` must name the checkout's commit, the commit's time and
+`go.mod`'s Go version. The C compiler it names is the builder's word: the
+verifier checks only its form and says that it is not verified. The gzip stream
+must be the one the packer writes. Its bytes may differ between Go versions,
+so verify with `go.mod`'s version, which the attribution check needs too.
+
+**Users and directories.** The next boot after extraction runs the bundle's
+`sysusers.d` and `tmpfiles.d` fragments. It creates the users
+`virtrigaud-agent` (564), `virtrigaud-signer` (565), `virtrigaud-anchor` (566)
+and `virtrigaud-answer-signer` (567) and their state directories under
+`/var/lib`, permanently, even if the agent is never enabled. Check that the ids
+are free before you extract it (`getent passwd 564 565 566 567; getent group
+564 565 566 567` prints nothing). The bundle's `README` lists the links and
+masked units that keep a boot from creating them.
 
 Extracting the bundle enables no unit. The `multi-user.target` drop-in still
 makes the host start `vrtg-vm-shutdown.service` and

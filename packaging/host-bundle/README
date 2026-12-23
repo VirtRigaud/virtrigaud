@@ -57,6 +57,19 @@ What is not inside
                         the helpers refuse to start.
   enablement links      no unit is enabled.
 
+What this bundle cannot do yet
+------------------------------
+
+A host whose components come from this bundle does not become Ready. The
+agent's inventory looks for Cloud Hypervisor in /usr/bin, not where the bundle
+and the launcher have it, and reports it missing. It also reports the helper and
+the launcher as incompatible, because it can read no version from them. The
+manager then keeps the Host's ComponentsReady condition False and the Host not
+Ready: it places no new VM there, and it holds the create and the power-on of
+every VM already bound to the host. No manager flag skips this. Power-off and
+delete are not held. Until the inventory changes, use the bundle to inspect,
+rebuild and test its components, not to run VMs through the manager.
+
 Requirements
 ------------
 
@@ -72,8 +85,41 @@ of its go.mod:
   hack/verify-host-bundle.sh <bundle>.tar.gz
 
 It checks that the bundle holds exactly the files that source tree says it
-must. It does not prove who built it: a bundle is not signed. To check that a
-bundle is what the source builds, build it yourself and compare the two files.
+must. It cannot check the C compiler that BUILD-INFO.txt names, and it does not
+prove who built the bundle: a bundle is not signed. To check that a bundle is
+what the source builds, build it yourself and compare the two files.
+
+Before installing: users and directories
+----------------------------------------
+
+The next boot after installing creates, permanently, four system users with
+fixed ids and their directories, even if you never enable the agent:
+
+  564 virtrigaud-agent           /var/lib/virtrigaud-agent
+  565 virtrigaud-signer          /var/lib/virtrigaud-signer
+  566 virtrigaud-anchor          (none)
+  567 virtrigaud-answer-signer   /var/lib/virtrigaud-answer-signer
+
+Check first that these ids are free; both commands must print nothing:
+
+  getent passwd 564 565 566 567
+  getent group 564 565 566 567
+
+If one is taken, systemd picks another id for that user, and helper.json, which
+names the ids, no longer matches. Assign free ids in
+/etc/sysusers.d/virtrigaud-agent.conf (the same file name replaces the bundle's)
+and in helper.json instead.
+
+To install the files without creating anything at boot, mask the two fragments
+and the units the boot would start, before the next boot:
+
+  mkdir -p /etc/sysusers.d /etc/tmpfiles.d
+  ln -s /dev/null /etc/sysusers.d/virtrigaud-agent.conf
+  ln -s /dev/null /etc/tmpfiles.d/virtrigaud-agent.conf
+  systemctl mask vrtg-agent-setup.service vrtg-vm-shutdown.service \
+      vrtg-agent-boot-start.service
+
+Undo all of it before you enable the agent.
 
 Install
 -------

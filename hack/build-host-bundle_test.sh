@@ -191,7 +191,7 @@ synthetic() {
 		esac
 	done <"${work}/layout"
 	printf '%s\n' "version: v0.9.0-beta.1+dev" "commit: $(printf '%040d' 0)" "source-date-epoch: 1700000000" \
-		"go: go1.26.12" "gcc: gcc" "upstream-form: ${form}" >"${dir}/usr/share/doc/virtrigaud-host-dev/BUILD-INFO.txt"
+		"go: go1.26.12" "gcc (recorded by the builder, not verified): gcc (GCC) 13.2.1" "upstream-form: ${form}" >"${dir}/usr/share/doc/virtrigaud-host-dev/BUILD-INFO.txt"
 }
 for form in with-upstream without-upstream; do
 	synthetic "${work}/${form}" "${form}"
@@ -212,7 +212,7 @@ check 1 "outside the allowlist" "the upstream files in a without-upstream bundle
 # go.mod's, so nothing can be downloaded or built.
 repo="${work}/repo"
 mkdir -p "${repo}/hack" "${work}/stubbin"
-cp "${here}/build-host-bundle.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
+cp "${here}/build-host-bundle.sh" "${here}/tree-changes.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
 [[ ! -f "${here}/release-source-only.txt" ]] || cp "${here}/release-source-only.txt" "${repo}/hack/"
 printf 'module example.test/x\n\ngo 1.1.1\n' >"${repo}/go.mod"
 printf 'bin/\nignored.go\n' >"${repo}/.gitignore"
@@ -243,6 +243,30 @@ rm "${repo}/untracked"
 echo >>"${repo}/go.mod"
 check 1 "clean checkout" "build: a modified file is refused" build --upstream omit "${v}" "${work}/o"
 git -C "${repo}" checkout -q -- go.mod
+# git settings and index flags that hide a change from a plain git status.
+git -C "${repo}" config status.showUntrackedFiles no
+touch "${repo}/planted.go"
+check 1 "clean checkout" "build: an untracked file hidden by status.showUntrackedFiles=no is refused" build --upstream omit "${v}" "${work}/o"
+rm "${repo}/planted.go"
+git -C "${repo}" config --unset status.showUntrackedFiles
+for flag in assume-unchanged skip-worktree; do
+	git -C "${repo}" update-index "--${flag}" go.mod
+	echo >>"${repo}/go.mod"
+	check 1 "clean checkout" "build: a modified file hidden by --${flag} is refused" build --upstream omit "${v}" "${work}/o"
+	git -C "${repo}" update-index "--no-${flag}" go.mod
+	git -C "${repo}" checkout -q -- go.mod
+done
+printf '#!/bin/sh\nprintf "token\\0"\n' >"${work}/fsmonitor"
+chmod +x "${work}/fsmonitor"
+git -C "${repo}" config core.fsmonitor "${work}/fsmonitor"
+git -C "${repo}" update-index --fsmonitor
+git -C "${repo}" status --porcelain >/dev/null
+echo >>"${repo}/go.mod"
+check 1 "clean checkout" "build: a modified file hidden by core.fsmonitor is refused" build --upstream omit "${v}" "${work}/o"
+git -C "${repo}" config --unset core.fsmonitor
+git -C "${repo}" update-index --no-fsmonitor
+git -C "${repo}" checkout -q -- go.mod
+check 1 "go.mod requires go1.1.1" "build: the restored tree passes the tree checks" build --upstream omit "${v}" "${work}/o"
 touch "${repo}/ignored.go"
 check 1 "gitignored source file (ignored.go)" "build: a gitignored Go source is refused" build --upstream omit "${v}" "${work}/o"
 rm "${repo}/ignored.go"

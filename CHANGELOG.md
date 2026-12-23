@@ -13,11 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hack/verify-host-bundle.sh`: checks an untrusted bundle against the source tree. It checks an exact list of paths, types, modes and owners before any content, then every digest, pin, program and attribution, and refuses anything else.
 - `internal/agent/hostbundle`: the packer and the checks behind both scripts, with tests of each refusal.
 - `hack/build-host-bundle_test.sh`: tests of the refusals on synthetic trees; with `--bundle`, tampers with a real bundle.
+- `hack/tree-changes.sh`: lists how a checkout differs from its commit, whatever the user's git settings and index flags hide.
 - `packaging/host-bundle/README`: what the bundle holds, what it does not, and how to verify and install it.
 
 ### Changed
 - `.github/workflows/ci.yml`: the development test job builds the bundle in two clones, compares the files, verifies the result and checks that tampered copies are refused. It uploads nothing.
-- `docs/per-host-agent-development.md`, `docs/licensing.md`: describe the bundle, its two forms, and what the verifier does and does not prove.
+- `hack/build-dev-preview.sh`: `--require-clean` and the recorded `dirty` field use `hack/tree-changes.sh`, so an untracked file hidden by `status.showUntrackedFiles=no`, or an edit hidden by an assume-unchanged or skip-worktree flag, is seen. Gitignored Go files under `proto/` are refused too.
+- `hack/launcher-toolchain.sh`: rebuilds the musl toolchain when it was built with another gcc or linker.
+- `hack/release-tag_test.sh`: also runs `hack/build-dev-preview_test.sh`, which nothing ran before.
+- `docs/per-host-agent-development.md`, `docs/licensing.md`: describe the bundle, its two forms, what the verifier does and does not prove, and that a host installed from it does not become Ready yet.
 
 ### Why
 The host components could only be installed by hand from separate builds. A single tarball that can be rebuilt and checked is the first step towards host packages for the development preview. Nothing is published yet.

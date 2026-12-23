@@ -58,7 +58,7 @@ says() {
 # (with the scripts it calls) into a throwaway git repository.
 repo="${work}/repo"
 mkdir -p "${repo}/hack"
-cp "${here}/build-dev-preview.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
+cp "${here}/build-dev-preview.sh" "${here}/tree-changes.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
 [[ ! -f "${here}/release-source-only.txt" ]] || cp "${here}/release-source-only.txt" "${repo}/hack/"
 want_go="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
 want_go="${want_go#go}"
@@ -123,6 +123,21 @@ rm "${repo}/untracked"
 echo changed >>"${repo}/go.mod"
 check 1 "--require-clean refuses a modified file" bdp --require-clean v0.5.0-beta.1 "${work}/o7"
 (cd "${repo}" && git checkout -q -- go.mod)
+# git settings and index flags that hide a change from a plain git status.
+git -C "${repo}" config status.showUntrackedFiles no
+touch "${repo}/planted.go"
+check 1 "--require-clean refuses an untracked file hidden by status.showUntrackedFiles=no" bdp --require-clean v0.5.0-beta.1 "${work}/o6a"
+says "clean checkout" "the refusal is the tree's"
+rm "${repo}/planted.go"
+git -C "${repo}" config --unset status.showUntrackedFiles
+for flag in assume-unchanged skip-worktree; do
+    git -C "${repo}" update-index "--${flag}" go.mod
+    echo >>"${repo}/go.mod"
+    check 1 "--require-clean refuses a modified file hidden by --${flag}" bdp --require-clean v0.5.0-beta.1 "${work}/o6b"
+    says "clean checkout" "the refusal is the tree's (--${flag})"
+    git -C "${repo}" update-index "--no-${flag}" go.mod
+    git -C "${repo}" checkout -q -- go.mod
+done
 [[ ! -e "${work}/o6" && ! -e "${work}/o7" ]] || {
     fail=$((fail + 1))
     echo "FAIL a refused build left no output directory"

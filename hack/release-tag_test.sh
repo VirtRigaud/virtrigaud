@@ -368,5 +368,10 @@ for f in "${root}"/.github/workflows/*.yml "${root}/Makefile"; do
     lacks "${f}" 'build-dev-preview' "${f#"${root}/"}: does not run the development preview build"
 done
 
+# The preview build's own regression tests (nothing is built there either).
+# They run from here because the Makefile, which runs this file, may not name
+# that script.
+check 0 "hack/build-dev-preview_test.sh passes" bash "${here}/build-dev-preview_test.sh"
+
 echo "${pass} passed, ${fail} failed"
 [[ "${fail}" -eq 0 ]]
