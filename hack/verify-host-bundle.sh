@@ -69,12 +69,14 @@ cd "${REPO_ROOT}"
 go run "${TOOL}" list "${bundle}" || die "$1: refused by its entries"
 
 COMMIT="$(git rev-parse --verify HEAD)" || die "this is not a git checkout"
-[[ -z "$(git status --porcelain --untracked-files=no)" ]] ||
+# Untracked files are left alone: the bundle itself may be one.
+changes="$(bash hack/tree-changes.sh)" || die "cannot compare this checkout with its commit"
+[[ -z "$(grep -v '^??' <<<"${changes}" || true)" ]] ||
 	die "this checkout has modified files; a bundle is checked against a clean one"
 
 go run ./hack/third-party-notices generate -o "${tmp}/notices" -aggregate dev
 mkdir "${tmp}/programs"
-go run "${TOOL}" verify -commit "${COMMIT}" -notices "${tmp}/notices/dev" \
+go run "${TOOL}" verify -commit "${COMMIT}" -epoch "$(git log -1 --format=%ct "${COMMIT}")" -notices "${tmp}/notices/dev" \
 	-extract "${tmp}/programs" "${bundle}" || die "$1: refused by its content"
 go run ./hack/third-party-notices check-binary \
 	-inventory "${tmp}/notices/dev/third-party-components.json" \

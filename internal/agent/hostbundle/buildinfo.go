@@ -30,6 +30,9 @@ import (
 // devSuffix marks the version a development build reports.
 const devSuffix = "+dev"
 
+// gccField names the one field the verifier cannot check.
+const gccField = "gcc (recorded by the builder, not verified)"
+
 // Info is what BUILD-INFO.txt records beyond the constants of the source.
 type Info struct {
 	// Version is the prerelease the bundle is built for (v1.2.3-beta.4); the
@@ -43,7 +46,8 @@ type Info struct {
 	Form Form
 	// GoVersion is the Go toolchain (go1.2.3).
 	GoVersion string
-	// GCC is the build host's C compiler, the first line of gcc --version.
+	// GCC is the build host's C compiler, the first line of gcc --version. No
+	// check can confirm it: it is what the builder says.
 	GCC string
 }
 
@@ -54,7 +58,9 @@ var (
 	versionRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$`)
 	commitRE  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	goRE      = regexp.MustCompile(`^go[0-9]+\.[0-9]+(\.[0-9]+)?$`)
-	gccRE     = regexp.MustCompile(`^[ -~]{1,200}$`)
+	// gccRE is the first line of gcc --version as the distributions print it:
+	// "gcc (<vendor> <package version>) <version> [<date>] [(<vendor> <version>)]".
+	gccRE = regexp.MustCompile(`^gcc \((GCC|SUSE Linux|[A-Za-z]{1,16} [0-9][0-9A-Za-z.+~-]{0,40})\) [0-9]{1,3}(\.[0-9]{1,3}){1,2}( [0-9]{8})?( \([A-Z][A-Za-z ]{0,16} [0-9][0-9.-]{0,16}\))?$`)
 )
 
 // check refuses values that cannot be rendered and read back.
@@ -90,7 +96,7 @@ func (i Info) render(pins Pins) []byte {
 	line("platform: linux/amd64")
 	line("kernel: Linux %s or newer (the agent refuses to start on an older one)", kernelrel.AgentFloor)
 	line("go: %s", i.GoVersion)
-	line("gcc: %s", i.GCC)
+	line("%s: %s", gccField, i.GCC)
 	line("musl: %s sha256 %s", pins.Musl.Version, pins.Musl.SHA256)
 	line("upstream-form: %s", i.Form)
 	upstream := func(name, version, path string, mode uint32, pin Upstream) {
@@ -144,6 +150,6 @@ func infoFields(data []byte) (Info, error) {
 		return Info{}, fmt.Errorf("%w: source-date-epoch: %w", ErrBuildInfo, err)
 	}
 	i := Info{Version: version, Commit: fields["commit"], Epoch: epoch, Form: Form(fields["upstream-form"]),
-		GoVersion: fields["go"], GCC: fields["gcc"]}
+		GoVersion: fields["go"], GCC: fields[gccField]}
 	return i, i.check()
 }

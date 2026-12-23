@@ -27,6 +27,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/artefact"
@@ -60,8 +61,27 @@ type Source struct {
 	// Notices is the directory of the development attribution generated from
 	// the tree (the dev/ output of hack/third-party-notices).
 	Notices string
+	// Epoch is the commit's time, in seconds since the epoch.
+	Epoch int64
+	// GoVersion is the Go version go.mod requires, without "go" (LoadGoVersion).
+	GoVersion string
 	// Pins are the upstream pins (LoadPins).
 	Pins Pins
+}
+
+// checkInfo requires the fields of BUILD-INFO.txt that the source tree
+// determines to be the source tree's. Only the C compiler is the builder's
+// word alone.
+func (s Source) checkInfo(i Info) error {
+	switch {
+	case i.Commit != s.Commit:
+		return fmt.Errorf("%w: %s, not %s", ErrCommit, i.Commit, s.Commit)
+	case i.Epoch != s.Epoch:
+		return fmt.Errorf("%w: source-date-epoch %d is not the commit's time %d", ErrBuildInfo, i.Epoch, s.Epoch)
+	case i.GoVersion != "go"+s.GoVersion && !strings.HasPrefix(i.GoVersion, "go"+s.GoVersion+"."):
+		return fmt.Errorf("%w: it is built with %s, go.mod requires go%s", ErrBuildInfo, i.GoVersion, s.GoVersion)
+	}
+	return nil
 }
 
 // Programs are the built and downloaded files a bundle is packed from.
@@ -209,6 +229,9 @@ func listing(tgz []byte) ([]byte, contents, Form, error) {
 	var form Form
 	for _, it := range items {
 		if it.path == buildInfoPath {
+			if len(it.data) > maxListBytes {
+				return nil, nil, "", fmt.Errorf("%w: %s has %d bytes, more than %d", ErrEntry, it.path, len(it.data), maxListBytes)
+			}
 			i, err := infoFields(it.data)
 			if err != nil {
 				return nil, nil, "", err
@@ -243,8 +266,8 @@ func Verify(tgz []byte, src Source) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Commit != src.Commit {
-		return nil, fmt.Errorf("%w: %s, not %s", ErrCommit, info.Commit, src.Commit)
+	if err := src.checkInfo(info); err != nil {
+		return nil, err
 	}
 	if err := checkPrograms(form, files, src.Pins, info); err != nil {
 		return nil, err
@@ -278,6 +301,17 @@ func Verify(tgz []byte, src Source) (*Bundle, error) {
 	if !bytes.Equal(canonical, raw) {
 		return nil, fmt.Errorf("%w: the archive differs from the one the packer writes for the same files", ErrTarball)
 	}
+	// The same for the gzip stream. Its bytes may change between versions of
+	// Go, so this needs the version that packed the bundle; checkInfo requires
+	// go.mod's, and the attribution compared above names it too.
+	packed, err := compress(canonical)
+	if err != nil {
+		return nil, fmt.Errorf("compress: %w", err)
+	}
+	if !bytes.Equal(packed, tgz) {
+		return nil, fmt.Errorf("%w: the gzip stream differs from the one the packer writes (this check runs with %s, the bundle was packed with %s)",
+			ErrTarball, runtime.Version(), info.GoVersion)
+	}
 	return &Bundle{Info: info, files: files}, nil
 }
 
@@ -305,6 +339,13 @@ func checkPrograms(form Form, files contents, pins Pins, info Info) error {
 	for _, e := range layout(form) {
 		data := files[e.path]
 		var err error
+		switch e.kind {
+		case kindGo, kindLauncher, kindUpstreamELF:
+			// Before anything below parses the program.
+			if _, err := readSections(data); err != nil {
+				return fmt.Errorf("%s: %w", e.path, err)
+			}
+		}
 		switch e.kind {
 		case kindGo:
 			err = checkGo(e.path, data, e.source, info)

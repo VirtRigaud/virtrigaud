@@ -21,10 +21,12 @@ limitations under the License.
 // The bundle's contents are an exact list (List): every path, its type and
 // its mode, all owned by root. Pack writes exactly that list, in a fixed
 // order and with one time stamp, so the same inputs give the same bytes.
-// Verify treats a tarball as untrusted: it works on bytes in memory within
-// fixed bounds, checks every header against the list before it looks at any
-// content, then checks every file against what the source tree says it must
-// be, and refuses anything else.
+// Verify treats a tarball as untrusted: it checks every header against the
+// list before it looks at any content, then checks every file against what
+// the source tree says it must be, and refuses anything else. It works in
+// memory: at most 128 MiB of tarball, 256 MiB unpacked and 64 MiB per file,
+// and a few copies of those. No parser it uses expands a file further
+// (readSections refuses the ELF files that could make one).
 package hostbundle
 
 import (

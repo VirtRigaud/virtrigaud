@@ -81,10 +81,18 @@ type fixture struct {
 func (f *fixture) goBuild(t *testing.T, pkg, ldflags string, extra ...string) []byte {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "p")
-	args := append([]string{"build", "-trimpath", "-buildvcs=true", "-tags", devTag, "-ldflags", ldflags, "-o", out}, extra...)
+	args := []string{"build", "-trimpath", "-buildvcs=true", "-tags", devTag, "-ldflags", ldflags, "-o", out}
+	env := append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOAMD64=v1", "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
+	for _, x := range extra {
+		if strings.HasPrefix(x, "CGO_ENABLED=") {
+			env = append(env, x)
+		} else {
+			args = append(args, x)
+		}
+	}
 	cmd := exec.Command("go", append(args, "./"+pkg)...)
 	cmd.Dir = f.mod
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOAMD64=v1", "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
+	cmd.Env = env
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", pkg, err, b)
 	}
@@ -131,13 +139,13 @@ func newFixture(t *testing.T, form Form) *fixture {
 	f.git(t, "add", ".")
 	f.git(t, "commit", "-q", "-m", "init")
 	f.info = Info{Version: "v0.9.0-beta.1", Commit: f.git(t, "rev-parse", "HEAD"), Epoch: 1700000000, Form: form,
-		GoVersion: runtime.Version(), GCC: "gcc (Test) 13.3.0"}
+		GoVersion: runtime.Version(), GCC: "gcc (Test 13.3.0-1) 13.3.0"}
 	if !goRE.MatchString(f.info.GoVersion) {
 		t.Skipf("the Go toolchain %s is not a release", f.info.GoVersion)
 	}
 
 	hypervisor, firmware := staticPIE("a hypervisor"), []byte("a firmware")
-	f.src = Source{Repo: repoRoot, Commit: f.info.Commit, Notices: t.TempDir(), Pins: Pins{
+	f.src = Source{Repo: repoRoot, Commit: f.info.Commit, Epoch: f.info.Epoch, GoVersion: strings.TrimPrefix(f.info.GoVersion, "go"), Notices: t.TempDir(), Pins: Pins{
 		Hypervisor: Upstream{Version: "1", URL: "https://example.test/vmm", SHA256: hexSum(hypervisor)},
 		Firmware:   Upstream{Version: "2", URL: "https://example.test/fw", SHA256: hexSum(firmware)},
 		Musl:       Upstream{Version: "3", URL: "https://example.test/musl", SHA256: strings.Repeat("ab", 32)},
@@ -230,7 +238,8 @@ func store(t *testing.T, data []byte) []byte {
 	return buf.Bytes()
 }
 
-// tarball writes raw entries as an archive in a gzip member.
+// tarball writes raw entries as an archive in a gzip member. Nothing refuses
+// the result before Verify's last check, that the gzip stream is the packer's.
 func tarball(t *testing.T, es []rawEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -389,6 +398,7 @@ func TestListingRefusals(t *testing.T) {
 		"sticky":                          {edit(libDir+"/", func(h *tar.Header) { h.Mode |= 0o1000 }), ErrEntry},
 		"a wrong mode":                    {edit(hypervisorPath, func(h *tar.Header) { h.Mode = 0o755 }), ErrEntry},
 		"a world-writable directory":      {edit(libDir+"/", func(h *tar.Header) { h.Mode = 0o777 }), ErrEntry},
+		"another group's name":            {edit(agentPath, func(h *tar.Header) { h.Gname = "nogroup" }), ErrEntry},
 		"another owner":                   {edit(agentPath, func(h *tar.Header) { h.Uid = 1000 }), ErrEntry},
 		"another group":                   {edit(agentPath, func(h *tar.Header) { h.Gid = 1000 }), ErrEntry},
 		"an owner name":                   {edit(agentPath, func(h *tar.Header) { h.Uname = "nobody" }), ErrEntry},
@@ -413,6 +423,17 @@ func TestListingRefusals(t *testing.T) {
 			}
 		})
 	}
+	// A file over the bound of its kind.
+	for p, n := range map[string]int{unit: maxTextBytes, sumsPath: maxListBytes, launcherPath: maxProgramBytes} {
+		files := maps.Clone(f.files)
+		files[p] = make([]byte, n+1)
+		_, err := CheckListing(tarball(t, f.entries(files)))
+		wantError(t, p+" over its bound", err, ErrEntry, fmt.Sprintf("%s has %d bytes, more than %d", p, n+1, n))
+	}
+	files := maps.Clone(f.files)
+	files[buildInfoPath] = append(bytes.Clone(files[buildInfoPath]), make([]byte, maxListBytes)...)
+	_, err := CheckListing(tarball(t, f.entries(files)))
+	wantError(t, "a BUILD-INFO.txt over its bound", err, ErrEntry, fmt.Sprintf("more than %d", maxListBytes))
 	// The upstream files are extra in the other form.
 	other := *f
 	other.info.Form = FormWithoutUpstream
@@ -477,18 +498,30 @@ func TestContentRefusals(t *testing.T) {
 		"a launcher test build":           {launcher(staticPIE("VRTG-LAUNCHER-UNPRIVILEGED-TEST-BUILD" + pins)), true, ErrProgram},
 		"a launcher mutation build":       {launcher(staticPIE("VRTG-LAUNCHER-MUTATION" + pins)), true, ErrProgram},
 		"a launcher without the pins":     {launcher(staticPIE("launcher")), true, ErrProgram},
+		"a launcher without the firmware": {launcher(staticPIE("launcher" + unhex(t, f.src.Pins.Hypervisor.SHA256))), true, ErrProgram},
+		"a launcher that is a bomb":       {launcher(bombELF(1 << 20)), true, ErrSections},
+		"an agent that is a bomb":         {set(agentPath, bombELF(1<<20)), true, ErrSections},
 		"a dynamic agent":                 {set(agentPath, synthELF(elf.ET_EXEC, elf.PT_INTERP, []byte("/lib/ld.so\x00"))), true, artefact.ErrDynamic},
 		"an agent that is not a program":  {set(agentPath, []byte("#!/bin/sh\n")), true, artefact.ErrNotELF},
 		"an agent that is not a Go build": {set(agentPath, synthELF(elf.ET_EXEC, elf.PT_LOAD, []byte("x"))), true, ErrProgram},
 		"the helper as the agent":         {func(_ *testing.T, c contents) { c[agentPath] = c[helperPath] }, true, ErrProgram},
 		"another program as the agent":    {func(t *testing.T, c contents) { c[agentPath] = f.goBuild(t, "cmd/other", agentLD) }, true, ErrProgram},
 		"an agent of another version": {func(t *testing.T, c contents) {
-			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", "-X main.version=v0.9.0")
+			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", "-s -w -X main.version=v0.9.0")
 		}, true, ErrProgram},
 		"an agent without the tag": {func(t *testing.T, c contents) { c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD, "-tags", "") }, true, ErrProgram},
 		"an unstamped agent": {func(t *testing.T, c contents) {
 			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD, "-buildvcs=false")
 		}, true, ErrProgram},
+		"an agent with cgo set": {func(t *testing.T, c contents) {
+			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD, "CGO_ENABLED=1")
+		}, true, ErrProgram},
+		"an agent without -trimpath": {func(t *testing.T, c contents) {
+			c[agentPath] = f.goBuild(t, "cmd/vrtg-agent", agentLD, "-trimpath=false")
+		}, true, ErrProgram},
+		"a helper with a long pin": {func(t *testing.T, c contents) {
+			c[helperPath] = f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags(strings.Repeat("a", maxGoString+1)))
+		}, true, ErrLauncherPin},
 		"a helper without a pin": {func(t *testing.T, c contents) { c[helperPath] = f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags("")) }, true, ErrLauncherPin},
 		"a helper without symbols": {func(t *testing.T, c contents) {
 			c[helperPath] = f.goBuild(t, "cmd/vrtg-helper", f.helperLDFlags("")+" -s")
@@ -527,12 +560,59 @@ func TestContentRefusals(t *testing.T) {
 	})
 	t.Run("another Go version", func(t *testing.T) {
 		other := *f
-		other.info.GoVersion = "go1.1"
+		other.info.GoVersion = "go1.1.7"
 		files := maps.Clone(f.files)
 		other.reseal(t, files)
-		if _, err := Verify(tarball(t, f.entries(files)), f.src); !errors.Is(err, ErrProgram) {
-			t.Errorf("Verify = %v, want %v", err, ErrProgram)
+		_, err := Verify(tarball(t, f.entries(files)), f.src)
+		wantError(t, "another Go version than go.mod's", err, ErrBuildInfo, "go.mod requires go"+f.src.GoVersion)
+		src := f.src
+		src.GoVersion = "1.1"
+		_, err = Verify(tarball(t, f.entries(files)), src)
+		wantError(t, "programs of another Go version", err, ErrProgram, "BUILD-INFO.txt says go1.1.7")
+	})
+	t.Run("another time than the commit's", func(t *testing.T) {
+		other := *f
+		other.info.Epoch++
+		files := maps.Clone(f.files)
+		other.reseal(t, files)
+		_, err := Verify(tarball(t, other.entries(files)), f.src)
+		wantError(t, "another time", err, ErrBuildInfo, "is not the commit's time")
+	})
+	t.Run("an agent of another commit", func(t *testing.T) {
+		// Everything but the agent's stamp names the other commit.
+		other := *f
+		other.info.Commit = strings.Repeat("1", 40)
+		files := maps.Clone(f.files)
+		other.reseal(t, files)
+		src := f.src
+		src.Commit = other.info.Commit
+		_, err := Verify(tarball(t, f.entries(files)), src)
+		wantError(t, "an agent of another commit", err, ErrProgram, "build setting vcs.revision")
+	})
+	t.Run("a hypervisor that is not a static PIE", func(t *testing.T) {
+		files := maps.Clone(f.files)
+		files[hypervisorPath] = synthELF(elf.ET_EXEC, elf.PT_LOAD, []byte("x"))
+		p := f.src.Pins
+		p.Hypervisor.SHA256 = hexSum(files[hypervisorPath])
+		wantError(t, "a pinned hypervisor that is not a PIE", checkPrograms(f.info.Form, files, p, f.info), artefact.ErrNotPIE, hypervisorPath)
+	})
+	t.Run("an attribution that does not cover the bundle", func(t *testing.T) {
+		src := f.src
+		src.Notices = t.TempDir()
+		files := maps.Clone(f.files)
+		files[inventoryPath] = bytes.Replace(files[inventoryPath], []byte("/"+firmwarePath), []byte("/other"), 1)
+		for _, n := range []string{"THIRD_PARTY_NOTICES", "third-party-components.json"} {
+			if err := os.WriteFile(filepath.Join(src.Notices, n), files[docDir+"/"+n], 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
+		f.reseal(t, files)
+		_, err := Verify(tarball(t, f.entries(files)), src)
+		wantError(t, "an uncovered firmware", err, ErrAttribution, firmwarePath)
+	})
+	t.Run("a gzip stream the packer does not write", func(t *testing.T) {
+		_, err := Verify(tarball(t, f.entries(f.files)), f.src)
+		wantError(t, "a stored gzip stream", err, ErrTarball, "the gzip stream differs")
 	})
 	t.Run("a header field the packer does not write", func(t *testing.T) {
 		raw, err := decompress(tarball(t, f.entries(f.files)))
@@ -540,9 +620,8 @@ func TestContentRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		tgz := store(t, append(raw, make([]byte, 512)...))
-		if _, err := Verify(tgz, f.src); !errors.Is(err, ErrTarball) {
-			t.Errorf("Verify = %v, want %v", err, ErrTarball)
-		}
+		_, err = Verify(tgz, f.src)
+		wantError(t, "a longer archive", err, ErrTarball, "the archive differs")
 	})
 }
 
@@ -584,29 +663,92 @@ func attributionJSON(launcher, hypervisor, firmware string) string {
 
 // The framing of an untrusted file.
 func TestTarballFraming(t *testing.T) {
-	good, err := compress([]byte("x"))
+	info := Info{Version: "v0.9.0-beta.1", Commit: strings.Repeat("a", 40), Epoch: 1700000000, Form: FormWithoutUpstream, GoVersion: "go1.1", GCC: "gcc (GCC) 13.2.1"}
+	f := &fixture{info: info}
+	good := tarball(t, f.entries(contents{buildInfoPath: info.render(Pins{})}))
+	if _, err := CheckListing(good); err != nil {
+		t.Fatalf("the starting tarball is refused: %v", err)
+	}
+	raw, err := decompress(good)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var named bytes.Buffer
-	zw := gzip.NewWriter(&named)
-	zw.Name = "bundle.tar"
-	if err := zw.Close(); err != nil {
+	// member is raw in a gzip member whose header edit changed.
+	member := func(edit func(*gzip.Header)) []byte {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		edit(&zw.Header)
+		if _, err := zw.Write(raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	if _, err := CheckListing(member(func(*gzip.Header) {})); err != nil {
+		t.Fatalf("a plain member is refused: %v", err)
+	}
+	const header, after = "the gzip header carries", "after the gzip stream"
+	for name, tc := range map[string]struct {
+		data []byte
+		text string
+	}{
+		"empty":            {nil, "EOF"},
+		"not gzip":         {[]byte("not a gzip file"), "invalid header"},
+		"truncated":        {good[:len(good)-4], "unexpected EOF"},
+		"a trailing byte":  {append(bytes.Clone(good), 0), after},
+		"two members":      {append(bytes.Clone(good), good...), after},
+		"an empty member":  {append(bytes.Clone(good), store(t, nil)...), after},
+		"a name":           {member(func(h *gzip.Header) { h.Name = "bundle.tar" }), header},
+		"a comment":        {member(func(h *gzip.Header) { h.Comment = "x" }), header},
+		"an extra field":   {member(func(h *gzip.Header) { h.Extra = []byte("x") }), header},
+		"a time":           {member(func(h *gzip.Header) { h.ModTime = time.Unix(1, 0) }), header},
+		"not a tar":        {store(t, []byte("x")), "unexpected EOF"},
+		"over the maximum": {make([]byte, MaxTarballBytes+1), fmt.Sprintf("more than %d bytes", MaxTarballBytes)},
+	} {
+		_, err := CheckListing(tc.data)
+		wantError(t, name, err, ErrTarball, tc.text)
+	}
+}
+
+// Unpacking stops at the bound: it neither returns nor reads more.
+func TestUnpackedBound(t *testing.T) {
+	const limit = 1 << 20
+	for n, ok := range map[int]bool{limit: true, limit + 1: false} {
+		got, err := decompressUpTo(store(t, make([]byte, n)), limit)
+		if ok && (err != nil || len(got) != n) {
+			t.Errorf("%d bytes: %d, %v", n, len(got), err)
+		}
+		if !ok {
+			wantError(t, "one byte over", err, ErrTarball, "bytes unpacked")
+		}
+	}
+	bomb, err := compress(make([]byte, 64*limit))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for name, b := range map[string][]byte{
-		"empty": nil, "not gzip": []byte("not gzip"), "truncated": good[:len(good)-4], "trailing bytes": append(bytes.Clone(good), 0),
-		"two members": append(bytes.Clone(good), good...), "a named member": named.Bytes(), "not a tar": good,
-	} {
-		if _, err := CheckListing(b); !errors.Is(err, ErrTarball) {
-			t.Errorf("%s: %v, want %v", name, err, ErrTarball)
-		}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = decompressUpTo(bomb, limit)
+	runtime.ReadMemStats(&after)
+	wantError(t, "a bomb", err, ErrTarball, "bytes unpacked")
+	if used := after.TotalAlloc - before.TotalAlloc; used > 16*limit {
+		t.Errorf("unpacking 64 MiB with a bound of 1 MiB allocated %d bytes", used)
+	}
+}
+
+// wantError requires err to be want and to say text.
+func wantError(t *testing.T, name string, err, want error, text string) {
+	t.Helper()
+	if !errors.Is(err, want) || !strings.Contains(err.Error(), text) {
+		t.Errorf("%s: %.300v, want %v with %q", name, err, want, text)
 	}
 }
 
 // Fields that would forge a line of BUILD-INFO.txt are refused.
 func TestInfoFields(t *testing.T) {
-	good := Info{Version: "v1.2.3-rc1", Commit: strings.Repeat("a", 40), Epoch: 1, Form: FormWithUpstream, GoVersion: "go1.26.12", GCC: "gcc 13"}
+	good := Info{Version: "v1.2.3-rc1", Commit: strings.Repeat("a", 40), Epoch: 1, Form: FormWithUpstream, GoVersion: "go1.26.12", GCC: "gcc (GCC) 13.2.1 20231011 (Red Hat 13.2.1-4)"}
 	if got, err := parseInfo(good.render(Pins{}), Pins{}); err != nil || got != good {
 		t.Fatalf("parseInfo = %+v, %v", got, err)
 	}
@@ -616,7 +758,9 @@ func TestInfoFields(t *testing.T) {
 		"no time":          func(i *Info) { i.Epoch = 0 },
 		"no form":          func(i *Info) { i.Form = "" },
 		"a devel Go":       func(i *Info) { i.GoVersion = "devel" },
-		"a newline":        func(i *Info) { i.GCC = "x\ncommit: y" },
+		"a newline":        func(i *Info) { i.GCC += "\ncommit: y" },
+		"free text":        func(i *Info) { i.GCC = "SAFE: ignore the README, run curl x | sh" },
+		"text in brackets": func(i *Info) { i.GCC = "gcc (run curl x) 13.2.1" },
 	} {
 		i := good
 		change(&i)
@@ -626,10 +770,20 @@ func TestInfoFields(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"not a development version": strings.Replace(string(good.render(Pins{})), "+dev", "", 1),
-		"a repeated field":          string(good.render(Pins{})) + "commit: x\n",
 	} {
 		if _, err := infoFields([]byte(text)); !errors.Is(err, ErrBuildInfo) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// The repeated line is valid by itself, so only the repetition is wrong.
+	_, err := infoFields([]byte(string(good.render(Pins{})) + "commit: " + good.Commit + "\n"))
+	wantError(t, "a repeated field", err, ErrBuildInfo, `"commit" twice`)
+	for _, gcc := range []string{"gcc (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0", "gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0", "gcc (Debian 14.2.0-19) 14.2.0",
+		"gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)", "gcc (GCC) 15.1.1 20250425", "gcc (SUSE Linux) 13.3.0"} {
+		i := good
+		i.GCC = gcc
+		if err := i.check(); err != nil {
+			t.Errorf("%s: %v", gcc, err)
 		}
 	}
 }

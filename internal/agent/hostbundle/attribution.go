@@ -116,6 +116,21 @@ func LoadPins(repo string) (Pins, error) {
 	return p, nil
 }
 
+// LoadGoVersion reads the Go version that go.mod under repo requires, without
+// "go".
+func LoadGoVersion(repo string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(repo, "go.mod")) // #nosec G304 -- a file of the source tree this build tool runs in
+	if err != nil {
+		return "", fmt.Errorf("read the Go version: %w", err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "go" && goRE.MatchString("go"+f[1]) {
+			return f[1], nil
+		}
+	}
+	return "", errors.New("go.mod has no go line")
+}
+
 // checkCoverage requires the attribution to name every file of the bundle
 // that is not the project's own text: each Go program as an artefact (its
 // modules are checked against the same inventory by third-party-notices

@@ -143,6 +143,10 @@ const maxGoString = 256
 // linked Go program that is not position-independent, through its symbol
 // table.
 func goString(data []byte, symbol string) (string, error) {
+	secs, err := readSections(data)
+	if err != nil {
+		return "", err
+	}
 	f, err := elf.NewFile(bytes.NewReader(data))
 	if err != nil {
 		return "", err
@@ -151,26 +155,20 @@ func goString(data []byte, symbol string) (string, error) {
 	if f.Type != elf.ET_EXEC {
 		return "", fmt.Errorf("the program has ELF type %v, want %v", f.Type, elf.ET_EXEC)
 	}
-	syms, err := f.Symbols()
+	addr, err := symbolValue(data, secs, symbol)
 	if err != nil {
-		return "", fmt.Errorf("read the symbol table: %w", err)
+		return "", err
 	}
-	for _, s := range syms {
-		if s.Name != symbol {
-			continue
-		}
-		head, err := readAddr(f, s.Value, 16)
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", symbol, err)
-		}
-		n := f.ByteOrder.Uint64(head[8:])
-		if n > maxGoString {
-			return "", fmt.Errorf("%s has %d bytes", symbol, n)
-		}
-		v, err := readAddr(f, f.ByteOrder.Uint64(head), n)
-		return string(v), err
+	head, err := readAddr(f, addr, 16)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", symbol, err)
 	}
-	return "", fmt.Errorf("no symbol %s", symbol)
+	n := f.ByteOrder.Uint64(head[8:])
+	if n > maxGoString {
+		return "", fmt.Errorf("%s has %d bytes", symbol, n)
+	}
+	v, err := readAddr(f, f.ByteOrder.Uint64(head), n)
+	return string(v), err
 }
 
 // readAddr reads n bytes at a virtual address from the program's file image.

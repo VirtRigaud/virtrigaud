@@ -30,9 +30,25 @@ import (
 // Bounds on an untrusted tarball.
 const (
 	// MaxTarballBytes bounds the compressed tarball.
-	MaxTarballBytes  = 256 << 20
-	maxUnpackedBytes = 512 << 20
+	MaxTarballBytes  = 128 << 20
+	maxUnpackedBytes = 256 << 20
+	// maxProgramBytes, maxTextBytes and maxListBytes bound one program or
+	// firmware, one other file, and BUILD-INFO.txt and SHA256SUMS.
+	maxProgramBytes = 64 << 20
+	maxTextBytes    = 8 << 20
+	maxListBytes    = 64 << 10
 )
+
+// maxBytes is the size an entry may have.
+func (e entry) maxBytes() int {
+	switch e.kind {
+	case kindGo, kindLauncher, kindUpstreamELF, kindUpstreamData:
+		return maxProgramBytes
+	case kindBuildInfo, kindSums:
+		return maxListBytes
+	}
+	return maxTextBytes
+}
 
 // Refusals of a tarball.
 var (
@@ -99,7 +115,10 @@ func compress(data []byte) ([]byte, error) {
 
 // decompress returns the content of one bounded gzip member that carries no
 // name, comment, extra field or time, with nothing after it.
-func decompress(tgz []byte) ([]byte, error) {
+func decompress(tgz []byte) ([]byte, error) { return decompressUpTo(tgz, maxUnpackedBytes) }
+
+// decompressUpTo is decompress with the bound limit.
+func decompressUpTo(tgz []byte, limit int64) ([]byte, error) {
 	r := bytes.NewReader(tgz)
 	zr, err := gzip.NewReader(r)
 	if err != nil {
@@ -109,12 +128,12 @@ func decompress(tgz []byte) ([]byte, error) {
 	if zr.Name != "" || zr.Comment != "" || len(zr.Extra) != 0 || !zr.ModTime.IsZero() {
 		return nil, fmt.Errorf("%w: the gzip header carries a name, comment, extra field or time", ErrTarball)
 	}
-	raw, err := io.ReadAll(io.LimitReader(zr, maxUnpackedBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(zr, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTarball, err)
 	}
-	if len(raw) > maxUnpackedBytes {
-		return nil, fmt.Errorf("%w: more than %d bytes unpacked", ErrTarball, maxUnpackedBytes)
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("%w: more than %d bytes unpacked", ErrTarball, limit)
 	}
 	if r.Len() != 0 {
 		return nil, fmt.Errorf("%w: %d bytes after the gzip stream", ErrTarball, r.Len())
@@ -208,6 +227,9 @@ func checkListing(items []item, form Form) (contents, error) {
 		}
 		if it.hdr.Mode != int64(e.mode) {
 			return nil, fmt.Errorf("%w: %s has mode %04o, want %04o", ErrEntry, it.path, it.hdr.Mode, uint32(e.mode))
+		}
+		if len(it.data) > e.maxBytes() {
+			return nil, fmt.Errorf("%w: %s has %d bytes, more than %d", ErrEntry, it.path, len(it.data), e.maxBytes())
 		}
 		if !it.hdr.ModTime.Equal(items[0].hdr.ModTime) {
 			return nil, fmt.Errorf("%w: %s has another modification time than %s", ErrEntry, it.path, items[0].path)

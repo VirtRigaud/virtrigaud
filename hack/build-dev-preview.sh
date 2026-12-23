@@ -226,7 +226,8 @@ fi
 
 COMMIT="$(git rev-parse HEAD)"
 DIRTY=false
-if [[ -n "$(git status --porcelain)" ]]; then
+CHANGES="$(bash hack/tree-changes.sh)" || die "cannot compare the working tree with its commit"
+if [[ -n "${CHANGES}" ]]; then
     DIRTY=true
     if [[ "${REQUIRE_CLEAN}" == true ]]; then
         die "the working tree has uncommitted or untracked files; --require-clean needs a clean checkout"
@@ -235,7 +236,7 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 if [[ "${REQUIRE_CLEAN}" == true ]]; then
     # Ignored sources are compiled but are in no commit.
-    ignored="$(git ls-files --others --ignored --exclude-standard -- 'cmd/*.go' 'internal/*.go' 'api/*.go' 'sdk/*.go' | head -3)"
+    ignored="$(git ls-files --others --ignored --exclude-standard -- 'cmd/*.go' 'internal/*.go' 'api/*.go' 'sdk/*.go' 'proto/*.go' | head -3)"
     [[ -z "${ignored}" ]] || die "gitignored Go source files would be compiled (e.g. ${ignored%%$'\n'*}); --require-clean needs none"
 fi
 AT_TAG=false

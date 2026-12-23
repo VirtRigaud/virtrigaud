@@ -125,9 +125,10 @@ check_tree() {
 	local found
 	[[ -d .git ]] ||
 		die "build in a clone (git clone), not in a linked git worktree or a source archive: the programs would carry no commit"
-	[[ -z "$(git status --porcelain)" ]] ||
+	found="$(bash hack/tree-changes.sh)" || die "cannot compare the working tree with its commit"
+	[[ -z "${found}" ]] ||
 		die "the working tree has uncommitted or untracked files; a host bundle is built from a clean checkout"
-	found="$(git ls-files --others --ignored --exclude-standard -- '*.go' '*.c' '*.h' ':!bin/')"
+	found="$(git ls-files --others --ignored --exclude-standard -- '*.go' '*.[csSh]' ':!bin/')"
 	[[ -z "${found}" ]] ||
 		die "a gitignored source file (${found%%$'\n'*}) is in no commit and could be compiled in; remove it"
 	found="$(compgen -G 'bin/qemu-img*' || true)"

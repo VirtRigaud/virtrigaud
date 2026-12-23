@@ -28,7 +28,7 @@ limitations under the License.
 //	    write the bundle; one that would not pass verify is not written
 //	hostbundletool list TARBALL
 //	    check the tarball's entries only (paths, types, modes, owners)
-//	hostbundletool verify -commit C -notices DIR [-extract DIR] TARBALL
+//	hostbundletool verify -commit C -epoch N -notices DIR [-extract DIR] TARBALL
 //	    check the entries, then every file against the source tree; with
 //	    -extract, then write the Go programs into DIR
 package main
@@ -80,7 +80,11 @@ func run(args []string, out io.Writer) error {
 			return hostbundle.Source{}, errors.New("-notices and -commit are required")
 		}
 		pins, err := hostbundle.LoadPins(*repo)
-		return hostbundle.Source{Repo: *repo, Commit: *commit, Notices: *notices, Pins: pins}, err
+		if err != nil {
+			return hostbundle.Source{}, err
+		}
+		goVersion, err := hostbundle.LoadGoVersion(*repo)
+		return hostbundle.Source{Repo: *repo, Commit: *commit, Epoch: info.Epoch, GoVersion: goVersion, Notices: *notices, Pins: pins}, err
 	}
 	switch args[0] {
 	case "pins":
@@ -141,7 +145,8 @@ func run(args []string, out io.Writer) error {
 				return err
 			}
 		}
-		_, err = fmt.Fprintf(out, "%s bundle of %s, commit %s\n", b.Info.Form, b.Info.Version, b.Info.Commit)
+		_, err = fmt.Fprintf(out, "%s bundle of %s, commit %s, built with %s\nnot verified, the builder's word: C compiler %q\n",
+			b.Info.Form, b.Info.Version, b.Info.Commit, b.Info.GoVersion, b.Info.GCC)
 		return err
 	}
 	return fmt.Errorf("unknown command %q", args[0])
