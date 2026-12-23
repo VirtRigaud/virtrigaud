@@ -20,13 +20,18 @@
 #   hack/build-dev-images.sh PREVIEW_DIR OUTDIR
 #       Build one linux/amd64 image per development image Dockerfile
 #       (packaging/dev-images/) from the programs in PREVIEW_DIR, the output
-#       of hack/build-dev-preview.sh for a clean commit of this repository,
-#       into OUTDIR (which must not exist, or be empty) as
-#       <component>-dev-image.oci.tar. Each image is checked with
-#       hack/inspect-image.py --dev.
+#       of hack/build-dev-preview.sh for the commit checked out here, into
+#       OUTDIR (which must not exist, or be empty) as
+#       <component>-dev-image.oci.tar. The working tree must be clean: the
+#       Dockerfiles, the attribution and its generator come from it, and the
+#       image's revision label names the commit. Each image is checked with
+#       hack/inspect-image.py --dev, against the SHA-256 of the program in
+#       PREVIEW_DIR.
 #   hack/build-dev-images.sh --compare DIR_A DIR_B
 #       Check every image of two output directories and compare the manifest
-#       digests. Exit 0 only when every digest is identical.
+#       digests. Exit 0 only when every digest is identical. Symbolic links
+#       and two names of one file are refused, but a copy cannot be told from
+#       a second build: that the two are separate builds is up to the caller.
 #
 # NOT FOR PRODUCTION USE, and not release artefacts. The script never logs in
 # to a registry and never pushes: the only output is the local archives.
@@ -37,6 +42,7 @@
 # the build's own time are off, and BuildKit, whose compressor decides the
 # layer bytes, is pinned below. Each run stages its own build context,
 # generates the attribution again and uses a new builder with an empty cache.
+# Another BuildKit or base image may give other digests.
 #
 # Needs docker with buildx (the builder runs as a container), Go and python3.
 #
@@ -64,12 +70,13 @@ usage() {
     exit 2
 }
 
-# inspect COMPONENT ARCHIVE: check the archive, show the report and set
-# DIGEST to its manifest digest.
+# inspect COMPONENT ARCHIVE [SHA256]: check the archive (and that its program
+# has that SHA-256), show the report and set DIGEST to its manifest digest.
 inspect() {
-    local out
-    [[ -f "$2" ]] || die "$2 does not exist"
-    out="$(python3 -I "${REPO_ROOT}/hack/inspect-image.py" --dev "$1" "$2")" || {
+    local out expect=()
+    [[ -f "$2" && ! -L "$2" ]] || die "$2 does not exist or is not a regular file"
+    [[ $# -lt 3 ]] || expect=(--program-sha256 "$3")
+    out="$(python3 -I "${REPO_ROOT}/hack/inspect-image.py" --dev "${expect[@]}" "$1" "$2")" || {
         echo "${out}" >&2
         die "$2 is not a valid development image"
     }
@@ -81,9 +88,10 @@ inspect() {
 compare() {
     local c a b differ=0
     [[ -d "$1" && -d "$2" ]] || die "$1 or $2 is not a directory"
-    [[ "$(cd "$1" && pwd -P)" != "$(cd "$2" && pwd -P)" ]] ||
-        die "$1 and $2 are the same directory; compare two independent builds"
+    [[ ! "$1" -ef "$2" ]] || die "$1 and $2 are the same directory; compare two separate builds"
     for c in "${COMPONENTS[@]}"; do
+        [[ ! "$1/${c}-${IMAGE_SUFFIX}" -ef "$2/${c}-${IMAGE_SUFFIX}" ]] ||
+            die "the two ${c}-${IMAGE_SUFFIX} are the same file; compare two separate builds"
         inspect "${c}" "$1/${c}-${IMAGE_SUFFIX}"
         a="${DIGEST}"
         inspect "${c}" "$2/${c}-${IMAGE_SUFFIX}"
@@ -101,6 +109,11 @@ compare() {
 # info KEY: the value of KEY in the preview's build information.
 info() {
     sed -n "s/^$1: //p" "${PREVIEW}/${INFO}"
+}
+
+# program_sha256 COMPONENT: the program's digest in the preview's checksums.
+program_sha256() {
+    awk -v n="$1-${SUFFIX}" '{ f = $2; sub(/^\*/, "", f) } f == n { print $1 }' "${PREVIEW}/${SUMS}"
 }
 
 case "${1:-}" in
@@ -126,8 +139,8 @@ COMMIT="$(info commit)"
 [[ "${COMMIT}" =~ ^[0-9a-f]{40}$ ]] || die "${INFO} has no valid commit"
 [[ "$(info dirty)" == false ]] || die "the programs were built from a tree with uncommitted files"
 for c in "${COMPONENTS[@]}"; do
-    # sha256sum checked every listed file; make sure this one is listed.
-    grep -q -E "^[0-9a-f]{64} [ *]${c}-${SUFFIX}\$" "${PREVIEW}/${SUMS}" || die "${SUMS} does not list ${c}-${SUFFIX}"
+    # sha256sum checked every listed file; make sure this one is listed once.
+    [[ "$(program_sha256 "${c}")" =~ ^[0-9a-f]{64}$ ]] || die "${SUMS} does not list ${c}-${SUFFIX} once"
     [[ -f "${PREVIEW}/${c}-${SUFFIX}" && ! -L "${PREVIEW}/${c}-${SUFFIX}" ]] || die "${c}-${SUFFIX} is not a regular file"
 done
 if [[ -e "${OUT}" ]]; then
@@ -137,7 +150,12 @@ fi
 mkdir -p "${OUT}"
 OUT="$(cd "${OUT}" && pwd)"
 cd "${REPO_ROOT}"
-SOURCE_DATE_EPOCH="$(git show -s --format=%ct "${COMMIT}")" || die "commit ${COMMIT} is not in this repository"
+# The revision label is the commit of the programs, so everything else in the
+# image must come from that commit too.
+[[ "$(git rev-parse HEAD)" == "${COMMIT}" ]] || die "the programs are of commit ${COMMIT}, which is not checked out here"
+[[ -z "$(git status --porcelain)" ]] ||
+    die "the working tree has uncommitted or untracked files; the image would not be of commit ${COMMIT}"
+SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
 export SOURCE_DATE_EPOCH
 
 work="$(mktemp -d)"
@@ -166,6 +184,6 @@ for c in "${COMPONENTS[@]}"; do
         --file "packaging/dev-images/${c}.Dockerfile" \
         --output "type=oci,dest=${archive},rewrite-timestamp=true" \
         "${ctx}"
-    inspect "${c}" "${archive}"
+    inspect "${c}" "${archive}" "$(program_sha256 "${c}")"
 done
 echo "build-dev-images: ${#COMPONENTS[@]} development images in ${OUT}; nothing was pushed"

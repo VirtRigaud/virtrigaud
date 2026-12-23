@@ -10,18 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `packaging/dev-images/manager.Dockerfile`, `packaging/dev-images/provider-cloudhypervisor.Dockerfile`: development images of the manager and the Cloud Hypervisor Provider. Each copies the prebuilt development program and its attribution into the release manager image's base, pinned by digest. They run no command, use the user `65532:65532`, and their labels say that the image is a development build and not for production use.
-- `hack/build-dev-images.sh`: builds both images from an output directory of `hack/build-dev-preview.sh` into local OCI archives with a pinned BuildKit, and checks each one. `--compare` checks two sets of images and compares their manifest digests. The script never logs in to a registry and never pushes.
-- `hack/inspect-image.py`: `--dev` checks a development image. The image must hold exactly its one program, whose Go build information carries the development build tag and the commit of the revision label, plus its attribution and the base image's files. It refuses any other program, any `qemu-img`, missing notices and any user but `65532:65532`. The archive is untrusted input: every blob is checked against its digest, sizes are bounded, and whiteouts, hard links, replaced files, duplicate names and paths outside the image are refused in every layer. The release checks are unchanged.
+- `packaging/dev-images/base/`, `hack/update-dev-images-base.sh`: the base image's index, `linux/amd64` manifest and configuration, which tie the pinned digest to the diff IDs of the base image's layers, and the script that updates the digest and the documents together.
+- `hack/build-dev-images.sh`: builds both images from an output directory of `hack/build-dev-preview.sh` into local OCI archives with a pinned BuildKit, and checks each one against the SHA-256 of its program. The programs' commit must be checked out with a clean working tree. `--compare` checks two sets of images and compares their manifest digests; it refuses links to one file, but does not prove that the two were built separately. The script has no command that logs in to a registry or pushes.
+- `hack/inspect-image.py`: `--dev` checks a development image, as untrusted input. Its first layers must be the layers of the pinned base image; the added layers may hold only the one program, its three attribution files and their parent directories, owned by root with fixed modes. Links, special files, tar extension headers and data after the end of a tar are refused, as is any unexpected key in the image's JSON documents. User, working directory, environment, entrypoint and labels must have the expected values. The program's Go build information must carry the development build tag and the commit of the revision label, and `--program-sha256` compares the program itself. The release checks are unchanged.
 - `hack/inspect-image-dev_test.py`: tests on synthetic archives, run by `hack/inspect-image_test.sh`.
-- `internal/devgate/devimages_test.go`: the development image Dockerfiles may hold only the expected instructions, and the build script no publishing command.
+- `internal/devgate/devimages_test.go`: the development image Dockerfiles may hold only the expected instructions and must pin the recorded base image, and the build script may run only the docker commands and build options it needs.
 
 ### Changed
 - `.github/workflows/ci.yml`: the development test job builds both images twice and fails when a manifest digest differs. It keeps read-only permissions and uploads nothing.
 - `internal/devgate/launcher_release_test.go`, `hack/release-tag_test.sh`: the release paths may not name `build-dev-images` either.
-- `docs/licensing.md`, `docs/clustered-agent-provider-development.md`: the development images.
+- `docs/licensing.md`, `docs/clustered-agent-provider-development.md`: the development images and how to update their base image.
 
 ### Why
-A development preview needs images that hold exactly the reviewed programs and can be rebuilt, before any of them is published.
+A development preview needs images whose content is known exactly and that can be rebuilt, before any of them is published.
 
 ### Impact
 - [ ] Breaking change

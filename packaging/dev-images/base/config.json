@@ -1,0 +1,85 @@
+{
+  "created": "1970-01-01T00:00:00Z",
+  "config": {
+    "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+    ],
+    "User": "65532",
+    "WorkingDir": "/home/nonroot"
+  },
+  "history": [
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build @trixie//base-files/amd64:data_statusd"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build @trixie//netbase/amd64:data_statusd"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build @trixie//tzdata/amd64:data_statusd"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build @trixie//tzdata-legacy/amd64:data_statusd"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build @trixie//media-types/amd64:data_statusd"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build //common:rootfs"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build //common:passwd"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build //common:home"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build //common:group"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build //common:tmp"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build //static:nsswitch"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build //common:os_release_debian13"
+    },
+    {
+      "created": "1970-01-01T00:00:00Z",
+      "created_by": "bazel build //common:cacerts_debian13_amd64_tar"
+    }
+  ],
+  "rootfs": {
+    "type": "layers",
+    "diff_ids": [
+      "sha256:a840dc2895e4fad2818f1924cbc18b764eedb5ef8e014ac085b9f70532578c48",
+      "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
+      "sha256:b64fe4bb89ff075efc03878811052cbaf4f9dd891aed968e9ed6993fedf1f4a7",
+      "sha256:b5764396d8d3f88c6c91b8e97022f147ec721afcf85710d96775922e0df881af",
+      "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
+      "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
+      "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
+      "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
+      "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
+      "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
+      "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
+      "sha256:f0e42608573850bddc6e1dcabb8a6ea34676a336964b3dbf006a4451f448be9f",
+      "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396"
+    ]
+  },
+  "architecture": "amd64",
+  "os": "linux"
+}

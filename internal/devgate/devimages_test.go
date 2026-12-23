@@ -17,6 +17,8 @@ limitations under the License.
 package devgate
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,6 +31,8 @@ import (
 const (
 	// devImagesDir holds the Dockerfiles of the development images.
 	devImagesDir = "packaging/dev-images"
+	// devImagesBaseDir, below it, records the documents of their base image.
+	devImagesBaseDir = "base"
 	// devImagesScript builds them.
 	devImagesScript = "hack/build-dev-images.sh"
 	// managerDockerfile is the release manager image's Dockerfile, whose base
@@ -48,8 +52,13 @@ var devImagePrograms = map[string]string{
 var (
 	digestRE      = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 	managerBaseRE = regexp.MustCompile(`(?m)^ARG BASE_IMAGE=(\S+)$`)
-	// publishRE matches every way the build script could publish an image.
-	publishRE = regexp.MustCompile(`(?i)--push|push=|docker\s+(image\s+)?push|\blogin\b|type=(registry|image)|--tag\b|\s-t\s|upload|\b(oras|crane|skopeo|cosign|gh)\s`)
+	// dockerRE matches the word docker, but not the name of the buildx driver.
+	dockerRE = regexp.MustCompile(`docker\b(-container)?`)
+	// buildFlagRE matches a long or short option of a command.
+	buildFlagRE = regexp.MustCompile(`(?:^|\s)(--?[A-Za-z][A-Za-z-]*)`)
+	// uploadToolRE matches the names of other programs that could upload an
+	// image. It is a denylist, so it only catches the obvious ones.
+	uploadToolRE = regexp.MustCompile(`\b(oras|crane|skopeo|cosign|regctl|podman|buildah|nerdctl|ctr|gh|curl|wget)\b`)
 )
 
 // dockerfileInstructions returns the instructions of a Dockerfile, with
@@ -147,9 +156,16 @@ func TestDevImageDockerfilesOnlyCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != len(devImagePrograms) {
-		t.Fatalf("%s holds %d files, want one Dockerfile per image (%d)", devImagesDir, len(entries), len(devImagePrograms))
+	if len(entries) != len(devImagePrograms)+1 {
+		t.Fatalf("%s holds %d entries, want one Dockerfile per image (%d) and %s", devImagesDir, len(entries),
+			len(devImagePrograms), devImagesBaseDir)
 	}
+	// The documents of the base image (hack/update-dev-images-base.sh).
+	index, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(devImagesDir), devImagesBaseDir, "index.json")) // #nosec G304 -- a repository file
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexSum := sha256.Sum256(index)
 	bases := map[string]bool{}
 	for name := range devImagePrograms {
 		text, err := readRel(root, devImagesDir+"/"+name+".Dockerfile")
@@ -165,6 +181,10 @@ func TestDevImageDockerfilesOnlyCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		bases[ins[0]] = true
+		if want := "@sha256:" + hex.EncodeToString(indexSum[:]); !strings.HasSuffix(ins[0], want) {
+			t.Errorf("%s.Dockerfile: %q does not pin the recorded base image index (%s); run hack/update-dev-images-base.sh",
+				name, ins[0], want)
+		}
 	}
 	if len(bases) != 1 {
 		t.Errorf("the development images use different bases: %v", bases)
@@ -207,30 +227,107 @@ func TestDevImageDockerfileCheckCatchesRegressions(t *testing.T) {
 	}
 }
 
-// The script that builds the development images holds no command that
-// publishes one: no push, registry login, registry output, tag or upload.
-func TestDevImagesScriptPublishesNothing(t *testing.T) {
-	text, err := readRel(filepath.Join("..", ".."), devImagesScript)
-	if err != nil {
-		t.Fatal(err)
-	}
+// dockerCommands are the only docker commands the build script may run, by
+// how each begins.
+var dockerCommands = []string{
+	`docker pull --quiet "${BUILDKIT_IMAGE}"`,
+	`docker buildx create --name "${builder}" `,
+	`docker buildx rm --force "${builder}" `,
+	`docker buildx build --builder "${builder}" `,
+}
+
+// dockerBuildFlags are the only options its docker buildx build may use.
+var dockerBuildFlags = []string{"--builder", "--platform", "--no-cache", "--provenance", "--sbom", "--progress",
+	"--build-arg", "--file", "--output"}
+
+// dockerBuildOutput is the one output it may have: a local archive.
+const dockerBuildOutput = `--output "type=oci,dest=${archive},rewrite-timestamp=true" `
+
+// checkDevImagesScript checks the docker commands of the build script
+// against dockerCommands, and the options and output of the build against
+// dockerBuildFlags and dockerBuildOutput. It reads the text of the script:
+// every use of the word docker outside a comment must be one of the allowed
+// commands, so an unknown docker command is refused, whatever it is called.
+// A command that does not contain the word (built from variables, or another
+// program that is not on uploadToolRE's list) is not seen; the review of the
+// script covers that.
+func checkDevImagesScript(text string) error {
 	var code []string
 	for _, l := range strings.Split(text, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
 			code = append(code, l)
 		}
 	}
-	body := strings.Join(code, "\n")
-	if hits := publishRE.FindAllString(body, -1); len(hits) != 0 {
-		t.Errorf("%s names %q", devImagesScript, hits)
+	body := strings.ReplaceAll(strings.Join(code, "\n"), "\\\n", " ")
+	builds := 0
+	for _, l := range strings.Split(body, "\n") {
+		l = strings.Join(strings.Fields(l), " ") + " "
+		if hit := uploadToolRE.FindString(l); hit != "" {
+			return fmt.Errorf("%q names %s", l, hit)
+		}
+		for _, at := range dockerRE.FindAllStringIndex(l, -1) {
+			rest := l[at[0]:]
+			if strings.HasPrefix(rest, "docker-container ") {
+				continue
+			}
+			if !slices.ContainsFunc(dockerCommands, func(c string) bool { return strings.HasPrefix(rest, c) }) {
+				return fmt.Errorf("%q is not an allowed docker command", rest)
+			}
+			if !strings.HasPrefix(rest, "docker buildx build ") {
+				continue
+			}
+			builds++
+			for _, f := range buildFlagRE.FindAllStringSubmatch(rest, -1) {
+				if !slices.Contains(dockerBuildFlags, f[1]) {
+					return fmt.Errorf("the build uses the option %s", f[1])
+				}
+			}
+			if strings.Count(rest, "--output") != 1 || !strings.Contains(rest, dockerBuildOutput) {
+				return fmt.Errorf("the build's output is not only %s", dockerBuildOutput)
+			}
+		}
 	}
-	if !strings.Contains(body, "type=oci,dest=") {
-		t.Errorf("%s does not write local OCI archives", devImagesScript)
+	if builds != 1 {
+		return fmt.Errorf("found %d docker buildx build commands, want 1", builds)
 	}
-	for _, bad := range []string{"docker push x", "docker login ghcr.io", "docker buildx build --push .",
-		"--output type=image,push=true", "--output type=registry", "docker buildx build -t x .", "oras copy a b"} {
-		if !publishRE.MatchString(bad) {
-			t.Errorf("%q is not seen", bad)
+	return nil
+}
+
+// The script that builds the development images runs only the docker commands
+// it needs: none logs in to a registry or pushes, and the build writes a
+// local archive.
+func TestDevImagesScriptRunsOnlyAllowedDockerCommands(t *testing.T) {
+	text, err := readRel(filepath.Join("..", ".."), devImagesScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDevImagesScript(text); err != nil {
+		t.Fatal(err)
+	}
+	for _, added := range []string{
+		"docker push x", "docker  image  push x", "docker login ghcr.io", "docker tag a b", "docker manifest push x",
+		"docker buildx imagetools create -t x y", "docker compose push", "docker --config d push x", "docker run x",
+		"docker trust sign x", "docker plugin push x", "docker context use remote", "docker buildx bake --push",
+		"docker buildx build --push .", "docker load -i x && docker push x", "/usr/bin/docker push x", "oras copy a b",
+		"docker \\\n  push x", "docker buildx rm --force \"${builder}\" ; docker push x",
+	} {
+		if err := checkDevImagesScript(text + "\n" + added + "\n"); err == nil {
+			t.Errorf("%q is not refused", added)
+		}
+	}
+	for name, change := range map[string][2]string{
+		"--push":            {"--no-cache ", "--no-cache --push "},
+		"a tag":             {"--no-cache ", "--no-cache -t ghcr.io/x/y "},
+		"a cache export":    {"--no-cache ", "--no-cache --cache-to type=registry,ref=x "},
+		"a second output":   {"--no-cache ", "--no-cache --output type=registry "},
+		"a registry output": {"type=oci,dest=${archive}", "type=image,push=true"},
+		"no build":          {"docker buildx build", "echo"},
+	} {
+		if !strings.Contains(text, change[0]) {
+			t.Fatalf("%s: %q is not in the script", name, change[0])
+		}
+		if err := checkDevImagesScript(strings.Replace(text, change[0], change[1], 1)); err == nil {
+			t.Errorf("%s: not refused", name)
 		}
 	}
 }

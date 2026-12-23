@@ -17,7 +17,8 @@
 
     hack/inspect-image.py [--config FILE] [--license FILE] [--platform OS/ARCH]
                           COMPONENT IMAGE
-    hack/inspect-image.py --dev [--license FILE] COMPONENT IMAGE
+    hack/inspect-image.py --dev [--license FILE] [--program-sha256 HEX]
+                          [--dev-images DIR] COMPONENT IMAGE
 
 COMPONENT is one of the release images (manager, provider-libvirt,
 provider-vsphere, provider-proxmox, kubectl). IMAGE is one of:
@@ -58,29 +59,38 @@ With --dev, IMAGE is a development image (packaging/dev-images, built by
 hack/build-dev-images.sh) and COMPONENT is manager or
 provider-cloudhypervisor. IMAGE must be an uncompressed OCI image layout tar
 file (buildx --output type=oci) of that one linux/amd64 image. It is
-untrusted input: sizes are bounded, every blob must match its digest, and the
-archive may hold nothing the manifest does not reference. Every layer is
-checked on its own, so a file cannot hide below a later layer:
+untrusted input, and only the exact shape BuildKit writes for these images is
+accepted:
 
-  - no whiteout, hard link, special file, setuid file, extended attribute,
-    duplicate or non-canonical path (.., //, backslash, absolute), path
-    through a symlink, symlink that leaves the image, or replaced file;
-  - the entrypoint is the one expected program, a regular file owned by root
-    that nobody else can write; its Go build information names the expected
-    main package, linux/amd64 without cgo and the development build tag, and
-    its commit equals the image's revision label;
-  - no other program: no other ELF file, Go binary, script, or file named
-    like a VirtRigaud program, qemu-img or Cloud Hypervisor (also when a
-    Debian package claims it), and no file but the entrypoint, the three
-    attribution files and those of the base image;
-  - the user is exactly 65532:65532, and the labels say that the image is a
+  - tar files (the archive and the added layers) hold only plain ustar
+    headers of files and directories: no links, special files, pax or GNU
+    extension headers, and nothing after the end marker. Sizes, member and
+    layer counts are bounded, every blob must match its digest, and the
+    archive holds nothing the manifest does not reference;
+  - every JSON object (index, descriptors, manifest, configuration) has only
+    the expected keys, spelled exactly, without duplicates;
+  - the first layers are the layers of the pinned base image, by diff ID. The
+    pin is the FROM digest of the component's Dockerfile, followed through
+    the base image's documents in packaging/dev-images/base (another
+    directory with --dev-images; the tests use that);
+  - the added layers hold only the entrypoint, the three attribution files
+    and their parent directories: each file once, new, owned by root, with
+    mode 0755 (entrypoint, directories) or 0644 (attribution);
+  - the entrypoint's Go build information names the expected main package,
+    linux/amd64 without cgo and the development build tag, and its commit
+    equals the image's revision label. Build information is what the file
+    says about itself: only --program-sha256, the SHA-256 of the program the
+    image must hold, shows that it is a particular build;
+  - User, WorkingDir, Env and Entrypoint have exactly the expected values,
+    nothing else is configured, and the labels are exactly those of a
     development build;
   - attribution and packages as for a release image, with the inventory of
     the development component (manager-dev, provider-cloudhypervisor-dev).
 
-A development image never passes the release checks, and a release image never
-passes --dev. The checks show what the image holds, not that the program is
-free of defects. On success the manifest digest is printed last.
+The release checks refuse a development image of the manager by its inventory
+and do not know the Cloud Hypervisor Provider. The checks show what the image
+holds, not that the program is free of defects. On success the manifest
+digest is printed last.
 
 Exit status: 0 when every check passes, 1 when one fails, 2 on a usage error
 or an unreadable image.
@@ -676,7 +686,7 @@ DEV_COMPONENTS = {
         "packages": "dpkg",
         "inventory": "manager-dev",
         "main": "github.com/projectbeskar/virtrigaud/cmd/manager",
-        "title": "virtrigaud-dev/manager",
+        "description": "VirtRigaud manager",
     },
     "provider-cloudhypervisor": {
         "entrypoint": ["/usr/local/bin/provider-cloudhypervisor"],
@@ -684,50 +694,139 @@ DEV_COMPONENTS = {
         "packages": "dpkg",
         "inventory": "provider-cloudhypervisor-dev",
         "main": "github.com/projectbeskar/virtrigaud/cmd/provider-cloudhypervisor",
-        "title": "virtrigaud-dev/provider-cloudhypervisor",
+        "description": "VirtRigaud clustered Cloud Hypervisor Provider",
     },
 }
 DEV_PLATFORM = "linux/amd64"
 DEV_USER = "65532:65532"
-DEV_DESCRIPTION = "development build. NOT FOR PRODUCTION USE."
+DEV_WORKDIR = "/"
 
-# Names no file of a development image but its entrypoint may have: every
-# program of cmd/, qemu, and Cloud Hypervisor with its firmware.
-DEV_PROGRAM_RE = re.compile(
-    r"^(manager|provider-[a-z0-9]+|vrtg|vcts|virtrigaud|alpha-to-beta-dryrun|qemu|cloud-hypervisor|cloudhv|ch-remote)([.-]|$)",
-    re.IGNORECASE)
-
-# Files of the base image that no package's file list names (Debian
-# configuration files, and files the distroless build writes). Every other
-# regular file must be in a package's list, or be the entrypoint or one of
-# the attribution files. A base update that adds a file fails here and gets
-# reviewed.
-DEV_BASE_FILES = frozenset((
-    "etc/debian_version", "etc/dpkg/origins/debian", "etc/ethertypes", "etc/group", "etc/host.conf", "etc/issue",
-    "etc/issue.net", "etc/mime.types", "etc/nsswitch.conf", "etc/passwd", "etc/protocols", "etc/rpc", "etc/services",
-    "etc/ssl/certs/ca-certificates.crt", "etc/update-motd.d/10-uname",
-))
-DEV_BASE_PACKAGE_DB_RE = re.compile(r"^var/lib/dpkg/status\.d/[a-z0-9][a-z0-9.+-]*$")
-# The one script of the base image (Debian's base-files; there is no shell).
-DEV_BASE_SCRIPTS = frozenset(("etc/update-motd.d/10-uname",))
-# The one file of the base image that a later base layer replaces.
-DEV_BASE_REPLACED = frozenset(("usr/lib/os-release",))
-# The one absolute symlink of the base image (Debian's tzdata).
-DEV_BASE_ABSOLUTE_LINKS = {"usr/share/zoneinfo/localtime": "/etc/localtime"}
-DEV_ENV = frozenset(("PATH", "SSL_CERT_FILE"))
-
-# Bounds on an untrusted archive.
-DEV_MAX_ARCHIVE = 1 << 30
+# Bounds on an untrusted archive: several times the size of the images, and
+# small enough that a hostile archive cannot make the check use much memory.
+DEV_MAX_ARCHIVE = 384 << 20
+DEV_MAX_ARCHIVE_MEMBERS = 256
 DEV_MAX_DOCUMENT = 1 << 20
-DEV_MAX_LAYER = 512 << 20
-DEV_MAX_TOTAL = 1 << 30
-DEV_MAX_LAYERS = 64
-DEV_MAX_MEMBERS = 50000
+DEV_MAX_LAYER = 256 << 20
+DEV_MAX_TOTAL = 384 << 20
+# The layers the image adds to its base (one COPY of the program, one of the
+# attribution) and their members (four files and their parent directories).
+DEV_MAX_ADDED_LAYERS = 2
+DEV_MAX_ADDED_MEMBERS = 32
 
 GO_BUILDINFO_MAGIC = b"\xff Go buildinf:"
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
 OCI_LAYER = "application/vnd.oci.image.layer.v1.tar"
+CREATED_ANNOTATION = "org.opencontainers.image.created"
+
+
+def strict_tar(f, size, what, max_members):
+    """Yield (name, TarInfo, data offset) for every member of the tar in f.
+
+    Tar readers disagree on extension headers (GNU long names, pax records
+    and global pax headers, sparse maps), on what follows the end marker and
+    on damaged headers. So this reads only what BuildKit writes for these
+    images: plain ustar headers of regular files and directories. Everything
+    else raises UsageError, before any extension is interpreted. A ustar name
+    is at most 256 bytes long."""
+    pos = count = 0
+    while True:
+        f.seek(pos)
+        head = f.read(tarfile.BLOCKSIZE)
+        if len(head) != tarfile.BLOCKSIZE:
+            raise UsageError(f"{what} ends without an end marker")
+        if not head.strip(b"\0"):
+            break
+        count += 1
+        if count > max_members:
+            raise UsageError(f"{what} has more than {max_members} members")
+        if head[257:265] != b"ustar\x0000" or head[500:].strip(b"\0"):
+            raise UsageError(f"{what} has a header that is not plain ustar")
+        m = tarfile.TarInfo.frombuf(head, "utf-8", "strict")
+        if m.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
+            raise UsageError(f"{what}: {m.name!a} has the member type {m.type!a}; only files and directories are allowed")
+        pos += tarfile.BLOCKSIZE
+        if m.linkname or m.size < 0 or m.size > size - pos or (m.isdir() and m.size):
+            raise UsageError(f"{what}: {m.name!a} has a link target or an invalid size")
+        yield m.name[2:] if m.name.startswith("./") else m.name, m, pos
+        pos += -(-m.size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+    while True:
+        rest = f.read(1 << 20)
+        if not rest:
+            return
+        if rest.strip(b"\0"):
+            raise UsageError(f"{what} has data after its end marker")
+
+
+def closed(doc, what, required, optional=()):
+    """Refuse a JSON object that has other keys than the listed ones, or
+    lacks a required one. Keys are compared exactly, while container runtimes
+    match them without regard to case, with the last one winning, so a key
+    that differs only in case must be refused, not ignored."""
+    if not isinstance(doc, dict):
+        raise UsageError(f"{what} is not a JSON object")
+    unknown = sorted(set(doc) - set(required) - set(optional))
+    missing = sorted(set(required) - set(doc))
+    if unknown or missing:
+        raise UsageError(f"{what} has unexpected keys {unknown!a} or lacks {missing!a}")
+    return doc
+
+
+def strict_json(data, what):
+    """Parse a JSON object, refusing duplicate keys (parsers disagree on them)."""
+    def pairs(items):
+        out = dict(items)
+        if len(out) != len(items):
+            raise UsageError(f"{what} has an object with a duplicate key")
+        return out
+    doc = json.loads(data.decode("utf-8"), object_pairs_hook=pairs)
+    if not isinstance(doc, dict):
+        raise UsageError(f"{what} is not a JSON object")
+    return doc
+
+
+def check_descriptor(d, what, media_types, optional=()):
+    closed(d, what, ("mediaType", "digest", "size"), optional)
+    if d["mediaType"] not in media_types:
+        raise UsageError(f"{what} has the media type {d['mediaType']!a}")
+    if not isinstance(d["digest"], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", d["digest"]):
+        raise UsageError(f"{what} has a bad digest {d['digest']!a}")
+    if type(d["size"]) is not int:
+        raise UsageError(f"{what} has a bad size")
+    return d
+
+
+class DevBase:
+    """The pinned base image: the index, manifest and configuration recorded
+    in DIR/base, checked as one digest chain from the FROM line of the
+    component's Dockerfile to the diff IDs of the layers."""
+
+    def __init__(self, directory, component):
+        def record(name, digest):
+            path = os.path.join(directory, "base", name)
+            with open(path, "rb") as f:
+                data = f.read()
+            got = "sha256:" + hashlib.sha256(data).hexdigest()
+            if got != digest:
+                raise UsageError(f"base image record {path} has the digest {got}, want {digest}; "
+                                 "run hack/update-dev-images-base.sh")
+            return strict_json(data, path)
+
+        dockerfile = os.path.join(directory, component + ".Dockerfile")
+        with open(dockerfile, encoding="utf-8") as f:
+            froms = re.findall(r"(?m)^FROM \S+@(sha256:[0-9a-f]{64})$", f.read())
+        if len(froms) != 1:
+            raise UsageError(f"{dockerfile} does not pin one base image by digest")
+        self.index = froms[0]
+        index = record("index.json", self.index)
+        chosen = [d["digest"] for d in index["manifests"]
+                  if f"{d['platform']['os']}/{d['platform']['architecture']}" == DEV_PLATFORM]
+        if len(chosen) != 1:
+            raise UsageError(f"the base image has {len(chosen)} manifests for {DEV_PLATFORM}")
+        config = record("config.json", record("manifest.json", chosen[0])["config"]["digest"])
+        self.diff_ids = config["rootfs"]["diff_ids"]
+        self.env = config["config"]["Env"]
 
 
 class DevArchive:
@@ -737,57 +836,39 @@ class DevArchive:
     def __init__(self, path):
         if not os.path.isfile(path):
             raise UsageError("--dev needs an OCI image layout tar file")
-        if os.path.getsize(path) > DEV_MAX_ARCHIVE:
+        size = os.path.getsize(path)
+        if size > DEV_MAX_ARCHIVE:
             raise UsageError(f"the archive is larger than {DEV_MAX_ARCHIVE} bytes")
-        self.tar = tarfile.open(path, mode="r:")
+        self.file = open(path, "rb")
         self.members = {}
         self.used = set()
-        for m in self.tar:
-            name = m.name[2:] if m.name.startswith("./") else m.name
-            if len(self.members) > 4 * DEV_MAX_LAYERS:
-                raise UsageError("the archive has too many members")
+        for name, m, offset in strict_tar(self.file, size, "the archive", DEV_MAX_ARCHIVE_MEMBERS):
             if m.isdir() and name in (".", "blobs", "blobs/sha256"):
                 continue
-            if not m.isreg() or m.issparse() or not re.fullmatch(r"oci-layout|index\.json|blobs/sha256/[0-9a-f]{64}", name):
-                raise UsageError(f"unexpected archive member {m.name!a}")
+            if not m.isreg() or not re.fullmatch(r"oci-layout|index\.json|blobs/sha256/[0-9a-f]{64}", name):
+                raise UsageError(f"unexpected archive member {name!a}")
             if name in self.members:
                 raise UsageError(f"duplicate archive member {name}")
-            self.members[name] = m
+            self.members[name] = (offset, m.size)
 
     def read(self, name, limit):
-        m = self.members.get(name)
-        if m is None:
+        if name not in self.members:
             raise UsageError(f"the archive has no {name}")
-        if m.size > limit:
+        offset, size = self.members[name]
+        if size > limit:
             raise UsageError(f"{name} is larger than {limit} bytes")
-        data = self.tar.extractfile(m).read()
-        if len(data) != m.size:
-            raise UsageError(f"{name} is truncated")
+        self.file.seek(offset)
+        data = self.file.read(size)
         self.used.add(name)
         return data
 
     def blob(self, desc, limit):
-        """The blob a descriptor names, checked against its digest and size."""
+        """The blob a checked descriptor names, checked against its digest and size."""
         digest = desc["digest"]
-        if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-            raise UsageError(f"bad digest {digest!a}")
         data = self.read(f"blobs/sha256/{digest[7:]}", limit)
         if len(data) != desc["size"] or hashlib.sha256(data).hexdigest() != digest[7:]:
             raise UsageError(f"blob {digest} does not match its descriptor")
         return data
-
-
-def strict_json(data):
-    """Parse a JSON object, refusing duplicate keys (parsers disagree on them)."""
-    def pairs(items):
-        out = dict(items)
-        if len(out) != len(items):
-            raise UsageError("a JSON object has a duplicate key")
-        return out
-    doc = json.loads(data, object_pairs_hook=pairs)
-    if not isinstance(doc, dict):
-        raise UsageError("a JSON document of the image is not an object")
-    return doc
 
 
 def gunzip(data, limit):
@@ -798,31 +879,60 @@ def gunzip(data, limit):
     return out
 
 
-def load_dev_image(path):
-    """Return (manifest digest, config document, list of layers), each layer
-    the bytes of its uncompressed tar."""
-    src = DevArchive(path)
-    if strict_json(src.read("oci-layout", DEV_MAX_DOCUMENT)).get("imageLayoutVersion") != "1.0.0":
+def load_dev_manifest(src):
+    """Follow the layout to its one image. Returns the manifest digest, the
+    layer descriptors and the configuration document, every object of which
+    has only the keys BuildKit writes for these images."""
+    layout = closed(strict_json(src.read("oci-layout", DEV_MAX_DOCUMENT), "oci-layout"), "oci-layout", ("imageLayoutVersion",))
+    if layout["imageLayoutVersion"] != "1.0.0":
         raise UsageError("unsupported OCI image layout version")
-    manifests = strict_json(src.read("index.json", DEV_MAX_DOCUMENT)).get("manifests")
-    if not isinstance(manifests, list) or len(manifests) != 1:
+    index = closed(strict_json(src.read("index.json", DEV_MAX_DOCUMENT), "index.json"), "index.json",
+                   ("schemaVersion", "mediaType", "manifests"))
+    if index["schemaVersion"] != 2 or index["mediaType"] != OCI_INDEX:
+        raise UsageError("index.json is not an OCI image index")
+    if not isinstance(index["manifests"], list) or len(index["manifests"]) != 1:
         raise UsageError("index.json must list exactly one manifest")
-    desc = manifests[0]
-    if desc.get("mediaType") != OCI_MANIFEST:
-        raise UsageError(f"index.json names a {desc.get('mediaType')!a}, want one image manifest")
-    manifest = strict_json(src.blob(desc, DEV_MAX_DOCUMENT))
-    if manifest.get("mediaType", OCI_MANIFEST) != OCI_MANIFEST or "manifests" in manifest:
-        raise UsageError("the image manifest is not an OCI image manifest")
-    if manifest["config"].get("mediaType") != OCI_CONFIG:
-        raise UsageError("the image configuration is not an OCI image configuration")
-    config = strict_json(src.blob(manifest["config"], DEV_MAX_DOCUMENT))
-    descs, diff_ids = manifest["layers"], config["rootfs"]["diff_ids"]
-    if not 0 < len(descs) <= DEV_MAX_LAYERS or len(descs) != len(diff_ids):
-        raise UsageError("the layers of the manifest and the configuration do not match")
+    desc = check_descriptor(index["manifests"][0], "the manifest descriptor", (OCI_MANIFEST,), ("platform", "annotations"))
+    want = dict(zip(("os", "architecture"), DEV_PLATFORM.split("/")))
+    if desc.get("platform", want) != want:
+        raise UsageError(f"the manifest descriptor names the platform {desc['platform']!a}, want {want!a}")
+    created = closed(desc.get("annotations", {}), "the manifest descriptor's annotations", (), (CREATED_ANNOTATION,))
+    manifest = closed(strict_json(src.blob(desc, DEV_MAX_DOCUMENT), "the manifest"), "the manifest",
+                      ("schemaVersion", "mediaType", "config", "layers"))
+    if manifest["schemaVersion"] != 2 or manifest["mediaType"] != OCI_MANIFEST:
+        raise UsageError("the manifest is not an OCI image manifest")
+    config = strict_json(src.blob(check_descriptor(manifest["config"], "the configuration descriptor", (OCI_CONFIG,)),
+                                  DEV_MAX_DOCUMENT), "the configuration")
+    closed(config, "the configuration", ("architecture", "config", "created", "history", "os", "rootfs"))
+    closed(config["config"], "the configuration's config", ("Entrypoint", "Env", "Labels", "User", "WorkingDir"))
+    closed(config["rootfs"], "the configuration's rootfs", ("type", "diff_ids"))
+    for when in (config["created"], created.get(CREATED_ANNOTATION, config["created"])):
+        if not isinstance(when, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", when):
+            raise UsageError(f"bad creation time {when!a}")
+    layers = manifest["layers"]
+    if not isinstance(layers, list) or not isinstance(config["history"], list):
+        raise UsageError("the layers or the history are not a list")
+    for d in layers:
+        check_descriptor(d, "a layer descriptor", (OCI_LAYER, OCI_LAYER + "+gzip"))
+    for h in config["history"]:
+        closed(h, "a history entry", (), ("created", "created_by", "comment", "empty_layer"))
+    filled = sum(1 for h in config["history"] if h.get("empty_layer") is not True)
+    if config["rootfs"]["type"] != "layers" or len(config["rootfs"]["diff_ids"]) != len(layers) or filled != len(layers):
+        raise UsageError("the layers of the manifest, the configuration and the history do not match")
+    return desc["digest"], layers, config
+
+
+def load_dev_layers(src, descs, diff_ids, base):
+    """Read the layers. The first ones must be exactly the layers of the
+    pinned base image, by diff ID. Returns the uncompressed tar of each base
+    layer and of each layer the image adds."""
+    n = len(base.diff_ids)
+    if diff_ids[:n] != base.diff_ids:
+        raise UsageError(f"the first {n} layers are not the layers of the pinned base image {base.index}")
+    if not n < len(diff_ids) <= n + DEV_MAX_ADDED_LAYERS:
+        raise UsageError(f"the image adds {len(diff_ids) - n} layers to its base, want 1 to {DEV_MAX_ADDED_LAYERS}")
     layers, total = [], 0
     for d, diff_id in zip(descs, diff_ids):
-        if d.get("mediaType") not in (OCI_LAYER, OCI_LAYER + "+gzip") or d.get("urls"):
-            raise UsageError(f"unsupported layer {d.get('mediaType')!a}")
         data = src.blob(d, DEV_MAX_LAYER)
         if d["mediaType"].endswith("+gzip"):
             data = gunzip(data, DEV_MAX_LAYER)
@@ -835,108 +945,63 @@ def load_dev_image(path):
     extra = sorted(set(src.members) - src.used)
     if extra:
         raise UsageError(f"the archive holds files the manifest does not reference: {', '.join(extra)}")
-    return desc["digest"], config, layers
+    return layers[:n], layers[n:]
 
 
-def symlink_escapes(name, target):
-    """Whether a symlink is absolute or leaves the image root."""
-    if not target or target.startswith("/") or "\\" in target:
-        return True
-    depth = name.count("/")
-    for part in target.split("/"):
-        if part == "..":
-            depth -= 1
-            if depth < 0:
-                return True
-        elif part not in ("", "."):
-            depth += 1
-    return False
-
-
-def dev_member_problems(name, m, kind, content, is_entry):
-    """What is wrong with one member of a layer on its own: its attributes,
-    and whether it is a program that is not the entrypoint."""
-    out = []
-    if any(k.startswith(("SCHILY.xattr.", "LIBARCHIVE.xattr.")) for k in m.pax_headers):
-        out.append("has extended attributes")
-    if kind == "symlink" and symlink_escapes(name, m.linkname) and DEV_BASE_ABSOLUTE_LINKS.get(name) != m.linkname:
-        out.append(f"links to {m.linkname!a}, outside the image")
-    if kind != "dir" and not is_entry and DEV_PROGRAM_RE.match(posixpath.basename(name)):
-        out.append("is named like a program the image must not hold")
-    if kind != "file":
-        return out
-    if m.mode & 0o6000:
-        out.append("is setuid or setgid")
-    if m.mode & 0o022 or m.uid != 0 or m.gid != 0:
-        out.append("is not owned by root or is writable by others")
-    if not is_entry:
-        if content.startswith(b"\x7fELF"):
-            out.append("is an ELF program")
-        if GO_BUILDINFO_MAGIC in content:
-            out.append("holds Go build information")
-        if content.startswith(b"#!") and name not in DEV_BASE_SCRIPTS:
-            out.append("is a script")
-    return out
-
-
-def check_dev_layers(layers, entrypoint, rep):
-    """Merge the layers, checking every member of every layer. Returns the
-    merged ImageFS and whether the entrypoint is a regular file."""
+def merge_dev_layers(base_layers, added, entrypoint, rep):
+    """Merge the base layers, whose content is known by digest, and the added
+    layers, which may hold only the entrypoint, the attribution files and
+    their parent directories, each once and new, owned by root with the exact
+    mode. Returns the merged ImageFS."""
     fs = ImageFS()
-    bad = []
-    seen = {}  # path -> kind, over all layers
-    for i, data in enumerate(layers):
-        tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
+    for data in base_layers:
+        fs.add_layer(tarfile.open(fileobj=io.BytesIO(data), mode="r:"))
+    files = {entrypoint: 0o755}
+    files.update({f"{VIRTRIGAUD_LICENSES}/{f}": 0o644 for f in ATTRIBUTION_FILES})
+    dirs = set()
+    for p in files:
+        while posixpath.dirname(p):
+            p = posixpath.dirname(p)
+            dirs.add(p)
+    bad, seen, budget = [], set(), DEV_MAX_ADDED_MEMBERS
+    for i, data in enumerate(added, len(base_layers)):
         in_layer = set()
-        for n, m in enumerate(tf):
-            if n >= DEV_MAX_MEMBERS:
-                raise UsageError(f"layer {i} has more than {DEV_MAX_MEMBERS} members")
-            where = f"layer {i}: {m.name!a}"
-            name = m.name[2:] if m.name.startswith("./") else m.name
-            if name in (".", "") and m.isdir():
-                continue
-            if name != norm(name) or not name.isprintable():
-                bad.append(f"{where} is not a canonical path inside the image")
-                continue
+        f = io.BytesIO(data)
+        for name, m, offset in strict_tar(f, len(data), f"layer {i}", budget):
+            budget -= 1
+            where = f"layer {i}: {name!a}"
             if name in in_layer:
                 bad.append(f"{where} is a duplicate")
             in_layer.add(name)
-            if posixpath.basename(name).startswith(".wh."):
-                bad.append(f"{where} is a whiteout")
+            kind, mode = ("dir", 0o755) if m.isdir() else ("file", files.get(name))
+            if name not in (dirs if kind == "dir" else files):
+                bad.append(f"{where} is not a {kind} the image may add to its base")
                 continue
-            if m.issparse() or not (m.isreg() or m.isdir() or m.issym()):
-                bad.append(f"{where} is a hard link, a sparse file or a special file")
-                continue
-            kind = "dir" if m.isdir() else "symlink" if m.issym() else "file"
-            old = seen.get(name)
-            if old is not None and not (old == kind == "dir") and not (old == kind == "file" and name in DEV_BASE_REPLACED):
+            if m.uid != 0 or m.gid != 0 or m.mode != mode:
+                bad.append(f"{where} has the owner {m.uid}:{m.gid} and mode {m.mode:04o}, want 0:0 and {mode:04o}")
+            old = fs.entries.get(name)
+            if old is not None and not old.kind == kind == "dir":
                 bad.append(f"{where} replaces an earlier entry")
-            seen[name] = kind
-            content = tf.extractfile(m).read() if kind == "file" else b""
-            if kind == "file" and len(content) != m.size:
-                raise UsageError(f"{where} is truncated")
-            is_entry = kind == "file" and name == entrypoint
-            bad += [f"{where} {p}" for p in dev_member_problems(name, m, kind, content, is_entry)]
-            fs.add_member(name, m, tf)
-        # tarfile stops without an error at a damaged header; other readers
-        # may not. Only zero padding may follow the last member.
-        if data[tf.offset:].strip(b"\0"):
-            raise UsageError(f"layer {i} has data after its last member")
-        # Python applies global pax headers to members, container runtimes do not.
-        if tf.pax_headers:
-            raise UsageError(f"layer {i} has a global pax header")
-    for name in sorted(seen):
-        parent = posixpath.dirname(name)
-        while parent:
-            if seen.get(parent, "dir") != "dir":
-                bad.append(f"{name!a} is below {parent!a}, which is a {seen[parent]}")
-                break
-            parent = posixpath.dirname(parent)
+            if kind == "file":
+                seen.add(name)
+                f.seek(offset)
+                content = f.read(m.size)
+                fs.entries[name] = Entry("file", m.mode, size=m.size, loader=lambda content=content: content)
+                # A layer need not list the parent directories of its files.
+                parent = posixpath.dirname(name)
+                while parent:
+                    fs.entries.setdefault(parent, Entry("dir", 0o755))
+                    parent = posixpath.dirname(parent)
+            else:
+                fs.entries[name] = Entry("dir", m.mode)
+    fs._children = None
+    bad += [f"/{p} is missing" for p in sorted(set(files) - seen)]
     for b in bad:
         rep.fail(b)
     if not bad:
-        rep.ok(f"{len(layers)} layers: no whiteout, link or replacement, and no other program in any layer")
-    return fs, seen.get(entrypoint) == "file"
+        rep.ok(f"{len(base_layers)} layers are the pinned base image's; "
+               f"{len(added)} layers add only the program and its attribution")
+    return fs
 
 
 def go_uvarint(data, pos):
@@ -955,7 +1020,8 @@ def go_uvarint(data, pos):
 def go_buildinfo(data):
     """What `go version -m` reads, from the .go.buildinfo section of a 64-bit
     little-endian ELF file: (Go version, build settings, main package path).
-    None when there is no such section or it is malformed."""
+    None when there is no such section, it is malformed, or the file goes on
+    after its last section."""
     try:
         if data[:6] != b"\x7fELF\x02\x01":
             return None
@@ -963,6 +1029,9 @@ def go_buildinfo(data):
         shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
         # Each header: name, type, flags, address, offset, size.
         sections = [struct.unpack_from("<IIQQQQ", data, shoff + i * shentsize) for i in range(shnum)]
+        # Type 8 (NOBITS) occupies no bytes of the file.
+        if max([shoff + shnum * shentsize] + [s[4] + s[5] for s in sections if s[1] != 8]) != len(data):
+            return None
         names = data[sections[shstrndx][4]:sections[shstrndx][4] + sections[shstrndx][5]]
         infos = [s for s in sections if names[s[0]:].split(b"\0", 1)[0] == b".go.buildinfo"]
         if len(infos) != 1:
@@ -992,17 +1061,24 @@ def go_buildinfo(data):
         return None
 
 
-def check_dev_program(fs, spec, present, revision, rep):
+def check_dev_program(fs, spec, revision, want_sha256, rep):
     path = spec["entrypoint"][0]
-    if not rep.check(present, f"{path} is a regular file of the image", f"{path} is missing or not a regular file"):
-        return
-    info = go_buildinfo(fs.read(path))
+    data = fs.read(path)
+    if data is None:
+        return  # reported by merge_dev_layers
+    sha256 = hashlib.sha256(data).hexdigest()
+    if want_sha256 is None:
+        rep.note(f"{path} has the SHA-256 {sha256} (not compared: no --program-sha256)")
+    else:
+        rep.check(sha256 == want_sha256, f"{path} has the expected SHA-256 {sha256}",
+                  f"{path} has the SHA-256 {sha256}, want {want_sha256}")
+    info = go_buildinfo(data)
     if not rep.check(info is not None, f"{path} carries Go build information",
-                     f"{path} is not a Go program with readable build information"):
+                     f"{path} is not a plain Go program with readable build information"):
         return
     version, settings, main = info
-    rep.check(main == spec["main"], f"{path} is built from {main} with {version!a}",
-              f"{path} is built from {main!a}, want {spec['main']}")
+    rep.check(main == spec["main"], f"{path} says it is built from {main} with {version!a}",
+              f"{path} says it is built from {main!a}, want {spec['main']}")
     tags = settings.get("-tags", "")
     rep.check(DEV_BUILD_TAG in tags.split(","), f"{path} is a development build ({DEV_BUILD_TAG} build tag)",
               f"{path} is not a development build: its build tags are {tags!a}")
@@ -1016,54 +1092,45 @@ def check_dev_program(fs, spec, present, revision, rep):
               f"{path} is stamped with commit {rev!a} (modified: {modified!a}), the revision label is {revision!a}")
 
 
-def check_dev_config(config, spec, rep):
-    """Check the image configuration; return the revision label."""
+def check_dev_config(config, component, spec, base, rep):
+    """Check every value of the image configuration; return the revision label."""
     cfg = config["config"]
-    labels = cfg.get("Labels") or {}
-    platform = f"{config.get('os')}/{config.get('architecture')}"
+    platform = f"{config['os']}/{config['architecture']}"
     rep.check(platform == DEV_PLATFORM, f"platform {platform}", f"platform is {platform!a}, want {DEV_PLATFORM}")
-    user, cmd = cfg.get("User"), cfg.get("Cmd")
-    rep.check(user == DEV_USER, f"user is exactly {DEV_USER}", f"user is {user!a}, want {DEV_USER}")
-    rep.check(not cmd, "no default arguments", f"the image sets default arguments {cmd!a}")
-    env = sorted({e.partition("=")[0] for e in cfg.get("Env") or []} - DEV_ENV)
-    rep.check(not env, "no environment but the base image's", f"the image sets the environment variables {env!a}")
-    title = labels.get("org.opencontainers.image.title")
-    rep.check(title == spec["title"], f"title label {title}", f"title label is {title!a}, want {spec['title']}")
-    desc = labels.get("org.opencontainers.image.description") or ""
-    rep.check(DEV_DESCRIPTION in desc, "the description label says it is a development build",
-              f"the description label {desc!a} does not say {DEV_DESCRIPTION!r}")
-    version = labels.get("org.opencontainers.image.version") or ""
-    rep.check(re.fullmatch(r"v[0-9A-Za-z.-]+\+dev", version), f"version label {version}",
+    for key, want in (("User", DEV_USER), ("WorkingDir", DEV_WORKDIR), ("Env", base.env), ("Entrypoint", spec["entrypoint"])):
+        rep.check(cfg[key] == want, f"{key} is exactly {json.dumps(want)}", f"{key} is {cfg[key]!a}, want {want!a}")
+    labels = cfg["Labels"] if isinstance(cfg["Labels"], dict) else {}
+    prefix = "org.opencontainers.image."
+    version, revision = labels.get(prefix + "version"), labels.get(prefix + "revision")
+    want = {
+        prefix + "title": "virtrigaud-dev/" + component,
+        prefix + "description": spec["description"] + ", development build. NOT FOR PRODUCTION USE. Not a release artefact.",
+        prefix + "source": "https://github.com/VirtRigaud/virtrigaud",
+        prefix + "licenses": "Apache-2.0",
+        prefix + "version": version,
+        prefix + "revision": revision,
+    }
+    diff = sorted(k for k in set(labels) | set(want) if k not in labels or labels[k] != want.get(k))
+    rep.check(not diff, "the labels are exactly those of a development build", f"unexpected or missing labels {diff!a}")
+    rep.check(isinstance(version, str) and re.fullmatch(r"v[0-9A-Za-z.-]+\+dev", version), f"version label {version}",
               f"version label {version!a} is not a +dev version")
-    return labels.get("org.opencontainers.image.revision")
+    return revision
 
 
-def check_dev_files(fs, entrypoint, rep):
-    """Every regular file is the entrypoint, attribution, or the base image's."""
-    ours = {entrypoint} | {f"{VIRTRIGAUD_LICENSES}/{f}" for f in ATTRIBUTION_FILES}
-    owned = dpkg_owned(fs)
-    extra = [p for p, e in sorted(fs.entries.items())
-             if e.kind == "file" and p not in ours and not DEV_BASE_PACKAGE_DB_RE.match(p)
-             and (p.startswith(VIRTRIGAUD_LICENSES + "/") or p not in owned and p not in DEV_BASE_FILES)]
-    rep.check(not extra, "no file but the program, its attribution and the base image's",
-              f"unexpected files: {extra[:20]!a}")
-
-
-def inspect_dev(component, image, license_text):
+def inspect_dev(component, image, license_text, dev_images, want_sha256):
     """Check a development image; return the exit status."""
     spec = DEV_COMPONENTS[component]
-    entrypoint = norm(spec["entrypoint"][0])
     rep = Report()
     try:
-        digest, config, layers = load_dev_image(image)
-        print(f"inspect development image {component} from {image} (OCI image layout, {len(layers)} layers)")
-        fs, present = check_dev_layers(layers, entrypoint, rep)
-        cfg = normalise_config(config)
-        revision = check_dev_config(config, spec, rep)
-        check_config(fs, cfg, spec, rep)
-        check_dev_program(fs, spec, present, revision, rep)
-        check_dev_files(fs, entrypoint, rep)
-        check_attribution(fs, spec["inventory"], spec, cfg["platform"], license_text, rep)
+        base = DevBase(dev_images, component)
+        src = DevArchive(image)
+        digest, descs, config = load_dev_manifest(src)
+        base_layers, added = load_dev_layers(src, descs, config["rootfs"]["diff_ids"], base)
+        print(f"inspect development image {component} from {image} (OCI image layout, {len(descs)} layers)")
+        fs = merge_dev_layers(base_layers, added, norm(spec["entrypoint"][0]), rep)
+        revision = check_dev_config(config, component, spec, base, rep)
+        check_dev_program(fs, spec, revision, want_sha256, rep)
+        check_attribution(fs, spec["inventory"], spec, DEV_PLATFORM, license_text, rep)
         check_packages(fs, spec, rep)
     except (UsageError, OSError, ValueError, LookupError, TypeError, AttributeError, tarfile.TarError, EOFError,
             zlib.error, RecursionError) as err:
@@ -1083,6 +1150,9 @@ def main(argv):
     ap.add_argument("--license", help="expected VirtRigaud LICENSE (default: the repository LICENSE)")
     ap.add_argument("--platform", default="linux/amd64", help="platform to pick from a multi-platform layout")
     ap.add_argument("--dev", action="store_true", help="IMAGE is a development image (packaging/dev-images)")
+    ap.add_argument("--program-sha256", help="with --dev: the SHA-256 the image's program must have")
+    ap.add_argument("--dev-images", help="with --dev: directory of the Dockerfiles and the base image record "
+                                         "(default: packaging/dev-images)")
     ap.add_argument("component")
     ap.add_argument("image")
     try:
@@ -1097,6 +1167,12 @@ def main(argv):
     if args.dev and (args.config or args.platform != DEV_PLATFORM):
         print("inspect-image: --dev reads the configuration and the platform from the image only", file=sys.stderr)
         return 2
+    if not args.dev and (args.dev_images or args.program_sha256):
+        print("inspect-image: --dev-images and --program-sha256 need --dev", file=sys.stderr)
+        return 2
+    if args.program_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", args.program_sha256):
+        print("inspect-image: --program-sha256 is not a SHA-256", file=sys.stderr)
+        return 2
     if not os.path.exists(args.image):
         print(f"inspect-image: {args.image}: no such file or directory", file=sys.stderr)
         return 2
@@ -1109,7 +1185,8 @@ def main(argv):
         print(f"inspect-image: {args.license}: no such file", file=sys.stderr)
         return 2
     if args.dev:
-        return inspect_dev(args.component, args.image, license_text)
+        dev_images = args.dev_images or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packaging", "dev-images")
+        return inspect_dev(args.component, args.image, license_text, dev_images, args.program_sha256)
     try:
         fs, image_cfg, kind = load_image(args.image, args.platform)
         cfg_doc = image_cfg

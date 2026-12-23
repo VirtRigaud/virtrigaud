@@ -135,6 +135,20 @@ jobs:
           bash hack/build-dev-preview.sh --compare "${RUNNER_TEMP}/repro-out-a" "${RUNNER_TEMP}/repro-out-b"
           rm -rf "${RUNNER_TEMP}/repro-b" "${RUNNER_TEMP}/repro-gocache-b"
 
+      # The development images only copy the programs of the two builds above
+      # into the pinned base image. Each build stages its own context and uses
+      # its own builder; the manifest digests must be identical and the
+      # contents exact. Also before the tests: the build needs a clean tree.
+      # The images stay in local archives on this runner.
+      - name: Development images are reproducible and hold only their program
+        run: |
+          set -euo pipefail
+          for b in a b; do
+            bash hack/build-dev-images.sh "${RUNNER_TEMP}/repro-out-${b}" "${RUNNER_TEMP}/dev-images-${b}"
+          done
+          bash hack/build-dev-images.sh --compare "${RUNNER_TEMP}/dev-images-a" "${RUNNER_TEMP}/dev-images-b"
+          rm -rf "${RUNNER_TEMP}/dev-images-a" "${RUNNER_TEMP}/dev-images-b"
+
       # Everything but the controller package (hack/test-dev.sh, scope
       # `rest`); the controller package runs in the shards of the job below.
       - name: Vet and test (development build, every package but the controller's)
@@ -155,19 +169,6 @@ jobs:
         env:
           PREVIEW_DIR: ${{ runner.temp }}/repro-out-a
         run: ./hack/verify-dev-notices.sh bin/vrtg-helper
-
-      # The development images only copy the programs of the two builds above
-      # into the pinned base image. Each build is separate (its own programs,
-      # context and builder); the manifest digests must be identical and the
-      # contents exact. The images stay in local archives on this runner.
-      - name: Development images are reproducible and hold only their program
-        run: |
-          set -euo pipefail
-          for b in a b; do
-            bash hack/build-dev-images.sh "${RUNNER_TEMP}/repro-out-${b}" "${RUNNER_TEMP}/dev-images-${b}"
-          done
-          bash hack/build-dev-images.sh --compare "${RUNNER_TEMP}/dev-images-a" "${RUNNER_TEMP}/dev-images-b"
-          rm -rf "${RUNNER_TEMP}/dev-images-a" "${RUNNER_TEMP}/dev-images-b"
 
       # The pinned source tarballs of the launcher toolchain and the static
       # qemu-img, kept between runs so that an unreachable upstream host
