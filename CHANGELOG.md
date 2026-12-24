@@ -31,6 +31,9 @@ The first run on a host installed from a bundle needed steps the README and the 
 - `cmd/vrtg-agent/shutdown.go`: with the executor `none` (the default when the command gets no flags, and the only one in a release build), `vrtg-agent shutdown-vms` logged "every VM stopped for the host shutdown" although it stopped nothing and did not look. It now logs that no executor is configured, so it stopped nothing: a warning in a development build, advising the same executor flags as `vrtg-agent.service` in a drop-in that resets `ExecStop`, and plain information in a release build, which has only `none` and gets no advice it cannot follow. The exit status stays 0: a release host legitimately has only `none`, and a failing stop action must not disturb a normal host shutdown.
 - `packaging/systemd/vrtg-agent.service`: the header comment no longer says an explicit stop or restart always loses the kept serial and log pipes; it states only what the unit settings guarantee.
 
+### Changed
+- `docs/per-host-agent-development.md`: the log line `every VM stopped for the host shutdown` is no longer said to be logged with executor `none` (a development build warns that it stopped nothing, a release build logs plain information). The text now says what the line proves: `StopAll` returned without error and no VMM was left running, not whether each guest shut down cleanly or was killed after the shutdown wait.
+
 ### Why
 A development host whose agent runs the cloudhypervisor executor through a drop-in, but whose shutdown unit has none, would have its guests killed at shutdown behind a success message.
 
