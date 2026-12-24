@@ -126,10 +126,8 @@ type component struct{ name, path string }
 func (c component) manifestPath() string { return manifestDir + "/" + c.name + ".json" }
 
 // components are the programs that get a manifest. Cloud Hypervisor and its
-// firmware get none: the inventory's catalog looks for the hypervisor at
-// another path and does not know the firmware, so a manifest would make the
-// host report a missing or invalid component. SHA256SUMS and BUILD-INFO.txt
-// carry their digests.
+// firmware get none yet, so a host installed from a bundle reports them as
+// undeclared. SHA256SUMS and BUILD-INFO.txt carry their digests.
 var components = []component{
 	{"virtrigaud-agent", agentPath},
 	{"virtrigaud-helper", helperPath},

@@ -36,13 +36,17 @@ type helperIdentifier interface {
 	Identify(ctx context.Context, r role.Role) (*client.Identity, error)
 }
 
+// newHelperClient makes the helpers' client; tests replace it.
+var newHelperClient = client.New
+
 // checkHostHelpers identifies every host helper role when
 // --dev-host-helper=identify or storage: the helper configuration is read
 // (root-owned) and each helper must authenticate as root (with the
 // configured label), speak this protocol version, be the role dialled and
 // run with the same configuration. With storage the identified helpers are
 // then returned for the local storage: nothing asks them before they all
-// identified. Off (the default), it does nothing.
+// identified. Either way the host inventory then asks the vmm helper about
+// the runtime files. Off (the default), it does nothing.
 func (d *daemon) checkHostHelpers(ctx context.Context) (*hostHelpers, error) {
 	mode := d.o.Config.DevHostHelper
 	if mode != config.HostHelperIdentify && mode != config.HostHelperStorage {
@@ -52,15 +56,20 @@ func (d *daemon) checkHostHelpers(ctx context.Context) (*hostHelpers, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := client.New(client.Options{Labels: hc.HelperLabels, ExpectedDigest: hc.Digest()})
+	c := newHelperClient(client.Options{Labels: hc.HelperLabels, ExpectedDigest: hc.Digest()})
 	if mode == config.HostHelperIdentify {
-		return nil, identifyHelpers(ctx, c, d.log)
+		if err := identifyHelpers(ctx, c, d.log); err != nil {
+			return nil, err
+		}
+		d.runtime = newRuntimeSource(c, d.log)
+		return nil, nil
 	}
 	h := newHostHelpers(hc, c, d.log)
 	h.reloadCfg = func() (*hsconfig.Config, error) { return loadHelperConfig(d.o.Probe) }
 	if err := h.identify(ctx, c); err != nil {
 		return nil, err
 	}
+	d.runtime = newRuntimeSource(c, d.log)
 	return h, nil
 }
 

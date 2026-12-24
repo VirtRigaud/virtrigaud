@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -30,30 +31,54 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/launcher/profile"
 )
 
-// TestDevCatalogEntries: a development build's catalog adds the host helper,
-// the launcher and the static qemu-img, none required, at the paths the
-// launcher's profiles, the helper and the units use.
+// TestDevCatalogEntries: a development build's catalog describes Cloud
+// Hypervisor as the two files the launcher runs and adds the host helper, the
+// launcher and the static qemu-img; only qemu-img is not required. Everything
+// else is the release catalog's.
 func TestDevCatalogEntries(t *testing.T) {
-	want := map[string]string{"virtrigaud-helper": HelperPath, "virtrigaud-launcher": LauncherPath, "qemu-img": QemuImgPath}
+	want := map[string]struct {
+		required bool
+		files    []CatalogFile
+	}{
+		"cloud-hypervisor": {true, []CatalogFile{
+			{Name: "cloud-hypervisor", Path: profile.CloudHypervisorPath, Runtime: RuntimeCloudHypervisor, SHA256: profile.CloudHypervisorReleaseSHA256},
+			{Name: "CLOUDHV.fd", Path: profile.CloudHypervisorFirmwarePath, Runtime: RuntimeFirmware, SHA256: profile.CloudHypervisorFirmwareSHA256},
+		}},
+		"virtrigaud-helper":   {true, []CatalogFile{{Name: "vrtg-helper", Path: HelperPath}}},
+		"virtrigaud-launcher": {true, []CatalogFile{{Name: "vrtg-launcher", Path: LauncherPath, Runtime: RuntimeLauncher}}},
+		"qemu-img":            {false, []CatalogFile{{Name: "qemu-img", Path: QemuImgPath, Runtime: RuntimeQemuImg}}},
+	}
+	base := map[string]CatalogEntry{}
+	for _, e := range baseCatalog() {
+		base[e.Name] = e
+	}
 	found := 0
 	for _, e := range DefaultCatalog() {
-		path, ok := want[e.Name]
+		w, ok := want[e.Name]
 		if !ok {
+			if !reflect.DeepEqual(e, base[e.Name]) {
+				t.Errorf("%s differs from the release catalog's", e.Name)
+			}
 			continue
 		}
 		found++
-		if e.Required || len(e.Files) != 1 || e.Files[0].Path != path || e.Files[0].Optional {
+		if e.Required != w.required || !reflect.DeepEqual(e.Files, w.files) {
 			t.Errorf("%s: %+v", e.Name, e)
 		}
+		for i, f := range e.Files {
+			if len(e.OverlayPaths) != len(e.Files) || "/"+e.OverlayPaths[i] != f.Path {
+				t.Errorf("%s: overlay paths %v do not cover its files", e.Name, e.OverlayPaths)
+			}
+		}
+		if e.Package != "" || e.ELFNoteFile != "" {
+			t.Errorf("%s has a version source that is not a digest", e.Name)
+		}
 	}
-	if found != len(want) {
-		t.Fatalf("%d of %d development components in the catalog", found, len(want))
+	if found != len(want) || len(DefaultCatalog()) != len(base)+len(want)-1 {
+		t.Fatalf("%d of %d development components in a catalog of %d", found, len(want), len(DefaultCatalog()))
 	}
 	if err := validateCatalog(DefaultCatalog()); err != nil {
 		t.Fatal(err)
-	}
-	if QemuImgPath != profile.QemuImgPath || QemuImgVersion != profile.QemuImgVersion {
-		t.Errorf("qemu-img: catalog %s, profiles %s", QemuImgPath, profile.QemuImgPath)
 	}
 	if LauncherPath != server.LauncherPath {
 		t.Errorf("launcher: catalog %s, helper %s", LauncherPath, server.LauncherPath)
@@ -64,6 +89,54 @@ func TestDevCatalogEntries(t *testing.T) {
 	}
 	if !strings.Contains(string(unit), "ExecStart="+HelperPath+" ") {
 		t.Errorf("the vmm helper unit does not start %s", HelperPath)
+	}
+}
+
+// TestDevCatalogMatchesTheProfiles: every file a workload profile of the
+// launcher runs or opens is a file of the catalog at the same path, and no
+// other, with the version in the path and the digest the artefact check pins.
+// (The bundle's test ties the modes.)
+func TestDevCatalogMatchesTheProfiles(t *testing.T) {
+	pins := map[string]string{ // by the profile's build digest name
+		profile.CloudHypervisorBuildDigest:         profile.CloudHypervisorReleaseSHA256,
+		profile.CloudHypervisorFirmwareBuildDigest: profile.CloudHypervisorFirmwareSHA256,
+		profile.QemuImgBuildDigest:                 "", // built, not pinned
+	}
+	want := map[string]string{} // path to digest
+	for _, p := range profile.All() {
+		if _, ok := pins[p.Workload.BuildDigest]; !ok || p.TestOnly {
+			continue
+		}
+		want[p.Workload.Path] = pins[p.Workload.BuildDigest]
+		for _, a := range p.Assets {
+			pin, ok := pins[a.BuildDigest]
+			if !ok {
+				t.Errorf("%s: asset %s has a digest this test does not know", p.Name, a.Name)
+			}
+			want[a.Path] = pin
+		}
+	}
+	got := map[string]string{}
+	for _, e := range DefaultCatalog() {
+		for _, f := range e.Files {
+			if f.Runtime != "" && f.Runtime != RuntimeLauncher {
+				got[f.Path] = f.SHA256
+			}
+		}
+		switch e.Name {
+		case nameHypervisor:
+			if e.PinnedVersion != profile.CloudHypervisorVersion || e.Range != "="+profile.CloudHypervisorVersion ||
+				!strings.Contains(e.Files[0].Path, "/"+e.PinnedVersion+"/") {
+				t.Errorf("version %s in range %s at %s", e.PinnedVersion, e.Range, e.Files[0].Path)
+			}
+		case nameQemuImg:
+			if e.Range != ">="+profile.QemuImgVersion {
+				t.Errorf("qemu-img range %s", e.Range)
+			}
+		}
+	}
+	if len(want) != 3 || !reflect.DeepEqual(got, want) {
+		t.Errorf("catalog %v, profiles %v", got, want)
 	}
 }
 

@@ -781,7 +781,7 @@ const (
 	// COMPONENT_STATE_INCOMPATIBLE: present, but its version is outside
 	// required_range.
 	ComponentState_COMPONENT_STATE_INCOMPATIBLE ComponentState = 3
-	// COMPONENT_STATE_UNHEALTHY: present and compatible, but a check failed
+	// COMPONENT_STATE_UNHEALTHY: a check failed or could not be made
 	// (state_reason says which).
 	ComponentState_COMPONENT_STATE_UNHEALTHY ComponentState = 4
 	// COMPONENT_STATE_UNMANIFESTED: present, but no manifest declares it.
@@ -3523,8 +3523,10 @@ type HostComponent struct {
 	// state_reason qualifies state, from a closed set; empty when state is
 	// READY.
 	StateReason string `protobuf:"bytes,3,opt,name=state_reason,json=stateReason,proto3" json:"state_reason,omitempty"`
-	// observed_version is the version the agent read for the installed
-	// component (never by running it); empty when it found none.
+	// observed_version is the version of the installed component, never read
+	// by running it; empty when none was found. The version a manifest
+	// declares counts only when the component's files have the digests that
+	// manifest declares.
 	ObservedVersion string `protobuf:"bytes,4,opt,name=observed_version,json=observedVersion,proto3" json:"observed_version,omitempty"`
 	// declared_version is the version the manifest declares; empty when no
 	// usable manifest declares the component.
@@ -3542,7 +3544,9 @@ type HostComponent struct {
 	// the agent: 32 bytes; empty when the component has no such artifact.
 	ArtifactSha256 []byte `protobuf:"bytes,9,opt,name=artifact_sha256,json=artifactSha256,proto3" json:"artifact_sha256,omitempty"`
 	// files are the component's files that the agent executes or loads,
-	// sorted by name, each name once, with the digests the agent computed.
+	// sorted by name, each name once, with the digests computed on the host:
+	// by the agent, or by its privileged helper for a file the agent cannot
+	// read.
 	Files []*ComponentFile `protobuf:"bytes,10,rep,name=files,proto3" json:"files,omitempty"`
 }
 

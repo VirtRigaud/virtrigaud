@@ -18,6 +18,6 @@ limitations under the License.
 
 package inventory
 
-// devCatalog is empty in a release build: the host helper, the launcher and
-// the static qemu-img exist only in development builds.
-func devCatalog() []CatalogEntry { return nil }
+// devCatalog is base, unchanged, in a release build: the host helper, the
+// launcher and the files it runs exist only in development builds.
+func devCatalog(base []CatalogEntry) []CatalogEntry { return base }

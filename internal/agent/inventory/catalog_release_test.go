@@ -18,18 +18,38 @@ limitations under the License.
 
 package inventory
 
-import "testing"
+import (
+	"testing"
 
-// TestReleaseCatalogHasNoDevComponents: a release build's catalog carries
-// neither the host helper, nor the launcher, nor the static qemu-img.
-func TestReleaseCatalogHasNoDevComponents(t *testing.T) {
-	for _, e := range DefaultCatalog() {
-		switch e.Name {
-		case "virtrigaud-helper", "virtrigaud-launcher", "qemu-img":
-			t.Errorf("a release catalog lists %s", e.Name)
-		}
-	}
-	if len(DefaultCatalog()) != len(baseCatalog()) {
-		t.Fatal("a release catalog is not the base catalog")
-	}
+	"github.com/stretchr/testify/assert"
+)
+
+// TestReleaseCatalogIsPinned: a release build's catalog is exactly this one.
+// The development build's components, its runtime files, compiled digests and
+// attested versions are not in it, and no entry needs the host helper.
+func TestReleaseCatalogIsPinned(t *testing.T) {
+	assert.Equal(t, []CatalogEntry{
+		{
+			Name: "cloud-hypervisor", Required: true, Range: ">=1.0.0", Package: "cloud-hypervisor", ELFNoteFile: "cloud-hypervisor",
+			Files: []CatalogFile{
+				{Name: "cloud-hypervisor", Path: "/usr/bin/cloud-hypervisor"},
+				{Name: "ch-remote", Path: "/usr/bin/ch-remote", Optional: true},
+			},
+			OverlayPaths: []string{"usr/bin/cloud-hypervisor", "usr/bin/ch-remote"},
+		},
+		{
+			Name: "guest-kernel", Range: ">=0.0.0",
+			Files:        []CatalogFile{{Name: "vmlinux", Path: "/usr/share/virtrigaud/guest-kernel/vmlinux"}},
+			OverlayPaths: []string{"usr/share/virtrigaud/guest-kernel/vmlinux"},
+		},
+		{
+			Name: "hypervisor-firmware", Range: ">=0.0.0",
+			Files:        []CatalogFile{{Name: "hypervisor-fw", Path: "/usr/share/virtrigaud/firmware/hypervisor-fw"}},
+			OverlayPaths: []string{"usr/share/virtrigaud/firmware/hypervisor-fw"},
+		},
+		{
+			Name: "virtrigaud-agent", Required: true, Range: ">=0.0.0", SelfVersion: true,
+			Files: []CatalogFile{{Name: "vrtg-agent", Self: true}},
+		},
+	}, DefaultCatalog())
 }

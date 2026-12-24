@@ -60,15 +60,15 @@ What is not inside
 What this bundle cannot do yet
 ------------------------------
 
-A host whose components come from this bundle does not become Ready. The
-agent's inventory looks for Cloud Hypervisor in /usr/bin, not where the bundle
-and the launcher have it, and reports it missing. It also reports the helper and
-the launcher as incompatible, because it can read no version from them. The
-manager then keeps the Host's ComponentsReady condition False and the Host not
-Ready: it places no new VM there, and it holds the create and the power-on of
-every VM already bound to the host. No manager flag skips this. Power-off and
-delete are not held. Until the inventory changes, use the bundle to inspect,
-rebuild and test its components, not to run VMs through the manager.
+A host whose components come from this bundle does not become Ready as it is.
+The bundle has no manifest that declares Cloud Hypervisor, so the agent's
+inventory reports it as undeclared. The manager then keeps the Host's
+ComponentsReady condition False and the Host not Ready: it places no new VM
+there, and it holds the create and the power-on of every VM already bound to the
+host. No manager flag skips this. Power-off and delete are not held. "Host
+bundle" in docs/per-host-agent-development.md shows the manifest to write and
+the allow-list the manager needs; neither has been tried on a host installed
+from a bundle.
 
 Requirements
 ------------

@@ -105,11 +105,12 @@ const (
 	// ReasonFileDigestMismatch: UNHEALTHY, a file's digest differs from the
 	// manifest's.
 	ReasonFileDigestMismatch = "file_digest_mismatch"
-	// ReasonSocketUnanswered: UNHEALTHY, a health socket gave no valid
-	// answer. No catalog component has a health socket yet.
+	// ReasonSocketUnanswered: UNHEALTHY, the host helper that checks the
+	// component's files gave no usable answer, or none is configured: nothing
+	// is known about them.
 	ReasonSocketUnanswered = "socket_unanswered"
-	// ReasonSelfTestFailed: UNHEALTHY, a self-test failed. The agent runs no
-	// self-test yet.
+	// ReasonSelfTestFailed: UNHEALTHY, the host helper checked a file and
+	// refuses it, as the launcher would. There is no other self-test.
 	ReasonSelfTestFailed = "self_test_failed"
 	// ReasonDigestLimitExceeded: UNHEALTHY, hashing would read more than the
 	// per-file or per-collection limit.

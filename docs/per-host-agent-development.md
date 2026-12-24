@@ -4545,9 +4545,8 @@ sensitive.
 
 The agent's built-in catalog names the components it knows, the files it
 executes or loads from each (hashed on every collection), and the version range
-it requires. The catalog's paths are the `/usr/bin` ones listed below: a
-component installed elsewhere is `MISSING` (or, without a manifest, not seen)
-until the catalog learns its path.
+it requires. A component installed at another path than the catalog's is
+`MISSING` (or, without a manifest, not seen). The catalog of a release build:
 
 | Component | Required | Files | Version read from |
 |-----------|----------|-------|-------------------|
@@ -4556,9 +4555,61 @@ until the catalog learns its path.
 | `hypervisor-firmware` | no | `hypervisor-fw` | the same sources |
 | `virtrigaud-agent` | yes | `vrtg-agent` (the running image, read through `/proc/self/exe`) | the agent's own build |
 
-A development build adds `virtrigaud-helper`, `virtrigaud-launcher` and
-`qemu-img`, none required (see
-[the static qemu-img](#the-static-qemu-img-and-its-profiles-development-builds)).
+A development build replaces the `cloud-hypervisor` entry and adds three more
+components, all under `/usr/lib/virtrigaud`:
+
+| Component | Required | Files | Read by | Version |
+|-----------|----------|-------|---------|---------|
+| `cloud-hypervisor` | yes | `runtimes/cloud-hypervisor/55.0/cloud-hypervisor` and `runtimes/cloud-hypervisor/firmware/ch-13b4963ec4/CLOUDHV.fd` | the host helper | `55.0`, only when the binary has the digest compiled into the agent |
+| `virtrigaud-helper` | yes | `vrtg-helper` | the agent | attested by the manifest |
+| `virtrigaud-launcher` | yes | `vrtg-launcher` | the host helper | attested by the manifest |
+| `qemu-img` | no | `runtimes/qemu-img/10.1.0/qemu-img` | the host helper | attested by the manifest |
+
+These are the files the launcher runs, so the inventory says whether a VM can
+start on the host. `/usr/bin/cloud-hypervisor` is ignored: a copy there is not
+an error, and never makes a host ready. The firmware is a file of the
+`cloud-hypervisor` component (its name in the report is `CLOUDHV.fd`), because
+the launcher needs both or runs neither. Another firmware than the compiled one
+is `UNHEALTHY` (`file_digest_mismatch`), whatever the manifest declares.
+`hypervisor-firmware` in the table above is another file.
+
+The agent compares both files with the digests compiled into the agent, not with
+the launcher's, so install an agent and a launcher of the same build. If they
+differ, a host can be ready while its launcher refuses the files: the launcher
+checks them against its own digests before every start.
+
+**An attested version.** The version a manifest declares becomes the observed
+version only when the manifest also declares the digest of every file reported
+for the component, and all of them are equal to the digests found. Without
+that the component is `INCOMPATIBLE` (`version_unreadable`). The release file of
+a system extension is not used for these components. So after a program is replaced, its manifest must
+be replaced too. The version is still what the manifest says it is: the
+manager's allow-list compares name, version and digests together.
+
+**The files only root can read.** Cloud Hypervisor and `qemu-img` are mode
+`0711`, so the agent asks the `vmm` host helper for their check and digest, and
+for the launcher's and the firmware's (see
+[Runtime file check](#runtime-file-check-development-builds)). That the helper
+finds a file well installed does not make it the right one: the agent always
+compares its digest, or reports it for the manager to compare.
+
+| What the helper answers | With a manifest | Without one |
+|-------------------------|-----------------|-------------|
+| a file does not exist | `MISSING` (`not_installed`) | `MISSING` (`not_declared`) when required and no file of the component exists |
+| the launcher would refuse the file (mode, owner, directory), or the helper refuses to start the launcher | `UNHEALTHY` (`self_test_failed`) | `UNMANIFESTED` |
+| nothing usable | `UNHEALTHY` (`socket_unanswered`) | `UNMANIFESTED` when the agent sees something at the path, else `MISSING` when required |
+
+Nothing usable means a helper that is stopped, busy, draining for a restart, out of time, older than
+the request or not authenticated, and an agent that runs without host helpers
+(`--dev-host-helper=off`). It is never read as good, nor as an absent file. The
+agent first asks again every 2 seconds for 10 seconds, so that a quick restart
+of a helper does not make the host not ready; it does the same for a file that
+was being written and for a helper whose own binary was just replaced. A helper
+that drains can wait up to 2 minutes for a running image conversion, so such a
+restart can make the host not ready for a while. One collection
+asks for at most 25 seconds. It runs in the background: heartbeats are
+answered from the last snapshot meanwhile, and the agent stops without waiting
+for it. The agent's log says what the helper answered whenever that changes.
 
 Each reported component has one state, the first that applies:
 `MANIFEST_INVALID`, `MISSING` (declared but not installed, or required and
@@ -4566,17 +4617,19 @@ neither declared nor present: `not_installed`, `not_declared`),
 `INCOMPATIBLE` (`version_out_of_range`; `version_unreadable` when no source gave a
 version or the version has no numeric part, such as `dev`), `UNHEALTHY`
 (`unexpected_extension`, `artifact_digest_mismatch`, `file_digest_mismatch`,
-`digest_limit_exceeded`), `UNMANIFESTED` (present, no manifest declares it),
-else `READY`. A component without a manifest is `UNMANIFESTED` when present and
+`socket_unanswered`, `self_test_failed`, `digest_limit_exceeded`), `UNMANIFESTED`
+(present, no manifest declares it), else `READY`. `socket_unanswered` and `self_test_failed` come before
+`INCOMPATIBLE`: without a digest there is no version to judge. A component without a manifest is `UNMANIFESTED` when present and
 `MISSING` when required and absent; its version and digests are still reported.
-The reasons `socket_unanswered`, `self_test_failed` and `not_content_addressed`
-are in the closed set but not produced yet.
+The reason `not_content_addressed` is in the closed set but not produced yet,
+and a release build produces neither `socket_unanswered` nor
+`self_test_failed`.
 
 `artifact_sha256` is the digest of the delivered system extension image;
 a directory extension has none. `files` are listed by name with the digest the
 agent computed. Hashing reads at most 1 GiB of a file and 4 GiB per
 collection; a file above a limit makes its component `UNHEALTHY`
-(`digest_limit_exceeded`).
+(`digest_limit_exceeded`). The helper reads its files within its own bounds.
 
 **Unexpected extensions.** Every entry of the system extension directories
 (`/etc/extensions`, `/run/extensions`, `/var/lib/extensions`,
@@ -4644,7 +4697,7 @@ than 8 files in a component or 64 in all (`too_many_files`), more than 32
 features (`too_many_features`), more than 16 unexpected extensions or 256
 entries in an extension directory (`too_many_extensions`), or more than 32 KiB
 encoded (`inventory_too_large`). A manifest directory that cannot be read, a
-manifest or component file that cannot be read, or a collection that cannot
+manifest or component file that the agent must read itself and cannot, or a collection that cannot
 finish makes it `UNREADABLE` (`manifest_dir_unreadable`, `io_error`,
 `probe_failed`). Every reason is a member of a closed set; no error text, path,
 file content or environment value is ever copied into the report.
@@ -4669,8 +4722,10 @@ nothing that starts a process.
 
 - A static binary, and firmware or a kernel image, usually carry no packaging
   note and no package entry, so their version reads `version_unreadable` (the
-  component is `INCOMPATIBLE`) until the version a manifest declares can be
-  attested. The catalog's paths are the `/usr/bin` ones above.
+  component is `INCOMPATIBLE`). In a development build the components under
+  `/usr/lib/virtrigaud` have a compiled or attested version instead; in a
+  release build, and for `guest-kernel` and `hypervisor-firmware`, nothing
+  attests one.
 - The collector runs inside the agent process, which also holds the signer's
   interface. A compromised agent can report any inventory, and a hostile
   manifest or component file reaches the agent's own parsers. Moving the
@@ -4682,6 +4737,49 @@ nothing that starts a process.
 - The agent trusts manifests delivered by the same provisioning path as the
   components. A manager's policy of accepted origins, and an allow-list of
   digests, are the counters; neither is in the agent.
+
+### Changing the components of a host (development builds)
+
+The manager reads its allow-list at start, and a component's manifest attests
+one build only, so change the managers first and the hosts one at a time:
+
+1. Give every manager an allow-list with the new builds beside the old ones, and
+   restart it. The allow-list has one entry per component and version, so for
+   `cloud-hypervisor` `55.0` add the new files as another alternative of the
+   entry it already has. Do not add `virtrigaud-helper` and `virtrigaud-launcher` to
+   `required` yet: an older agent may not report them ready.
+2. On each host, install the new files **with their manifests**. Remove a
+   manifest in `/etc/virtrigaud/host-components.d/` that declares the same
+   component as one in the read-only directory: two declarations are
+   `MANIFEST_INVALID` (`duplicate_declaration`). A `cloud-hypervisor` manifest
+   made for `/usr/bin` must go too: it names the file `ch-remote`, which this
+   catalog does not have, so it is `MANIFEST_INVALID` (`parse_error`). On a host
+   prepared with `test/agent-lab/ch-boot/components.sh`, also remove the
+   directory extensions it made in `/var/lib/extensions` (`cloud-hypervisor`,
+   `virtrigaud-helper` and `virtrigaud-launcher`) and run
+   `systemd-sysext refresh` **before** you install the new files. An extension
+   that no manifest names is an unexpected one, which alone keeps the host not
+   ready, and a merged one hides the files installed under it.
+3. Restart the agent **and every host helper**
+   (`systemctl restart vrtg-helper-{scope,vmm,fs}.service`, and
+   `vrtg-helper-net.service` where networking is used), then wait for the Host
+   to be Ready.
+4. When every host is done, remove the old builds from the allow-list, and add
+   the helper and the launcher to `required`.
+
+The restart of the helpers is not optional. A helper whose binary was replaced
+keeps running the old one and answers `HELPER_CHANGED` for the launcher until
+it is restarted, so the launcher stays `UNHEALTHY` (`self_test_failed`). It
+restarts itself only when it is next asked to start a workload, and a host that
+is not ready gets few such requests. In the same way a helper older than
+`CHECK_RUNTIME` leaves every component it answers for `UNHEALTHY`
+(`socket_unanswered`) until the new one runs.
+
+A manager that does not know the new allow-list entries still verifies the
+report of a new agent, because the signed format and its values did not change;
+it keeps the host not ready. An older agent keeps reporting as before and is
+judged by the old entries. While a host is not ready it gets no new VM, and
+creates and power-on are held; power-off and delete are not.
 
 ## Host helpers (development builds)
 
@@ -5535,7 +5633,9 @@ conversions, with `--dev-host-helper=storage`.
 installed as the launcher wants them, and which files they are. The agent
 cannot read them itself: the programs are mode `0711`, so that a process
 running one can be neither read nor dumped by its own uid, and only root can
-read them. The agent does not send this verb yet.
+read them. With `--dev-host-helper=identify` or `storage`, a development agent
+sends the verb in every collection of its
+[host inventory](#what-is-collected), and for nothing else.
 
 The request has no arguments. The helper reads only paths compiled into it (the
 launcher's, and those of the launcher's
@@ -5967,12 +6067,15 @@ skipping them.
 **Inventory.** A development build's catalog adds `virtrigaud-helper`
 (`/usr/lib/virtrigaud/vrtg-helper`), `virtrigaud-launcher`
 (`/usr/lib/virtrigaud/vrtg-launcher`) and `qemu-img` (the path above,
-version 10.1.0 or later). None is required: a host without them omits them
-from its report rather than reporting them `MISSING` (the qcow2 path that
-will use the runner cannot convert there). Every component a host reports must be on the manager's
-allow-list, or the host's components are not ready: a lab that installs the
-helper, the launcher or qemu-img must list them first. A release build's
-catalog has none of them.
+version 10.1.0 or later). The helper and the launcher are required.
+`qemu-img` is not: a host without it omits it from its report rather than
+reporting it `MISSING` (and cannot convert qcow2 images). Every component a host
+reports must be on the manager's allow-list, or the host's components are not
+ready: a lab must list the helper, the launcher and, where it is installed,
+`qemu-img` first. Remove the `artifact` member from the manifest the artefact
+build writes: the inventory takes `artifact.name` for a system extension, and
+reports the component `MISSING` when no extension has that name. A release
+build's catalog has none of them.
 
 ### VM leaves and VMMs (development builds)
 
@@ -7122,31 +7225,34 @@ for x86-64 and Linux 6.8 or newer (see
 | `/usr/share/virtrigaud/examples/helper.json` | `0644` | The sample helper configuration. |
 | `/usr/share/doc/virtrigaud-host-dev/` | `0644` | `README` (with the install steps), `BUILD-INFO.txt`, `SHA256SUMS`, `LICENSE`, `THIRD_PARTY_NOTICES` and `third-party-components.json`. |
 
-Cloud Hypervisor and its firmware have no component manifest: the inventory's
-catalog looks for the hypervisor in `/usr/bin` and does not know this firmware
-(see [What is collected](#what-is-collected)), so their manifests would make the
-host report a missing or an invalid component. `SHA256SUMS` and
-`BUILD-INFO.txt` carry both digests.
+The bundle has no component manifest for Cloud Hypervisor and its firmware yet.
+`SHA256SUMS` and `BUILD-INFO.txt` carry both digests.
 
-**A host installed from the bundle does not become Ready yet.** Its inventory
-reports three components that the manager does not accept:
-
-- `cloud-hypervisor` is `MISSING` (`not_declared`): the catalog requires it and
-  looks only in `/usr/bin`, while the launcher runs it from
-  `/usr/lib/virtrigaud`;
-- `virtrigaud-helper` and `virtrigaud-launcher` are `INCOMPATIBLE`
-  (`version_unreadable`): the catalog reads their version only from the release
-  file of a system extension, and a tarball installs none.
-
-Any one of them makes the Host's `ComponentsReady` condition `False`, which
-makes its `Ready` condition `False` (see
+**A host installed from the bundle does not become Ready as it is.** Its
+inventory reports `cloud-hypervisor` as `UNMANIFESTED` (`present_undeclared`),
+because no manifest declares it. Its helper and launcher are `READY` once their
+own manifests match and the host helpers run. An undeclared component makes the
+Host's `ComponentsReady` condition `False`, which makes its `Ready` condition
+`False` (see
 [Host inventory and readiness](host-inventory-manager.md)). The scheduler then
 places no VM on the host, and the manager holds the create and the power-on of
 every VM bound to it (`WaitingForHostReady`). Power-off, delete and
 orphan-on-delete are not held. No manager flag skips the check:
 `--insecure-skip-component-allow-list` skips only the comparison of digests.
-Until the catalog changes, the bundle serves to build, check and inspect the
-components, not to run VMs through the manager.
+
+You can declare Cloud Hypervisor yourself, in
+`/etc/virtrigaud/host-components.d/cloud-hypervisor.json` (origin `WRITABLE`,
+which the manager accepts unless
+`--host-inventory-accepted-origins=read-only` is set):
+
+```json
+{"schemaVersion": 1, "component": "cloud-hypervisor", "version": "55.0", "source": "package",
+ "files": {"cloud-hypervisor": "sha256:<digest of the binary>", "CLOUDHV.fd": "sha256:<digest of the firmware>"}}
+```
+
+The manager also needs an [allow-list](host-inventory-manager.md#the-component-allow-list)
+with the components and digests of the bundle. Neither step has been tried on a
+host installed from a bundle.
 
 **Raw images only.** The bundle holds no qemu-img, and its launcher carries no
 qemu-img digest, so it refuses every qemu-img, including one you build later.

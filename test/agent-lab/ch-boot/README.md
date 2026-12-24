@@ -104,9 +104,12 @@ It delivers Cloud Hypervisor, the helper and the launcher as directory
 system extensions (each with a versioned extension-release file), writes
 their manifests and the agent's, pins an allow-list of their file digests in
 the manager's flags, and restarts the helpers, the manager and the agent.
-Note that the inventory reads Cloud Hypervisor at `/usr/bin/cloud-hypervisor`
-while the launcher runs the copy at its compiled runtime path: the
-extension carries the same pinned binary at both.
+**It does not work with the current agent yet.** It declares the copy of Cloud
+Hypervisor and `ch-remote` in `/usr/bin`, which the inventory no longer looks
+at: it now reads the binary and the firmware at the paths the launcher runs, so
+the Host stays not ready. Until the script is changed, remove its
+`cloud-hypervisor` extension and manifest and declare the two files by hand (see
+[What is collected](../../../docs/per-host-agent-development.md#what-is-collected)).
 
 `workload.sh` serves the image on `127.0.0.1` from a sandboxed
 `python3 http.server` (nothing is downloaded), and creates the VMClass (1 vCPU,

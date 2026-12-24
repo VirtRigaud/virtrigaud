@@ -19,6 +19,7 @@ package inventory
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 )
 
@@ -89,6 +90,13 @@ type CatalogFile struct {
 	// Optional files are hashed when present; a missing optional file does
 	// not make the component missing.
 	Optional bool
+	// Runtime, when set, says that the privileged host helper checks and
+	// hashes the file (RuntimeSource): the agent never opens it. Path is
+	// then where the helper reads it.
+	Runtime RuntimeFile
+	// SHA256 is the only digest the file may have, in hex; empty when none
+	// is compiled in.
+	SHA256 string
 }
 
 // CatalogEntry is a component the agent knows.
@@ -112,20 +120,33 @@ type CatalogEntry struct {
 	// SelfVersion marks the agent component, whose version is the agent's
 	// own build version.
 	SelfVersion bool
+	// PinnedVersion is the component's version when PinnedVersionFile has its
+	// compiled digest (CatalogFile.SHA256). It is the only version source of
+	// an entry that sets it: any other build has no readable version.
+	PinnedVersion string
+	// PinnedVersionFile names the file (by CatalogFile.Name) PinnedVersion
+	// depends on.
+	PinnedVersionFile string
+	// AttestedVersion lets the version a manifest declares count as the
+	// observed one, when the manifest declares the digest of every file
+	// reported and each one matches. It is the only version source of an entry
+	// that sets it: without those digests the version is unreadable.
+	AttestedVersion bool
 	// OverlayPaths are the paths, relative to the root of a directory
 	// extension, whose presence means the extension overlays the component.
 	OverlayPaths []string
 }
 
 // DefaultCatalog returns the built-in catalog: the hypervisor with its
-// control tool, its firmware, the guest kernel and the agent itself, and in
-// development builds the host helper, the launcher and the static qemu-img
+// control tool, its firmware, the guest kernel and the agent itself. A
+// development build describes the hypervisor as the files its launcher runs
+// instead, and adds the host helper, the launcher and the static qemu-img
 // (devCatalog).
 func DefaultCatalog() []CatalogEntry {
-	return append(baseCatalog(), devCatalog()...)
+	return devCatalog(baseCatalog())
 }
 
-// baseCatalog is the catalog of every build.
+// baseCatalog is the catalog of a release build.
 func baseCatalog() []CatalogEntry {
 	return []CatalogEntry{
 		{
@@ -181,10 +202,22 @@ func validateCatalog(cat []CatalogEntry) error {
 			if f.Path == "" && !f.Self {
 				return fmt.Errorf("catalog component %q: file %q has no path", e.Name, f.Name)
 			}
+			if f.SHA256 != "" && !hexDigestRE.MatchString(f.SHA256) {
+				return fmt.Errorf("catalog component %q: digest of %q", e.Name, f.Name)
+			}
+		}
+		if e.PinnedVersion != "" {
+			pinned := slices.ContainsFunc(e.Files, func(f CatalogFile) bool { return f.Name == e.PinnedVersionFile && f.SHA256 != "" })
+			if !pinned || !versionRE.MatchString(e.PinnedVersion) {
+				return fmt.Errorf("catalog component %q: version %q is pinned to no file with a digest", e.Name, e.PinnedVersion)
+			}
 		}
 	}
 	return nil
 }
+
+// hexDigestRE is a compiled SHA-256 in hex.
+var hexDigestRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func hasInvalidPrefix(name string) bool {
 	return len(name) >= len(invalidManifestPrefix) && name[:len(invalidManifestPrefix)] == invalidManifestPrefix
