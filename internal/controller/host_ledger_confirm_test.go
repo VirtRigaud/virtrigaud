@@ -20,10 +20,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/testr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,6 +43,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
+	"github.com/projectbeskar/virtrigaud/internal/devgate"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
@@ -85,9 +89,20 @@ type awaitingAgent struct {
 	floor   *clockfloor.Floor
 	queries []contracts.HostAnswerQuery
 	polls   []time.Time
+	// script, when set, says how the i-th poll is answered: 'G' an answer
+	// that verifies, 'B' one that does not, 'E' a failed call.
+	script func(i int) byte
 	// onAnswer, when set, runs after an answer that showed position seq was
 	// signed and before the manager sees it.
 	onAnswer func(seq uint64)
+}
+
+// kind is how the i-th poll is answered.
+func (a *awaitingAgent) kind(i int) byte {
+	if a.script == nil {
+		return 'G'
+	}
+	return a.script(i)
 }
 
 // confirmEnv is a Host controller with a host ledger, and its hosts, on one
@@ -168,6 +183,10 @@ func (e *confirmEnv) startManager() {
 func (e *confirmEnv) HostAnswer(_ context.Context, q contracts.HostAnswerQuery) (contracts.HostInfo, contracts.SignedRead, error) {
 	a := e.agents[q.HostID]
 	a.queries, a.polls = append(a.queries, q), append(a.polls, e.clock.Now())
+	kind := a.kind(len(a.polls) - 1)
+	if kind == 'E' {
+		return contracts.HostInfo{}, contracts.SignedRead{}, errors.New("the call failed")
+	}
 	h, nonce := a.host, drawNonce()
 	h.mu.Lock()
 	seq := h.seq
@@ -191,6 +210,9 @@ func (e *confirmEnv) HostAnswer(_ context.Context, q contracts.HostAnswerQuery) 
 			StoreOriginEnrolmentId: h.trust.Enrolment.EnrolmentID, StoreEnrolmentCount: 1}
 	}
 	read := contracts.SignedRead{Nonce: nonce, Answer: h.signRaw(e.t, body)}
+	if kind == 'B' {
+		read.Answer.Signature = bytes.Repeat([]byte{1}, len(read.Answer.Signature))
+	}
 	if a.onAnswer != nil {
 		a.onAnswer(seq)
 	}
@@ -201,11 +223,20 @@ func (e *confirmEnv) HostAnswer(_ context.Context, q contracts.HostAnswerQuery) 
 // controller asked, plus lag (the time a reconcile takes).
 func (e *confirmEnv) poll(name string, lag time.Duration) {
 	e.t.Helper()
-	res, err := e.r.Reconcile(ctrllog.IntoContext(context.Background(), testr.New(e.t)), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: clusteredNS, Name: name}})
+	logger := testr.New(e.t)
+	if e.agents[name].script != nil {
+		logger = logr.Discard() // these tests poll thousands of times
+	}
+	res, err := e.r.Reconcile(ctrllog.IntoContext(context.Background(), logger), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: clusteredNS, Name: name}})
 	require.NoError(e.t, err)
 	h := &infravirtrigaudiov1beta1.Host{}
 	require.NoError(e.t, e.r.Get(context.Background(), types.NamespacedName{Namespace: clusteredNS, Name: name}, h))
-	requireCond(e.t, h, HostConditionAgentAnswer, metav1.ConditionTrue, reasonHostAnswerVerified)
+	switch a := e.agents[name]; a.kind(len(a.polls) - 1) {
+	case 'G':
+		requireCond(e.t, h, HostConditionAgentAnswer, metav1.ConditionTrue, reasonHostAnswerVerified)
+	case 'B':
+		requireCond(e.t, h, HostConditionAgentAnswer, metav1.ConditionFalse, reasonHostAnswerMissing)
+	}
 	require.Positive(e.t, res.RequeueAfter)
 	e.lastWait[name] = res.RequeueAfter
 	e.next[name] = e.clock.Now().Add(res.RequeueAfter + lag)
@@ -347,24 +378,159 @@ func TestLedgerConfirm_ManagerRestart(t *testing.T) {
 	assert.Equal(t, a.queries[len(a.queries)-1].ContinuitySeq, e.ledger(name).Position.Seq)
 }
 
-// A host that never confirms gets no ledger, and is asked with a backoff up
-// to the heartbeat; it changes nothing for another host held at the same time.
-func TestLedgerConfirm_BackoffPerHost(t *testing.T) {
+// A host that never confirms gets no ledger, and over hours is polled three
+// times in 75 seconds; it changes nothing for another host held at the same
+// time.
+func TestLedgerConfirm_NeverConfirming(t *testing.T) {
 	e := newConfirmEnv(t, 13*time.Second, 13*time.Second)
 	never, other := confirmHost(0), confirmHost(1)
 	e.neverConfirms(never)
 	require.True(t, e.run(10*time.Minute, 0, func() bool { return e.ledger(other) != nil }), "the other host's ledger starts")
 	assert.Len(t, e.agents[other].polls, 3)
-	e.run(time.Hour, 0, nil)
+	e.run(4*time.Hour, 0, nil)
 	assert.Nil(t, e.ledger(never), "no ledger from a position near the confirmed one")
 	assert.Equal(t, LedgerReasonUnconfirmed, e.held(never))
 	assert.Empty(t, e.held(other))
 	polls := e.agents[never].polls
-	want := []time.Duration{60, 5, 10, 20, 40, 60}
-	require.Greater(t, len(polls), len(want)+1)
-	for i := range len(polls) - 1 {
-		assert.Equal(t, want[min(i, len(want)-1)]*time.Second, polls[i+1].Sub(polls[i]), "wait %d", i)
+	require.Greater(t, len(polls), 100)
+	for i := 1; i+3 < len(polls); i++ {
+		require.Equal(t, 75*time.Second, polls[i+3].Sub(polls[i]), "polls %d to %d", i, i+3)
 	}
+}
+
+// A host whose answers stop verifying while its start is held is polled at
+// the heartbeat again, not at the pace of a host that may confirm.
+func TestLedgerConfirm_UnverifiedAnswersOnly(t *testing.T) {
+	e := newConfirmEnv(t, 13*time.Second)
+	a := e.agents[confirmHost(0)]
+	a.script = func(i int) byte {
+		if i < 2 {
+			return 'G'
+		}
+		return 'B'
+	}
+	e.run(2*time.Hour, 0, nil)
+	require.Greater(t, len(a.polls), 100)
+	for i := 4; i < len(a.polls); i++ {
+		require.Equal(t, hostHeartbeatInterval, a.polls[i].Sub(a.polls[i-1]), "poll %d", i)
+	}
+}
+
+// startAfter runs a new host whose first two polls verify (the second is
+// refused), then history, then answers by the rule then, and returns how long
+// after the last poll of history the ledger started. ok is false when history
+// itself confirmed the position.
+func startAfter(t *testing.T, history string, then func(i int) byte) (d time.Duration, ok bool) {
+	t.Helper()
+	e := newConfirmEnv(t, 13*time.Second)
+	name := confirmHost(0)
+	a, first := e.agents[name], 2+len(history)
+	a.script = func(i int) byte {
+		switch {
+		case i < 2:
+			return 'G'
+		case i < first:
+			return history[i-2]
+		}
+		return then(i - first)
+	}
+	require.True(t, e.run(2*time.Hour, 0, func() bool { return e.ledger(name) != nil }), "after %q the ledger never starts", history)
+	if len(a.polls) <= first {
+		return 0, false
+	}
+	require.Equal(t, a.queries[len(a.queries)-1].ContinuitySeq, e.ledger(name).Position.Seq, "only from the position confirmed")
+	return a.polls[len(a.polls)-1].Sub(a.polls[first-1]), true
+}
+
+// allGood answers every poll with an answer that verifies.
+func allGood(int) byte { return 'G' }
+
+// Unverified answers after the first refusal do not leave the host without a
+// poll that can confirm: a sound agent confirms within 80 seconds.
+func TestLedgerConfirm_UnverifiedAnswersFirst(t *testing.T) {
+	for n := range 7 {
+		t.Run(fmt.Sprintf("%d unverified", n), func(t *testing.T) {
+			d, ok := startAfter(t, strings.Repeat("B", n), allGood)
+			require.True(t, ok)
+			assert.LessOrEqual(t, d, 80*time.Second)
+		})
+	}
+}
+
+// Whatever sequence of verified answers, unverified ones and failed calls
+// came before, a sound agent confirms within 80 seconds, and one of whose
+// answers every second verifies (the others do not verify, or fail), within
+// three minutes.
+func TestLedgerConfirm_NoAbsorbingState(t *testing.T) {
+	histories := []string{""}
+	for i := 0; len(histories[i]) < 4; i++ {
+		for _, k := range "GBE" {
+			histories = append(histories, histories[i]+string(k))
+		}
+	}
+	require.Len(t, histories, 1+3+9+27+81)
+	var sound, alternating time.Duration
+	for _, h := range histories {
+		if d, ok := startAfter(t, h, allGood); ok {
+			sound = max(sound, d)
+			require.LessOrEqual(t, d, 80*time.Second, "after %q", h)
+		}
+		for _, pair := range []string{"BG", "GB", "EG", "GE"} {
+			if d, ok := startAfter(t, h, func(i int) byte { return pair[i%2] }); ok {
+				alternating = max(alternating, d)
+				require.LessOrEqual(t, d, 3*time.Minute, "%s after %q", pair, h)
+			}
+		}
+	}
+	t.Logf("longest: sound %s, alternating %s", sound, alternating)
+}
+
+// The controller keeps no count of a Host whose hold is gone, that is not
+// polled, or that is deleted.
+func TestLedgerConfirm_CountDropped(t *testing.T) {
+	name := confirmHost(0)
+	key := types.NamespacedName{Namespace: clusteredNS, Name: name}
+	counted := func(e *confirmEnv) bool {
+		_, ok := e.r.ledgerUnconfirmed.Load(key)
+		return ok
+	}
+	heldEnv := func(t *testing.T) (*confirmEnv, *infravirtrigaudiov1beta1.Host) {
+		t.Helper()
+		e := newConfirmEnv(t, 13*time.Second)
+		require.True(t, e.run(10*time.Minute, 0, func() bool { return e.held(name) == LedgerReasonUnconfirmed }))
+		require.True(t, counted(e))
+		h := &infravirtrigaudiov1beta1.Host{}
+		require.NoError(t, e.r.Get(context.Background(), key, h))
+		return e, h
+	}
+	reconcile := func(t *testing.T, e *confirmEnv) {
+		t.Helper()
+		_, err := e.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+	}
+	t.Run("the hold is gone", func(t *testing.T) {
+		e, _ := heldEnv(t)
+		require.True(t, e.run(10*time.Minute, 0, func() bool { return e.ledger(name) != nil }))
+		assert.False(t, counted(e))
+	})
+	t.Run("the Host is revoked", func(t *testing.T) {
+		if !devgate.Compiled {
+			t.Skip("a release build has no per-host agent identity to revoke")
+		}
+		e, h := heldEnv(t)
+		h.Spec.Revoked = true
+		require.NoError(t, e.r.Update(context.Background(), h))
+		reconcile(t, e)
+		assert.False(t, counted(e))
+	})
+	t.Run("the Host is deleted", func(t *testing.T) {
+		e, h := heldEnv(t)
+		require.NoError(t, e.r.Delete(context.Background(), h))
+		reconcile(t, e)
+		require.True(t, apierrors.IsNotFound(e.r.Get(context.Background(), key, h)))
+		reconcile(t, e)
+		assert.False(t, counted(e))
+	})
 }
 
 // A ledger whose object is lost holds the host and is never started again;

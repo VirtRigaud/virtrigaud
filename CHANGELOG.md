@@ -73,11 +73,11 @@ Test scripts and their README only; no product code changes.
 **Author:** @wrkode (William Rizzo)
 
 ### Fixed
-- `internal/controller/host_controller_answer.go`, `internal/controller/host_controller.go`: a newly enrolled host could stay held as `ledger_unconfirmed` for many heartbeats. The agent commits its clock floor about once a minute, which is also the heartbeat's period, so each answer confirmed the position before the last one. The manager now asks such a host again after 5 seconds, then 10, 20 and 40, then at the heartbeat. The rule itself is unchanged: a ledger starts only from the exact position a signed answer confirms.
+- `internal/controller/host_controller_answer.go`, `internal/controller/host_controller.go`: a newly enrolled host could stay held as `ledger_unconfirmed` for many heartbeats. The agent commits its clock floor about once a minute, which is also the heartbeat's period, so each answer confirmed the position before the last one. The manager now asks such a host again after 5 seconds and then 10, and begins again when it is still refused after the next heartbeat. A host whose answers verify is confirmed within 80 seconds, whatever it answered before. A host that never confirms is asked three times in 75 seconds instead of once in 60. The rule itself is unchanged: a ledger starts only from the exact position a signed answer confirms.
 - `docs/per-host-agent-development.md`, `internal/agent/daemon/daemon.go`: start-up step 5 said that only an enrolment change commits before the attestation. The clock floor commits too.
 
 ### Added
-- `internal/controller/host_ledger_confirm_test.go`: the stall and its fix on controlled clocks, with the agent's real clock floor: the phases of the commits, a manager restart, a host that never confirms beside one that does, a started ledger, and a lost ledger that is not started again.
+- `internal/controller/host_ledger_confirm_test.go`: the stall and its fix on controlled clocks, with the agent's real clock floor: the phases of the commits, a manager restart, answers that do not verify before and between good ones, a host that never confirms beside one that does, a started ledger, and a lost ledger that is not started again.
 
 ### Why
 A new host became Ready minutes late, by an amount that depended on chance and had no bound.

@@ -68,15 +68,17 @@ const (
 	// renewalStagePoll is the next poll of a per-host agent Host whose
 	// renewed certificate is issued and not pinned yet (development builds).
 	renewalStagePoll = 5 * time.Second
-	// ledgerConfirmPoll is the first of the next polls of a per-host agent
-	// Host whose ledger start the host has not confirmed yet; it doubles up
-	// to the heartbeat (ledgerConfirmWait).
-	ledgerConfirmPoll = 5 * time.Second
 	// hostInUseRetryInterval re-checks a Host whose deletion is blocked by the
 	// in-use finalizer. VirtualMachine changes do not trigger a Host reconcile,
 	// so this is how the Host notices its last VM went away.
 	hostInUseRetryInterval = 30 * time.Second
 )
+
+// ledgerConfirmPolls are the waits before the next polls of a per-host agent
+// Host whose ledger start the host has not confirmed yet; a heartbeat follows
+// them (ledgerConfirmWait). Their sum is well below storePersistInterval: a
+// later poll may not confirm the position of a store that moved.
+var ledgerConfirmPolls = [...]time.Duration{5 * time.Second, 10 * time.Second}
 
 // hostInUseListedVMs caps how many VirtualMachine names the HostInUse condition
 // message lists (the count is always given in full).
@@ -156,8 +158,8 @@ type HostReconciler struct {
 	notFronted sync.Map
 
 	// ledgerUnconfirmed counts, per Host (namespace/name to int), the polls
-	// in a row after which the start of the host's ledger was still held as
-	// not confirmed by the host (ledgerConfirmWait). It is kept in memory
+	// after which the start of the host's ledger was still held as not
+	// confirmed by the host, since they last began again (ledgerConfirmWait). It is kept in memory
 	// only: a restarted manager starts a new count. The zero value is ready
 	// to use.
 	ledgerUnconfirmed sync.Map
@@ -461,7 +463,7 @@ func (r *HostReconciler) syncHostStatus(ctx context.Context, host *infravirtriga
 	}
 	// A ledger start the host has not confirmed yet is asked about again
 	// soon (development builds with host ledger keys).
-	next = min(next, r.ledgerConfirmWait(host, provider))
+	next = min(next, r.ledgerConfirmWait(host, provider, inventory))
 	return r.persist(ctx, host, base, next)
 }
 
