@@ -16,7 +16,13 @@
 # verify-host-bundle.sh: check a host bundle (hack/build-host-bundle.sh)
 # against this source tree. Development builds only.
 #
-#   hack/verify-host-bundle.sh TARBALL
+#   hack/verify-host-bundle.sh [--allow-list] TARBALL
+#
+# With --allow-list, the manager's component allow-list for the bundle goes to
+# standard output, only after every check passed, and everything else goes to
+# standard error. It requires the agent, the helper, the launcher and Cloud
+# Hypervisor (with its firmware), in either form of the bundle; it fails when
+# the bundle does not declare all four.
 #
 # Run it in a clean checkout of the commit the bundle was built from, with
 # the Go version of go.mod. The tarball is treated as untrusted: a private
@@ -52,10 +58,18 @@ die() {
 	exit 1
 }
 
+ALLOW_LIST=
+if [[ "${1:-}" == --allow-list ]]; then
+	ALLOW_LIST=yes
+	shift
+fi
 if [[ $# -ne 1 || "$1" == -* ]]; then
-	echo "usage: $0 TARBALL" >&2
+	echo "usage: $0 [--allow-list] TARBALL" >&2
 	exit 2
 fi
+# Standard output is kept for the allow-list.
+exec 3>&1
+[[ -z "${ALLOW_LIST}" ]] || exec >&2
 [[ -f "$1" ]] || die "$1 is not a file"
 
 tmp="$(mktemp -d)"
@@ -78,7 +92,7 @@ changes="$(bash hack/tree-changes.sh)" || die "cannot compare this checkout with
 go run ./hack/third-party-notices generate -o "${tmp}/notices" -aggregate dev
 mkdir "${tmp}/programs"
 go run "${TOOL}" verify -commit "${COMMIT}" -epoch "$(git log -1 --format=%ct "${COMMIT}")" -notices "${tmp}/notices/dev" \
-	-extract "${tmp}/programs" "${bundle}" || die "$1: refused by its content"
+	-extract "${tmp}/programs" -allow-list "${tmp}/allow-list.json" "${bundle}" || die "$1: refused by its content"
 go run ./hack/third-party-notices check-binary \
 	-inventory "${tmp}/notices/dev/third-party-components.json" \
 	"${tmp}/programs/vrtg-agent" "${tmp}/programs/vrtg-helper" ||
@@ -86,3 +100,4 @@ go run ./hack/third-party-notices check-binary \
 
 echo "verify-host-bundle: every check passed (development build, not for production use)"
 echo "$(sha256sum "${bundle}" | cut -d' ' -f1)  $1"
+[[ -z "${ALLOW_LIST}" ]] || cat "${tmp}/allow-list.json" >&3

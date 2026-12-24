@@ -90,6 +90,8 @@ type devHost struct {
 	answer   map[inventory.RuntimeFile]inventory.RuntimeResult
 	err      error
 	noHelper bool
+	// options, when set, changes the collector's options.
+	options func(*inventory.Options)
 }
 
 func (h *devHost) CheckRuntime(context.Context) (map[inventory.RuntimeFile]inventory.RuntimeResult, error) {
@@ -161,12 +163,18 @@ var (
 	devRefused = inventory.RuntimeResult{State: inventory.RuntimeRefused}
 )
 
-// newDevHost is a host with every required component installed and declared.
-// The programs only root can read are unreadable for the test too.
-func newDevHost(t *testing.T) *devHost {
+// emptyDevHost is a host with the kernel's devices and no component.
+func emptyDevHost(t *testing.T) *devHost {
 	h := &devHost{t: t, root: t.TempDir()}
 	h.write("/sys/class/misc/kvm/dev", "10:232\n", 0o444)
 	h.write("/sys/class/misc/tun/dev", "10:200\n", 0o444)
+	return h
+}
+
+// newDevHost is a host with every required component installed and declared.
+// The programs only root can read are unreadable for the test too.
+func newDevHost(t *testing.T) *devHost {
+	h := emptyDevHost(t)
 	h.write(devAgentExe, "agent", 0o755)
 	h.write(inventory.HelperPath, "helper", 0o755)
 	h.write(inventory.LauncherPath, "launcher", 0o755)
@@ -200,6 +208,9 @@ func (h *devHost) collector() *inventory.Collector {
 		AgentVersion: devVersion, Log: logr.Discard(), RuntimeWindow: time.Nanosecond}
 	if !h.noHelper {
 		o.Runtime = h
+	}
+	if h.options != nil {
+		h.options(&o)
 	}
 	c, err := inventory.New(o)
 	require.NoError(h.t, err)

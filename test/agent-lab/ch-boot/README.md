@@ -17,7 +17,7 @@ agent (`HOST_LEDGER_KEYS=yes`), and on top of that (`host-runtime.sh`):
 - the static Cloud Hypervisor v55.0 binary and its firmware, root-owned, at
   the paths the launcher profile compiles in
   (`/usr/lib/virtrigaud/runtimes/cloud-hypervisor/55.0/...`), each checked
-  against the release pin (and `ch-remote-static` against its own);
+  against the release pin;
 - `vrtg-launcher` (built with `hack/cloud-hypervisor-static.sh install` done
   first, so the cloud-hypervisor profile carries both digests) and
   `vrtg-helper` (built after it, so it pins the launcher);
@@ -56,8 +56,7 @@ CGO_ENABLED=0 go build -trimpath -tags virtrigaud_dev -o bin/enrol-lab ./test/ag
 The manager must carry a semantic version: a manager whose version is `dev`
 refuses a Host whose persisted ledger state names a minimum manager version.
 
-Copy `bin/*` to `$LAB/bin`, `cloud-hypervisor-static`, `ch-remote-static` and `CLOUDHV.fd` to
-`$LAB/dl`, the repository's `config/`, `packaging/` and `test/agent-lab/` to
+Copy `bin/*` to `$LAB/bin`, `cloud-hypervisor-static` and `CLOUDHV.fd` to `$LAB/dl`, the repository's `config/`, `packaging/` and `test/agent-lab/` to
 `$LAB/repo/`, and a raw guest image (for example the Ubuntu 24.04 cloud image
 converted to raw) into the VM (`LAB` defaults to `/root/lab`).
 
@@ -73,7 +72,6 @@ from <https://github.com/cloud-hypervisor/cloud-hypervisor/releases/tag/v55.0>:
 | Asset | SHA-256 |
 |-------|---------|
 | `cloud-hypervisor-static` (7,709,448 bytes) | `ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59` |
-| `ch-remote-static` | `2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69` |
 
 The firmware (`CLOUDHV.fd`, build `ch-13b4963ec4`) is unchanged. On the build
 machine, run `hack/cloud-hypervisor-static.sh install` again with the new
@@ -100,16 +98,13 @@ cd ../ch-boot
 
 `components.sh` makes the host schedulable: the manager keeps a host out of
 placement until every component is declared, compatible and allow-listed.
-It delivers Cloud Hypervisor, the helper and the launcher as directory
-system extensions (each with a versioned extension-release file), writes
-their manifests and the agent's, pins an allow-list of their file digests in
-the manager's flags, and restarts the helpers, the manager and the agent.
-**It does not work with the current agent yet.** It declares the copy of Cloud
-Hypervisor and `ch-remote` in `/usr/bin`, which the inventory no longer looks
-at: it now reads the binary and the firmware at the paths the launcher runs, so
-the Host stays not ready. Until the script is changed, remove its
-`cloud-hypervisor` extension and manifest and declare the two files by hand (see
-[What is collected](../../../docs/per-host-agent-development.md#what-is-collected)).
+It writes a manifest of Cloud Hypervisor (the binary and the firmware), the
+helper, the launcher and the agent with the digests of the installed files,
+which are the ones the launcher and the units run, pins an allow-list of the
+same digests in the manager's flags, and restarts the helpers, the manager and
+the agent. An earlier version of the script put copies of the files in directory
+system extensions, among them a Cloud Hypervisor in `/usr/bin` that no VM ran.
+The script removes those extensions. This version has not run in a test VM yet.
 
 `workload.sh` serves the image on `127.0.0.1` from a sandboxed
 `python3 http.server` (nothing is downloaded), and creates the VMClass (1 vCPU,
@@ -284,8 +279,8 @@ What the split changes, script by script:
   kubeconfig to each host. All hosts share this one identity, so each host
   can read every Host and VirtualMachine in the namespace, including a VM's
   user data; that is acceptable for a disposable lab only.
-- **Components.** `components.sh` takes `PART`: `host` delivers the
-  extensions and manifests, writes the allow-list and restarts the agent;
+- **Components.** `components.sh` takes `PART`: `host` writes the
+  manifests and the allow-list and restarts the agent;
   `manager` pins the allow-list of every host named (`ALLOW_LISTS`; the
   hosts' lists must be identical, they run the same build), restarts the
   manager and waits for `ComponentsReady` on each.
@@ -332,8 +327,7 @@ afterwards are in fencing mode. Three more steps read the result:
 ### A power-cycled host
 
 The lab sets some of a host's state up by hand: the pool's loop device and
-volume group, the pool mount, the merged system extensions, the lab bridge
-and its uplink, the image server; and it starts the signer and the agent
+volume group, the pool mount, the lab bridge and its uplink, the image server; and it starts the signer and the agent
 without enabling them. A host test VM that is powered off and on comes back
 without them. `mh-host.sh restore` brings exactly these back, in that
 order, then starts the signer and the agent; it is idempotent, and

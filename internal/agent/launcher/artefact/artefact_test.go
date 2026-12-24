@@ -181,12 +181,12 @@ func TestCheckStaticPIE(t *testing.T) {
 // artefact's, and a symlink.
 func TestCheck(t *testing.T) {
 	good := writeArtefact(t, staticPIE, WorkloadMode)
-	m := NewManifest("qemu-img", profile.QemuImgVersion, "qemu-img-x", "qemu-img", sha256.Sum256(staticPIE))
+	m := NewManifest("qemu-img", profile.QemuImgVersion, "qemu-img", sha256.Sum256(staticPIE))
 	if err := Check(good, m, "qemu-img"); err != nil {
 		t.Fatal(err)
 	}
 	dyn := writeArtefact(t, withNeeded, WorkloadMode)
-	if err := Check(dyn, NewManifest("qemu-img", "1", "x", "qemu-img", sha256.Sum256(withNeeded)), "qemu-img"); !errors.Is(err, ErrDynamic) {
+	if err := Check(dyn, NewManifest("qemu-img", "1", "qemu-img", sha256.Sum256(withNeeded)), "qemu-img"); !errors.Is(err, ErrDynamic) {
 		t.Errorf("dynamic: %v", err)
 	}
 	for _, mode := range []os.FileMode{0o755, 0o700, os.ModeSetuid | 0o711} {
@@ -196,14 +196,14 @@ func TestCheck(t *testing.T) {
 		}
 	}
 	exec := writeArtefact(t, staticExec, WorkloadMode)
-	if err := Check(exec, NewManifest("qemu-img", "1", "x", "qemu-img", sha256.Sum256(staticExec)), "qemu-img"); !errors.Is(err, ErrNotPIE) {
+	if err := Check(exec, NewManifest("qemu-img", "1", "qemu-img", sha256.Sum256(staticExec)), "qemu-img"); !errors.Is(err, ErrNotPIE) {
 		t.Errorf("static ET_EXEC: %v", err)
 	}
-	if err := Check(good, NewManifest("qemu-img", "1", "x", "qemu-img", sha256.Sum256(staticExec)), "qemu-img"); !errors.Is(err, ErrDigest) {
+	if err := Check(good, NewManifest("qemu-img", "1", "qemu-img", sha256.Sum256(staticExec)), "qemu-img"); !errors.Is(err, ErrDigest) {
 		t.Errorf("digest: %v", err)
 	}
 	bad := m
-	bad.Files = map[string]string{"qemu-img": NewManifest("q", "1", "x", "q", sha256.Sum256(staticExec)).Artifact.SHA256}
+	bad.Artifact = &ManifestArtifact{Name: "x", SHA256: NewManifest("q", "1", "q", sha256.Sum256(staticExec)).Files["q"]}
 	if err := Check(good, bad, "qemu-img"); !errors.Is(err, ErrManifest) {
 		t.Errorf("file digest unlike the artefact's: %v", err)
 	}
@@ -222,12 +222,12 @@ func TestCheck(t *testing.T) {
 // TestManifestRoundTrip: the manifest marshals in the host-components shape
 // and parses back strictly.
 func TestManifestRoundTrip(t *testing.T) {
-	m := NewManifest("qemu-img", profile.QemuImgVersion, "qemu-img-"+profile.QemuImgVersion+"-x86_64-static", "qemu-img", sha256.Sum256(staticPIE))
+	m := NewManifest("qemu-img", profile.QemuImgVersion, "qemu-img", sha256.Sum256(staticPIE))
 	b, err := m.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"schemaVersion": 1`, `"component": "qemu-img"`, `"source": "` + Source + `"`, `"sha256": "sha256:`} {
+	for _, key := range []string{`"schemaVersion": 1`, `"component": "qemu-img"`, `"source": "` + Source + `"`, `"qemu-img": "sha256:`} {
 		if !strings.Contains(string(b), key) {
 			t.Errorf("manifest lacks %s:\n%s", key, b)
 		}
@@ -236,7 +236,11 @@ func TestManifestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Artifact != m.Artifact || got.Files["qemu-img"] != m.Files["qemu-img"] {
+	// The inventory takes an artifact for a system extension that must be there.
+	if strings.Contains(string(b), `"artifact"`) {
+		t.Errorf("a file installed in place names an artifact:\n%s", b)
+	}
+	if got.Artifact != nil || got.Files["qemu-img"] != m.Files["qemu-img"] {
 		t.Fatalf("round trip: %+v", got)
 	}
 	for _, bad := range []string{

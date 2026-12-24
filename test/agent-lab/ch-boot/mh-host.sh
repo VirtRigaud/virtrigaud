@@ -18,7 +18,7 @@
 #                                      enrolment (host-csr, host-install;
 #                                      ../enrolment/enrol-offline.sh), the
 #                                      same hand-off files
-#   mh-host.sh components HOST         the extensions and manifests; writes
+#   mh-host.sh components HOST         the component manifests; writes
 #                                      $LAB/run/component-allow-list.json ->
 #                                      copy to the control plane's
 #                                      $HANDOFF_ROOT/HOST/
@@ -32,9 +32,9 @@
 #                                      and the agent's fencing log lines
 #   mh-host.sh restore                 after a reboot: bring the lab
 #                                      scaffolding back (pool loop device,
-#                                      volume group and mount, merged
-#                                      extensions, lab bridge and uplink,
-#                                      image server), then start the signer
+#                                      volume group and mount, lab
+#                                      bridge and uplink, image
+#                                      server), then start the signer
 #                                      and the agent; idempotent
 #   mh-host.sh persist                 run restore at every boot (a oneshot
 #                                      unit, vrtg-lab-restore.service)
@@ -59,7 +59,7 @@
 #     directory;
 #   - boot-start runs after vrtg-lab-restore.service, and restore no longer
 #     starts the agent itself (RESTORE_AGENT=no): the lab scaffolding (pool
-#     mount, extensions, bridge) is back before the agent starts.
+#     mount, bridge) is back before the agent starts.
 # runtime, network and images record what restore needs in
 # $LAB/run/mh-host.env. restore touches only what the lab scripts set up by
 # hand and the product does not own: it never edits the agent's state, its
@@ -138,22 +138,15 @@ restore)
   findmnt -n "/srv/vrtg/$POOL" >/dev/null || { echo "/srv/vrtg/$POOL is not mounted" >&2; exit 1; }
   # 2. The signer's socket directory (tmpfiles, normally at boot).
   systemd-tmpfiles --create "/etc/tmpfiles.d/vrtg-signer-$H.conf"
-  # 3. The extensions (components.sh): merged again; helpers that started
-  #    on the unmerged files are stopped (their sockets start them again).
-  if [ -d /var/lib/extensions ] && ! systemd-sysext status --no-pager 2>/dev/null | grep -q cloud-hypervisor; then
-    systemd-sysext merge
-    systemctl stop vrtg-helper-scope.service vrtg-helper-vmm.service vrtg-helper-fs.service vrtg-helper-net.service 2>/dev/null || true
-    log "extensions merged"
-  fi
-  # 4. The lab bridge and its uplink (network.sh).
+  # 3. The lab bridge and its uplink (network.sh).
   if [ -n "$HOST_ADDR" ]; then
     H=$H UPLINK=$UPLINK HOST_ADDR=$HOST_ADDR OUT=$LAB/run bash "$HERE/network.sh" bridge
   fi
-  # 5. The image server (workload.sh's unit).
+  # 4. The image server (workload.sh's unit).
   if [ -n "$IMAGE" ] && [ -f /etc/systemd/system/vrtg-lab-images.service ]; then
     systemctl start vrtg-lab-images.service
   fi
-  # 6. The signer, then the agent (unless boot-units leaves the agent's
+  # 5. The signer, then the agent (unless boot-units leaves the agent's
   #    start to vrtg-agent-boot-start.service: RESTORE_AGENT=no).
   systemctl start "vrtg-agent-signer-$H.service"
   if [ "${RESTORE_AGENT:-yes}" = no ]; then

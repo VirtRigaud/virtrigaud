@@ -145,15 +145,16 @@ func checkDynamic(p *elf.Prog, bo binary.ByteOrder) error {
 	return nil
 }
 
-// ManifestArtifact is the manifest's artifact object.
+// ManifestArtifact is the manifest's artifact object: the system extension
+// that delivers the component.
 type ManifestArtifact struct {
-	// Name is the artefact's name.
+	// Name is the extension's name in an extension directory.
 	Name string `json:"name"`
-	// SHA256 is "sha256:<hex>".
-	SHA256 string `json:"sha256"`
+	// SHA256 is "sha256:<hex>"; empty when the manifest does not say.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
-// Manifest is a host-components manifest (schema 1) for one artefact.
+// Manifest is a host-components manifest (schema 1) of one component.
 type Manifest struct {
 	// SchemaVersion is ManifestSchemaVersion.
 	SchemaVersion int `json:"schemaVersion"`
@@ -163,20 +164,19 @@ type Manifest struct {
 	Version string `json:"version"`
 	// Source names where the component comes from.
 	Source string `json:"source"`
-	// Artifact names the artefact and its digest.
-	Artifact ManifestArtifact `json:"artifact"`
+	// Artifact names the system extension that delivers the component; nil for
+	// files installed in place. The inventory reports a component whose
+	// extension is not on the host as missing.
+	Artifact *ManifestArtifact `json:"artifact,omitempty"`
 	// Files are the catalog files' digests by file name.
 	Files map[string]string `json:"files"`
 }
 
-// NewManifest describes a single-file artefact: the file's digest is both
-// the artefact's and the catalog file's.
-func NewManifest(component, version, artifactName, fileName string, sum [sha256.Size]byte) Manifest {
-	d := digestPrefix + hex.EncodeToString(sum[:])
+// NewManifest describes a single-file artefact installed in place.
+func NewManifest(component, version, fileName string, sum [sha256.Size]byte) Manifest {
 	return Manifest{
 		SchemaVersion: ManifestSchemaVersion, Component: component, Version: version, Source: Source,
-		Artifact: ManifestArtifact{Name: artifactName, SHA256: d},
-		Files:    map[string]string{fileName: d},
+		Files: map[string]string{fileName: digestPrefix + hex.EncodeToString(sum[:])},
 	}
 }
 
@@ -207,13 +207,13 @@ func ParseManifest(b []byte) (Manifest, error) {
 	return m, nil
 }
 
-// FileDigest returns the digest the manifest declares for a file, which
-// must equal the artefact's own.
+// FileDigest returns the digest the manifest declares for a file. A manifest
+// that also names an artifact must give it the same digest.
 func (m Manifest) FileDigest(fileName string) ([sha256.Size]byte, error) {
 	var out [sha256.Size]byte
 	d, ok := m.Files[fileName]
-	if !ok || d != m.Artifact.SHA256 || !strings.HasPrefix(d, digestPrefix) {
-		return out, fmt.Errorf("%w: no digest of %q equal to the artefact's", ErrManifest, fileName)
+	if !ok || (m.Artifact != nil && d != m.Artifact.SHA256) || !strings.HasPrefix(d, digestPrefix) {
+		return out, fmt.Errorf("%w: no digest of %q, or not the artifact's", ErrManifest, fileName)
 	}
 	b, err := hex.DecodeString(strings.TrimPrefix(d, digestPrefix))
 	if err != nil || len(b) != sha256.Size {

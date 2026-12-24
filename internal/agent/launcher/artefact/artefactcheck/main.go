@@ -50,8 +50,6 @@ type component struct {
 	name string
 	// version is the default manifest version.
 	version string
-	// artifact names the manifest's artifact for a version.
-	artifact func(version string) string
 	// pin is the upstream release's SHA-256 ("" for one built here).
 	pin string
 	// firmware checks a data file instead of a static PIE.
@@ -60,14 +58,11 @@ type component struct {
 
 // components are the artefacts the check knows.
 var components = map[string]component{
-	"qemu-img": {name: "qemu-img", version: profile.QemuImgVersion,
-		artifact: func(v string) string { return fmt.Sprintf("qemu-img-%s-x86_64-static", v) }},
+	"qemu-img": {name: "qemu-img", version: profile.QemuImgVersion},
 	"cloud-hypervisor": {name: "cloud-hypervisor", version: profile.CloudHypervisorVersion,
-		artifact: func(v string) string { return fmt.Sprintf("cloud-hypervisor-v%s-x86_64-static", v) },
-		pin:      profile.CloudHypervisorReleaseSHA256},
+		pin: profile.CloudHypervisorReleaseSHA256},
 	"cloud-hypervisor-firmware": {name: "CLOUDHV.fd", version: profile.CloudHypervisorFirmwareVersion,
-		artifact: func(v string) string { return fmt.Sprintf("cloudhv-firmware-%s", v) },
-		pin:      profile.CloudHypervisorFirmwareSHA256, firmware: true},
+		pin: profile.CloudHypervisorFirmwareSHA256, firmware: true},
 }
 
 func main() {
@@ -124,7 +119,7 @@ func run(args []string) error {
 	if v == "" {
 		v = c.version
 	}
-	m := artefact.NewManifest(c.name, v, c.artifact(v), c.name, sum)
+	m := artefact.NewManifest(c.name, v, c.name, sum)
 	if c.pin != "" {
 		m.Source = artefact.SourceUpstream
 	}

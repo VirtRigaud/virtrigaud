@@ -24,6 +24,9 @@
 #   hack/build-host-bundle_test.sh --bundle TARBALL
 #       Tamper with a real bundle, which must pass the verifier in this
 #       checkout first: every change must make it fail, for the right reason.
+#       For a bundle with the upstream files, also run the agent's collector
+#       and the manager's readiness check on its files, with the allow-list the
+#       verifier prints (TestHostBundle_Real in internal/controller).
 #
 # The verifier's checks of the content are tested case by case in
 # internal/agent/hostbundle.
@@ -146,6 +149,17 @@ if [[ "${1:-}" == --bundle ]]; then
 	}
 	check 0 "every check passed" "the real bundle passes" verify "$2"
 	[[ "${fail}" -eq 0 ]] || finish
+	allow="${work}/allow-list.json"
+	allowlist() { bash "${here}/verify-host-bundle.sh" --allow-list "$1" >"${allow}"; }
+	check 0 "every check passed" "the verifier prints an allow-list for it, and the rest to stderr" allowlist "$2"
+	[[ "${fail}" -eq 0 ]] || finish
+	bundle="$(realpath "$2")"
+	ready() {
+		(cd "${here}/.." && VRTG_HOST_BUNDLE="${bundle}" VRTG_HOST_BUNDLE_ALLOW_LIST="${allow}" \
+			go test -tags virtrigaud_dev -count=1 -v -run '^TestHostBundle_Real$' ./internal/controller)
+	}
+	[[ "${bundle}" == *-without-upstream.tar.gz ]] ||
+		check 0 "--- PASS: TestHostBundle_Real" "a host with exactly its files is Ready with that allow-list" ready
 	real="${work}/real"
 	mkdir "${real}"
 	# The verifier just accepted every entry: plain files and directories with
@@ -156,7 +170,8 @@ if [[ "${1:-}" == --bundle ]]; then
 	# check, so these two go through the whole verifier.
 	printf 'x' >>"${real}/${lib}/vrtg-agent"
 	pack "${real}" "${work}/changed.tar.gz"
-	check 1 "SHA256SUMS does not have the digest of \"${lib}/vrtg-agent\"" "a changed program is refused" verify "${work}/changed.tar.gz"
+	check 1 "SHA256SUMS does not have the digest of \"${lib}/vrtg-agent\"" "a changed program is refused" allowlist "${work}/changed.tar.gz"
+	if [[ -s "${allow}" ]]; then bad "... but gives an allow-list"; else ok "... and gives no allow-list"; fi
 	printf 'qemu-img version 10.1.0\n' >"${real}/${lib}/vrtg-launcher"
 	pack "${real}" "${work}/changed.tar.gz"
 	check 1 "a file holds qemu-img: ${lib}/vrtg-launcher" "qemu-img under another name is refused" verify "${work}/changed.tar.gz"
@@ -171,6 +186,8 @@ fi
 tool() { (cd "${here}/.." && go run ./internal/agent/hostbundle/hostbundletool "$@"); }
 check 2 "usage" "verify: no argument" verify
 check 2 "usage" "verify: an option" verify --help
+check 2 "usage" "verify: an option after --allow-list" verify --allow-list --help
+check 2 "usage" "verify: --allow-list without a bundle" verify --allow-list
 check 1 "is not a file" "verify: a missing file" verify "${work}/missing"
 head -c 4096 /dev/zero >"${work}/zero"
 check 1 "malformed host bundle tarball" "verify: a file that is not a tarball" verify "${work}/zero"

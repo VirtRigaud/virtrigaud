@@ -52,6 +52,11 @@ type Pins struct {
 	Musl Upstream
 }
 
+// byPath are the pins of the upstream files a bundle can hold.
+func (p Pins) byPath() map[string]Upstream {
+	return map[string]Upstream{hypervisorPath: p.Hypervisor, firmwarePath: p.Firmware}
+}
+
 // attributed is one non-Go component of an attribution inventory.
 type attributed struct {
 	Name      string   `json:"name"`

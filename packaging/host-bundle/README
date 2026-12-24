@@ -25,8 +25,9 @@ What is inside
   /usr/lib/sysusers.d/, /usr/lib/tmpfiles.d/
                                        the service users and directories
   /usr/share/virtrigaud/host-components.d/
-                                       manifests of the three programs for the
-                                       agent's host inventory
+                                       manifests for the agent's host
+                                       inventory: the three programs, and Cloud
+                                       Hypervisor with its firmware
   /usr/share/virtrigaud/examples/helper.json
                                        a sample helper configuration; the
                                        helpers do not read it at this path
@@ -57,18 +58,32 @@ What is not inside
                         the helpers refuse to start.
   enablement links      no unit is enabled.
 
-What this bundle cannot do yet
-------------------------------
+When the host becomes Ready
+---------------------------
 
-A host whose components come from this bundle does not become Ready as it is.
-The bundle has no manifest that declares Cloud Hypervisor, so the agent's
-inventory reports it as undeclared. The manager then keeps the Host's
-ComponentsReady condition False and the Host not Ready: it places no new VM
-there, and it holds the create and the power-on of every VM already bound to the
-host. No manager flag skips this. Power-off and delete are not held. "Host
-bundle" in docs/per-host-agent-development.md shows the manifest to write and
-the allow-list the manager needs; neither has been tried on a host installed
-from a bundle.
+The manager keeps a host not Ready, and starts no VM on it, until its component
+allow-list has every component the host reports. Print the allow-list of this
+bundle with the verifier (see "Verify before installing"):
+
+  hack/verify-host-bundle.sh --allow-list <bundle>.tar.gz > allow-list.json
+
+It requires all four components: the agent, the helper, the launcher and Cloud
+Hypervisor with its firmware. Give it to every manager before you install the
+bundle on a host. This trusts whoever built the bundle: rebuild it and compare
+the two files first (see "Verify before installing"). If other hosts run other
+builds, add its entries to the allow-list the managers have. "Changing the
+components of a host" in docs/per-host-agent-development.md has the order, and
+docs/host-inventory-manager.md the manager's flags.
+
+The manifests are in the read-only directory, so a manager may refuse the
+writable one (--host-inventory-accepted-origins=read-only). Remove a manifest
+in /etc/virtrigaud/host-components.d/ that declares one of the four
+components: two declarations of a component make its manifest invalid.
+
+A without-upstream bundle declares Cloud Hypervisor too. The host reports it
+missing until you install the two files (see "Install"); no other files will do.
+
+This was tested with the files of a bundle, not on a host installed from one.
 
 Requirements
 ------------
@@ -87,7 +102,9 @@ of its go.mod:
 It checks that the bundle holds exactly the files that source tree says it
 must. It cannot check the C compiler that BUILD-INFO.txt names, and it does not
 prove who built the bundle: a bundle is not signed. To check that a bundle is
-what the source builds, build it yourself and compare the two files.
+what the source builds, build it yourself and compare the two files. With
+--allow-list before the name it also prints the manager's allow-list, once
+every check has passed.
 
 Before installing: users and directories
 ----------------------------------------
@@ -142,4 +159,6 @@ vrtg-agent-boot-start.service at the next boot. The second one starts the agent
 only while vrtg-agent.service is enabled, which it is not until you enable it.
 
 Then follow docs/per-host-agent-development.md of the same commit for the
-helper configuration, the trust configuration, enrolment and the units.
+helper configuration, the trust configuration, enrolment and the units. After
+you install a bundle over an older one, restart the agent and every helper: a
+helper whose own file changed refuses to start a VM until it is restarted.

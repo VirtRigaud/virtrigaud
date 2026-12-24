@@ -280,7 +280,8 @@ func checkFileStatus(st *unix.Stat_t, modes []uint32, owner uint32) error {
 // status. This is best effort: it misses a change within the same tick of the
 // file system's clock as the one before it, a write through a mapping made
 // writable before, and a directory above the file replaced after the file was
-// opened (the file itself did not change). Only root can make such a change.
+// opened (the file itself did not change). Only root, or a process with a
+// capability that gives it the same access, can make such a change.
 func (r *runtimeCheck) withFile(file pb.RuntimeFile, path string, status func(*unix.Stat_t) error, check func(*os.File, *unix.Stat_t) error) error {
 	f, before, err := openTrusted(r.launcher.chainRoot, path, r.launcher.owner, func(st *unix.Stat_t) error {
 		if r.walked != nil {

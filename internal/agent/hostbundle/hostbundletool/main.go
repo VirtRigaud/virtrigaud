@@ -30,9 +30,11 @@ limitations under the License.
 //	    write the bundle; one that would not pass verify is not written
 //	hostbundletool list TARBALL
 //	    check the tarball's entries only (paths, types, modes, owners)
-//	hostbundletool verify -commit C -epoch N -notices DIR [-extract DIR] TARBALL
+//	hostbundletool verify -commit C -epoch N -notices DIR [-extract DIR]
+//	    [-allow-list FILE] TARBALL
 //	    check the entries, then every file against the source tree; with
-//	    -extract, then write the Go programs into DIR
+//	    -extract, then write the Go programs into DIR; with -allow-list, then
+//	    write the manager's component allow-list into FILE
 package main
 
 import (
@@ -62,6 +64,7 @@ func run(args []string, out io.Writer) error {
 	notices := fs.String("notices", "", "directory of the generated development attribution")
 	form := fs.String("form", "", "with-upstream or without-upstream")
 	extract := fs.String("extract", "", "write the verified Go programs into this directory")
+	allowList := fs.String("allow-list", "", "write the allow-list of the verified bundle into this file (must not exist)")
 	output := fs.String("o", "", "the tarball to write (must not exist)")
 	var info hostbundle.Info
 	fs.StringVar(&info.Version, "version", "", "the prerelease version")
@@ -146,6 +149,15 @@ func run(args []string, out io.Writer) error {
 		}
 		if *extract != "" {
 			if err := b.Extract(*extract); err != nil {
+				return err
+			}
+		}
+		if *allowList != "" {
+			list, err := b.AllowList()
+			if err != nil {
+				return err
+			}
+			if err := write(*allowList, list); err != nil {
 				return err
 			}
 		}
