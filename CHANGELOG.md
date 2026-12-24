@@ -24,6 +24,22 @@ The first run on a host installed from a bundle needed steps the README and the 
 - [ ] Config change only
 - [x] Documentation only
 
+## [2026-12-24 10:00] - Host agent: shutdown-vms no longer claims it stopped VMs when no executor is configured
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `cmd/vrtg-agent/shutdown.go`: with the executor `none` (the default when the command gets no flags, and the only one in a release build), `vrtg-agent shutdown-vms` logged "every VM stopped for the host shutdown" although it stopped nothing and did not look. It now logs a warning that no executor is configured, so it stopped nothing, and names the flag to set. The exit status stays 0: a release host legitimately has only `none`, and a failing stop action must not disturb a normal host shutdown.
+- `packaging/systemd/vrtg-agent.service`: the header comment no longer says an explicit stop or restart always loses the kept serial and log pipes; it states only what the unit settings guarantee.
+
+### Why
+A development host whose agent runs the cloudhypervisor executor through a drop-in, but whose shutdown unit has none, killed its guests at shutdown behind a success message.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-24 09:00] - Agent lab: run the scripts on a host installed from a host bundle (development builds)
 **Author:** @wrkode (William Rizzo)
 
