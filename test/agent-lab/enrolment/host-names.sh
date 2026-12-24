@@ -25,15 +25,21 @@ host_names() {
     # in /etc (an earlier lab run, or an alias) would be edited and restarted
     # as if it were the bundle's. A drop-in is fine; FragmentPath is the unit
     # file itself.
-    local u frag want
-    for u in vrtg-agent vrtg-agent-signer vrtg-helper-scope vrtg-helper-vmm vrtg-helper-fs; do
-      frag=$(systemctl show -p FragmentPath --value "$u.service" 2>/dev/null || true)
-      want=/usr/lib/systemd/system/$u.service
-      if [ -z "$frag" ] || [ "$(realpath -- "$frag" 2>/dev/null)" != "$(realpath -- "$want" 2>/dev/null)" ]; then
-        echo "host_names: BUNDLE=yes, but $u.service is '${frag:-not loaded}', not the bundle's $want (run systemctl daemon-reload after installing the bundle, and remove other copies of the unit)" >&2
-        return 1
-      fi
-    done
+    # Control-only steps (STEP=ctl-*, PART=manager) can run on a machine that
+    # has no host units, so they skip the check; host steps keep it.
+    local u frag want check=yes
+    case "${STEP:-}" in ctl-*) check=no ;; esac
+    [ "${PART:-}" != manager ] || check=no
+    if [ "$check" = yes ]; then
+      for u in vrtg-agent vrtg-agent-signer vrtg-helper-scope vrtg-helper-vmm vrtg-helper-fs; do
+        frag=$(systemctl show -p FragmentPath --value "$u.service" 2>/dev/null || true)
+        want=/usr/lib/systemd/system/$u.service
+        if [ -z "$frag" ] || [ "$(realpath -- "$frag" 2>/dev/null)" != "$(realpath -- "$want" 2>/dev/null)" ]; then
+          echo "host_names: BUNDLE=yes, but $u.service is '${frag:-not loaded}', not the bundle's $want (run systemctl daemon-reload after installing the bundle, and remove other copies of the unit)" >&2
+          return 1
+        fi
+      done
+    fi
     AGENT_UNIT=vrtg-agent
     SIGNER_UNIT=vrtg-agent-signer
     AG=/var/lib/virtrigaud-agent

@@ -3287,8 +3287,9 @@ systemctl show -p ExecStop --value vrtg-vm-shutdown.service
 ```
 
 `active`, and an `ExecStop` line whose `argv[]` has `--executor
-cloudhypervisor`, is what to expect. Starting the unit stops no VM; so does a
-maintenance stop of it. The log line `every VM stopped for the host shutdown`
+cloudhypervisor`, is what to expect. Neither starting the unit nor a
+maintenance stop of it stops a VM (the unit has no `ExecStart=`, and
+`shutdown-vms` stops VMs only while the host is shutting down). The log line `every VM stopped for the host shutdown`
 is not a check that the guests were stopped (it is also logged with executor
 `none`). This drop-in has not been tested on a host installed from a bundle;
 the same unit and flags are used by the lab's multi-host scripts. A shutdown
