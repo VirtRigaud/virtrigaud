@@ -72,7 +72,7 @@ func SynthELF(typ elf.Type, segType elf.ProgType, payload []byte) []byte {
 	le.PutUint16(b[54:], phentsize)
 	le.PutUint16(b[56:], 1)
 	ph := b[ehsize:]
-	le.PutUint32(ph[0:], uint32(segType))
+	le.PutUint32(ph[0:], uint32(segType)) // #nosec G115 -- an ELF constant or type, always small
 	le.PutUint32(ph[4:], 4)
 	for _, off := range []int{8, 16, 24} {
 		le.PutUint64(ph[off:], ehsize+phentsize)
