@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-24 09:00] - Agent lab: run the scripts on a host installed from a host bundle (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `test/agent-lab/enrolment/host-names.sh`: where the agent instance of a lab host lives. `BUNDLE=yes` names the packaged units and directories.
+- `test/agent-lab/ch-boot/components.sh`: `ACCEPTED_ORIGINS` sets the manager's `--host-inventory-accepted-origins`.
+
+### Changed
+- `test/agent-lab/enrolment/host-provision.sh`, `test/agent-lab/enrolment/enrol-online.sh`, `test/agent-lab/ch-boot/host-runtime.sh`, `test/agent-lab/ch-boot/components.sh`, `test/agent-lab/ch-boot/evidence.sh`: with `BUNDLE=yes` they install no program, runtime file, unit or manifest, and use the ones of the host bundle. Without it nothing changes.
+- `test/agent-lab/ch-boot/README.md`: the steps for a host installed from a bundle.
+
+### Why
+The lab scripts replaced the programs and units of a host with their own copies, so a host installed from the bundle could not be tested with them.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-23 23:00] - Host bundle: a manifest for Cloud Hypervisor, and the manager's allow-list (development builds)
 **Author:** @wrkode (William Rizzo)
 
