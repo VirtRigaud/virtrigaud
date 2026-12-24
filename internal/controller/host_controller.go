@@ -68,6 +68,10 @@ const (
 	// renewalStagePoll is the next poll of a per-host agent Host whose
 	// renewed certificate is issued and not pinned yet (development builds).
 	renewalStagePoll = 5 * time.Second
+	// ledgerConfirmPoll is the first of the next polls of a per-host agent
+	// Host whose ledger start the host has not confirmed yet; it doubles up
+	// to the heartbeat (ledgerConfirmWait).
+	ledgerConfirmPoll = 5 * time.Second
 	// hostInUseRetryInterval re-checks a Host whose deletion is blocked by the
 	// in-use finalizer. VirtualMachine changes do not trigger a Host reconcile,
 	// so this is how the Host notices its last VM went away.
@@ -150,6 +154,13 @@ type HostReconciler struct {
 	// miss and then at most once per heartbeat interval. The zero value is
 	// ready to use.
 	notFronted sync.Map
+
+	// ledgerUnconfirmed counts, per Host (namespace/name to int), the polls
+	// in a row after which the start of the host's ledger was still held as
+	// not confirmed by the host (ledgerConfirmWait). It is kept in memory
+	// only: a restarted manager starts a new count. The zero value is ready
+	// to use.
+	ledgerUnconfirmed sync.Map
 
 	// publishedProvider maps a Host (namespace/name) to the Provider label its
 	// committed-capacity gauges were last published under, so a changed
@@ -448,6 +459,9 @@ func (r *HostReconciler) syncHostStatus(ctx context.Context, host *infravirtriga
 		// than a heartbeat later.
 		next = min(next, renewalStagePoll)
 	}
+	// A ledger start the host has not confirmed yet is asked about again
+	// soon (development builds with host ledger keys).
+	next = min(next, r.ledgerConfirmWait(host, provider))
 	return r.persist(ctx, host, base, next)
 }
 
@@ -457,6 +471,7 @@ func (r *HostReconciler) syncHostStatus(ctx context.Context, host *infravirtriga
 // is not polled, not that the heartbeat failed to reach it (existing
 // reasons, accurate messages); the store pressure condition is removed.
 func (r *HostReconciler) setHostNotPolled(ctx context.Context, host *infravirtrigaudiov1beta1.Host, reason, msg string) {
+	r.ledgerUnconfirmed.Delete(client.ObjectKeyFromObject(host))
 	host.Status.Health = infravirtrigaudiov1beta1.HostHealthUnknown
 	setHostReady(host, metav1.ConditionFalse, reason, msg)
 	why := "the host is not polled (" + reason + "), so no signed host answer is asked for: " + msg

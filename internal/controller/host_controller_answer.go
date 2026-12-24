@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -191,6 +192,38 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 			"the host's answer was missing or failed verification; nothing new is signed for it")
 	}
 	return refresh.info, obs, nil
+}
+
+// ledgerConfirmWait is the longest wait before the next poll of host after a
+// poll that reached it: the heartbeat, or less while the start of the host's
+// ledger is held because the host has not confirmed, in a signed answer, the
+// last position the manager holds of its store (ledger_unconfirmed).
+//
+// An agent awaiting its first attestation commits its clock floor to the
+// store about once a minute, the period of the heartbeat. Each heartbeat
+// names the position of the one before it, and its answer, which confirms
+// that position, also shows a newer one; the newer one is persisted and is
+// then the position to confirm. At the heartbeat's cadence this can repeat
+// without end. A poll within storePersistInterval of that write names the
+// position just persisted, and a newer one its answer shows is not persisted
+// yet, so the answer confirms the position the ledger starts from, whether
+// or not the store moved again.
+//
+// What confirms a position does not change: this only decides when the host
+// is asked. The wait doubles from ledgerConfirmPoll up to the heartbeat, per
+// host, and starts afresh once the hold is gone, so a host that never
+// confirms costs four polls more than its heartbeats.
+func (r *HostReconciler) ledgerConfirmWait(host *infravirtrigaudiov1beta1.Host, provider *infravirtrigaudiov1beta1.Provider) time.Duration {
+	key := client.ObjectKeyFromObject(host)
+	if r.HostAnswers == nil || r.HostAnswers.Ledger == nil ||
+		r.HostAnswers.Ledger.HeldReason(provider, host.Name) != LedgerReasonUnconfirmed {
+		r.ledgerUnconfirmed.Delete(key)
+		return hostHeartbeatInterval
+	}
+	v, _ := r.ledgerUnconfirmed.Load(key)
+	n, _ := v.(int)
+	r.ledgerUnconfirmed.Store(key, n+1)
+	return min(ledgerConfirmPoll<<min(n, 8), hostHeartbeatInterval)
 }
 
 // setHostCondition upserts a Host condition with ObservedGeneration.
