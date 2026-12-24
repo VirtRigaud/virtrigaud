@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -191,6 +192,57 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 			"the host's answer was missing or failed verification; nothing new is signed for it")
 	}
 	return refresh.info, obs, nil
+}
+
+// ledgerConfirmWait is the longest wait before the next poll of host after a
+// poll that reached it (obs): the heartbeat, or less while the start of the
+// host's ledger is held because the host has not confirmed, in a signed
+// answer, the last position the manager holds of its store
+// (ledger_unconfirmed).
+//
+// An agent awaiting its first attestation commits its clock floor to the
+// store about once a minute, the period of the heartbeat. Each heartbeat
+// names the position of the one before it, and its answer, which confirms
+// that position, also shows a newer one; the newer one is persisted and is
+// then the position to confirm. At the heartbeat's cadence this can repeat
+// without end. A poll answered within storePersistInterval of that write
+// names the position just persisted, and a newer one its answer shows is not
+// persisted yet, so the answer confirms the position the ledger starts from,
+// whether or not the store moved again.
+//
+// So a refused start is followed by ledgerConfirmPolls, both inside that
+// window, then by a heartbeat, after which the next verified answer that is
+// refused begins them again. An answer that does not verify opens no window
+// and begins nothing; it only uses up a poll. What confirms a position does
+// not change: this only decides when the host is asked.
+//
+// Two bounds follow, beside the time the calls themselves take. From any
+// earlier sequence of answers, a host whose answers verify from now on, each
+// within a few seconds, confirms within 80 seconds, and one of whose answers
+// every second verifies, within three minutes. A host that never confirms is
+// polled three times in 75 seconds instead of once in 60, and one whose
+// answers stop verifying at the heartbeat, once ledgerConfirmPolls are used
+// up. One pattern has no bound: when exactly two of every three answers fail
+// to verify, in step with ledgerConfirmPolls, each verified one lands after
+// the heartbeat and none confirms, until two consecutive answers verify.
+func (r *HostReconciler) ledgerConfirmWait(host *infravirtrigaudiov1beta1.Host, provider *infravirtrigaudiov1beta1.Provider,
+	obs inventoryObservation) time.Duration {
+	key := client.ObjectKeyFromObject(host)
+	if r.HostAnswers == nil || r.HostAnswers.Ledger == nil ||
+		r.HostAnswers.Ledger.HeldReason(provider, host.Name) != LedgerReasonUnconfirmed {
+		r.ledgerUnconfirmed.Delete(key)
+		return hostHeartbeatInterval
+	}
+	v, _ := r.ledgerUnconfirmed.Load(key)
+	n, _ := v.(int)
+	if n > len(ledgerConfirmPolls) && obs.refresh != nil && obs.refresh.verdict == answerVerified {
+		n = 0 // refused again after a heartbeat: a new window is open
+	}
+	r.ledgerUnconfirmed.Store(key, min(n, len(ledgerConfirmPolls))+1)
+	if n < len(ledgerConfirmPolls) {
+		return ledgerConfirmPolls[n]
+	}
+	return hostHeartbeatInterval
 }
 
 // setHostCondition upserts a Host condition with ObservedGeneration.

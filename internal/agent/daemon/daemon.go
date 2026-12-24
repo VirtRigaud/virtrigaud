@@ -42,11 +42,13 @@ limitations under the License.
 //     attestation against the manager's host ledger (HostAuthority Challenge
 //     and Attest; see package server): systemd is notified READY=1 with the
 //     status "awaiting attestation", and steps 6 to 8 run only once the
-//     first attestation was applied. The only commits before it are those
+//     first attestation was applied. The commits before it are those
 //     without which the agent could sign no answer at all, so could never be
 //     attested: when the store's active enrolment is not the one the host
 //     certificate carries, continuity is established, the clock floor
-//     committed and the store enrolled (step 6) before the attestation; no
+//     committed and the store enrolled (step 6) before the attestation; from
+//     then on the clock floor is also committed every FloorPersistInterval,
+//     so the store's position moves while the agent waits. No
 //     operation step runs and recovery still waits for it. The first
 //     attestation a store ever receives commits too, once its ledger
 //     position passed the checks: the store's attestation record, preceded,
