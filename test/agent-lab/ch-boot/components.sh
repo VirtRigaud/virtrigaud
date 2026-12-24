@@ -54,6 +54,17 @@ mkdir -p "$LAB/run"
 . "$(cd "$(dirname "$0")" && pwd)/../enrolment/host-names.sh"
 host_names "$H"
 case "$PART" in all|host|manager) ;; *) echo "PART must be all, host or manager" >&2; exit 2 ;; esac
+# On a host installed from a bundle the manifests are the bundle's: this script
+# writes none, and only the manager part, with the allow-list the verifier
+# printed, is allowed.
+if [ "${BUNDLE:-no}" = yes ]; then
+  [ "$PART" = manager ] || { echo "BUNDLE=yes needs PART=manager" >&2; exit 2; }
+  [ -n "${ALLOW_LISTS:-}" ] || { echo "BUNDLE=yes needs ALLOW_LISTS (the allow-list hack/verify-host-bundle.sh --allow-list printed)" >&2; exit 2; }
+fi
+case "${ACCEPTED_ORIGINS:-}" in
+  ''|read-only|writable|read-only,writable|writable,read-only) ;;
+  *) echo "ACCEPTED_ORIGINS must be read-only, writable or both, comma separated" >&2; exit 2 ;;
+esac
 
 if [ "$PART" != manager ]; then
 
@@ -137,10 +148,6 @@ for u in $units; do
   sed -i -e "s|^\(ExecStart=[^ ]*/manager\) |\1 --component-allow-list-file=$AL --component-allow-list-sha256=$PIN |" "$U"
   grep -q -- "--component-allow-list-sha256=$PIN" "$U"
   if [ -n "${ACCEPTED_ORIGINS:-}" ]; then
-    case "$ACCEPTED_ORIGINS" in
-      read-only|writable|read-only,writable|writable,read-only) ;;
-      *) echo "ACCEPTED_ORIGINS must be read-only, writable or both, comma separated" >&2; exit 2 ;;
-    esac
     sed -i -e 's| --host-inventory-accepted-origins=[^ ]*||' "$U"
     sed -i -e "s|^\(ExecStart=[^ ]*/manager\) |\1 --host-inventory-accepted-origins=$ACCEPTED_ORIGINS |" "$U"
     grep -q -- "--host-inventory-accepted-origins=$ACCEPTED_ORIGINS " "$U"

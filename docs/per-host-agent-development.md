@@ -3250,6 +3250,51 @@ This drop-in is what ran in the first test of a host installed from
 a bundle (with `--listen-address :9461` and the packaged paths written out; the
 packaged defaults are the same paths).
 
+**The unit that stops VMs at host shutdown needs a drop-in too.** The packaged
+`vrtg-vm-shutdown.service` runs `vrtg-agent shutdown-vms` with no flags, so its
+executor is `none`, which has no VM to stop
+([`StopAll`](../internal/agent/executor/none/none.go)): at a host shutdown the
+guests would not be stopped gracefully, only killed when the VM scope stops.
+`shutdown-vms` takes the same flags as `run`
+([`shutdownCommand`](../cmd/vrtg-agent/shutdown.go)), and with
+`--executor cloudhypervisor` the flag check requires `--dev-storage-config` and
+`--dev-host-helper storage` as well (it asks no helper at shutdown, but it
+refuses the flags without them). `/etc/systemd/system/vrtg-vm-shutdown.service.d/cloudhypervisor.conf`:
+
+```ini
+[Service]
+ExecStop=
+ExecStop=/usr/lib/virtrigaud/vrtg-agent shutdown-vms --executor cloudhypervisor --dev-storage-config /etc/virtrigaud/storage.json --dev-host-helper storage
+```
+
+The packaged unit already has write access to the agent's state directory and
+runs as the agent's user; the drop-in changes nothing else. The service must be
+active before any VM runs, because a oneshot unit with `RemainAfterExit=yes`
+runs its `ExecStop=` only when it is active at the shutdown. After the drop-in,
+without a reboot:
+
+```bash
+systemctl daemon-reload
+systemctl start vrtg-vm-shutdown.service
+```
+
+Check, before you start a VM and after every change of the storage
+configuration, that the unit is active and carries the flags:
+
+```bash
+systemctl is-active vrtg-vm-shutdown.service
+systemctl show -p ExecStop --value vrtg-vm-shutdown.service
+```
+
+`active`, and an `ExecStop` line whose `argv[]` has `--executor
+cloudhypervisor`, is what to expect. Starting the unit stops no VM; so does a
+maintenance stop of it. The log line `every VM stopped for the host shutdown`
+is not a check that the guests were stopped (it is also logged with executor
+`none`). This drop-in has not been tested on a host installed from a bundle;
+the same unit and flags are used by the lab's multi-host scripts. A shutdown
+of the host with a VM running, to see the guest stop before the VM scope does,
+is the check that has not been made.
+
 **The VMM interface.** The executor never starts or signals a process
 itself. It calls a narrow interface, which the agent wires to the host
 helpers' VM leaves and VM spawns:
@@ -4834,36 +4879,62 @@ one build only, so change the managers first and the hosts one at a time:
    ready.
 
    Concatenating two allow-lists does not work: the manager refuses repeated
-   entries, so `cloud-hypervisor` `55.0` may appear once. To merge the list the
-   managers have (`old.json`) with the one printed for the new bundle
-   (`new.json`) with `jq` (tested with 1.7):
+   entries, so `cloud-hypervisor` `55.0` may appear once. Each input must be
+   one allow-list that the verifier printed or that a manager already has in
+   force (version 1, one document in the file). To merge the list the managers
+   have (`old.json`) with the one printed for the new bundle (`new.json`) with
+   `jq` (tested with 1.7), into a new file:
 
    ```bash
-   jq -s '
-     { version: 1,
-       required: (map(.required) | add | unique),
-       components: (
-         map(.components[]) | group_by([.name, .version])
-         | map({ name: .[0].name, version: .[0].version,
-                 alternatives: (map(.alternatives[]) | unique) }) ) }
-   ' old.json new.json > allow-list.json
+   jq -n --slurpfile a old.json --slurpfile b new.json '
+     def one(l): if (l | length) != 1
+       then error("each input must be exactly one allow-list") else l[0] end;
+     def check:
+       if type == "object" and keys == ["components","required","version"] and .version == 1
+          and all(.components[]; keys == ["alternatives","name","version"])
+          and ((.components | map([.name, .version])) | length)
+              == ((.components | map([.name, .version])) | unique | length)
+       then . else error("not a version 1 allow-list without repeated entries") end;
+     ([one($a), one($b)] | map(check)) as $in
+     | { version: 1,
+         required: ($in | map(.required) | add | unique),
+         components: (
+           $in | map(.components[]) | group_by([.name, .version])
+           | map({ name: .[0].name, version: .[0].version,
+                   alternatives: (map(.alternatives[]) | unique) }) ) }
+   ' > allow-list.json.new && mv allow-list.json.new allow-list.json
    ```
+
+   It fails (exit 5, nothing written to `allow-list.json`; delete the empty
+   `allow-list.json.new`) when an input is empty, holds two documents (two lists
+   pasted into one file), has another `version`, has a field the manager does
+   not know at the top level or in a component, or repeats a name and version.
+   It does not check digests or the rest of an entry: that is why the inputs
+   must be ones the verifier or a manager already accepted.
 
    Entries with the same name and version become one entry with the
    alternatives of both, identical alternatives once; entries of different
    versions stay separate (the agent, helper and launcher carry the bundle's
    version, so their old and new entries stay apart); `required` is the union.
-   To leave the helper and the launcher out while older agents remain, run
-   `jq '.required -= ["virtrigaud-helper","virtrigaud-launcher"]' allow-list.json`
-   on the result and keep that file. The result of both commands was accepted
-   by the manager's parser
+   To leave the helper and the launcher out of `required` while older agents
+   remain, write a second file and use that one from here on:
+
+   ```bash
+   jq '.required -= ["virtrigaud-helper","virtrigaud-launcher"]' allow-list.json > allow-list-relaxed.json
+   ```
+
+   The files of both commands were accepted by the manager's parser
    ([`hostinventory.Parse`](../internal/hostinventory/allowlist.go)) for the
    allow-lists of two bundles of different versions (other agent and helper,
-   same Cloud Hypervisor), and merging a list with itself gave the same list. The manager
-   reads the file once, at start, so also compute its pin
-   (`sha256sum allow-list.json`), restart the manager with both flags and read
-   its log: `Component allow-list loaded` with that SHA-256 means it is in
-   force, `The component allow-list is not in force` means it was refused (see
+   same Cloud Hypervisor), and merging a list with itself gave the same list.
+   The command was also run with an empty input, an input of version 2, an
+   input with an unknown field, one with a repeated entry, and two lists in one
+   file: each failed with exit 5 and no output. The manager reads the file once,
+   at start, so compute the pin of the file you give it (`sha256sum
+   allow-list-relaxed.json`, or `allow-list.json` if you did not relax it),
+   restart the manager with both flags and read its log: `Component allow-list
+   loaded` with that SHA-256 means it is in force, `The component allow-list is
+   not in force` means it was refused (see
    [the manager page](host-inventory-manager.md#the-component-allow-list)).
 2. On each host, install the new files **with their manifests**. Remove a
    manifest in `/etc/virtrigaud/host-components.d/` that declares the same
@@ -7412,9 +7483,12 @@ printed allow-list and `--host-inventory-accepted-origins=read-only`:
 - Readiness: the host became Ready with exactly the bundle's files.
 - The lifecycle of a VM: create, power off, power on and delete.
 - Changes to components: Cloud Hypervisor removed, one byte changed, its mode
-  changed, or the firmware changed each made the host not Ready (within about a
-  minute), and Ready again about 25 seconds after the file was restored. While
-  it was not Ready, creates and power-ons were held, as above.
+  changed, or the firmware changed each made the host not Ready, and it was
+  Ready again after the file was restored. Over six such changes it took 23 to
+  81 seconds to turn not Ready and 22 to 79 seconds to be Ready again; the two
+  slowest cases (78 and 81 seconds to turn not Ready) were in the run that
+  tested power-on, a mode change. While it was not Ready, creates and
+  power-ons were held, as above.
 - Stopping the `vmm` helper's socket made the host not Ready and held creates.
   A power-off was then not carried out and a delete did not complete (see
   [above](#host-bundle-development-builds)). This failed in that run and is
@@ -7423,7 +7497,7 @@ printed allow-list and `--host-inventory-accepted-origins=read-only`:
   helper changed: the VM kept running (the same process), and the host was
   Ready after the agent and the helpers were restarted.
 
-Not tested: physical hardware; more than one host; VM networking; the
+Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking; the
 without-upstream form and a system extension; an upgrade that changes the
 launcher or Cloud Hypervisor; a reboot of the host. The numbers are from one
 run and are not limits or promises. This is a development build and makes no

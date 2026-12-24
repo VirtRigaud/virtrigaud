@@ -21,6 +21,19 @@ host_names() {
     *) echo "host_names: BUNDLE must be yes or no" >&2; return 1 ;;
   esac
   if [ "${BUNDLE:-no}" = yes ]; then
+    # The units in use must be the bundle's own files: a unit of the same name
+    # in /etc (an earlier lab run, or an alias) would be edited and restarted
+    # as if it were the bundle's. A drop-in is fine; FragmentPath is the unit
+    # file itself.
+    local u frag want
+    for u in vrtg-agent vrtg-agent-signer vrtg-helper-scope vrtg-helper-vmm vrtg-helper-fs; do
+      frag=$(systemctl show -p FragmentPath --value "$u.service" 2>/dev/null || true)
+      want=/usr/lib/systemd/system/$u.service
+      if [ -z "$frag" ] || [ "$(realpath -- "$frag" 2>/dev/null)" != "$(realpath -- "$want" 2>/dev/null)" ]; then
+        echo "host_names: BUNDLE=yes, but $u.service is '${frag:-not loaded}', not the bundle's $want (run systemctl daemon-reload after installing the bundle, and remove other copies of the unit)" >&2
+        return 1
+      fi
+    done
     AGENT_UNIT=vrtg-agent
     SIGNER_UNIT=vrtg-agent-signer
     AG=/var/lib/virtrigaud-agent

@@ -170,9 +170,14 @@ only while vrtg-agent.service is enabled, which it is not until you enable it.
 Then follow docs/per-host-agent-development.md of the same commit for the
 helper configuration, the trust configuration, enrolment and the units. The
 programs are not on PATH: run the agent as /usr/lib/virtrigaud/vrtg-agent. To
-run Cloud Hypervisor VMs, the agent needs a drop-in for its unit; the section
-"Cloud Hypervisor executor" of that document gives it, with the flags and
-directories it sets. After you install a bundle over an older one, restart the
+run Cloud Hypervisor VMs, two units need a drop-in: vrtg-agent.service, and
+vrtg-vm-shutdown.service, which otherwise stops no VM gracefully at a host
+shutdown (it runs the agent with no executor). The section "Cloud Hypervisor
+executor" of that document gives both, with their flags and directories.
+vrtg-vm-shutdown.service must be active before VMs run: after the drop-in, run
+systemctl daemon-reload and systemctl start vrtg-vm-shutdown.service, then check
+systemctl is-active vrtg-vm-shutdown.service. This has not been tested on a host
+installed from a bundle. After you install a bundle over an older one, restart the
 agent and every helper: a helper whose own file changed refuses to start a VM
 until it is restarted.
 
@@ -200,7 +205,7 @@ and the manager's read-only origins:
     helper changed: the VM kept running, and the host was Ready after the agent
     and the helpers were restarted.
 
-Not tested: physical hardware; more than one host; VM networking; the
+Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking; the
 without-upstream form and a system extension; an upgrade that changes the
 launcher or Cloud Hypervisor; a reboot of the host; qcow2 images (this bundle
 supports raw only). This is a development build: nothing here is a claim of

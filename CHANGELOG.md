@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `packaging/host-bundle/README`: Install now runs `systemctl daemon-reload` and `systemctl start vrtg-agent-setup.service`, so the users exist before the first enrolment command; says that the programs are not on `PATH`; and replaces "not tested on a host installed from one" with what was and was not tested.
 - `docs/per-host-agent-development.md`: the full path `/usr/lib/virtrigaud/vrtg-agent` in the enrolment and pool commands; the agent's drop-in for `--executor cloudhypervisor` (flags, `RuntimeDirectory*`, `ReadWritePaths` of the pool); the pool manager and its administration socket are started by the agent with a storage executor; power-off and delete of a running VM need the `vmm` helper; what is known about serial output across an agent stop or restart (it depends on systemd's file descriptor store; a restart kept it on systemd 255); a `jq` command to merge two allow-lists, for step 1 of changing the components of a host; and what was tested on a host installed from a bundle.
+- `docs/per-host-agent-development.md`, `packaging/host-bundle/README`: the drop-in for `vrtg-vm-shutdown.service` (its `ExecStop=` has no executor in the packaged unit, so guests are not stopped gracefully at a host shutdown), that the service must be active before VMs run, and how to check it; marked untested on a bundle host.
+- `docs/per-host-agent-development.md`: the `jq` merge of two allow-lists takes exactly two version 1 files and fails otherwise, writes to a new file, and the relaxed list goes to a second named file that is the one to pin; the recovery times of the component-change tests now give the whole range of six changes.
 - `docs/per-host-agent-development.md`: corrects the claim that an explicit `systemctl restart` of the agent empties the file descriptor store of the serial pipes. The packaged unit's own comment says the same and is not changed here.
 
 ### Why
@@ -32,7 +34,9 @@ The first run on a host installed from a bundle needed steps the README and the 
 ### Changed
 - `test/agent-lab/enrolment/host-provision.sh`, `test/agent-lab/enrolment/enrol-online.sh`, `test/agent-lab/ch-boot/host-runtime.sh`, `test/agent-lab/ch-boot/components.sh`, `test/agent-lab/ch-boot/evidence.sh`: with `BUNDLE=yes` they install no program, runtime file, unit or manifest, and use the ones of the host bundle. Without it nothing changes.
 - `test/agent-lab/enrolment/host-names.sh`: `host_names` refuses a HOST that is not letters, numbers, `.`, `_` or `-`, and a `BUNDLE` that is not `yes` or `no`, so a typo cannot make a script install over the bundle's programs.
-- `test/agent-lab/ch-boot/components.sh`: `ACCEPTED_ORIGINS` must be `read-only`, `writable` or both, because it goes into a `sed` command.
+- `test/agent-lab/ch-boot/components.sh`: `ACCEPTED_ORIGINS` must be `read-only`, `writable` or both, because it goes into a `sed` command, and is checked before anything is edited; `BUNDLE=yes` needs `PART=manager` and `ALLOW_LISTS`.
+- `test/agent-lab/enrolment/host-names.sh`: with `BUNDLE=yes` the agent, signer and helper units in use must be the bundle's files in `/usr/lib/systemd/system`.
+- `test/agent-lab/ch-boot/evidence.sh`: stops when `host_names` refuses.
 - `test/agent-lab/ch-boot/README.md`: the steps for a host installed from a bundle, and which scripts still expect the lab's own unit names.
 
 ### Why

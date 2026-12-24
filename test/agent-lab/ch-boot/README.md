@@ -126,8 +126,10 @@ PART=manager ALLOW_LISTS=/path/to/allow-list.json ACCEPTED_ORIGINS=read-only ./c
 The agent and the signer are then the packaged `vrtg-agent.service` and
 `vrtg-agent-signer.service` with their default directories
 (`../enrolment/host-names.sh`), one instance per machine, and
-`host-runtime.sh` adds only drop-ins under `/etc/systemd/system`. Give
-`evidence.sh` `BUNDLE=yes` too. `components.sh` without `PART=manager` writes a
+`host-runtime.sh` adds drop-ins under `/etc/systemd/system` and a mount unit for the pool. Give
+`evidence.sh` `BUNDLE=yes` too. With `BUNDLE=yes` every script refuses to run unless
+the agent, signer and helper units in use are the bundle's own files in
+`/usr/lib/systemd/system`, and `components.sh` also needs `PART=manager` and `ALLOW_LISTS`. `components.sh` without `PART=manager` writes a
 second set of manifests in `/etc`, which a bundle host refuses
 (`duplicate_declaration`).
 
