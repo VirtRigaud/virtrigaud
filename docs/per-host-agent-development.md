@@ -7246,7 +7246,9 @@ Until then the scheduler places no VM on the host, and the manager holds the
 create and the power-on of every VM bound to it (`WaitingForHostReady`).
 Power-off, delete and orphan-on-delete are not held.
 
-Print the allow-list from the bundle, not from a host:
+Print the allow-list from the bundle, not from a host. A manager that gets it
+trusts whoever built the bundle, because the verifier cannot tell who did: for a
+bundle you did not build yourself, rebuild it and compare the two files first.
 
 ```bash
 hack/verify-host-bundle.sh --allow-list ./dist/host-bundle/virtrigaud-host-dev-v0.6.0-beta.1-linux-amd64.tar.gz >allow-list.json

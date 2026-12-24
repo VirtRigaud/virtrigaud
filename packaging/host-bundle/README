@@ -69,9 +69,10 @@ bundle with the verifier (see "Verify before installing"):
 
 It requires all four components: the agent, the helper, the launcher and Cloud
 Hypervisor with its firmware. Give it to every manager before you install the
-bundle on a host. If other hosts run other builds, add its entries to the
-allow-list the managers have. "Changing the components of a host" in
-docs/per-host-agent-development.md has the order, and
+bundle on a host. This trusts whoever built the bundle: rebuild it and compare
+the two files first (see "Verify before installing"). If other hosts run other
+builds, add its entries to the allow-list the managers have. "Changing the
+components of a host" in docs/per-host-agent-development.md has the order, and
 docs/host-inventory-manager.md the manager's flags.
 
 The manifests are in the read-only directory, so a manager may refuse the
