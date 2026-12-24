@@ -47,10 +47,13 @@ case "$PART" in all|host|manager) ;; *) echo "PART must be all, host or manager"
 if [ "$PART" != manager ]; then
 
 # 1. The extensions of an earlier version of this script hid the installed
-#    files under copies of them.
-for x in cloud-hypervisor virtrigaud-helper virtrigaud-launcher; do
-  [ ! -d "/var/lib/extensions/$x" ] || { rm -rf "/var/lib/extensions/$x"; systemd-sysext refresh; }
-done
+#    files under copies of them. Every step runs every time, so a run after an
+#    interrupted one completes it: refresh merges what other extensions there
+#    are again. Both commands succeed when there is nothing to do, so a failure
+#    is a real one and ends the script.
+systemd-sysext unmerge
+rm -rf /var/lib/extensions/cloud-hypervisor /var/lib/extensions/virtrigaud-helper /var/lib/extensions/virtrigaud-launcher
+systemd-sysext refresh
 # A helper refuses the launcher once its own binary changed on disk. Stop the
 # helpers: their sockets start them again at the next request.
 systemctl stop vrtg-helper-scope.service vrtg-helper-vmm.service vrtg-helper-fs.service
@@ -128,16 +131,44 @@ systemctl daemon-reload
 systemctl restart $units
 # A new collection, with the helpers' new answer.
 [ "$PART" = manager ] || systemctl restart "vrtg-agent-$H"
+SINCE=$(date +%s)
 log "components declared; allow-list sha256 $PIN"
+
+# judged HOST: ComponentsReady is True with this allow-list ($PIN), on an
+# inventory the agent collected after the restarts above ($SINCE). A re-run with
+# the same files has the same pin, and the condition of before the restarts
+# stays until the next heartbeat. All the fields come from one read of the
+# Host, and the manager writes them together. observedTime is the manager's
+# clock, this machine's, when it verified the answer; the collection ended
+# snapshotAgeSeconds before the answer was made. The manager gives the call 30 s
+# and both numbers are cut to whole seconds, hence the 32.
+# STATE says what the Host has.
+judged() {
+  local status observed age message collected
+  STATE="the Host cannot be read"
+  IFS='|' read -r status observed age message < <($K -n "$PROVIDER_NS" get host "$1" \
+    -o jsonpath='{.status.conditions[?(@.type=="ComponentsReady")].status}|{.status.agentInventory.observedTime}|{.status.agentInventory.snapshotAgeSeconds}|{.status.conditions[?(@.type=="ComponentsReady")].message}{"\n"}') || return 1
+  STATE="ComponentsReady=${status:-unset}, inventory verified ${observed:-never}, ${age:-0} s old then: $message"
+  [ "$status" = True ] && [ -n "$observed" ] || return 1
+  case "$message" in *"allow-list sha256 $PIN"*) ;; *) return 1 ;; esac
+  collected=$(( $(date -d "$observed" +%s) - ${age:-0} )) || return 1
+  [ "$collected" -ge $((SINCE + 32)) ]
+}
+
 hosts=$H
 [ "$PART" = manager ] && hosts="$*"
 rc=0
 for h in $hosts; do
+  ok=
   for _ in $(seq 1 60); do
-    r=$($K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{.status.conditions[?(@.type=="ComponentsReady")].status}')
-    [ "$r" = True ] && break; sleep 5
+    if judged "$h"; then ok=yes; break; fi
+    sleep 5
   done
-  log "$h ComponentsReady=$r: $($K -n "$PROVIDER_NS" get host "$h" -o jsonpath='{.status.conditions[?(@.type=="ComponentsReady")].message}')"
-  [ "$r" = True ] || rc=1
+  if [ -n "$ok" ]; then
+    log "$h $STATE"
+  else
+    log "$h: not ready within 5 minutes with the allow-list $PIN and an inventory collected after $(date -u -d "@$SINCE" +%FT%TZ); last seen: $STATE" >&2
+    rc=1
+  fi
 done
 exit $rc
