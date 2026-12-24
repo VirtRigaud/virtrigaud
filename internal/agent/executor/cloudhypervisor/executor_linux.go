@@ -752,7 +752,14 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	case StepShutdown:
 		return e.powerButton(ctx, op.VMUID, true)
 	case StepKill:
-		return e.kill(ctx, op.VMUID)
+		err := e.kill(ctx, op.VMUID)
+		if errors.Is(err, ErrKillNotSent) {
+			// The kill is the step's first action, and the store never runs
+			// an irreversible step again unless it was not performed: no
+			// earlier run of it can have killed.
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+		}
+		return err
 	case StepPowerOff:
 		return e.powerOff(ctx, op.VMUID)
 	case StepReboot:
@@ -761,9 +768,15 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 		}
 		return e.reboot(ctx, op)
 	case StepStorageDelete:
-		s, j, _, err := e.attached()
+		s, j, v, err := e.attached()
 		if err != nil {
 			return err
+		}
+		// The delete kills the VM's leaf again after its intent is durable,
+		// and holds the binding when it cannot: it does not begin without
+		// the helper.
+		if err := v.Probe(ctx); errors.Is(err, executor.ErrHelperUnavailable) {
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
 		}
 		ref, err := e.stepRef(ctx, j, op, step)
 		if err != nil {
@@ -1597,13 +1610,18 @@ func (e *Executor) powerOff(ctx context.Context, vm string) error {
 	if err != nil {
 		return err
 	}
-	if _, found, err := e.find(ctx, v, vm); err != nil || !found {
-		if err == nil {
-			if hd := e.takeHeld(vm); hd != nil {
-				hd.h.Abort()
-			}
-		}
+	if _, found, err := e.find(ctx, v, vm); err != nil {
 		return err
+	} else if !found {
+		// Stopped already (by the guest, or by an earlier run of this step):
+		// its NICs stop forwarding all the same.
+		if hd := e.takeHeld(vm); hd != nil {
+			hd.h.Abort()
+		}
+		if guard.Off(guard.CHNetStopOnInspection) {
+			return nil
+		}
+		return e.stopForwarding(ctx, vm)
 	}
 	if c, err := e.client(vm); err == nil {
 		_ = c.ShutdownVMM(ctx)

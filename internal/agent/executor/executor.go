@@ -129,6 +129,20 @@ var ErrNoCapacity = errors.New("the host has no capacity for the step now")
 // for any other error.
 var ErrHostNotReady = errors.New("something the step depends on is not ready on the host yet")
 
+// ErrHelperUnavailable is returned (wrapped) by Run, Inspect or Goal when a
+// host helper it needs gave no answer (its socket refuses, it stopped, it
+// timed out). It says nothing about the step's effect: only ErrNotPerformed
+// does. The operation store then waits for the helper, however long that
+// takes, instead of recording the outcome unknown:
+//
+//   - an idempotent step of any kind but a Create runs again, which its
+//     class allows. An executor must therefore not return it from a run that
+//     had an effect it would not repeat;
+//   - with ErrNotPerformed, a step of a Delete that began an earlier Once or
+//     Irreversible step starts afresh, as for ErrHostNotReady;
+//   - an inspection or a goal check is made again.
+var ErrHelperUnavailable = errors.New("a host helper does not answer")
+
 // ErrUnsupportedKind is returned (wrapped) by Plan for a kind the executor
 // does not implement.
 var ErrUnsupportedKind = errors.New("operation kind not supported by this executor")

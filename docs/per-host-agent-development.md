@@ -1214,7 +1214,28 @@ Only a Delete is run again this way, never a once-only step (guard
 `step-retry-not-ready-dirty-delete`): any other not-ready refusal ends its
 operation as before, clean when no once-only or irreversible step began
 (the manager sends a new attempt), dirty with `not_performed` otherwise.
-A step whose run fails in doubt on evidence that cannot be read yet (a stop
+
+**A host helper that does not answer.** While the vmm helper is stopped, or
+does not answer in time, an operation that needs it waits for it, however long
+that takes, and then goes on by itself. It stays running (`EXECUTING`) and
+holds its VM meanwhile; the agent logs the step's error and asks again every
+15 seconds. The wait has no bound because only the helper's return can let the
+operation go on: neither a new attempt nor a recovery request can. What the
+next try does depends on the step:
+
+- the `stop` and `forget` steps of a Delete, and the steps of a power-off,
+  shutdown, power-on or reboot, run again (their class allows it);
+- a Delete's `kill` whose request could not be sent, and its `storage-delete`,
+  which asks the helper first, did nothing: their intent is cleared, as for a
+  step refused not ready, but the refusal is not counted;
+- a step whose effect is in doubt is inspected again, never run again.
+
+`effect_error`, `goal_not_observed` or `probe_error` can still end an operation
+when the helper dies while it executes a kill that then did not happen, or
+when it dies between `storage-delete`'s question and its kill. The wait covers
+the vmm helper only, not the net or scope helper.
+
+A step whose run fails in doubt on other evidence that cannot be read yet (a stop
 or kill whose VMM scan reports the VM scope not verified) is not run again:
 it is decided by its inspection or goal check, which is itself retried for up
 to a minute while it cannot read its evidence, and ends `probe_error` when
@@ -1265,7 +1286,7 @@ secret, a path or an address.
 | `effect_error` | as `step_deadline` | A step failed in a way that left its effect in doubt, and inspection decided as above. |
 | `witness_no_effect` | `OUTCOME_UNKNOWN` | A once-only step's witness exists and inspection did not find its effect: it is never run again. |
 | `goal_not_observed` | `FAILED_DIRTY` or `OUTCOME_UNKNOWN` | An irreversible step's intent was durable and its goal state was not observed after a restart. |
-| `probe_error` | `OUTCOME_UNKNOWN` | An inspection or goal check failed. |
+| `probe_error` | `OUTCOME_UNKNOWN` | An inspection or goal check failed, for another reason than a vmm helper that does not answer. |
 | `inconsistent_store` | `OUTCOME_UNKNOWN` | A witness exists without its step intent; the store is quarantined. |
 | `provider_changed` | `RETIRED` or `OUTCOME_UNKNOWN` | A re-enrolment froze the operation. |
 | `run_failed` | `OUTCOME_UNKNOWN` | Its runs failed on store errors for longer than the longest step deadline. |

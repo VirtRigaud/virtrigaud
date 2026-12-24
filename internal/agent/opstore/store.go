@@ -107,7 +107,9 @@ type Options struct {
 	// tries as a safety cap. Restart recovery tries each probe once and
 	// leaves a failed one to the retry of the run. Zero uses DefaultInspectAttempts,
 	// DefaultInspectBackoff and DefaultInspectBudget. Only when they are
-	// spent is the operation recorded OutcomeUnknown{probe_error}.
+	// spent is the operation recorded OutcomeUnknown{probe_error}. A probe
+	// that a host helper did not answer waits for the helper instead
+	// (executor.ErrHelperUnavailable).
 	InspectAttempts int
 	// InspectBackoff is the wait before the second attempt (see
 	// InspectAttempts).
@@ -127,7 +129,9 @@ type Options struct {
 	// after a restart. At NotReadyAttempts refused runs in all, counted
 	// across runs and restarts, the Delete is recorded
 	// OutcomeUnknown{step_not_ready}. The bound covers the waits; each run
-	// is bounded by its own step deadline besides. Zero uses
+	// is bounded by its own step deadline besides. A step that waits for a
+	// host helper that does not answer (executor.ErrHelperUnavailable) is
+	// neither counted nor bounded. Zero uses
 	// DefaultNotReadyAttempts and DefaultNotReadyBackoff.
 	NotReadyAttempts int
 	// NotReadyBackoff is the wait after the first refused run (see
@@ -354,6 +358,10 @@ type Store struct {
 	// or a host power loss since): a run of such a step is resumed
 	// (executor.Step.Resumed). It is guarded by mu.
 	recoveredIntents map[string]map[int]bool
+	// uninspected names, for each operation, the in-doubt step whose
+	// inspection waits for a host helper (noteUninspected). It is guarded by
+	// mu.
+	uninspected map[string]uninspectedStep
 	// awaitSince is when this process first parked each operation with a
 	// step intent for its request bytes (resumeRequestLocked).
 	awaitSince map[string]time.Time

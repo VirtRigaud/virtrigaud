@@ -37,6 +37,11 @@ var ErrNoVMM = errors.New("cloudhypervisor: no VMM implementation is configured"
 // then (once the helper answers again, Probe).
 var ErrHelperLost = errors.New("cloudhypervisor: the VMM helper was lost during the spawn")
 
+// ErrKillNotSent is returned (wrapped) by a VMM's Kill, together with
+// executor.ErrHelperUnavailable, when the helper that kills could not be
+// reached at all: the call was never sent, so this Kill killed nothing.
+var ErrKillNotSent = errors.New("cloudhypervisor: the kill was not sent to the VMM helper")
+
 // Process identifies one VMM process: its pid and its start time (in clock
 // ticks since boot, field 22 of /proc/<pid>/stat), so that a recycled pid is
 // never taken for it.
@@ -111,7 +116,8 @@ type VMSpawn struct {
 //
 // Every method answers for the VM's leaf as a whole, never for a pid alone.
 // An error means the answer is unknown: the executor then decides nothing
-// from it.
+// from it. An error of Probe, Find, Kill or Remove because the helper gave no
+// answer wraps executor.ErrHelperUnavailable.
 type VMM interface {
 	// EnsureLeaf creates the VM's leaf, or re-limits an existing one, for
 	// a VM of memoryMiB, and binds unixUID (the VM record's uid, inside the
@@ -135,7 +141,8 @@ type VMM interface {
 	// the answer is then unknown (an error), never found.
 	Find(ctx context.Context, vmUID string, unixUID uint32) (p Process, found bool, err error)
 	// Kill kills every process in the VM's leaf and returns once the leaf
-	// is empty. An absent leaf is already dead.
+	// is empty. An absent leaf is already dead. A call that was never sent
+	// to the helper wraps ErrKillNotSent.
 	Kill(ctx context.Context, vmUID string) error
 	// Remove removes the VM's empty leaf, which releases the leaf's uid
 	// binding; an absent leaf is already removed. It is refused while a

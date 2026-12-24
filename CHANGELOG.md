@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-24 14:00] - Cloud Hypervisor agent: a stopped vmm helper no longer strands a delete or a power-off (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/opstore/steps.go`, `internal/agent/executor/executor.go`: an operation that needs a host helper which does not answer now waits for it, without a bound, and then goes on by itself. Before, a delete or power-off begun while the vmm helper was stopped ended `OUTCOME_UNKNOWN{probe_error}` after a minute. That outcome held the VM for good, and only an operator could clear it. An idempotent step runs again. A step in doubt is inspected again and never run again. An irreversible step starts afresh only when it was definitely not performed.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: a delete's `kill` that could not be sent to the helper, and its `storage-delete` while the helper is down, are reported not performed. A power-off that finds the VMM already gone now also stops its NICs from forwarding.
+- `internal/agent/daemon/chvmm_dev.go`, `internal/agent/storage/vmmfence/scope_linux.go`: tell a vmm helper that gave no answer from one that refused, and a kill that was never sent from one whose answer was lost.
+
+### Changed
+- `docs/per-host-agent-development.md`: what waits for the helper, what each step does next, and what the wait does not cover.
+
+### Why
+In a lab run, a delete sent while the vmm helper was stopped never completed after the helper came back. The guest kept running, and only a force-delete released the VirtualMachine.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-24 12:00] - Host bundle: documentation from the first run on a host installed from one (development builds)
 **Author:** @wrkode (William Rizzo)
 

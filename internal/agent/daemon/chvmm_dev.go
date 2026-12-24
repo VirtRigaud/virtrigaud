@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 
@@ -159,6 +160,38 @@ func helperLost(err error) bool {
 	return guard.Off(guard.CHSpawnLostClassified)
 }
 
+// helperUnanswered reports whether err says the vmm helper gave no answer:
+// the connection could not be made, was reset or closed first, or timed out.
+// A refusal is an answer.
+func helperUnanswered(err error) bool {
+	var se *client.StatusError
+	if errors.As(err, &se) {
+		return false
+	}
+	for _, e := range []error{unix.ECONNRESET, unix.EPIPE, io.EOF, io.ErrUnexpectedEOF, context.DeadlineExceeded, os.ErrDeadlineExceeded} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return helperNotReached(err)
+}
+
+// helperNotReached reports whether err is a failed connection to a helper:
+// nothing was sent to it.
+func helperNotReached(err error) bool {
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Op == "dial"
+}
+
+// markUnanswered wraps err in executor.ErrHelperUnavailable when the helper
+// gave no answer.
+func markUnanswered(err error) error {
+	if !helperUnanswered(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", executor.ErrHelperUnavailable, err)
+}
+
 // bindingDir returns the one directory that holds the root disk, the seed
 // and every data disk: the VMM's binding directory descriptor names it.
 func bindingDir(s chexec.VMSpawn) (string, error) {
@@ -293,7 +326,7 @@ func (v *chVMM) Find(ctx context.Context, vmUID string, unixUID uint32) (chexec.
 	// never crowd this one's VMM out of the answer.
 	res, err := v.h.ScanVMMFor(ctx, vmUID)
 	if err != nil {
-		return chexec.Process{}, false, fmt.Errorf("scan the VMMs: %w", err)
+		return chexec.Process{}, false, fmt.Errorf("scan the VMMs: %w", markUnanswered(err))
 	}
 	if res.Unknown {
 		return chexec.Process{}, false, errors.New("the VMM scan could not complete")
@@ -332,7 +365,7 @@ func (v *chVMM) Find(ctx context.Context, vmUID string, unixUID uint32) (chexec.
 // started with) and the VM scope is verified.
 func (v *chVMM) Probe(ctx context.Context) error {
 	if _, err := v.h.Identify(ctx, role.VMM); err != nil {
-		return fmt.Errorf("identify the vmm helper: %w", err)
+		return fmt.Errorf("identify the vmm helper: %w", markUnanswered(err))
 	}
 	if _, err := v.fence.Generation(ctx); err != nil {
 		return err
@@ -343,7 +376,11 @@ func (v *chVMM) Probe(ctx context.Context) error {
 // Kill implements chexec.VMM: KILL_LEAF, then the agent's own read of the
 // leaf (the real fence); it returns only once the leaf is empty.
 func (v *chVMM) Kill(ctx context.Context, vmUID string) error {
-	return v.fence.KillAndWait(ctx, vmUID)
+	err := v.fence.KillAndWait(ctx, vmUID)
+	if helperNotReached(err) {
+		return fmt.Errorf("%w: %w", chexec.ErrKillNotSent, markUnanswered(err))
+	}
+	return markUnanswered(err)
 }
 
 // Remove implements chexec.VMM: REMOVE_LEAF, which releases the leaf's uid
@@ -354,7 +391,7 @@ func (v *chVMM) Remove(ctx context.Context, vmUID string) error {
 		return err
 	}
 	if err := v.h.RemoveLeaf(ctx, gen, layout.KindVM, vmUID); err != nil {
-		return fmt.Errorf("remove the VM leaf: %w", err)
+		return fmt.Errorf("remove the VM leaf: %w", markUnanswered(err))
 	}
 	return nil
 }
