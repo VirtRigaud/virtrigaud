@@ -407,7 +407,8 @@ the size.
 attempt that its host keeps reporting running for more than one hour, measured from its
 `Sent` transition (a `lastTransitionTime` in the future counts as now), is held as
 `OperationOutcomeUnknown`: it is still asked about, and a Delete of the VM supersedes it
-(below). A `Create` or `Delete` attempt has no such deadline.
+(below). A `Create` or `Delete` attempt has no such deadline; see "An operation that keeps
+running on its host" for what an operator can do.
 
 **A Delete supersedes a held power or Reconfigure attempt.** An attempt in flight whose
 outcome the controller cannot learn would otherwise block the VM's Delete for ever, and the
@@ -681,8 +682,43 @@ current enrolment); otherwise the VM is held as `OperationStateLost`. A Delete r
 `Succeeded` that the reconcile which recorded it did not release (a restart in between, or
 an edited status) releases the finalizer only when its intent Secret authenticates and
 matches it and the host confirms it again with a fresh signed answer (below). A Delete
-waits for any attempt in flight. Orphan-on-delete and force-delete work as for every
-Provider.
+waits for any attempt in flight. Orphan-on-delete works as for every Provider. So does
+force-delete, except that it waits up to 10 minutes for an attempt the host still runs
+(next).
+
+**An operation that keeps running on its host.** A per-host agent does not end an operation
+that waits for something only the host can restore, such as a vmm helper that does not
+answer ([details](per-host-agent-development.md)): the host keeps signing it `EXECUTING`.
+Two minutes after the delivery, a VM being deleted reports
+`Ready=False/OperationStillExecuting`. The message says since when, why the VM's Host is not
+Ready if it is not (condition reasons only), and when a force-delete is honoured. The ways
+out:
+
+- **Repair the host.** The operation goes on by itself; nothing needs to be sent again.
+- **`virtrigaud.io/force-delete=true`** releases a VM being deleted once the attempt it
+  waits for (its Delete, or a Create or power operation still running) was delivered 10
+  minutes ago, and at once if that time has passed. Ten minutes is the agent's step
+  deadline: no single step of a healthy operation runs longer, so a force-delete does not
+  overtake a slow but ordinary step. Until then the message says when it is honoured.
+- **`virtrigaud.io/orphan-on-delete=true`** releases it at once, as always.
+
+A release this way keeps what every force-delete or orphan keeps: the
+`VMLeftOnHypervisor` event (force-delete), the intent Secret until the sweeper removes it,
+and the VM's sent address claims, `Orphaned`. It changes nothing at the host, which still
+holds the operation:
+
+- **The host finishes it later.** That is safe. Everything the operation touches (VMM,
+  cgroup leaf, uid, disks, TAPs, records) is keyed by the VM's UID and binding, so a new VM
+  of the same name, on the same host or another, is another VM. The old VM's addresses stay
+  taken meanwhile. A finished Delete lets the host sign the placement `DELETED`, on which a
+  `claim_release` releases the claims.
+- **A new manager term begins first** (host-scoped fencing: the manager restarts or another
+  replica leads). The host runs the operation's next step only after the manager adopts it,
+  and the manager adopts only operations of a VM that still exists. So the operation stops
+  where it is, the guest may keep running, and the placement stays busy. No recovery request
+  applies while the host holds it `EXECUTING` (`operation_reinspect` and `operation_release`
+  need `OUTCOME_UNKNOWN`, and a `placement_delete` waits `PlacementBusy`). Prefer to repair
+  the host, and do not restart the manager, before releasing such a VM.
 
 ### Delete: an absent VM never releases the finalizer
 
@@ -972,8 +1008,8 @@ inside it and its removal.
 only in development builds with a host ledger, for an operation the host never received),
 so the controller cannot learn what happened on the host. Check the host by hand, then release the VirtualMachine
 with `virtrigaud.io/orphan-on-delete=true` (leave whatever is on the host) or
-`virtrigaud.io/force-delete=true` (the controller stops waiting; remove anything left by
-hand) and delete it. Do not remove or edit `status.operationAttempts` to retry: that is
+`virtrigaud.io/force-delete=true` (the controller stops waiting, for an attempt its host
+still runs 10 minutes after its delivery; remove anything left by hand) and delete it. Do not remove or edit `status.operationAttempts` to retry: that is
 itself held as `OperationStateLost`.
 
 **A Create that failed dirty on a step not performed.** A per-host agent records a Create
@@ -1043,7 +1079,9 @@ Create attempt under the same binding id would be refused; and a launch refused 
 the spawn did start a VMM.
 
 A not-performed outcome is not a hold: the VM reports `Ready=False/OperationRetryBackoff`
-until the next attempt is sent, and `OperationInProgress` while an attempt is in flight. A
+until the next attempt is sent, and `OperationInProgress` while an attempt is in flight
+(`OperationStillExecuting`, for a VM being deleted, once its host has run it for more than
+two minutes). A
 Create the host failed clean for capacity (outcome reason `host_capacity`, for example the
 per-host agent's VM leaf cap) reports `Ready=False/OperationHostAtCapacity` instead, with the
 host and the time of the next attempt, and is retried the same way; the reason is also on

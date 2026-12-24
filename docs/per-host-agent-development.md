@@ -1223,17 +1223,29 @@ holds its VM meanwhile; the agent logs the step's error and asks again every
 operation go on: neither a new attempt nor a recovery request can. What the
 next try does depends on the step:
 
-- the `stop` and `forget` steps of a Delete, and the steps of a power-off,
-  shutdown, power-on or reboot, run again (their class allows it);
-- a Delete's `kill` whose request could not be sent, and its `storage-delete`,
-  which asks the helper first, did nothing: their intent is cleared, as for a
-  step refused not ready, but the refusal is not counted;
-- a step whose effect is in doubt is inspected again, never run again.
+- the `stop` and `forget` steps of a Delete, the steps of a power-off,
+  shutdown, power-on or reboot, and a Create's `boot` and `wait-running` run
+  again (their class allows it);
+- a Delete's `kill` and `storage-delete` ask the helper before they do
+  anything. Without an answer they did nothing: their intent is cleared, as
+  for a step refused not ready, but the refusal is not counted;
+- a step whose effect is in doubt for another reason is inspected again and
+  not run again, for as long as the agent runs. After an agent restart,
+  recovery decides as always: an idempotent step runs again, a once-only or
+  irreversible one is only inspected. An irreversible step in doubt is never
+  run again, restart or not.
 
-`effect_error`, `goal_not_observed` or `probe_error` can still end an operation
-when the helper dies while it executes a kill that then did not happen, or
-when it dies between `storage-delete`'s question and its kill. The wait covers
-the vmm helper only, not the net or scope helper.
+A window remains: the helper answers the question, then dies before it serves
+the kill that follows (the kill may also wait at the helper's socket and be
+dropped when the helper keeps crashing). If the VMM then still runs, the
+Delete ends `FAILED_DIRTY` (`effect_error` or `goal_not_observed`) at the
+`kill`, or `OUTCOME_UNKNOWN{probe_error}` at the `storage-delete`, and needs
+an operator. The wait covers the vmm helper only, not the net or scope helper.
+
+The manager shows the wait as `Ready=False/OperationStillExecuting`, and an
+operator can release the VirtualMachine meanwhile: see "An operation that
+keeps running on its host" in
+[operation-grants-manager.md](operation-grants-manager.md).
 
 A step whose run fails in doubt on other evidence that cannot be read yet (a stop
 or kill whose VMM scan reports the VM scope not verified) is not run again:

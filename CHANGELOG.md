@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-24 18:00] - Force-delete of a VM whose operation keeps running on its host (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/controller/virtualmachine_operation_identity.go`, `internal/k8s/conditions.go`: a VM being deleted shows the Ready reason `OperationStillExecuting` when its host still runs an operation two minutes after its delivery. The message says since when, why the VM's Host is not Ready, and when a force-delete is honoured.
+
+### Fixed
+- `internal/controller/virtualmachine_operation_identity.go`: `virtrigaud.io/force-delete=true` releases a VM whose operation is still running on its host 10 minutes after its delivery. Since a host waits without a bound for a stopped vmm helper, such a VM could not be force-deleted while the helper was down. `orphan-on-delete` always worked.
+- `internal/agent/opstore/steps.go`: a create stopped by a helper outage at its `boot` step goes on once the helper is back. It ended `OUTCOME_UNKNOWN{probe_error}` and held the VM.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: a delete's `kill` asks the vmm helper for an answer first, so a kill is no longer sent to a helper that keeps crashing.
+
+### Changed
+- `docs/operation-grants-manager.md`, `docs/per-host-agent-development.md`: the ways out while an operation waits on its host, what happens if the host finishes it after the VM was released, and what is still not covered. Corrects that a step in doubt is never run again: after an agent restart, recovery runs an idempotent step again.
+
+### Why
+A review found that the wait for the helper, added below, left an operator no visible cause and no working force-delete.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-24 14:00] - Cloud Hypervisor agent: a stopped vmm helper no longer strands a delete or a power-off (development builds)
 **Author:** @wrkode (William Rizzo)
 

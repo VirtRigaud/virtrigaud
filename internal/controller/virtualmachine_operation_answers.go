@@ -361,7 +361,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 					"about, and a Delete of the VM supersedes it); %s", a.Kind, a.Attempt, sentAttemptDeadline, operationHoldRecovery),
 				operationHoldRecheckInterval), nil
 		}
-		return stepWaiting, r.operationInProgress(ctx, vm, cur, operationPollInterval), nil
+		return stepWaiting, r.operationExecuting(ctx, vm, ia, cur), nil
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_COMPLETED:
 		if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate && a.ID == "" {
 			return r.learnCreateID(ctx, vm, ia, a, prepared, sent || pre)

@@ -95,6 +95,9 @@ type fakeVMM struct {
 	// down stops the vmm helper: every call that needs it is refused at its
 	// socket. An empty leaf is still read (the agent reads it itself).
 	down bool
+	// killLost and probeLost lose each Kill and Probe after it was sent (the
+	// helper dies before it serves it): nothing is killed.
+	killLost, probeLost bool
 	// beforeKill, beforeRemove and onButton, when set, run before each Kill
 	// and Remove, and once the power button was pressed (outside the lock).
 	beforeKill, beforeRemove, onButton func()
@@ -173,6 +176,9 @@ func (f *fakeVMM) EnsureLeaf(_ context.Context, vm string, uid uint32, mem uint6
 // errHelperDown is a call refused at the stopped helper's socket.
 var errHelperDown = fmt.Errorf("%w: fake: %w", executor.ErrHelperUnavailable, unix.ECONNREFUSED)
 
+// errHelperLostAnswer is a call whose helper died before it answered.
+var errHelperLostAnswer = fmt.Errorf("%w: fake: %w", executor.ErrHelperUnavailable, io.EOF)
+
 // setDown stops or starts the vmm helper.
 func (f *fakeVMM) setDown(down bool) { f.knobs(func(f *fakeVMM) { f.down = down }) }
 
@@ -190,6 +196,9 @@ func (f *fakeVMM) Probe(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.probes++
+	if f.probeLost {
+		return errHelperLostAnswer
+	}
 	if f.down {
 		return errHelperDown
 	}
@@ -395,6 +404,10 @@ func (f *fakeVMM) Kill(ctx context.Context, vm string) error {
 	if f.down {
 		f.mu.Unlock()
 		return fmt.Errorf("%w: %w", ch.ErrKillNotSent, errHelperDown)
+	}
+	if f.killLost {
+		f.mu.Unlock()
+		return errHelperLostAnswer
 	}
 	f.kills++
 	noop := f.killNoop

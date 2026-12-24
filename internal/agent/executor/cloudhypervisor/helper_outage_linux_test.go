@@ -104,6 +104,11 @@ func TestDeleteWaitsForTheHelper(t *testing.T) {
 			x.vmm.knobs(func(f *fakeVMM) { f.ignoreButton = true })
 			x.downAt(ch.StepKill)
 		}},
+		{"at the kill's request", func(x *hx) {
+			// The helper stops between the kill step's question and its kill.
+			down := x.downOnce()
+			x.vmm.knobs(func(f *fakeVMM) { f.beforeKill = down })
+		}},
 		{"before storage-delete", func(x *hx) { x.downAt(ch.StepStorageDelete) }},
 		{"before forget", func(x *hx) { x.downAt(ch.StepForget) }},
 		{"during forget, at the leaf's removal", func(x *hx) {
@@ -177,19 +182,87 @@ func TestPowerOperationsWaitForTheHelper(t *testing.T) {
 	}
 }
 
-// A Create whose wait-running cannot read the VMM waits for the helper too
-// (it is inspected, not run again), so it never holds the VM against its
-// Delete.
-func TestCreateWaitRunningWaitsForTheHelper(t *testing.T) {
+// A Create waits for the helper too after its launch: before its boot (the
+// created VMM is kept and booted once, under the boot handle of its launch),
+// between the boot and the confirmation of its disk locks, and at its
+// wait-running. One VMM is ever started, no handle stays open, and the VM's
+// Delete is admitted.
+func TestCreateWaitsForTheHelper(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		begin func(x *hx)
+	}{
+		{"before boot", func(x *hx) { x.downAt(ch.StepBoot) }},
+		{"before wait-running", func(x *hx) { x.downAt(ch.StepWaitRunning) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newHx(t)
+			// A boot reads the VMM for up to SocketWait before it gives up.
+			x.opts.SocketWait = 50 * time.Millisecond
+			x.restart()
+			vm, b, pl := "vm-a", rid(), payload(t, smallClass)
+			tc.begin(x)
+			v := x.through(x.admit(vm, b, kCreate, pl), pl)
+			require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+			assert.Equal(t, executor.VMState{Exists: true, Running: true}, x.describe(vm))
+			spawns, _, _, _ := x.vmm.counts()
+			assert.Equal(t, 1, spawns)
+			boots, open, released, _ := x.stor.handles()
+			assert.Equal(t, 1, boots)
+			assert.Zero(t, open)
+			assert.Equal(t, 1, released, "the boot was confirmed under the launch's handle")
+			require.Equal(t, opstore.StateCompleted, x.run(vm, b, kDelete, nil).State)
+			x.nothingLeft(vm)
+		})
+	}
+}
+
+// A Create's boot whose VMM took no lock on the verified disks, and whose
+// VMM could not be killed because the helper was down, is never reported
+// done, also once the helper is back: the unconfirmed VMM is killed.
+func TestCreateBootUnconfirmedDuringAnOutageIsNeverDone(t *testing.T) {
 	x := newHx(t)
+	x.opts.SocketWait, x.opts.LockWait = 50*time.Millisecond, 20*time.Millisecond
+	x.restart()
 	vm, b, pl := "vm-a", rid(), payload(t, smallClass)
-	x.downAt(ch.StepWaitRunning)
+	down := x.downOnce()
+	x.vmm.knobs(func(f *fakeVMM) { f.noLock, f.beforeKill = true, down })
 	v := x.through(x.admit(vm, b, kCreate, pl), pl)
+	assert.NotEqual(t, opstore.StateCompleted, v.State)
+	assert.Nil(t, x.vmm.proc(vm), "the unconfirmed VMM is gone")
+	_, open, released, _ := x.stor.handles()
+	assert.Zero(t, open)
+	assert.Zero(t, released)
+}
+
+// A Delete that waited, whose VirtualMachine was released meanwhile, finishes
+// by itself after another VM was created on the host: it removes its own VM
+// alone, whatever the new VM is called (every object is keyed by VM UID).
+func TestDeleteFinishedLateLeavesOtherVMs(t *testing.T) {
+	x, n := newNetHx(t)
+	oldB, newB := rid(), rid()
+	require.Equal(t, opstore.StateCompleted, x.run("vm-a", oldB, kCreate, netPayload(t, oneNetwork)).State)
+	x.vmm.setDown(true)
+	ref := x.admit("vm-a", oldB, kDelete, nil)
+	_, err := x.s.Execute(context.Background(), ref, nil)
+	require.ErrorIs(t, err, opstore.ErrAwaitingHost)
+	x.vmm.setDown(false)
+	require.Equal(t, opstore.StateCompleted, x.run("vm-b", newB, kCreate, netPayload(t, oneNetwork)).State)
+	uid := x.vmm.lastSpawn.UnixUID
+
+	v, err := x.s.Execute(context.Background(), ref, nil)
+	require.NoError(t, err)
 	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
-	spawns, _, _, _ := x.vmm.counts()
-	assert.Equal(t, 1, spawns)
-	require.Equal(t, opstore.StateCompleted, x.run(vm, b, kDelete, nil).State)
-	x.nothingLeft(vm)
+	assert.Nil(t, x.vmm.proc("vm-a"))
+	assert.False(t, x.vmm.hasLeaf("vm-a"))
+	assert.False(t, x.stor.has("vm-a"))
+	assert.Nil(t, n.tap("vm-a"))
+
+	assert.Equal(t, executor.VMState{Exists: true, Running: true}, x.describe("vm-b"))
+	assert.True(t, x.stor.has("vm-b"))
+	require.NotNil(t, n.tap("vm-b"))
+	assert.True(t, n.tap("vm-b").up)
+	assert.Equal(t, uid, n.tap("vm-b").stamp.OwnerUID)
 }
 
 // A guest that powers itself off during the outage: the power-off that waited
@@ -209,6 +282,32 @@ func TestPowerOffWaitedStopsForwarding(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
 	assert.False(t, n.tap(vm).up)
+}
+
+// A kill accepted by a socket whose helper then dies is lost, and in doubt.
+// A helper that does not answer the question before the kill is never sent
+// one: the step stays not performed and runs once the helper answers.
+func TestKillAsksTheHelperFirst(t *testing.T) {
+	x := newHx(t)
+	vm, b := "vm-a", rid()
+	x.running(vm, b)
+	x.vmm.knobs(func(f *fakeVMM) { f.ignoreButton, f.killLost = true, true })
+	x.wrap.mu.Lock()
+	x.wrap.beforeRun = func(_ executor.Operation, s string) {
+		if s == ch.StepKill {
+			x.vmm.knobs(func(f *fakeVMM) { f.probeLost = f.killLost })
+		}
+	}
+	x.wrap.mu.Unlock()
+	ref := x.admit(vm, b, kDelete, nil)
+	_, err := x.s.Execute(context.Background(), ref, nil)
+	require.ErrorIs(t, err, opstore.ErrAwaitingHost)
+	require.Equal(t, opstore.StateExecuting, x.view(ref).State)
+	x.vmm.knobs(func(f *fakeVMM) { f.killLost, f.probeLost = false, false })
+	v, err := x.s.Execute(context.Background(), ref, nil)
+	require.NoError(t, err)
+	require.Equal(t, opstore.StateCompleted, v.State, "reason %s", v.Reason)
+	x.nothingLeft(vm)
 }
 
 // The agent restarts during the outage, at each point of a Delete where a

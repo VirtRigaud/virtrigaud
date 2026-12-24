@@ -658,14 +658,13 @@ func (s *Store) retriesNotReady(rec *pb.OpRecord, i int, runErr error) bool {
 
 // runsAgainForHelper reports whether runErr, the in-doubt answer of step i of
 // rec, says a host helper gave no answer (executor.ErrHelperUnavailable) for
-// a step that may run again: an idempotent one, of any kind but a Create (a
-// failed prepare step cleans up after itself, and a run again could hide what
-// it could not remove). Other steps are decided by inspection.
+// a step that may run again: an idempotent one, but not a Create's storage
+// preparation (it cleans up after itself, and a run again could hide what it
+// could not remove). Other steps are decided by inspection.
 func runsAgainForHelper(rec *pb.OpRecord, i int, runErr error) bool {
 	st := rec.GetSteps()[i]
 	return errors.Is(runErr, executor.ErrHelperUnavailable) && !errors.Is(runErr, executor.ErrNotPerformed) &&
-		!st.GetOnce() && !st.GetIrreversible() &&
-		providerv1.OperationKind(rec.GetIdentity().GetKind()) != providerv1.OperationKind_OPERATION_KIND_CREATE
+		!st.GetOnce() && !st.GetIrreversible() && st.GetName() != executor.StepPrepareStorage
 }
 
 // awaitHelper is the wait of step st for a host helper that does not answer.

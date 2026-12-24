@@ -104,8 +104,8 @@ func TestExecute_UnansweredInspectionWaits(t *testing.T) {
 }
 
 // A run that no helper answered: an idempotent step runs again once the
-// helper is back, but never a Create's, a once-only or an irreversible one,
-// which are inspected.
+// helper is back, but never a storage preparation, a once-only or an
+// irreversible one, which are inspected.
 func TestExecute_UnansweredRun(t *testing.T) {
 	for _, c := range []struct {
 		name, step string
@@ -115,10 +115,13 @@ func TestExecute_UnansweredRun(t *testing.T) {
 		{"idempotent", "apply", kReconfig, true},
 		{"irreversible", "off", kPowerOff, false},
 		{"once", "power", kPowerOn, false},
-		{"create", "prepare", kCreate, false},
+		{"storage preparation", executor.StepPrepareStorage, kCreate, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
+			if c.kind == kCreate {
+				h.exec.plans = map[providerv1.OperationKind][]executor.Step{kCreate: {{Name: c.step}, {Name: "start", Once: true}}}
+			}
 			h.fresh()
 			r := admitted(h, c.kind)
 			h.exec.refuse, h.exec.refuseErr = map[string]int{c.step: 1}, errHelperGone

@@ -752,9 +752,14 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	case StepShutdown:
 		return e.powerButton(ctx, op.VMUID, true)
 	case StepKill:
+		// The helper is asked first: a kill lost with the helper would be in
+		// doubt, and is never run again.
+		if err := e.helperAnswers(ctx); err != nil {
+			return err
+		}
 		err := e.kill(ctx, op.VMUID)
 		if errors.Is(err, ErrKillNotSent) {
-			// The kill is the step's first action, and the store never runs
+			// The kill is the step's first effect, and the store never runs
 			// an irreversible step again unless it was not performed: no
 			// earlier run of it can have killed.
 			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
@@ -768,15 +773,15 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 		}
 		return e.reboot(ctx, op)
 	case StepStorageDelete:
-		s, j, v, err := e.attached()
+		s, j, _, err := e.attached()
 		if err != nil {
 			return err
 		}
 		// The delete kills the VM's leaf again after its intent is durable,
 		// and holds the binding when it cannot: it does not begin without
 		// the helper.
-		if err := v.Probe(ctx); errors.Is(err, executor.ErrHelperUnavailable) {
-			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+		if err := e.helperAnswers(ctx); err != nil {
+			return err
 		}
 		ref, err := e.stepRef(ctx, j, op, step)
 		if err != nil {
@@ -787,6 +792,21 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 		return e.forget(ctx, op)
 	}
 	return fmt.Errorf("%w: unknown step %q", executor.ErrNotPerformed, step.Name)
+}
+
+// helperAnswers asks the vmm helper for a sign of life before the effect of a
+// step that must not be lost with it. Its error, only when the helper gives no
+// answer, says that the step was not performed: it must be called before the
+// step's first effect.
+func (e *Executor) helperAnswers(ctx context.Context) error {
+	v, err := e.vmmOnly()
+	if err != nil {
+		return err
+	}
+	if err := v.Probe(ctx); errors.Is(err, executor.ErrHelperUnavailable) {
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
+	return nil
 }
 
 // runPrepare claims the VM's uid, creates the VM's leaf and prepares its

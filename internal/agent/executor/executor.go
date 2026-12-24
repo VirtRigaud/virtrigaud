@@ -135,9 +135,9 @@ var ErrHostNotReady = errors.New("something the step depends on is not ready on 
 // does. The operation store then waits for the helper, however long that
 // takes, instead of recording the outcome unknown:
 //
-//   - an idempotent step of any kind but a Create runs again, which its
-//     class allows. An executor must therefore not return it from a run that
-//     had an effect it would not repeat;
+//   - an idempotent step runs again, which its class allows, except
+//     StepPrepareStorage, which is inspected. An executor must therefore not
+//     return it from a run that had an effect it would not repeat;
 //   - with ErrNotPerformed, a step of a Delete that began an earlier Once or
 //     Irreversible step starts afresh, as for ErrHostNotReady;
 //   - an inspection or a goal check is made again.
