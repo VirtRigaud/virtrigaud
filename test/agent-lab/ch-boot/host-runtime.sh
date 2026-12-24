@@ -15,6 +15,13 @@
 # The agent is not enrolled and the pool is not registered here: enrol with
 # ../enrolment/enrol-online.sh HOST PORT, then run register-pool.sh.
 #
+# BUNDLE=yes: the host was installed from a host bundle
+# (packaging/host-bundle/README). No program, runtime file, unit or manifest is
+# installed; only the pool, the configuration in /etc/virtrigaud, the trust
+# configuration and drop-ins of the packaged units are written, for one agent
+# with the packaged names (../enrolment/host-names.sh). Give BUNDLE=yes to
+# enrol-online.sh and components.sh too.
+#
 # Run as root INSIDE A DISPOSABLE TEST VM only: it creates users, loop and
 # LVM devices, file systems, mounts and systemd units.
 set -euo pipefail
@@ -59,6 +66,10 @@ CH_BIN=$RT/$CH_VERSION/cloud-hypervisor
 CH_FW=$RT/firmware/ch-13b4963ec4/CLOUDHV.fd
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
+BUNDLE=${BUNDLE:-no}
+# shellcheck source=../enrolment/host-names.sh
+. "$HERE/../enrolment/host-names.sh"
+host_names "$H"
 
 # Host prerequisites: KVM, Landlock, cgroup v2.
 [ -c /dev/kvm ] || { echo "no /dev/kvm (nested KVM is required)" >&2; exit 1; }
@@ -72,6 +83,11 @@ SIGNER_UID=$(id -u virtrigaud-signer)
 
 # 2. Cloud Hypervisor and its firmware, root-owned, at the compiled paths
 #    (the path itself, never a symbolic link), checked against the pins.
+if [ "$BUNDLE" = yes ]; then
+# Installed by the bundle: checked against the pins only.
+echo "$CH_SHA256  $CH_BIN" | sha256sum -c -
+echo "$FW_SHA256  $CH_FW" | sha256sum -c -
+else
 echo "$CH_SHA256  $LAB/dl/cloud-hypervisor-static" | sha256sum -c -
 echo "$FW_SHA256  $LAB/dl/CLOUDHV.fd" | sha256sum -c -
 install -d -m 0755 -o root -g root /usr/lib/virtrigaud "$RT" "$RT/$CH_VERSION" "$RT/firmware" "$(dirname "$CH_FW")"
@@ -79,6 +95,7 @@ install -m 0711 -o root -g root "$LAB/dl/cloud-hypervisor-static" "$CH_BIN"
 install -m 0644 -o root -g root "$LAB/dl/CLOUDHV.fd" "$CH_FW"
 install -m 0755 -o root -g root "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper
 install -m 0755 -o root -g root "$LAB/bin/vrtg-launcher" /usr/lib/virtrigaud/vrtg-launcher
+fi
 log "runtime installed: $(sha256sum "$CH_BIN" "$CH_FW" /usr/lib/virtrigaud/vrtg-launcher | awk '{print $1}' | tr '\n' ' ')"
 
 # 3. The pool: ext4 with project quotas (or XFS with reflink) on an LVM
@@ -125,7 +142,7 @@ install -d -m 0755 -o root -g root /etc/virtrigaud
 cat > /etc/virtrigaud/helper.json <<EOF
 {
   "protocolVersion": 1,
-  "agent": {"uid": $AGENT_UID, "units": {"default": ["vrtg-agent-$H.service"], "shutdownKill": []}, "selinuxLabel": ""},
+  "agent": {"uid": $AGENT_UID, "units": {"default": ["$AGENT_UNIT.service"], "shutdownKill": []}, "selinuxLabel": ""},
   "helperLabels": {"scope": "", "vmm": "", "fs": ""},
   "signerUID": $SIGNER_UID,
   "anchorUID": 566,
@@ -162,7 +179,7 @@ chmod 0644 /etc/virtrigaud/storage.json
 # 6. The helper units, as packaged, with a drop-in that makes the pool
 #    writable in the fs and vmm helpers' namespaces (the VMM inherits the
 #    vmm helper's) and orders them after its mount.
-for f in vrtg.slice vrtg-helper-scope.socket vrtg-helper-scope.service vrtg-helper-vmm.socket vrtg-helper-vmm.service \
+[ "$BUNDLE" = yes ] || for f in vrtg.slice vrtg-helper-scope.socket vrtg-helper-scope.service vrtg-helper-vmm.socket vrtg-helper-vmm.service \
          vrtg-helper-fs.socket vrtg-helper-fs.service; do
   install -m 0644 "$PKG/$f" "/etc/systemd/system/$f"
 done
@@ -181,14 +198,13 @@ done
 #    storage mode; its runtime directory (VM API sockets, serial output) is
 #    private (0700) and kept across restarts, so a running VMM's socket and
 #    serial file outlive an agent restart.
-install -d -m 0755 "/etc/systemd/system/vrtg-agent-$H.service.d"
-AG=/var/lib/vrtg-agent-$H
-cat > "/etc/systemd/system/vrtg-agent-$H.service.d/cloudhypervisor.conf" <<EOF
+install -d -m 0755 "/etc/systemd/system/$AGENT_UNIT.service.d"
+cat > "/etc/systemd/system/$AGENT_UNIT.service.d/cloudhypervisor.conf" <<EOF
 [Unit]
 After=$unit
 [Service]
 ExecStart=
-ExecStart=/usr/lib/virtrigaud/vrtg-agent run --state-dir $AG --listen-address :$P --signer-socket /run/vrtg-signer-$H/signer.sock --signer-key-file /var/lib/vrtg-signer-$H/host.key --executor cloudhypervisor --dev-storage-config /etc/virtrigaud/storage.json --dev-host-helper storage
+ExecStart=/usr/lib/virtrigaud/vrtg-agent run --state-dir $AG --listen-address :$P --signer-socket $SOCKDIR/signer.sock --signer-key-file $SG/host.key --executor cloudhypervisor --dev-storage-config /etc/virtrigaud/storage.json --dev-host-helper storage
 RuntimeDirectory=virtrigaud-agent
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes

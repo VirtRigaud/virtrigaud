@@ -19,6 +19,8 @@
 #   ctl-wait      cluster  waits for the signed host answer
 # NODE_IP (all): the address the Provider dials; by default the address of
 # this machine's default route.
+# BUNDLE=yes: the host was installed from a host bundle and runs the packaged
+# units (host-names.sh).
 # Run as root inside a disposable test VM only.
 set -euo pipefail
 
@@ -32,9 +34,10 @@ ENROL_NS=${ENROL_NS:-host-agent-pki}
 ISSUER=${ISSUER:-host-agent-ca}
 ADMIN="--kubeconfig $LAB/kube/admin.kubeconfig"
 K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
-AG=/var/lib/vrtg-agent-$H
-SG=/var/lib/vrtg-signer-$H
-SOCK=/run/vrtg-signer-$H/signer.sock
+# shellcheck source=host-names.sh
+. "$(cd "$(dirname "$0")" && pwd)/host-names.sh"
+host_names "$H"
+SOCK=$SOCKDIR/signer.sock
 HANDOFF=${HANDOFF:-/run/vrtg-enrol-$H}
 BIN=/usr/lib/virtrigaud/vrtg-agent
 log() { printf '%s [%s] %s\n' "$(date -u +%FT%T.%3NZ)" "$H" "$*"; }
@@ -100,7 +103,7 @@ fi
 # 4. The signer is (re)started so it loads the key.
 if step host-install; then
 need host.csr host-cert.pem request-uris
-systemctl restart "vrtg-agent-signer-$H"
+systemctl restart "$SIGNER_UNIT"
 log "signer started"
 
 # 5. enroll install as the agent's user.
@@ -109,8 +112,8 @@ log "signer started"
 log "certificate installed"
 
 # 6. The agent starts.
-systemctl restart "vrtg-agent-$H"
-log "agent started: $(systemctl show -p StatusText --value "vrtg-agent-$H")"
+systemctl restart "$AGENT_UNIT"
+log "agent started: $(systemctl show -p StatusText --value "$AGENT_UNIT")"
 fi
 
 if step ctl-wait; then
