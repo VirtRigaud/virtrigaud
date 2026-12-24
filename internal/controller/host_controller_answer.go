@@ -222,7 +222,9 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 // every second verifies, within three minutes. A host that never confirms is
 // polled three times in 75 seconds instead of once in 60, and one whose
 // answers stop verifying at the heartbeat, once ledgerConfirmPolls are used
-// up.
+// up. One pattern has no bound: when exactly two of every three answers fail
+// to verify, in step with ledgerConfirmPolls, each verified one lands after
+// the heartbeat and none confirms, until two consecutive answers verify.
 func (r *HostReconciler) ledgerConfirmWait(host *infravirtrigaudiov1beta1.Host, provider *infravirtrigaudiov1beta1.Provider,
 	obs inventoryObservation) time.Duration {
 	key := client.ObjectKeyFromObject(host)
