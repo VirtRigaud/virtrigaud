@@ -119,9 +119,9 @@ func TestShutdownVMsSkipsWhenSetupFailed(t *testing.T) {
 }
 
 // TestShutdownVMsNoExecutor: with the executor none, shutdown-vms during a
-// host shutdown warns at WARN that nothing was stopped and names the flag,
-// never claims VMs were stopped, and exits 0 so a normal shutdown is not
-// disturbed. Outside a shutdown it stays quiet about it.
+// host shutdown logs that nothing was stopped (the level and advice are the
+// build's, see noexecutor_*_test.go), never claims VMs were stopped, and exits
+// 0 so a normal shutdown is not disturbed. Outside a shutdown it stays quiet.
 func TestShutdownVMsNoExecutor(t *testing.T) {
 	newNone := func() (executor.Stopper, error) { return none.Executor{}, nil }
 	var logs bytes.Buffer
@@ -129,18 +129,17 @@ func TestShutdownVMsNoExecutor(t *testing.T) {
 		t.Fatalf("exit %d, want 0", code)
 	}
 	out := logs.String()
-	for _, want := range []string{`"level":"WARN"`, "no executor is configured", "stopped nothing", "--executor=cloudhypervisor"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("log lacks %q: %s", want, out)
-		}
+	if !strings.Contains(out, "stopped nothing") {
+		t.Errorf("log does not say nothing was stopped: %s", out)
 	}
+	checkNoExecutorLog(t, out)
 	if strings.Contains(out, "every VM stopped") {
 		t.Errorf("log claims VMs were stopped: %s", out)
 	}
 
 	logs.Reset()
 	if code := shutdownVMs(context.Background(), manager{state: "running"}, setupState{}, newNone, newLogger(&logs)); code != 0 ||
-		strings.Contains(logs.String(), "no executor") || strings.Contains(logs.String(), "every VM stopped") {
+		strings.Contains(logs.String(), "stopped nothing") || strings.Contains(logs.String(), "every VM stopped") {
 		t.Errorf("maintenance stop: exit %d, log %s", code, logs.String())
 	}
 

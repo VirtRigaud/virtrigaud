@@ -75,9 +75,11 @@ func shutdownCommand(args []string, log logr.Logger, stderr io.Writer) int {
 //
 // With the executor none (the default when no flag is given; the only one in a
 // release build) there is nothing to stop and nothing was looked at: the
-// action warns that no executor is configured, so it stopped nothing, and
-// exits 0. It is not a failure: a release host legitimately has only none, and
-// a failing stop action must not disturb a normal host shutdown. It never
+// action logs that no executor is configured, so it stopped nothing (a
+// warning with advice in a development build, plain information in a release
+// build, which has only none), and exits 0. It is not a failure: a release
+// host legitimately has only none, and a failing stop action must not disturb
+// a normal host shutdown. It never
 // logs that VMs were stopped. A development agent run with another executor
 // through a drop-in needs the same drop-in on the shutdown unit.
 func shutdownVMs(ctx context.Context, m systemd.Manager, units systemd.UnitFailures, newStopper func() (executor.Stopper, error), log logr.Logger) int {
@@ -105,10 +107,7 @@ func shutdownVMs(ctx context.Context, m systemd.Manager, units systemd.UnitFailu
 		return 0
 	}
 	if _, isNone := s.(none.Executor); isNone {
-		slog.New(logr.ToSlogHandler(log)).Warn("no executor is configured for shutdown-vms, so it stopped nothing and did not look for VMs; "+
-			"if this host runs VMs through the agent, give this unit the agent's executor flag (for example "+
-			"--executor=cloudhypervisor) in a drop-in that overrides ExecStop, or the VM scope's stop will kill them",
-			"executor", config.ExecutorNone)
+		logNoExecutor(log)
 		return 0
 	}
 	if err := s.StopAll(ctx); err != nil {
