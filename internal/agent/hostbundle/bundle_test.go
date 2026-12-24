@@ -599,6 +599,9 @@ func TestAllowList(t *testing.T) {
 			"a renamed file": func(m []byte) []byte {
 				return bytes.Replace(m, []byte(path.Base(c.paths[0])+`": "sha256`), []byte(`x": "sha256`), 1)
 			},
+			"an extra file": func(m []byte) []byte {
+				return bytes.Replace(m, []byte(`"files": {`), []byte(`"files": {"extra": "sha256:`+hexSum(nil)+`",`), 1)
+			},
 			"no digest": func(m []byte) []byte { return bytes.Replace(m, []byte("sha256:"), nil, 1) },
 			"no file": func(m []byte) []byte {
 				return append(bytes.Clone(m[:bytes.Index(m, []byte(`"files"`))]), `"files": {}}`...)
