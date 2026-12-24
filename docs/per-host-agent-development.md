@@ -3290,8 +3290,16 @@ systemctl show -p ExecStop --value vrtg-vm-shutdown.service
 cloudhypervisor`, is what to expect. Neither starting the unit nor a
 maintenance stop of it stops a VM (the unit has no `ExecStart=`, and
 `shutdown-vms` stops VMs only while the host is shutting down). The log line `every VM stopped for the host shutdown`
-is not a check that the guests were stopped (it is also logged with executor
-`none`). This drop-in has not been tested on a host installed from a bundle;
+means only that the executor's `StopAll` returned without error: no VMM was left
+running and no step failed. It does not say how each guest ended. A guest that
+did not stop on the power button within the shutdown wait is killed (its VMM is
+asked to exit, then ended), and that is not an error, so the line is the same
+for a guest that shut down cleanly and for one that was killed after the wait.
+With executor `none`, which a unit without the agent's executor flags uses, the
+command does not log that line: a development build logs a warning that no
+executor is configured, so it stopped nothing and did not look for VMs, and a
+release build logs plain information that it has no executor. Neither says
+anything about guests. This drop-in has not been tested on a host installed from a bundle;
 the same unit and flags are used by the lab's multi-host scripts. A shutdown
 of the host with a VM running, to see the guest stop before the VM scope does,
 is the check that has not been made.

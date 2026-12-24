@@ -28,6 +28,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/executor/none"
 	"github.com/projectbeskar/virtrigaud/internal/agent/systemd"
 )
 
@@ -38,7 +39,9 @@ const defaultShutdownTimeout = 5 * time.Minute
 // the shutdown unit's stop action runs it, and so does a maintenance stop of
 // that unit, which must never stop VMs. Exit status 0 when it acted or
 // correctly did nothing, 1 when stopping failed or the host's state could not
-// be read (no VM is stopped then), 2 for bad flags.
+// be read (no VM is stopped then), 2 for bad flags. With the executor none,
+// which release builds always have, it stops nothing, says so as a warning
+// and exits 0 (see shutdownVMs).
 func shutdownCommand(args []string, log logr.Logger, stderr io.Writer) int {
 	fs := flag.NewFlagSet("shutdown-vms", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -69,6 +72,16 @@ func shutdownCommand(args []string, log logr.Logger, stderr io.Writer) int {
 // started again and again. A setup unit that is merely inactive, or whose
 // state cannot be read, does not skip: the shutdown guard and the executor
 // then decide, fail-closed, as before.
+//
+// With the executor none (the default when no flag is given; the only one in a
+// release build) there is nothing to stop and nothing was looked at: the
+// action logs that no executor is configured, so it stopped nothing (a
+// warning with advice in a development build, plain information in a release
+// build, which has only none), and exits 0. It is not a failure: a release
+// host legitimately has only none, and a failing stop action must not disturb
+// a normal host shutdown. It never
+// logs that VMs were stopped. A development agent run with another executor
+// through a drop-in needs the same drop-in on the shutdown unit.
 func shutdownVMs(ctx context.Context, m systemd.Manager, units systemd.UnitFailures, newStopper func() (executor.Stopper, error), log logr.Logger) int {
 	failed, err := units.Failed(ctx, systemd.SetupUnit)
 	switch {
@@ -91,6 +104,10 @@ func shutdownVMs(ctx context.Context, m systemd.Manager, units systemd.UnitFailu
 	}
 	if !down {
 		log.Info("the host is not shutting down; no VM is stopped")
+		return 0
+	}
+	if _, isNone := s.(none.Executor); isNone {
+		logNoExecutor(log)
 		return 0
 	}
 	if err := s.StopAll(ctx); err != nil {

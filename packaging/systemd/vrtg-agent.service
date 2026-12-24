@@ -77,8 +77,11 @@ RestartSec=2
 # cloudhypervisor executor) are kept here across the unit's automatic
 # restarts (Restart=), so a running VMM's output keeps a reader; systemd
 # drops each one once its VMM has exited (the pipe hangs up). Two per VM.
-# An explicit stop or restart empties the store; on systemd 254 or later a
-# drop-in with FileDescriptorStorePreserve=yes keeps it across those too.
+# Without FileDescriptorStorePreserve= the unit settings guarantee the store
+# only across those automatic restarts: an explicit stop or restart may empty
+# it, and whether it does depends on the systemd version. A drop-in with
+# FileDescriptorStorePreserve=yes (systemd 254 or later) keeps it across
+# explicit stops and restarts too.
 FileDescriptorStoreMax=512
 # Exit status 2 is a configuration error: restarting cannot fix it.
 RestartPreventExitStatus=2
