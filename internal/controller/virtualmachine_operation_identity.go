@@ -566,67 +566,6 @@ func (r *VirtualMachineReconciler) holdOperation(ctx context.Context, vm *infrav
 	return ctrl.Result{RequeueAfter: after}
 }
 
-// stillExecutingAfter is how long after its delivery an attempt its host
-// signs still running is reported, for a VM being deleted, as
-// OperationStillExecuting, with what the host reports, instead of
-// OperationInProgress: longer than a usual delete,
-// whose guest has a minute to shut down.
-const stillExecutingAfter = 2 * time.Minute
-
-// forceReleaseExecutingAfter is how long after an attempt's delivery an
-// operator's force-delete releases the VM although the attempt is still
-// running on its host. It is the per-host agent's default step deadline
-// (opstore.DefaultStepDeadline): no single step of a healthy operation runs
-// longer, so a force-delete never overtakes an ordinary slow step, and an
-// operation that waits on its host without an end no longer keeps the
-// VirtualMachine for ever.
-const forceReleaseExecutingAfter = 10 * time.Minute
-
-// deliveredFor is how long ago the attempt a was delivered (its Sent
-// transition; one in the future counts as now).
-func (r *VirtualMachineReconciler) deliveredFor(a *infravirtrigaudiov1beta1.OperationAttempt) time.Duration {
-	return max(r.now().Sub(a.LastTransitionTime.Time), 0)
-}
-
-// forceReleasesExecuting reports whether an honoured force-delete releases vm
-// although the attempt it waits for is still in flight: the attempt was
-// delivered at least forceReleaseExecutingAfter ago.
-func (r *VirtualMachineReconciler) forceReleasesExecuting(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
-	a := inFlightAttempt(vm)
-	return a != nil && attemptDelivered(a.Phase) && r.deliveredFor(a) >= forceReleaseExecutingAfter
-}
-
-// operationExecuting records that a, delivered, is still running by its
-// host's signed answer: OperationInProgress, and, for a VM being deleted,
-// OperationStillExecuting once it takes longer than usual or a force-delete
-// waits for it. The message changes only with its facts, so an unchanged wait
-// writes no status.
-func (r *VirtualMachineReconciler) operationExecuting(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) ctrl.Result {
-	late := r.deliveredFor(a) >= stillExecutingAfter
-	if vm.DeletionTimestamp.IsZero() || (!late && !ia.force) {
-		return r.operationInProgress(ctx, vm, a, operationPollInterval)
-	}
-	msg := fmt.Sprintf("%s attempt %d was delivered at %s and its host still reports it running; the host finishes it by itself "+
-		"once it can", a.Kind, a.Attempt, a.LastTransitionTime.UTC().Format(time.RFC3339))
-	if late {
-		if cause, err := r.hostGateCause(ctx, ia.providerCR, a.HostID, "running operation"); err == nil && cause != "" {
-			msg += fmt.Sprintf(". Host %s is not Ready: %s", a.HostID, cause)
-		}
-	}
-	at := a.LastTransitionTime.Add(forceReleaseExecutingAfter).UTC().Format(time.RFC3339)
-	if ia.force {
-		msg += fmt.Sprintf(". %s=true is set; it is honoured at %s if this still runs then", forceDeleteAnnotation, at)
-	} else {
-		msg += fmt.Sprintf(". To release the VirtualMachine without waiting: %s=true (honoured from %s), or %s=true (at once); "+
-			"either can leave the VM on its host (docs/operation-grants-manager.md)", forceDeleteAnnotation, at,
-			infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation)
-	}
-	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationStillExecuting, msg, vm.Generation)
-	r.updateStatus(ctx, vm)
-	return ctrl.Result{RequeueAfter: operationPollInterval}
-}
-
 // operationInProgress records that an operation of a is in flight.
 func (r *VirtualMachineReconciler) operationInProgress(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	a *infravirtrigaudiov1beta1.OperationAttempt, after time.Duration) ctrl.Result {
@@ -684,6 +623,13 @@ type identityAttempt struct {
 type attemptResult struct {
 	prepared *contracts.PreparedOperation
 	answer   *contracts.OperationAnswer
+	// forceNow reports that the attempt's host signed it still running and
+	// that an honoured force-delete no longer waits for it
+	// (operationExecuting).
+	forceNow bool
+	// forceWaits is why a force-delete is not honoured yet although the
+	// attempt is held (noteForceWaits); empty when it is.
+	forceWaits string
 }
 
 // identityAttemptFor checks the Provider's client and advertised capabilities
@@ -1354,7 +1300,8 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 	answer, err := r.signedSend(ctx, vm, ia, a, &prepared, first)
 	if errors.Is(err, errLedgerNotAttested) {
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable,
-			fmt.Sprintf("host %s is not attested in its host ledger (%s); nothing is sent to it", a.HostID, err.Error()),
+			fmt.Sprintf("host %s is not attested in its host ledger (%s); nothing is sent to it", a.HostID, err.Error())+
+				r.noteForceWaits(ctx, ia, a),
 			r.transientHoldRecheck(vm)), nil
 	}
 	r.transientHolds.clear(vm.UID)
@@ -1641,8 +1588,10 @@ func (r *VirtualMachineReconciler) afterCreateSucceeded(ctx context.Context, vm 
 // Delete attempt is Terminal and Succeeded, or when nothing was ever created
 // (no Create attempt, or the latest one was not performed and no id is
 // recorded). Orphan-on-delete is decided before this is reached;
-// force-delete releases the VM wherever this would hold it, and once an
-// attempt has been running on its host for forceReleaseExecutingAfter.
+// force-delete releases the VM wherever this would hold it, except while the
+// manager's new term takes over an attempt of a host that answers
+// (forceTermWait), and for an attempt its host still runs once
+// forceReleaseAt has passed.
 func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, instance contracts.Provider, ref contracts.VMRef, force bool) (ctrl.Result, error) {
 	ia, res, ok := r.identityAttemptFor(ctx, vm, providerCR, instance)
@@ -1803,7 +1752,7 @@ func (r *VirtualMachineReconciler) afterDeleteStep(ctx context.Context, vm *infr
 		// The Create in flight is over (its id is recorded): the Delete
 		// follows on the next reconcile.
 		return ctrl.Result{Requeue: true}, nil
-	case force && (step == stepHeld || step == stepNotPerformed || r.forceReleasesExecuting(vm)):
+	case force && ia.result.forceWaits == "" && (step == stepHeld || step == stepNotPerformed || ia.result.forceNow):
 		why := vmLeftOperationHeld
 		if step == stepWaiting {
 			why = vmLeftOperationExecuting
@@ -1834,7 +1783,7 @@ func nothingCreated(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 const vmLeftOperationHeld = "its operation-identity delete was held"
 
 // vmLeftOperationExecuting is why a force-delete released a VM one of whose
-// operations its host had not finished (forceReleasesExecuting).
+// operations its host had not finished (attemptResult.forceNow).
 const vmLeftOperationExecuting = "an operation of it was still running on its host, which may finish it later"
 
 // identityAttemptsNeedHost reports whether an unbound VM still has an

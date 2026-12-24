@@ -683,8 +683,7 @@ current enrolment); otherwise the VM is held as `OperationStateLost`. A Delete r
 an edited status) releases the finalizer only when its intent Secret authenticates and
 matches it and the host confirms it again with a fresh signed answer (below). A Delete
 waits for any attempt in flight. Orphan-on-delete works as for every Provider. So does
-force-delete, except that it waits up to 10 minutes for an attempt the host still runs
-(next).
+force-delete, except that it waits for an attempt the host still runs (next).
 
 **An operation that keeps running on its host.** A per-host agent does not end an operation
 that waits for something only the host can restore, such as a vmm helper that does not
@@ -695,12 +694,26 @@ Ready if it is not (condition reasons only), and when a force-delete is honoured
 out:
 
 - **Repair the host.** The operation goes on by itself; nothing needs to be sent again.
-- **`virtrigaud.io/force-delete=true`** releases a VM being deleted once the attempt it
-  waits for (its Delete, or a Create or power operation still running) was delivered 10
-  minutes ago, and at once if that time has passed. Ten minutes is the agent's step
-  deadline: no single step of a healthy operation runs longer, so a force-delete does not
-  overtake a slow but ordinary step. Until then the message says when it is honoured.
 - **`virtrigaud.io/orphan-on-delete=true`** releases it at once, as always.
+- **`virtrigaud.io/force-delete=true`** releases it later, depending on what the host runs.
+  The message says when:
+
+  | The host still runs | Force-delete is honoured |
+  |---|---|
+  | the VM's Delete | 20 minutes after its delivery: the agent's deadline for one step of a Delete (15 minutes) and a margin of 5 |
+  | a Create | once the Host's `ComponentsReady` condition has been `False/ComponentUnhealthy` (a host helper that does not answer) for 20 minutes and the Create was delivered 20 minutes ago; otherwise 24 hours after its delivery |
+  | a power operation or a Reconfigure | as for a Create, but at the latest one hour after its delivery, when it is held as `OperationOutcomeUnknown` |
+
+  A Create or power operation is waited for because the signed Delete can follow only when it
+  has ended. A release before that sends no Delete, and the host leaves a running guest
+  nobody manages. A healthy Create may take long (an agent allows about an hour for the
+  default image size cap, and more for a larger one), so the manager does not take a long
+  Create for a stuck one. The 24 hours are a last resort, longer than an agent's Create
+  deadline for images of up to about 2 TB.
+- After the manager restarts or another replica leads (host-scoped fencing), a force-delete
+  is not honoured until the new term has taken the operation over, as long as the host
+  answers. A release before that would leave the operation stopped at the host (below). The
+  message says so. If the takeover cannot happen, `orphan-on-delete` still releases the VM.
 
 A release this way keeps what every force-delete or orphan keeps: the
 `VMLeftOnHypervisor` event (force-delete), the intent Secret until the sweeper removes it,
@@ -712,13 +725,16 @@ holds the operation:
   of the same name, on the same host or another, is another VM. The old VM's addresses stay
   taken meanwhile. A finished Delete lets the host sign the placement `DELETED`, on which a
   `claim_release` releases the claims.
+  A finished Create leaves a running VM that nobody manages: remove it with a
+  `placement_delete` recovery request (a host in fencing mode), or by hand.
 - **A new manager term begins first** (host-scoped fencing: the manager restarts or another
   replica leads). The host runs the operation's next step only after the manager adopts it,
   and the manager adopts only operations of a VM that still exists. So the operation stops
   where it is, the guest may keep running, and the placement stays busy. No recovery request
   applies while the host holds it `EXECUTING` (`operation_reinspect` and `operation_release`
-  need `OUTCOME_UNKNOWN`, and a `placement_delete` waits `PlacementBusy`). Prefer to repair
-  the host, and do not restart the manager, before releasing such a VM.
+  need `OUTCOME_UNKNOWN`, and a `placement_delete` waits `PlacementBusy`). Repair the host
+  before releasing such a VM where you can, and do not restart the manager before the host
+  has finished the operation.
 
 ### Delete: an absent VM never releases the finalizer
 
@@ -1008,8 +1024,8 @@ inside it and its removal.
 only in development builds with a host ledger, for an operation the host never received),
 so the controller cannot learn what happened on the host. Check the host by hand, then release the VirtualMachine
 with `virtrigaud.io/orphan-on-delete=true` (leave whatever is on the host) or
-`virtrigaud.io/force-delete=true` (the controller stops waiting, for an attempt its host
-still runs 10 minutes after its delivery; remove anything left by hand) and delete it. Do not remove or edit `status.operationAttempts` to retry: that is
+`virtrigaud.io/force-delete=true` (the controller stops waiting; for an attempt its host
+still runs, see "An operation that keeps running on its host"; remove anything left by hand) and delete it. Do not remove or edit `status.operationAttempts` to retry: that is
 itself held as `OperationStateLost`.
 
 **A Create that failed dirty on a step not performed.** A per-host agent records a Create

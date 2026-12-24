@@ -1210,7 +1210,7 @@ completes the Delete. How the VirtualMachine was removed decides whether that ev
 |---|---|---|
 | Plain delete, or `virtrigaud.io/force-delete` while the host is reachable | released by the VirtualMachine controller | yes: the manager sends a signed Delete, the host completes it, and the claims are released on its `DELETED` answer; they never become `Orphaned` |
 | `virtrigaud.io/orphan-on-delete` | `Orphaned` | no: nothing is sent to the host, which keeps the VM running and signs `PRESENT`, so `claim_release` is refused (`ClaimProofMissing`) for as long as the VM exists there |
-| `virtrigaud.io/force-delete` honoured while the host still runs an operation of the VM ([10 minutes after its delivery](operation-grants-manager.md)) | `Orphaned` | once the host finishes that operation, if it is a Delete; a new manager term before then stops it |
+| `virtrigaud.io/force-delete` honoured while the host still runs an operation of the VM ([when](operation-grants-manager.md)) | `Orphaned` | once the host finishes that operation, if it is a Delete; a new manager term before then stops it |
 | `virtrigaud.io/force-delete` while the manager cannot reach the host | `Orphaned` | only if the host completed a Delete of the placement anyway (one it had accepted before the manager lost its link to it); otherwise it signs `PRESENT` |
 
 So without an operator action, the one case `claim_release` resolves is a Delete the host

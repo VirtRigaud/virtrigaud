@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Added
-- `internal/controller/virtualmachine_operation_identity.go`, `internal/k8s/conditions.go`: a VM being deleted shows the Ready reason `OperationStillExecuting` when its host still runs an operation two minutes after its delivery. The message says since when, why the VM's Host is not Ready, and when a force-delete is honoured.
+- `internal/controller/virtualmachine_force_executing.go`, `internal/k8s/conditions.go`: a VM being deleted shows the Ready reason `OperationStillExecuting` when its host still runs an operation two minutes after its delivery. The message says since when, why the VM's Host is not Ready, and when a force-delete is honoured.
 
 ### Fixed
-- `internal/controller/virtualmachine_operation_identity.go`: `virtrigaud.io/force-delete=true` releases a VM whose operation is still running on its host 10 minutes after its delivery. Since a host waits without a bound for a stopped vmm helper, such a VM could not be force-deleted while the helper was down. `orphan-on-delete` always worked.
+- `internal/controller/virtualmachine_force_executing.go`: `virtrigaud.io/force-delete=true` releases a VM whose operation keeps running on its host. A Delete is waited for 20 minutes. A Create or power operation is waited for until its host's components have been unhealthy for 20 minutes, or for at most 24 hours, so that a healthy long Create ends and the signed Delete follows. Since a host waits without a bound for a stopped vmm helper, such a VM could not be force-deleted while the helper was down. `orphan-on-delete` always worked.
+- `internal/controller/virtualmachine_force_executing.go`: after a manager restart under host-scoped fencing, a force-delete set before is not honoured until the new term has taken over the operation of a host that answers. Before, it released the VM first, and the host then stopped the operation where it was.
 - `internal/agent/opstore/steps.go`: a create stopped by a helper outage at its `boot` step goes on once the helper is back. It ended `OUTCOME_UNKNOWN{probe_error}` and held the VM.
 - `internal/agent/executor/cloudhypervisor/executor_linux.go`: a delete's `kill` asks the vmm helper for an answer first, so a kill is no longer sent to a helper that keeps crashing.
 
