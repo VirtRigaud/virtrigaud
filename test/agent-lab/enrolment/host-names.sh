@@ -10,6 +10,16 @@
 # instance per machine, and no lab script installs a program, a unit or a
 # manifest over the bundle's.
 host_names() {
+  # The host name is part of unit, directory and file names, and BUNDLE decides
+  # whether a script installs over the bundle's programs: refuse what is not
+  # plainly one of the two.
+  case "${1:-}" in
+    ''|*[!A-Za-z0-9._-]*) echo "host_names: HOST must be letters, numbers, '.', '_' or '-'" >&2; return 1 ;;
+  esac
+  case "${BUNDLE:-no}" in
+    yes|no) ;;
+    *) echo "host_names: BUNDLE must be yes or no" >&2; return 1 ;;
+  esac
   if [ "${BUNDLE:-no}" = yes ]; then
     AGENT_UNIT=vrtg-agent
     SIGNER_UNIT=vrtg-agent-signer

@@ -137,6 +137,10 @@ for u in $units; do
   sed -i -e "s|^\(ExecStart=[^ ]*/manager\) |\1 --component-allow-list-file=$AL --component-allow-list-sha256=$PIN |" "$U"
   grep -q -- "--component-allow-list-sha256=$PIN" "$U"
   if [ -n "${ACCEPTED_ORIGINS:-}" ]; then
+    case "$ACCEPTED_ORIGINS" in
+      read-only|writable|read-only,writable|writable,read-only) ;;
+      *) echo "ACCEPTED_ORIGINS must be read-only, writable or both, comma separated" >&2; exit 2 ;;
+    esac
     sed -i -e 's| --host-inventory-accepted-origins=[^ ]*||' "$U"
     sed -i -e "s|^\(ExecStart=[^ ]*/manager\) |\1 --host-inventory-accepted-origins=$ACCEPTED_ORIGINS |" "$U"
     grep -q -- "--host-inventory-accepted-origins=$ACCEPTED_ORIGINS " "$U"

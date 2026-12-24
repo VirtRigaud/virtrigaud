@@ -129,8 +129,15 @@ The agent and the signer are then the packaged `vrtg-agent.service` and
 `host-runtime.sh` adds only drop-ins under `/etc/systemd/system`. Give
 `evidence.sh` `BUNDLE=yes` too. `components.sh` without `PART=manager` writes a
 second set of manifests in `/etc`, which a bundle host refuses
-(`duplicate_declaration`). `crash-matrix.sh`, `measure.sh`, `network.sh`, `op-audit.sh` and
-the `mh-*.sh` scripts still expect the lab's own unit names.
+(`duplicate_declaration`).
+
+These scripts are still written for the lab's own units and directories
+(`vrtg-agent-HOST`, `vrtg-agent-signer-HOST`, `/var/lib/vrtg-agent-HOST`), so
+they do not fit a bundle host: in `ch-boot`, `crash-matrix.sh`, `measure.sh`,
+`network.sh`, `op-audit.sh` and `mh-host.sh`; `../antispoof/antispoof.sh`; and
+in `../enrolment`, `enrol-offline.sh`, `first-cert-stalled.sh`,
+`handshake-faults.sh`, `provider-cert-nouid.sh`, `rekey-expired.sh`,
+`renewal-slow-issuer.sh`, `revoke-latency.sh` and `watch-renewal.sh`.
 
 `workload.sh` serves the image on `127.0.0.1` from a sandboxed
 `python3 http.server` (nothing is downloaded), and creates the VMClass (1 vCPU,
