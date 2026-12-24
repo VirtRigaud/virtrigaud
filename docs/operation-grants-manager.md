@@ -700,8 +700,8 @@ out:
 
   | The host still runs | Force-delete is honoured |
   |---|---|
-  | the VM's Delete | 20 minutes after its delivery: the agent's deadline for one step of a Delete (15 minutes) and a margin of 5 |
-  | a Create | once the Host's `ComponentsReady` condition has been `False/ComponentUnhealthy` (a host helper that does not answer) for 20 minutes and the Create was delivered 20 minutes ago; otherwise 24 hours after its delivery |
+  | the VM's Delete | 20 minutes after its delivery: the agent's deadline for one step of a Delete (15 minutes) and a margin of 5. A Delete has four steps, so a healthy one can take longer |
+  | a Create | once the Host's `ComponentsReady` condition has been `False/ComponentUnhealthy` for 20 minutes and the Create was delivered 20 minutes ago; otherwise 24 hours after its delivery |
   | a power operation or a Reconfigure | as for a Create, but at the latest one hour after its delivery, when it is held as `OperationOutcomeUnknown` |
 
   A Create or power operation is waited for because the signed Delete can follow only when it
@@ -710,6 +710,16 @@ out:
   default image size cap, and more for a larger one), so the manager does not take a long
   Create for a stuck one. The 24 hours are a last resort, longer than an agent's Create
   deadline for images of up to about 2 TB.
+
+  Neither short wait proves that the operation is stuck:
+
+  - `ComponentUnhealthy` covers more than a host helper that does not answer: also a digest
+    mismatch, an unexpected system extension, a failed self-test or a digest limit. A long
+    image download goes on meanwhile. A force-delete after 20 minutes of it can release a VM
+    whose Create still finishes, as a running guest nobody manages. Look at the Host's
+    `ComponentsReady` message first.
+  - A Delete released early is at the host already, which finishes it. The VM's address
+    claims stay `Orphaned` until a `claim_release`.
 - After the manager restarts or another replica leads (host-scoped fencing), a force-delete
   is not honoured until the new term has taken the operation over, as long as the host
   answers. A release before that would leave the operation stopped at the host (below). The

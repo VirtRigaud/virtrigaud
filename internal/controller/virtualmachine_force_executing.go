@@ -42,7 +42,8 @@ import (
 //     never sent once the VM is released: a release while the host is healthy
 //     would leave a running guest nobody manages. The manager does not know
 //     the agent's Create deadline (it depends on the agent's image size cap).
-//     It waits until the Host shows that the operation cannot go on
+//     It waits until the Host has had an unhealthy component for a while, a
+//     sign (not a proof, forceReleaseAt) that the operation does not go on
 //     (ForceReleaseHostDownAfter), or for ForceReleaseCap.
 //
 // A test of the agent (internal/agent/daemon) checks the bounds against the
@@ -50,7 +51,10 @@ import (
 const (
 	// ForceReleaseDeleteAfter is how long after its delivery a force-delete
 	// waits for a Delete its host still runs: the per-host agent's deadline
-	// of one step of a Delete (15 minutes) and a margin of 5 minutes.
+	// of one step of a Delete (15 minutes) and a margin of 5 minutes. A Delete
+	// has four steps, so a healthy one can take longer. Releasing its VM early
+	// costs little: the host has the Delete and finishes it, but the VM's
+	// address claims stay Orphaned until a claim_release.
 	ForceReleaseDeleteAfter = 20 * time.Minute
 	// ForceReleaseHostDownAfter is how long the Host must have reported an
 	// unhealthy component, and the attempt have been delivered, before a
@@ -76,8 +80,14 @@ const stillExecutingAfter = 2 * time.Minute
 
 // forceReleaseAt is when a force-delete no longer waits for a, delivered and
 // still run by its host, whose Host object is h (nil: not known). hostDown
-// reports that h shows a component that failed a check, so that a cannot be
-// expected to end by itself.
+// reports that h is ComponentsReady=False/ComponentUnhealthy, which shortens
+// the wait.
+//
+// That reason is broader than a host helper that does not answer: the agent
+// reports it for a digest mismatch, an unexpected system extension, a failed
+// self-test or a digest limit too, and an operation may go on meanwhile (an
+// image download). A force-delete may then release a VM whose Create still
+// finishes, as a guest nobody manages.
 func forceReleaseAt(a *infravirtrigaudiov1beta1.OperationAttempt, h *infravirtrigaudiov1beta1.Host) (at time.Time, hostDown bool) {
 	sent := a.LastTransitionTime.Time
 	if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete {
