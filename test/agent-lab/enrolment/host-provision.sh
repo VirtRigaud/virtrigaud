@@ -9,6 +9,10 @@
 # the packaged units with the documented flags naming those places. The
 # development fake executor is used. The signer is NOT started: per the
 # enrolment steps it is (re)started once `enroll csr` made the host key.
+# BUNDLE=yes: the host was installed from a host bundle
+# (packaging/host-bundle/README). Nothing is installed: the packaged units and
+# directories are used as they are, and only the trust configuration and the
+# provisioning marker are written.
 # Run as root inside a disposable test VM only.
 set -euo pipefail
 
@@ -21,19 +25,24 @@ PKG=${PKG:-$LAB/repo/packaging/systemd}
 TRUST=/usr/share/virtrigaud/trust
 BIN=/usr/lib/virtrigaud/vrtg-agent
 
-AG=/var/lib/vrtg-agent-$H
-SG=/var/lib/vrtg-signer-$H
-SOCKDIR=/run/vrtg-signer-$H
+# shellcheck source=host-names.sh
+. "$(cd "$(dirname "$0")" && pwd)/host-names.sh"
+host_names "$H"
+BUNDLE=${BUNDLE:-no}
 
 # Packaged sysusers/tmpfiles fragments and the setup unit that applies them
 # (the agent and signer units want it), binary, shared trust configuration.
-install -D -m 0644 "$PKG/virtrigaud-agent.sysusers.conf" /usr/lib/sysusers.d/virtrigaud-agent.conf
-install -D -m 0644 "$PKG/virtrigaud-agent.tmpfiles.conf" /usr/lib/tmpfiles.d/virtrigaud-agent.conf
-install -m 0644 "$PKG/vrtg-agent-setup.service" /etc/systemd/system/vrtg-agent-setup.service
+if [ "$BUNDLE" = yes ]; then
+  [ -x "$BIN" ] || { echo "$BIN is missing: install the host bundle first" >&2; exit 1; }
+else
+  install -D -m 0644 "$PKG/virtrigaud-agent.sysusers.conf" /usr/lib/sysusers.d/virtrigaud-agent.conf
+  install -D -m 0644 "$PKG/virtrigaud-agent.tmpfiles.conf" /usr/lib/tmpfiles.d/virtrigaud-agent.conf
+  install -m 0644 "$PKG/vrtg-agent-setup.service" /etc/systemd/system/vrtg-agent-setup.service
+fi
 systemctl daemon-reload
 systemctl start vrtg-agent-setup.service
 id virtrigaud-agent >/dev/null && id virtrigaud-signer >/dev/null
-install -D -m 0755 -o root -g root "$LAB/bin/vrtg-agent" "$BIN"
+[ "$BUNDLE" = yes ] || install -D -m 0755 -o root -g root "$LAB/bin/vrtg-agent" "$BIN"
 # TRUST_DIR: a host on another machine than the cluster gets the shared trust
 # configuration made there (host-ca.pem, provider-ca.pem, grant-anchors.pem,
 # provider-sans; see trust-bundle.sh) instead of deriving it here, and never
@@ -61,17 +70,25 @@ elif [ ! -f "$TRUST/provider-sans" ]; then
   install -m 0644 -o root -g root "$LAB/run/provider-sans" "$TRUST/provider-sans"
 fi
 
-# Directories (the packaged tmpfiles layout, per instance).
-install -d -m 0700 -o virtrigaud-agent -g virtrigaud-agent "$AG" "$AG/pki"
-install -d -m 0700 -o virtrigaud-signer -g virtrigaud-signer "$SG"
-install -d -m 2750 -o virtrigaud-signer -g virtrigaud-agent "$SOCKDIR"
-# The signer socket directory is on /run: recreate it at every boot (a
-# test VM that is power-cycled keeps its instance).
-echo "d $SOCKDIR 2750 virtrigaud-signer virtrigaud-agent -" > "/etc/tmpfiles.d/vrtg-signer-$H.conf"
+# Directories (the packaged tmpfiles layout, per instance; the bundle's own
+# fragment made them already).
+if [ "$BUNDLE" != yes ]; then
+  install -d -m 0700 -o virtrigaud-agent -g virtrigaud-agent "$AG" "$AG/pki"
+  install -d -m 0700 -o virtrigaud-signer -g virtrigaud-signer "$SG"
+  install -d -m 2750 -o virtrigaud-signer -g virtrigaud-agent "$SOCKDIR"
+  # The signer socket directory is on /run: recreate it at every boot (a
+  # test VM that is power-cycled keeps its instance).
+  echo "d $SOCKDIR 2750 virtrigaud-signer virtrigaud-agent -" > "/etc/tmpfiles.d/vrtg-signer-$H.conf"
+fi
 # Provisioning marker: the host's URI identity.
 echo "spiffe://$TRUST_DOMAIN/virtrigaud/host/$PROVIDER_NS/$H" > "$AG/host-id.tmp"
 install -m 0600 -o virtrigaud-agent -g virtrigaud-agent "$AG/host-id.tmp" "$AG/host-id"
 rm -f "$AG/host-id.tmp"
+
+if [ "$BUNDLE" = yes ]; then
+  echo "provisioned $H on the bundle's units (host-runtime.sh writes the agent's drop-in for :$P)"
+  exit 0
+fi
 
 # Units: the packaged ones, with the instance's places as flags.
 sed -e "s|^ExecStart=$BIN signer$|ExecStart=$BIN signer --socket $SOCKDIR/signer.sock --key-file $SG/host.key|" \

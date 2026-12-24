@@ -83,7 +83,7 @@ components: two declarations of a component make its manifest invalid.
 A without-upstream bundle declares Cloud Hypervisor too. The host reports it
 missing until you install the two files (see "Install"); no other files will do.
 
-This was tested with the files of a bundle, not on a host installed from one.
+What was tested: see "What was tested" below.
 
 Requirements
 ------------
@@ -154,11 +154,59 @@ check each SHA-256 against it, and install them with the path, mode and owner
 it gives (their directories root:root, mode 0755). The launcher refuses any
 other file.
 
+Then load the units and create the users and directories now, instead of at the
+next boot (skip this if you masked the fragments and units above):
+
+  systemctl daemon-reload
+  systemctl start vrtg-agent-setup.service
+
+Without these two commands and without a reboot, the first enrolment command
+fails because the user virtrigaud-signer does not exist ("unknown user").
+
 The drop-in for multi-user.target makes it start vrtg-vm-shutdown.service and
 vrtg-agent-boot-start.service at the next boot. The second one starts the agent
 only while vrtg-agent.service is enabled, which it is not until you enable it.
 
 Then follow docs/per-host-agent-development.md of the same commit for the
-helper configuration, the trust configuration, enrolment and the units. After
-you install a bundle over an older one, restart the agent and every helper: a
-helper whose own file changed refuses to start a VM until it is restarted.
+helper configuration, the trust configuration, enrolment and the units. The
+programs are not on PATH: run the agent as /usr/lib/virtrigaud/vrtg-agent. To
+run Cloud Hypervisor VMs, two units need a drop-in: vrtg-agent.service, and
+vrtg-vm-shutdown.service, which otherwise stops no VM gracefully at a host
+shutdown (it runs the agent with no executor). The section "Cloud Hypervisor
+executor" of that document gives both, with their flags and directories.
+vrtg-vm-shutdown.service must be active before VMs run: after the drop-in, run
+systemctl daemon-reload and systemctl start vrtg-vm-shutdown.service, then check
+systemctl is-active vrtg-vm-shutdown.service. This has not been tested on a host
+installed from a bundle. After you install a bundle over an older one, restart the
+agent and every helper: a helper whose own file changed refuses to start a VM
+until it is restarted.
+
+Power-off and delete of a running VM go through the vmm helper, so they need it
+to be running. In the one run on a host installed from a bundle, a delete issued
+while the vmm helper was stopped did not complete; this is being fixed.
+
+What was tested
+---------------
+
+Once, on one nested virtual machine (Ubuntu 24.04, Linux 6.8, systemd 255), with
+a bundle of the with-upstream form, the allow-list this bundle's verifier prints
+and the manager's read-only origins:
+
+  - the host became Ready with exactly the files of the bundle;
+  - the lifecycle of a VM: create, power off, power on, delete;
+  - changes to the components: Cloud Hypervisor removed, one byte changed, its
+    mode changed, and the firmware changed each made the host not Ready, and it
+    became Ready again when the file was restored; while it was not Ready,
+    creates and power-ons were held;
+  - stopping the vmm helper made the host not Ready and held creates, but a
+    power-off was not carried out and a delete did not complete (a defect, being
+    fixed);
+  - an upgrade over a running VM, to a bundle in which only the agent and the
+    helper changed: the VM kept running, and the host was Ready after the agent
+    and the helpers were restarted.
+
+Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking; the
+without-upstream form and a system extension; an upgrade that changes the
+launcher or Cloud Hypervisor; a reboot of the host; qcow2 images (this bundle
+supports raw only). This is a development build: nothing here is a claim of
+production readiness or of compliance with any standard.

@@ -22,6 +22,14 @@
 #        $LAB/run/component-allow-list.json; several hosts' lists must be
 #        identical, the hosts running the same build) pinned in the manager's
 #        flags, the manager restarted, ComponentsReady awaited on each HOST.
+# On a host installed from a host bundle (BUNDLE=yes for the scripts before
+# this one) the manifests are the bundle's and the allow-list is the one
+# hack/verify-host-bundle.sh --allow-list prints: use PART=manager with
+# ALLOW_LISTS naming it.
+#
+# ACCEPTED_ORIGINS sets the manager's --host-inventory-accepted-origins (for
+# example read-only, which a host of this script's PART=host or all, whose
+# manifests are in /etc, does not pass). Unset, the manager's flag is kept.
 # Run as root INSIDE A DISPOSABLE TEST VM only, after host-runtime.sh and the
 # enrolment.
 set -euo pipefail
@@ -42,7 +50,21 @@ CH_BIN=$RT/$CH_VERSION/cloud-hypervisor
 CH_FW=$RT/firmware/ch-13b4963ec4/CLOUDHV.fd
 AL=$LAB/run/component-allow-list.json
 mkdir -p "$LAB/run"
+# shellcheck source=../enrolment/host-names.sh
+. "$(cd "$(dirname "$0")" && pwd)/../enrolment/host-names.sh"
+host_names "$H"
 case "$PART" in all|host|manager) ;; *) echo "PART must be all, host or manager" >&2; exit 2 ;; esac
+# On a host installed from a bundle the manifests are the bundle's: this script
+# writes none, and only the manager part, with the allow-list the verifier
+# printed, is allowed.
+if [ "${BUNDLE:-no}" = yes ]; then
+  [ "$PART" = manager ] || { echo "BUNDLE=yes needs PART=manager" >&2; exit 2; }
+  [ -n "${ALLOW_LISTS:-}" ] || { echo "BUNDLE=yes needs ALLOW_LISTS (the allow-list hack/verify-host-bundle.sh --allow-list printed)" >&2; exit 2; }
+fi
+case "${ACCEPTED_ORIGINS:-}" in
+  ''|read-only|writable|read-only,writable|writable,read-only) ;;
+  *) echo "ACCEPTED_ORIGINS must be read-only, writable or both, comma separated" >&2; exit 2 ;;
+esac
 
 if [ "$PART" != manager ]; then
 
@@ -102,7 +124,7 @@ EOF
 chmod 0644 "$AL"
 if [ "$PART" = host ]; then
   # A new collection, with the helpers' new answer.
-  systemctl restart "vrtg-agent-$H"
+  systemctl restart "$AGENT_UNIT"
   log "host part done for $H; allow-list $AL sha256 $(sha256sum "$AL" | cut -d' ' -f1)"
   exit 0
 fi
@@ -125,12 +147,17 @@ for u in $units; do
   sed -i -e 's| --component-allow-list-file=[^ ]*||; s| --component-allow-list-sha256=[^ ]*||' "$U"
   sed -i -e "s|^\(ExecStart=[^ ]*/manager\) |\1 --component-allow-list-file=$AL --component-allow-list-sha256=$PIN |" "$U"
   grep -q -- "--component-allow-list-sha256=$PIN" "$U"
+  if [ -n "${ACCEPTED_ORIGINS:-}" ]; then
+    sed -i -e 's| --host-inventory-accepted-origins=[^ ]*||' "$U"
+    sed -i -e "s|^\(ExecStart=[^ ]*/manager\) |\1 --host-inventory-accepted-origins=$ACCEPTED_ORIGINS |" "$U"
+    grep -q -- "--host-inventory-accepted-origins=$ACCEPTED_ORIGINS " "$U"
+  fi
 done
 systemctl daemon-reload
 # shellcheck disable=SC2086
 systemctl restart $units
 # A new collection, with the helpers' new answer.
-[ "$PART" = manager ] || systemctl restart "vrtg-agent-$H"
+[ "$PART" = manager ] || systemctl restart "$AGENT_UNIT"
 SINCE=$(date +%s)
 log "components declared; allow-list sha256 $PIN"
 

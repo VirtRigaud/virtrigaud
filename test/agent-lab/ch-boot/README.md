@@ -104,7 +104,42 @@ which are the ones the launcher and the units run, pins an allow-list of the
 same digests in the manager's flags, and restarts the helpers, the manager and
 the agent. An earlier version of the script put copies of the files in directory
 system extensions, among them a Cloud Hypervisor in `/usr/bin` that no VM ran.
-The script removes those extensions. This version has not run in a test VM yet.
+The script removes those extensions.
+
+### A host installed from a host bundle
+
+With `BUNDLE=yes` the same scripts run on a host installed from a host bundle:
+no program, runtime file, unit or manifest comes from the lab. Put the manager's
+programs in `$LAB/bin` (`manager`, `provider-cloudhypervisor`, `vrtg`,
+`enrol-lab`), and in place of `host-runtime.sh`, `enrol-online.sh` and
+`components.sh` above:
+
+```sh
+# the allow-list is the one hack/verify-host-bundle.sh --allow-list printed
+# install the bundle as its README says, then:
+export BUNDLE=yes
+./host-runtime.sh h1 9461
+../enrolment/enrol-online.sh h1 9461
+PART=manager ALLOW_LISTS=/path/to/allow-list.json ACCEPTED_ORIGINS=read-only ./components.sh h1
+```
+
+The agent and the signer are then the packaged `vrtg-agent.service` and
+`vrtg-agent-signer.service` with their default directories
+(`../enrolment/host-names.sh`), one instance per machine, and
+`host-runtime.sh` adds drop-ins under `/etc/systemd/system` and a mount unit for the pool. Give
+`evidence.sh` `BUNDLE=yes` too. With `BUNDLE=yes` every script refuses to run unless
+the agent, signer and helper units in use are the bundle's own files in
+`/usr/lib/systemd/system`, and `components.sh` also needs `PART=manager` and `ALLOW_LISTS`. `components.sh` without `PART=manager` writes a
+second set of manifests in `/etc`, which a bundle host refuses
+(`duplicate_declaration`).
+
+These scripts are still written for the lab's own units and directories
+(`vrtg-agent-HOST`, `vrtg-agent-signer-HOST`, `/var/lib/vrtg-agent-HOST`), so
+they do not fit a bundle host: in `ch-boot`, `crash-matrix.sh`, `measure.sh`,
+`network.sh`, `op-audit.sh` and `mh-host.sh`; `../antispoof/antispoof.sh`; and
+in `../enrolment`, `enrol-offline.sh`, `first-cert-stalled.sh`,
+`handshake-faults.sh`, `provider-cert-nouid.sh`, `rekey-expired.sh`,
+`renewal-slow-issuer.sh`, `revoke-latency.sh` and `watch-renewal.sh`.
 
 `workload.sh` serves the image on `127.0.0.1` from a sandboxed
 `python3 http.server` (nothing is downloaded), and creates the VMClass (1 vCPU,

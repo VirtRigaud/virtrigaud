@@ -5,6 +5,51 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-24 12:00] - Host bundle: documentation from the first run on a host installed from one (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `packaging/host-bundle/README`: Install now runs `systemctl daemon-reload` and `systemctl start vrtg-agent-setup.service`, so the users exist before the first enrolment command; says that the programs are not on `PATH`; and replaces "not tested on a host installed from one" with what was and was not tested.
+- `docs/per-host-agent-development.md`: the full path `/usr/lib/virtrigaud/vrtg-agent` in the enrolment and pool commands; the agent's drop-in for `--executor cloudhypervisor` (flags, `RuntimeDirectory*`, `ReadWritePaths` of the pool); the pool manager and its administration socket are started by the agent with a storage executor; power-off and delete of a running VM need the `vmm` helper; what is known about serial output across an agent stop or restart (it depends on systemd's file descriptor store; a restart kept it on systemd 255); a `jq` command to merge two allow-lists, for step 1 of changing the components of a host; and what was tested on a host installed from a bundle.
+- `docs/per-host-agent-development.md`, `packaging/host-bundle/README`: the drop-in for `vrtg-vm-shutdown.service` (its `ExecStop=` has no executor in the packaged unit, so guests are not stopped gracefully at a host shutdown), that the service must be active before VMs run, and how to check it; marked untested on a bundle host.
+- `docs/per-host-agent-development.md`: the `jq` merge of two allow-lists takes exactly two version 1 files and fails otherwise, writes to a new file, and the relaxed list goes to a second named file that is the one to pin; the recovery times of the component-change tests now give the whole range of six changes.
+- `docs/per-host-agent-development.md`: corrects the claim that an explicit `systemctl restart` of the agent empties the file descriptor store of the serial pipes. The packaged unit's own comment says the same and is not changed here.
+
+### Why
+The first run on a host installed from a bundle needed steps the README and the guide left out, and two statements (the pool manager, serial output) did not match the code and that run.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
+## [2026-12-24 09:00] - Agent lab: run the scripts on a host installed from a host bundle (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `test/agent-lab/enrolment/host-names.sh`: where the agent instance of a lab host lives. `BUNDLE=yes` names the packaged units and directories.
+- `test/agent-lab/ch-boot/components.sh`: `ACCEPTED_ORIGINS` sets the manager's `--host-inventory-accepted-origins`.
+
+### Changed
+- `test/agent-lab/enrolment/host-provision.sh`, `test/agent-lab/enrolment/enrol-online.sh`, `test/agent-lab/ch-boot/host-runtime.sh`, `test/agent-lab/ch-boot/components.sh`, `test/agent-lab/ch-boot/evidence.sh`: with `BUNDLE=yes` they install no program, runtime file, unit or manifest, and use the ones of the host bundle. Without it nothing changes.
+- `test/agent-lab/enrolment/host-names.sh`: `host_names` refuses a HOST that is not letters, numbers, `.`, `_` or `-`, and a `BUNDLE` that is not `yes` or `no`, so a typo cannot make a script install over the bundle's programs.
+- `test/agent-lab/ch-boot/components.sh`: `ACCEPTED_ORIGINS` must be `read-only`, `writable` or both, because it goes into a `sed` command, and is checked before anything is edited; `BUNDLE=yes` needs `PART=manager` and `ALLOW_LISTS`.
+- `test/agent-lab/enrolment/host-names.sh`: with `BUNDLE=yes` the agent, signer and helper units in use must be the bundle's files in `/usr/lib/systemd/system`.
+- `test/agent-lab/ch-boot/evidence.sh`: stops when `host_names` refuses.
+- `test/agent-lab/ch-boot/README.md`: the steps for a host installed from a bundle, and which scripts still expect the lab's own unit names.
+
+### Why
+The lab scripts replaced the programs and units of a host with their own copies, so a host installed from the bundle could not be tested with them.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
+Test scripts and their README only; no product code changes.
+
 ## [2026-12-23 23:00] - Host bundle: a manifest for Cloud Hypervisor, and the manager's allow-list (development builds)
 **Author:** @wrkode (William Rizzo)
 

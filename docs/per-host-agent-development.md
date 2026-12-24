@@ -1687,9 +1687,18 @@ A **pool** is the root of a mounted XFS or ext4 filesystem that will hold the
 image cache and the per-VM disk bindings. Pools are handled by
 `internal/agent/storage/pool`, part of the development build only (a release
 binary links neither it nor `internal/agent/storage/fsx`), and Linux-only.
-The agent does not start the pool manager or its admin socket yet: that comes
-with the first executor that keeps storage records. Until then the package
-and the `vrtg-agent pool` command exist and are tested on their own.
+With `--executor fakestorage` or `--executor cloudhypervisor`
+([`agentStorage.start`](../internal/agent/daemon/storage_dev.go)) the agent
+starts the pool manager and its administration socket, by default
+`/run/virtrigaud-agent/admin.sock` (the storage configuration's `adminSocket`
+changes it). If the socket cannot be bound the agent logs `the pool
+administration socket is not available` and keeps running, and then
+`vrtg-agent pool` cannot reach it. The unit it runs in needs a runtime
+directory for the socket (see
+[the agent's unit for this executor](#cloud-hypervisor-executor-development-builds)).
+With any other executor no pool manager runs. A pool is still registered by
+hand with `vrtg-agent pool register` (below), as root, with the agent's full
+path `/usr/lib/virtrigaud/vrtg-agent`, which is not on `PATH`.
 
 **Path resolution.** Every path under a pool, and under the agent's state
 directory, is resolved relative to an open directory descriptor with
@@ -1761,7 +1770,7 @@ the agent's user):
 
 ```sh
 # as root on the host, against the running agent
-vrtg-agent pool register --name pool-a --path /srv/pool-a
+/usr/lib/virtrigaud/vrtg-agent pool register --name pool-a --path /srv/pool-a
 ```
 
 The name and path must be a pool listed in the agent's configuration. The
@@ -1883,7 +1892,7 @@ to the pool record. It stays across restarts until an operator acknowledges
 it:
 
 ```sh
-vrtg-agent pool ack-fault --name pool-a
+/usr/lib/virtrigaud/vrtg-agent pool ack-fault --name pool-a
 ```
 
 The acknowledgement checks the pool's identity again, fsyncs the root, and
@@ -1955,7 +1964,7 @@ refused until `ack-fault`, then run again to finish.
 restored filesystem) or an invalid or changed marker:
 
 ```sh
-vrtg-agent pool reregister --name pool-a --i-understand-ops-become-lost
+/usr/lib/virtrigaud/vrtg-agent pool reregister --name pool-a --i-understand-ops-become-lost
 ```
 
 It keeps the pool UUID, records the current identity, holds every unfinished
@@ -2003,7 +2012,7 @@ or clone of a pool on the pool's host while the agent may start: every copy is
 lost, finds a pool it has no record of (`NOT_REGISTERED`, `foreign_store`):
 
 ```sh
-vrtg-agent pool adopt --name pool-a --purge
+/usr/lib/virtrigaud/vrtg-agent pool adopt --name pool-a --purge
 ```
 
 Everything on the pool goes to the trash, under one recorded purge operation
@@ -3185,6 +3194,108 @@ own uid must not be inside the VM uid range. The other members are
 optional and show their defaults. The section sits beside the other members
 of the storage configuration file.
 
+**The agent's unit for this executor.** The packaged `vrtg-agent.service`
+runs `vrtg-agent run` with no executor. A drop-in selects the executor, and
+gives the unit the two things its `ProtectSystem=strict` otherwise withholds:
+a writable runtime directory under `/run` and write access to each pool. For
+one pool at `/srv/vrtg/pool-a` (a mount unit named
+`srv-vrtg-pool\x2da.mount`; use `systemd-escape -p --suffix=mount <path>` for
+yours),
+`/etc/systemd/system/vrtg-agent.service.d/cloudhypervisor.conf`:
+
+```ini
+[Unit]
+After=srv-vrtg-pool\x2da.mount
+
+[Service]
+ExecStart=
+ExecStart=/usr/lib/virtrigaud/vrtg-agent run --executor cloudhypervisor --dev-storage-config /etc/virtrigaud/storage.json --dev-host-helper storage
+RuntimeDirectory=virtrigaud-agent
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/srv/vrtg/pool-a
+```
+
+Then `systemctl daemon-reload` and `systemctl restart vrtg-agent.service`.
+
+- The empty `ExecStart=` clears the packaged command line; without it systemd
+  refuses a second one. The three flags are the ones the executor needs (see
+  above). The other flags keep the defaults of the packaged layout (state
+  directory `/var/lib/virtrigaud-agent`, signer socket
+  `/run/virtrigaud-signer/signer.sock`, signer key file
+  `/var/lib/virtrigaud-signer/host.key`, listen address `:9460`;
+  [`internal/agent/config`](../internal/agent/config/config.go)). Add
+  `--listen-address` to serve another port.
+- `RuntimeDirectory=virtrigaud-agent` makes `/run/virtrigaud-agent`, owned by
+  the agent's user. The executor's runtime directory (`cloudHypervisor.runtimeDir`,
+  default `/run/virtrigaud-agent/ch`) and the pool administration socket
+  (`/run/virtrigaud-agent/admin.sock`) live in it. The executor's directory
+  must be private (`0700`), so keep `RuntimeDirectoryMode=0700`.
+- `RuntimeDirectoryPreserve=yes` keeps the directory when the agent stops, so
+  a running VMM's API socket and serial file are still there after an agent
+  restart.
+- `ReadWritePaths=` lists each pool's mount point and nothing else: the agent
+  reads and writes the pool directly, and every other path stays read-only. The
+  two helper units that touch the pool (`vrtg-helper-fs.service` and
+  `vrtg-helper-vmm.service`) need the same line in their own drop-ins (see
+  [Filesystem role](#filesystem-role) and
+  [VM leaves and VMMs](#vm-leaves-and-vmms-development-builds)), and
+  `/etc/virtrigaud/helper.json` and the storage configuration must name the pool
+  (see [Units and configuration](#units-and-configuration) and
+  [Storage pools](#storage-pools-development-builds)).
+- No capability, device or system call setting of the packaged unit is
+  relaxed.
+
+This drop-in is what ran in the first test of a host installed from
+a bundle (with `--listen-address :9461` and the packaged paths written out; the
+packaged defaults are the same paths).
+
+**The unit that stops VMs at host shutdown needs a drop-in too.** The packaged
+`vrtg-vm-shutdown.service` runs `vrtg-agent shutdown-vms` with no flags, so its
+executor is `none`, which has no VM to stop
+([`StopAll`](../internal/agent/executor/none/none.go)): at a host shutdown the
+guests would not be stopped gracefully, only killed when the VM scope stops.
+`shutdown-vms` takes the same flags as `run`
+([`shutdownCommand`](../cmd/vrtg-agent/shutdown.go)), and with
+`--executor cloudhypervisor` the flag check requires `--dev-storage-config` and
+`--dev-host-helper storage` as well (it asks no helper at shutdown, but it
+refuses the flags without them). `/etc/systemd/system/vrtg-vm-shutdown.service.d/cloudhypervisor.conf`:
+
+```ini
+[Service]
+ExecStop=
+ExecStop=/usr/lib/virtrigaud/vrtg-agent shutdown-vms --executor cloudhypervisor --dev-storage-config /etc/virtrigaud/storage.json --dev-host-helper storage
+```
+
+The packaged unit already has write access to the agent's state directory and
+runs as the agent's user; the drop-in changes nothing else. The service must be
+active before any VM runs, because a oneshot unit with `RemainAfterExit=yes`
+runs its `ExecStop=` only when it is active at the shutdown. After the drop-in,
+without a reboot:
+
+```bash
+systemctl daemon-reload
+systemctl start vrtg-vm-shutdown.service
+```
+
+Check, before you start a VM and after every change of the storage
+configuration, that the unit is active and carries the flags:
+
+```bash
+systemctl is-active vrtg-vm-shutdown.service
+systemctl show -p ExecStop --value vrtg-vm-shutdown.service
+```
+
+`active`, and an `ExecStop` line whose `argv[]` has `--executor
+cloudhypervisor`, is what to expect. Neither starting the unit nor a
+maintenance stop of it stops a VM (the unit has no `ExecStart=`, and
+`shutdown-vms` stops VMs only while the host is shutting down). The log line `every VM stopped for the host shutdown`
+is not a check that the guests were stopped (it is also logged with executor
+`none`). This drop-in has not been tested on a host installed from a bundle;
+the same unit and flags are used by the lab's multi-host scripts. A shutdown
+of the host with a VM running, to see the guest stop before the VM scope does,
+is the check that has not been made.
+
 **The VMM interface.** The executor never starts or signals a process
 itself. It calls a narrow interface, which the agent wires to the host
 helpers' VM leaves and VM spawns:
@@ -3532,12 +3643,25 @@ The flag belongs to the open file description the VMM holds, so a VMM could
 clear it; that only lets its own writes block on a full pipe, stalling
 itself and no one else.
 
-An explicit `systemctl stop` or `systemctl restart` of the agent empties the
-store, and the running VMMs' writes then fail with `EPIPE` as without it.
-The packaged unit supports systemd 252 and later, so it does not set
-`FileDescriptorStorePreserve=`, which systemd 254 added. On a host with
-systemd 254 or later, a drop-in keeps the store across explicit stops and
-restarts too:
+Whether the store survives a stop of the agent is systemd's rule, not the
+agent's. The systemd manual says the store is closed when the service is fully
+stopped and no job is queued or running for it, and, from systemd 254, that
+`FileDescriptorStorePreserve=` changes this (default `restart`: kept while the
+unit is active or restarting, or a job is queued for it). What is known:
+
+- An automatic restart (`Restart=`) keeps the store. This is what the unit's
+  `FileDescriptorStoreMax=` is for.
+- `systemctl restart vrtg-agent.service` kept it in the one test of it, on
+  systemd 255: the serial file of a running VM went on growing across the
+  restart. Other systemd versions were not tested.
+- `systemctl stop` leaves the unit stopped with no job, so by the manual the
+  store is closed then. Not tested. After it, a running VMM's serial and log
+  writes fail with `EPIPE` as without the store, and what it writes until its
+  next launch is lost.
+
+Do not rely on serial output surviving a stop or a restart of the agent. On
+systemd 254 or later a drop-in keeps the store across a stop as well (it stays
+until the unit is removed from memory); it has not been tested either:
 
 ```ini
 # /etc/systemd/system/vrtg-agent.service.d/fdstore-preserve.conf
@@ -3594,9 +3718,11 @@ even after the step's deadline, bounded by 10 s.
 - A VM found running after an agent restart is taken as booted: there is no
   durable record that a boot was still waiting for its lock confirmation
   (closing that needs re-probing the VMM's locks, or a kill and relaunch).
-- The serial pipe's read end lives in the agent: after an agent restart a
-  running VMM's serial output is no longer captured (its writes fail) until
-  the VM's next start.
+- The serial pipe's read end is kept in systemd's file descriptor store, not
+  only in the agent: whether a running VMM's serial output is still captured
+  after an agent stop or restart depends on systemd (see **Serial output**
+  above). A VMM's output is lost whenever the store is closed, until the VM's
+  next start.
 - A guest that does not answer the power button within the executor's
   power-off wait (60 s) is ended with `vmm.shutdown` at a host shutdown: the
   host's shutdown does not stall, but that guest is not stopped cleanly.
@@ -4752,6 +4878,65 @@ one build only, so change the managers first and the hosts one at a time:
    agent remain, leave `virtrigaud-helper` and `virtrigaud-launcher` out of
    `required`, which that output includes: such an agent may not report them
    ready.
+
+   Concatenating two allow-lists does not work: the manager refuses repeated
+   entries, so `cloud-hypervisor` `55.0` may appear once. Each input must be
+   one allow-list that the verifier printed or that a manager already has in
+   force (version 1, one document in the file). To merge the list the managers
+   have (`old.json`) with the one printed for the new bundle (`new.json`) with
+   `jq` (tested with 1.7), into a new file:
+
+   ```bash
+   jq -n --slurpfile a old.json --slurpfile b new.json '
+     def one(l): if (l | length) != 1
+       then error("each input must be exactly one allow-list") else l[0] end;
+     def check:
+       if type == "object" and keys == ["components","required","version"] and .version == 1
+          and all(.components[]; keys == ["alternatives","name","version"])
+          and ((.components | map([.name, .version])) | length)
+              == ((.components | map([.name, .version])) | unique | length)
+       then . else error("not a version 1 allow-list without repeated entries") end;
+     ([one($a), one($b)] | map(check)) as $in
+     | { version: 1,
+         required: ($in | map(.required) | add | unique),
+         components: (
+           $in | map(.components[]) | group_by([.name, .version])
+           | map({ name: .[0].name, version: .[0].version,
+                   alternatives: (map(.alternatives[]) | unique) }) ) }
+   ' > allow-list.json.new && mv allow-list.json.new allow-list.json
+   ```
+
+   It fails (exit 5, nothing written to `allow-list.json`; delete the empty
+   `allow-list.json.new`) when an input is empty, holds two documents (two lists
+   pasted into one file), has another `version`, has a field the manager does
+   not know at the top level or in a component, or repeats a name and version.
+   It does not check digests or the rest of an entry: that is why the inputs
+   must be ones the verifier or a manager already accepted.
+
+   Entries with the same name and version become one entry with the
+   alternatives of both, identical alternatives once; entries of different
+   versions stay separate (the agent, helper and launcher carry the bundle's
+   version, so their old and new entries stay apart); `required` is the union.
+   To leave the helper and the launcher out of `required` while older agents
+   remain, write a second file and use that one from here on:
+
+   ```bash
+   jq '.required -= ["virtrigaud-helper","virtrigaud-launcher"]' allow-list.json > allow-list-relaxed.json
+   ```
+
+   The files of both commands were accepted by the manager's parser
+   ([`hostinventory.Parse`](../internal/hostinventory/allowlist.go)) for the
+   allow-lists of two bundles of different versions (other agent and helper,
+   same Cloud Hypervisor), and merging a list with itself gave the same list.
+   The command was also run with an empty input, an input of version 2, an
+   input with an unknown field, one with a repeated entry, and two lists in one
+   file: each failed with exit 5 and no output. The manager reads the file once,
+   at start, so compute the pin of the file you give it (`sha256sum
+   allow-list-relaxed.json`, or `allow-list.json` if you did not relax it),
+   restart the manager with both flags and read its log: `Component allow-list
+   loaded` with that SHA-256 means it is in force, `The component allow-list is
+   not in force` means it was refused (see
+   [the manager page](host-inventory-manager.md#the-component-allow-list)).
 2. On each host, install the new files **with their manifests**. Remove a
    manifest in `/etc/virtrigaud/host-components.d/` that declares the same
    component as one in the read-only directory: two declarations are
@@ -4783,7 +4968,9 @@ A manager that does not know the new allow-list entries still verifies the
 report of a new agent, because the signed format and its values did not change;
 it keeps the host not ready. An older agent keeps reporting as before and is
 judged by the old entries. While a host is not ready it gets no new VM, and
-creates and power-on are held; power-off and delete are not.
+creates and power-on are held; power-off and delete are not held by the
+manager, but the agent needs the `vmm` helper for both (see
+[Host bundle](#host-bundle-development-builds)).
 
 ## Host helpers (development builds)
 
@@ -6653,9 +6840,9 @@ host moves to an answer key only through a new enrolment (a re-key,
 
 ```console
 # as virtrigaud-answer-signer: make the key, write its public half
-$ vrtg-agent answer-signer keygen --public-key-out /run/virtrigaud-answer-signer/answer.pub
+$ /usr/lib/virtrigaud/vrtg-agent answer-signer keygen --public-key-out /run/virtrigaud-answer-signer/answer.pub
 # start vrtg-agent-answer-signer.service, then, as the signer's user, for the new record:
-$ vrtg-agent enroll csr --uris-file uris --answer-public-key-file /run/virtrigaud-answer-signer/answer.pub --out host.csr
+$ /usr/lib/virtrigaud/vrtg-agent enroll csr --uris-file uris --answer-public-key-file /run/virtrigaud-answer-signer/answer.pub --out host.csr
 ```
 
 The re-key retires the old enrolment through the existing re-key flow (its
@@ -7244,7 +7431,17 @@ condition, and with it `Ready`, is `True` only when the manager's
 [allow-list](host-inventory-manager.md#the-component-allow-list) has them too.
 Until then the scheduler places no VM on the host, and the manager holds the
 create and the power-on of every VM bound to it (`WaitingForHostReady`).
-Power-off, delete and orphan-on-delete are not held.
+Power-off, delete and orphan-on-delete are not held: the manager sends them
+([gate](../internal/controller/virtualmachine_host_ready_gate.go)). The agent
+can carry out a power-off or a delete of a running VM only through the `vmm`
+host helper: both look for the VM's VMM with `SCAN_VMM` and end it with
+`KILL_LEAF` ([`chVMM`](../internal/agent/daemon/chvmm_dev.go)). While that
+helper cannot be reached, such a power-off is not carried out and the first
+step of such a delete (`stop`) fails. In the
+first run on a host installed from a bundle, a delete issued with the helper's
+socket stopped ended `OutcomeUnknown` (`probe_error`) and did not complete
+while the run waited, and the helper's return did not finish it. That is a
+defect that is being fixed, not behaviour to rely on or to plan around.
 
 Print the allow-list from the bundle, not from a host. A manager that gets it
 trusts whoever built the bundle, because the verifier cannot tell who did: for a
@@ -7278,7 +7475,34 @@ for the order of an upgrade, see
 CI installs the files of a bundle in a directory and runs the agent's collector
 and the manager's readiness check on them, with the printed allow-list; a changed
 byte in any of the files makes the host not ready. The host helper's answer is
-simulated there. This has not been tried on a host installed from a bundle.
+simulated there.
+
+**What was tested on a host.** Once, on one nested virtual machine (Ubuntu
+24.04, Linux 6.8, systemd 255), with the tarball form that includes upstream, the
+printed allow-list and `--host-inventory-accepted-origins=read-only`:
+
+- Readiness: the host became Ready with exactly the bundle's files.
+- The lifecycle of a VM: create, power off, power on and delete.
+- Changes to components: Cloud Hypervisor removed, one byte changed, its mode
+  changed, or the firmware changed each made the host not Ready, and it was
+  Ready again after the file was restored. Over six such changes it took 23 to
+  81 seconds to turn not Ready and 22 to 79 seconds to be Ready again; the two
+  slowest cases (78 and 81 seconds to turn not Ready) were in the run that
+  tested power-on, a mode change. While it was not Ready, creates and
+  power-ons were held, as above.
+- Stopping the `vmm` helper's socket made the host not Ready and held creates.
+  A power-off was then not carried out and a delete did not complete (see
+  [above](#host-bundle-development-builds)). This failed in that run and is
+  being fixed.
+- An upgrade with a VM running, to a bundle in which only the agent and the
+  helper changed: the VM kept running (the same process), and the host was
+  Ready after the agent and the helpers were restarted.
+
+Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking; the
+without-upstream form and a system extension; an upgrade that changes the
+launcher or Cloud Hypervisor; a reboot of the host. The numbers are from one
+run and are not limits or promises. This is a development build and makes no
+claim of production readiness or of compliance.
 
 **Raw images only.** The bundle holds no qemu-img, and its launcher carries no
 qemu-img digest, so it refuses every qemu-img, including one you build later.
@@ -7356,6 +7580,10 @@ are free before you extract it (`getent passwd 564 565 566 567; getent group
 564 565 566 567` prints nothing). The bundle's `README` lists the links and
 masked units that keep a boot from creating them.
 
+To have them now, without a reboot, run `systemctl daemon-reload` and
+`systemctl start vrtg-agent-setup.service`. Without that, the first enrolment
+step (`sudo -u virtrigaud-signer ...`) fails with `unknown user`.
+
 Extracting the bundle enables no unit. The `multi-user.target` drop-in still
 makes the host start `vrtg-vm-shutdown.service` and
 `vrtg-agent-boot-start.service` at the next boot; the second starts the agent
@@ -7375,6 +7603,10 @@ the agent's floor of Linux 6.8 (`KernelTooOld`; see
 [Supported host kernels](#supported-host-kernels)): a host the agent would
 refuse to start on gets no key, request or certificate.
 
+`vrtg-agent` is not on the `PATH` of a host installed from the bundle. The
+commands below use its full path, `/usr/lib/virtrigaud/vrtg-agent`, which is
+also where the packaged units run it.
+
 Enrolment needs two users, because the host private key belongs to the signer's user
 and the agent's user must never read it, and it needs an administrator of the
 manager side (see [`host-agent-enrolment.md`](host-agent-enrolment.md)):
@@ -7387,7 +7619,7 @@ manager side (see [`host-agent-enrolment.md`](host-agent-enrolment.md)):
    when there is none and writes the request:
 
    ```
-   sudo -u virtrigaud-signer vrtg-agent enroll csr \
+   sudo -u virtrigaud-signer /usr/lib/virtrigaud/vrtg-agent enroll csr \
        --uri spiffe://<td>/virtrigaud/host/<ns>/<name> \
        --uri spiffe://<td>/virtrigaud/record/enrolment/<hex> \
        --uri spiffe://<td>/virtrigaud/record/provider/<uid> \
@@ -7438,7 +7670,7 @@ manager side (see [`host-agent-enrolment.md`](host-agent-enrolment.md)):
 5. **`vrtg-agent enroll install`, as the agent's user:**
 
    ```
-   sudo -u virtrigaud-agent vrtg-agent enroll install --csr /run/vrtg-enrol/host.csr \
+   sudo -u virtrigaud-agent /usr/lib/virtrigaud/vrtg-agent enroll install --csr /run/vrtg-enrol/host.csr \
        --certificate /run/vrtg-enrol/host-cert.pem --uris-file /run/vrtg-enrol/request-uris
    ```
 

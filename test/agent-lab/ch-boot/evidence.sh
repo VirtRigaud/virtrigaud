@@ -20,7 +20,10 @@ PROVIDER_NS=${PROVIDER_NS:-infra}
 H=${H:-h1}
 K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
 RT=/run/virtrigaud-agent/ch
-STATE=/var/lib/vrtg-agent-$H/cloudhypervisor-executor
+# shellcheck source=../enrolment/host-names.sh
+. "$(cd "$(dirname "$0")" && pwd)/../enrolment/host-names.sh"
+host_names "$H" || exit 2
+STATE=$AG/cloudhypervisor-executor
 POOL=/srv/vrtg/pool-a
 SCOPE=/sys/fs/cgroup/vrtg.slice/vrtg-vms.scope
 mkdir -p "$OUT"
