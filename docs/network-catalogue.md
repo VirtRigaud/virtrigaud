@@ -817,7 +817,8 @@ verified report shows it can carry the authorisation, the operation goes
 ahead. During the wait a Delete of the VM supersedes a waiting power-on or
 restart (it is never delivered) and the signed Delete follows; a waiting
 Create is not superseded (as for any Create in flight), and
-`virtrigaud.io/force-delete=true` releases the VM. A waiting power-on whose
+`virtrigaud.io/force-delete=true` releases the VM, with the bounds of
+[operation-grants-manager.md](operation-grants-manager.md) while the report is awaited. A waiting power-on whose
 host signed it holds no record of it is superseded once the spec no longer
 asks the VM to run. The wait is bounded: after one hour from
 when `NetworkAuthorized` became `HostCannotEnforce`, the operation is held

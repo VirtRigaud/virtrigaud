@@ -582,7 +582,7 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 // current verified report of the host, g.hostReportPending) is none of
 // these: nothing is sent, and the attempt waits for the report
 // (waitForHostNetworkReport), a hold a Delete supersedes (a PowerOn or
-// Reboot) and force-delete releases. A PowerOn the spec no longer asks for
+// Reboot) and force-delete releases at its bound (forceHeld). A PowerOn the spec no longer asks for
 // is superseded instead (supersedeForPowerChange), as it would be after the
 // gate, but only when sent is false: sent is true when this reconcile
 // already delivered the attempt, and driveSigned then decides the gate
@@ -700,7 +700,7 @@ func (r *VirtualMachineReconciler) storedNetworkRefusal(ctx context.Context, vm 
 // capability again) is not a refusal of the stored authorisation: the
 // attempt is neither adopted nor delivered, and waits for the report
 // (waitForHostNetworkReport), a hold a Delete supersedes (a PowerOn or
-// Reboot) and force-delete releases, as for the hold above.
+// Reboot) and force-delete releases at its bound (forceHeld).
 func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
 	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
@@ -756,7 +756,7 @@ const hostReportWaitBound = sentAttemptDeadline
 // NetworkAuthorized (HostCannotEnforce); Ready is
 // False/WaitingForHostReport, a hold that never makes the VM Failed, that a
 // Delete supersedes (a PowerOn or Reboot, supersedableHoldReasons) and that
-// force-delete releases. After hostReportWaitBound the hold is
+// force-delete releases at its bound (forceHeld). After hostReportWaitBound the hold is
 // OperationOutcomeUnknown instead (the VM is Failed), still decided again
 // on every reconcile, so a host that reports again ends it.
 func (r *VirtualMachineReconciler) waitForHostNetworkReport(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,

@@ -31,6 +31,27 @@ A manager restart while a host still ran an operation of a deleted VM left the g
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-25 20:00] - A missed host answer no longer releases a force-deleted VM (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_force_hold.go`: `virtrigaud.io/force-delete=true` no longer releases a VM because one answer of its host could not be used, for example a poll that overlapped the host's heartbeat, a dropped connection or a restarted agent. It waits as if the host had answered that the operation still runs. Every hold now waits unless it is listed as one the manager cannot resolve by asking again.
+- `internal/controller/virtualmachine_operation_identity.go`, `internal/controller/virtualmachine_controller.go`: the same for a Delete that could not be sent yet or was not performed, and while the Provider is unavailable. A power operation in the way of the Delete is superseded under a force-delete too, so the signed Delete is sent.
+- `internal/controller/virtualmachine_force_executing.go`: the Ready condition of a waiting force-delete keeps its reason, text and release time through missed answers.
+
+### Changed
+- A force-delete on a host that is gone is no longer immediate. It releases the VM once the Host's `AgentAnswerVerified` condition has not been `True` for 20 minutes. `orphan-on-delete` stays immediate.
+- `docs/operation-grants-manager.md`, `docs/network-catalogue.md`, `docs/fencing-recovery-requests.md`, `docs/vm-provider-binding.md`: which holds release at once, which wait, for how long, and the price.
+
+### Why
+In a lab run a VM was released 11 minutes after its Delete was delivered instead of the announced 20. With a Create still running, the same race would have left a running guest nobody manages.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-25 18:00] - Agent: release of a stopped operation of a gone VM (development builds)
 **Author:** @wrkode (William Rizzo)
 

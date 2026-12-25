@@ -244,6 +244,7 @@ func TestForceDelete_DeleteNotSentYet(t *testing.T) {
 		stub := newIdentityStub()
 		r, req := createdIdentityVM(t, stub)
 		// The host's last verified answer is too old to sign a Delete for.
+		r.HostAnswers.Now = func() time.Time { return time.Now().Add(hostAnswerTTL + time.Minute) }
 		setClock(r, hostAnswerTTL+time.Minute)
 		markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
 		reconcileN(t, r, req, 1)
@@ -255,7 +256,7 @@ func TestForceDelete_DeleteNotSentYet(t *testing.T) {
 	}
 	t.Run("sent once it can be", func(t *testing.T) {
 		r, stub, req := world(t)
-		r.clock = nil
+		r.clock, r.HostAnswers.Now = nil, nil
 		reconcileN(t, r, req, 2)
 		assert.Equal(t, 1, countKind(stub, contracts.OperationKindDelete))
 		assert.True(t, vmGone(t, r))
