@@ -423,10 +423,12 @@ func TestAdoptionNetworkGate_CreateWaitsThenAdopted(t *testing.T) {
 	assert.Equal(t, a.OpID, hex.EncodeToString(sends[len(sends)-1].Identity.OpID), "the same op_id")
 }
 
-// TestAdoptionNetworkGate_ForceDeleteReleasesWaitingCreate: force-delete
-// releases a VM whose Create waits for its host's network report, without
-// adopting or delivering the Create.
-func TestAdoptionNetworkGate_ForceDeleteReleasesWaitingCreate(t *testing.T) {
+// TestAdoptionNetworkGate_ForceDeleteWaitsWithCreate: a force-delete waits
+// with a VM whose Create waits for its host's network report (the Create goes
+// on once the host reports, and would leave a guest nobody manages), says
+// until when, and releases it when the wait for the report has lasted its own
+// bound, without adopting or delivering the Create.
+func TestAdoptionNetworkGate_ForceDeleteWaitsWithCreate(t *testing.T) {
 	r, stub, req := createAdoptionWorld(t)
 	a := findAttempt(idVM(t, r), contracts.OperationKindCreate)
 	setHostAgentAPI(t, r, 0, time.Time{})
@@ -435,6 +437,13 @@ func TestAdoptionNetworkGate_ForceDeleteReleasesWaitingCreate(t *testing.T) {
 
 	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
 	reconcileN(t, r, req, 2)
+	require.False(t, vmGone(t, r))
+	vm := idVM(t, r)
+	assert.Contains(t, readyMsg(vm), forceDeleteAnnotation+"=true is set")
+	reconcileN(t, r, req, 1)
+	assert.Equal(t, vm.ResourceVersion, idVM(t, r).ResourceVersion, "an unchanged wait writes nothing")
+	setClock(r, hostReportWaitBound+time.Minute)
+	reconcileN(t, r, req, 1)
 	assert.True(t, vmGone(t, r), "force-delete releases it")
 	assert.Equal(t, 1, countKind(stub, contracts.OperationKindCreate), "never adopted or delivered again")
 }

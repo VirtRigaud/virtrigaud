@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,8 +102,9 @@ func TestIdentityDelete_ForceWaitsForTheTermToTakeOver(t *testing.T) {
 
 // A new manager term starts with a force-delete already set and an old
 // delivery, and cannot use the host's answers yet. While the Host reports
-// that its agent answers, the VM is kept, and says why; a host that does not
-// answer is released as ever, and so is orphan-on-delete.
+// that its agent answers, the VM is kept, and says why. A host that does not
+// answer never lets the term take over: the VM is released once that has
+// lasted ForceReleaseHostGoneAfter. Orphan-on-delete never waits.
 func TestIdentityDelete_ForceWaitsForTheTermWhileHeld(t *testing.T) {
 	world := func(t *testing.T, answers metav1.ConditionStatus) (*VirtualMachineReconciler, ctrl.Request) {
 		stub := runningStub(contracts.OperationKindDelete)
@@ -130,6 +132,11 @@ func TestIdentityDelete_ForceWaitsForTheTermWhileHeld(t *testing.T) {
 	})
 	t.Run("the host does not answer", func(t *testing.T) {
 		r, req := world(t, metav1.ConditionUnknown)
+		reconcileN(t, r, req, 1)
+		require.False(t, vmGone(t, r), "silent since the condition's last transition only")
+		assert.Contains(t, readyMsg(idVM(t, r)), "No answer of its host verifies since ")
+		hostSilent(t, r, time.Now().Add(2*ForceReleaseDeleteAfter-ForceReleaseHostGoneAfter-time.Minute))
+		setClock(r, 2*ForceReleaseDeleteAfter+hostAnswerTTL+time.Second)
 		reconcileN(t, r, req, 1)
 		assert.True(t, vmGone(t, r))
 	})

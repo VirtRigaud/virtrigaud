@@ -233,7 +233,7 @@ func TestIdentityDelete_ForceReleasesBehindAStuckOperation(t *testing.T) {
 		reconcileN(t, r, req, 2)
 		require.False(t, vmGone(t, r), "not before the bound")
 		assert.Contains(t, readyMsg(idVM(t, r)),
-			"it is honoured at "+since.Add(ForceReleaseHostDownAfter).UTC().Format(time.RFC3339)+", if")
+			"it is honoured at "+since.Add(ForceReleaseHostDownAfter).UTC().Format(time.RFC3339)+", unless")
 		setClock(r, downAfter+ForceReleaseHostDownAfter+time.Second)
 		reconcileN(t, r, req, 1)
 		assert.True(t, vmGone(t, r))

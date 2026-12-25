@@ -630,6 +630,9 @@ func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm
 	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != reason || c.Message != msg {
 		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
 	}
+	// Nothing of the Create is at the host by its own signed word, and the
+	// manager never delivers it again.
+	forceHoldOf(ctx).setDefinite()
 	return stepHeld, r.holdOperation(ctx, vm, reason, msg, operationHoldRecheckInterval), true, nil
 }
 
@@ -780,7 +783,8 @@ func (r *VirtualMachineReconciler) waitForHostNetworkReport(ctx context.Context,
 	}
 	log.FromContext(ctx).Info("Not delivering the attempt yet: its host has no current verified network report",
 		"kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)
-	msg := fmt.Sprintf(msgNetworkHostReportPending, a.Kind, a.Attempt, a.HostID, g.decision.Message)
+	msg := fmt.Sprintf(msgNetworkHostReportPending, a.Kind, a.Attempt, a.HostID, g.decision.Message) +
+		forceHoldOf(ctx).note(ctx, vm, k8s.ReasonWaitingForHostReport)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonWaitingForHostReport, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return stepHeld, ctrl.Result{RequeueAfter: networkHostRetryInterval}
