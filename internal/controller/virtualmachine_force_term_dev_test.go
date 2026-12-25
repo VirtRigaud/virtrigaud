@@ -246,3 +246,39 @@ func TestIdentityDelete_PowerOperationIsNotSupersededBeforeTheTakeover(t *testin
 		})
 	}
 }
+
+// The same for a PowerOn whose host signs that it holds no record of it and is
+// not Ready, so it is not delivered: before the takeover the force-delete
+// waits, and does not release the VM without its Delete.
+func TestIdentityDelete_HeldPowerOnWaitsForTheTakeover(t *testing.T) {
+	stub := runningStub(contracts.OperationKindPowerOn)
+	r, req := createdIdentityVM(t, stub)
+	stub.describeResp.PowerState = "Off"
+	setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+		vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+	})
+	reconcileN(t, r, req, 2)
+	a := findAttempt(idVM(t, r), contracts.OperationKindPowerOn)
+	require.NotNil(t, a)
+	hostAnswers(t, r)
+	setHostConditions(t, r, recovering)
+	forget(stub)
+	enterFencingMode(t, stub.signed.host)
+	term := operation.Epoch{Counter: 7, Holder: fid(7)}
+	r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerOf(t, r).UID): term}}
+	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+	reconcileN(t, r, req, 2)
+	require.False(t, vmGone(t, r))
+	vm := idVM(t, r)
+	require.Equal(t, k8s.ReasonWaitingForHostReady, readyReason(vm))
+	assert.Contains(t, readyMsg(vm), "is not honoured yet: its host has not activated this manager's term yet")
+
+	r.HostAnswers.updateFencing(providerOf(t, r), stub.signed.host.hostID, func(st *hostFencingState) {
+		st.scopeTo(stub.signed.host.trust.Enrolment.EnrolmentID)
+		st.activated, st.complete = term, true
+	})
+	reconcileN(t, r, req, 1)
+	require.False(t, vmGone(t, r))
+	assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded,
+		findAttempt(idVM(t, r), contracts.OperationKindPowerOn).Outcome, "the Delete goes first now")
+}
