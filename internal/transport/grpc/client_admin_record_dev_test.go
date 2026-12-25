@@ -87,7 +87,7 @@ func releaseOrder(t *testing.T, record *providerv1.SignedBlob) contracts.AdminOr
 // is sent in either case.
 func TestAdmin_RecordSignedByGrantIssuer(t *testing.T) {
 	ctx := context.Background()
-	earlier, later := signersAt(t, time.Hour)
+	earlier, later := signersAt(t, time.Minute)
 	gen := later.AuthorityGeneration()
 	for name, tc := range map[string]struct {
 		signer *operation.DevSigner

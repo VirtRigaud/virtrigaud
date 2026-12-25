@@ -1216,11 +1216,12 @@ kubectl get host <host> -n <namespace> \
 2. Decide whether the guest may be stopped. After an etcd restore, check first that the
    VirtualMachine is really unwanted: a restore can lose the object of a VM that is in use.
 3. File an `operation_release` in the gone-VM form above, **with `opID`**, and have it
-   approved. `vm.namespace` and `vm.name` must be those of the deleted VirtualMachine: a wrong
-   name is `Rejected` for good, because the host recorded the owner. The condition does not name
-   it. Take it from the VM's `Orphaned` address claims (`spec.owner`), the API server's audit
-   log, or the event and manager log line of the force-delete, by the VM uid. It ends the operation as `FAILED_DIRTY`. No step of it runs any more; a running
+   approved. It ends the operation as `FAILED_DIRTY`. No step of it runs any more; a running
    guest, its disks and its addresses are not touched.
+   `vm.namespace` and `vm.name` must be those of the deleted VirtualMachine: the host recorded
+   the owner, and a request with a wrong name is `Rejected` for good. The condition names only
+   the uid. Look the name up by that uid in the VM's `Orphaned` address claims, the API
+   server's audit log, or the manager's log of the deletion.
 4. File a `placement_delete` for the placement, with `whenRunning: Stop` if the guest still
    runs. The host stops the guest and removes its disks and records.
 5. File a `claim_release` for the VM's `Orphaned` address claims.
