@@ -45,6 +45,10 @@ func HoldLock(s *Store) { s.mu.Lock() }
 // ReleaseLock releases the lock HoldLock took.
 func ReleaseLock(s *Store) { s.mu.Unlock() }
 
+// RunMarked reports whether the operation ref has the run marker. The caller
+// holds the store lock (HoldLock, or a hook called under it).
+func RunMarked(s *Store, ref OpRef) bool { return s.running[runKey(ref)] }
+
 // HoldDiscard takes the discard semaphore, for a test of a caller that must
 // not wait for it past its context.
 func HoldDiscard(s *Store) { s.discardSem <- struct{}{} }

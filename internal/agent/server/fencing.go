@@ -511,7 +511,14 @@ func (s *Server) activate(ctx context.Context, req *providerv1.ActivateRequest) 
 //   - applied: APPLIED (or ALREADY_APPLIED for a request journalled
 //     already) with the operation's new state;
 //   - not applicable: NOT_APPLICABLE with the operation's state and, for a
-//     reinspection that did not prove every step, the missing evidence.
+//     reinspection that did not prove every step, the missing evidence; for a
+//     release of a gone VirtualMachine's operation that may still run under
+//     the activated epoch, operation_runnable.
+//
+// Only a release that carries the host action record of a gone
+// VirtualMachine (g.VMGone, verified with the grant) may end an accepted or
+// executing operation, and only at the activated epoch
+// (EPOCH_NOT_ACTIVATED above it).
 func (s *Server) operationAdmin(ctx context.Context, g *grantverify.AdminGrant, b *providerv1.GrantBody) administration {
 	o := g.Operation
 	opID := bytes.Clone(o.OpID)
@@ -526,7 +533,8 @@ func (s *Server) operationAdmin(ctx context.Context, g *grantverify.AdminGrant, 
 	}
 	res, err := adm.OperationAdmin(ctx, opstore.OperationAdminRequest{Admin: opstore.AdminRequest{EnrolmentID: bytes.Clone(b.GetEnrolmentId()),
 		Epoch: epochOf(b.GetEpoch()), Generation: b.GetAuthorityGeneration(), Action: g.Action, RequestUID: g.RequestUID,
-		StoreID: bytes.Clone(g.StoreID)}, OpID: opID, BindingID: bytes.Clone(o.BindingID), VMUID: o.VMUID, Kind: o.Kind, Attempt: o.Attempt})
+		StoreID: bytes.Clone(g.StoreID)}, OpID: opID, BindingID: bytes.Clone(o.BindingID), VMUID: o.VMUID, Kind: o.Kind, Attempt: o.Attempt,
+		VMGone: g.VMGone})
 	if o, reason, ok := fencingOutcome(err); ok {
 		return administration{outcome: o, reason: reason}
 	}

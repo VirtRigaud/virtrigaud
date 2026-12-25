@@ -55,9 +55,9 @@ type AdminMintRequest struct {
 	SpecDigest []byte
 	// StoreID is the 16-byte operation store the action requires.
 	StoreID []byte
-	// RecordDigest is, for a jump approval or a placement delete, the
-	// SHA-256 digest of the body of the host action record the request
-	// carries; nil otherwise.
+	// RecordDigest is, for a jump approval, a placement delete or a release
+	// of a gone VirtualMachine's operation, the SHA-256 digest of the body of
+	// the host action record the request carries; nil otherwise.
 	RecordDigest []byte
 	// Operation is, for an action that names an operation
 	// (operation_reinspect, operation_release, placement_delete), the

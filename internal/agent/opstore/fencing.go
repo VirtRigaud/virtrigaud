@@ -298,6 +298,15 @@ func epochOf(e *pb.Epoch) Epoch {
 	return Epoch{Counter: e.GetCounter(), Holder: bytes.Clone(e.GetHolder())}
 }
 
+// epochPtr converts an optional stored epoch (nil when there is none).
+func epochPtr(e *pb.Epoch) *Epoch {
+	if e == nil {
+		return nil
+	}
+	out := epochOf(e)
+	return &out
+}
+
 // pbEpoch converts an epoch for storage.
 func pbEpoch(e Epoch) *pb.Epoch { return &pb.Epoch{Counter: e.Counter, Holder: bytes.Clone(e.Holder)} }
 

@@ -117,6 +117,11 @@ const (
 	// AuthorityReasonOpNotFound: the host holds no record of the operation
 	// under the grant's enrolment.
 	AuthorityReasonOpNotFound = "op_not_found"
+	// AuthorityReasonOperationRunnable: an operation_release that carries
+	// the record of a gone VirtualMachine names an accepted or executing
+	// operation that may still run under the activated epoch; nothing
+	// changed.
+	AuthorityReasonOperationRunnable = "operation_runnable"
 )
 
 // Outcome reasons of an answer to a placement delete (host-scoped fencing,
@@ -159,7 +164,7 @@ const (
 var OperationAuthorityReasons = []string{AuthorityReasonEvidenceAbsent, AuthorityReasonEvidenceUndecided, AuthorityReasonStepNotStarted,
 	AuthorityReasonOpNotFound, AuthorityReasonVMRunning, AuthorityReasonUnattested, AuthorityReasonVMBusy, AuthorityReasonVMBindingStale,
 	AuthorityReasonVMNotOwned, AuthorityReasonProviderMismatch, AuthorityReasonOpIDConflict, AuthorityReasonStoreFull,
-	AuthorityReasonLedgerBehind}
+	AuthorityReasonLedgerBehind, AuthorityReasonOperationRunnable}
 
 // AuthorityReasonClockUncorroborated is the fencing reason of an attestation
 // that would leave the host's clock floor uncorroborated, or of a time

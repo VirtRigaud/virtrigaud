@@ -1659,10 +1659,12 @@ for development and functional qualification:
   one person.
 - **Revocation at the host.** Hosts check certificate validity but read no revocation
   list; revocation is enforced by the manager, at every evaluation up to the consumption.
-- **Host-side coverage.** Only `placement_delete` records are verified by the host.
-  `operation_release` is **manager-enforced, host-unverified**: its grant carries no record
-  the host verifies. Host-verified `operation_release` approvals (which need an agent API
-  version bump) are a **release blocker for any regulated qualification claim**.
+- **Host-side coverage.** Approvals are verified by the host for `placement_delete` only.
+  Approvals of an `operation_release` are **manager-enforced, host-unverified**. An agent of
+  API version 12 or later can verify a host action record that a release carries (the
+  manager sends none yet), but that record names no approver, so it proves no approval.
+  Host-verified `operation_release` approvals do not exist yet, need another agent API
+  version bump, and are a **release blocker for any regulated qualification claim**.
   Generation-advancing actions are verified by the manager and the ceremony principal; for
   those the `request_consumed` record is the verifiable evidence.
 - **The ceremony's profile.** The recovery policy record does not record the recovery

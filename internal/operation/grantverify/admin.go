@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -48,7 +49,10 @@ const (
 	AdminActionOperationReinspect = "operation_reinspect"
 	// AdminActionOperationRelease: the host ends the one operation the grant
 	// names, held OutcomeUnknown, FAILED_DIRTY{operation_release}; its VM
-	// then admits a Delete and nothing else.
+	// then admits a Delete and nothing else. The request may carry the host
+	// action record of a gone VirtualMachine (AdminGrant.VMGone): only then
+	// may the host also end an accepted or executing operation its epoch
+	// fence has stopped.
 	AdminActionOperationRelease = "operation_release"
 	// AdminActionPlacementDelete: the host runs its own, unchanged Delete
 	// plan for the one VM placement (vm_uid, binding_id) of a VirtualMachine
@@ -70,9 +74,10 @@ func AdminNamesOperation(action string) bool {
 
 // adminRecordAction reports whether action is an administrative action
 // whose grant names, and whose request carries, a host action record: a
-// jump approval or a placement delete.
+// jump approval or a placement delete, always, and an operation_release of
+// a gone VirtualMachine's operation.
 func adminRecordAction(action string) bool {
-	return action == AdminActionJumpApproval || action == AdminActionPlacementDelete
+	return action == AdminActionJumpApproval || action == AdminActionPlacementDelete || action == AdminActionOperationRelease
 }
 
 // OperationAdminAction reports whether action is an administrative action
@@ -120,9 +125,14 @@ type AdminGrant struct {
 	// TargetCounter is, for a jump approval, the epoch counter the host may
 	// activate at (the grant's epoch counter); 0 otherwise.
 	TargetCounter uint64
-	// RecordDigest is, for a jump approval or a placement delete, the
-	// SHA-256 digest of the host action record's body; nil otherwise.
+	// RecordDigest is, for a jump approval, a placement delete or a release
+	// that carries a record, the SHA-256 digest of the host action record's
+	// body; nil otherwise.
 	RecordDigest []byte
+	// VMGone is set for an operation_release whose verified host action
+	// record names the grant's operation as the one of a VirtualMachine that
+	// is gone (checkReleaseRecord).
+	VMGone bool
 	// Operation is, for an action that names an operation
 	// (AdminNamesOperation), the identity of the one operation the grant
 	// names; nil otherwise.
@@ -168,8 +178,9 @@ type AdminOperation struct {
 // 1 to 253 bytes, action (22) one of the administrative actions, spec_digest
 // (23) of SpecDigestLen bytes, single_use_nonce (24) of IDLen bytes,
 // precondition (25) naming exactly a 16-byte store_id, eal_seq (26) at least
-// 1; a ceremony_record_digest (29) of CeremonyRecordDigestLen bytes exactly
-// for a jump approval and a placement delete and unset otherwise; for an
+// 1; a ceremony_record_digest (29) of CeremonyRecordDigestLen bytes for a
+// jump approval and a placement delete, that or unset for an
+// operation_release, and unset otherwise; for an
 // action that names an operation exactly one operation's op_id, binding_id,
 // vm_uid, kind and attempt (checkAdminOperationFields; a placement delete:
 // kind DELETE, attempt 1); an attestation_id (19) of AttestationIDLen
@@ -232,6 +243,10 @@ func CheckAdminBody(b *providerv1.GrantBody) *Refusal {
 		if n != CeremonyRecordDigestLen && !mutationOff(guardAdminPlacementRecordPaired) {
 			return mismatch(RuleAdminRecord, "a placement delete names no %d-byte host action record digest (it has %d bytes)",
 				CeremonyRecordDigestLen, n)
+		}
+	case AdminActionOperationRelease:
+		if n != 0 && n != CeremonyRecordDigestLen {
+			return mismatch(RuleAdminRecord, "a release's host action record digest is %d bytes, not %d", n, CeremonyRecordDigestLen)
 		}
 	default:
 		if n != 0 {
@@ -354,14 +369,16 @@ func checkNoOperationFields(b *providerv1.GrantBody, what string) *Refusal {
 // checkAdminRecord pairs the host action record an AdminRequest carries with
 // the record digest its grant b names, verifies the record against issuer
 // and the grant, and returns what the grant asks (the body rules,
-// CheckAdminBody, have passed). A quarantine and an operation action carry
-// no record; a jump approval and a placement delete carry exactly the record
-// their grant names: a signed EAL_RECORD_KIND_HOST_ACTION record of the
+// CheckAdminBody, have passed). A quarantine and a reinspection carry no
+// record; a jump approval and a placement delete, and a release of a gone
+// VirtualMachine's operation, carry exactly the record their grant names: a
+// signed EAL_RECORD_KIND_HOST_ACTION record of the
 // grant's installation, Provider, authority generation, host, enrolment,
 // request and spec digest, whose payload names the grant's action and
 // precondition store and, for a jump approval, the grant's epoch counter as
 // its target counter; for a placement delete, the grant's op_id, VM uid and
-// binding (checkPlacementRecord).
+// binding (checkPlacementRecord); for a release, the grant's operation as
+// that of a gone VirtualMachine (checkReleaseRecord).
 func checkAdminRecord(req *providerv1.AdminRequest, b *providerv1.GrantBody, issuer *x509.Certificate) (*AdminGrant, *Refusal) {
 	out := &AdminGrant{Action: b.GetAction(), RequestUID: b.GetRequestUid(), SpecDigest: bytes.Clone(b.GetSpecDigest()),
 		StoreID: bytes.Clone(b.GetPrecondition().GetStoreId()), SingleUseNonce: bytes.Clone(b.GetSingleUseNonce())}
@@ -403,6 +420,7 @@ func checkAdminRecord(req *providerv1.AdminRequest, b *providerv1.GrantBody, iss
 		return nil, r
 	}
 	out.TargetCounter, out.RecordDigest = m.GetHostAction().GetTargetCounter(), sum[:]
+	out.VMGone = b.GetAction() == AdminActionOperationRelease
 	if pd := m.GetHostAction().GetPlacementDelete(); b.GetAction() == AdminActionPlacementDelete && pd != nil {
 		out.PlacementDelete = &AdminPlacementDelete{AllowRunning: pd.GetAllowRunning(), EvidenceDigest: bytes.Clone(pd.GetEvidenceDigest())}
 	}
@@ -436,8 +454,11 @@ func checkHostActionRecord(m *providerv1.EALRecord, b *providerv1.GrantBody) *Re
 	case !bytes.Equal(p.GetStoreId(), b.GetPrecondition().GetStoreId()):
 		return mismatch(RuleAdminRecord, "the host action record names another operation store")
 	}
-	if b.GetAction() == AdminActionPlacementDelete {
+	switch b.GetAction() {
+	case AdminActionPlacementDelete:
 		return checkPlacementRecord(p, b)
+	case AdminActionOperationRelease:
+		return checkReleaseRecord(p, b)
 	}
 	switch {
 	case p.GetTargetCounter() != b.GetEpoch().GetCounter():
@@ -482,6 +503,40 @@ func checkPlacementRecord(p *providerv1.HostAction, b *providerv1.GrantBody) *Re
 		return mismatch(RuleAdminRecord, "a placement delete's host action record carries a field of another action")
 	}
 	return nil
+}
+
+// checkReleaseRecord checks the payload p of a release's host action record
+// against its grant b: p names exactly the grant's operation (op_id, VM uid,
+// binding, kind and attempt) and the host's signed answers it was read from,
+// all four fields, which the manager sets only when it read the
+// VirtualMachine gone; and nothing of another action. A record of an
+// existing VirtualMachine's attempt names no such answers and is refused: a
+// release of one carries no record.
+func checkReleaseRecord(p *providerv1.HostAction, b *providerv1.GrantBody) *Refusal {
+	if mutationOff(guardAdminReleaseRecord) {
+		return nil
+	}
+	o := p.GetOperation()
+	switch {
+	case o == nil:
+		return mismatch(RuleAdminRecord, "a release's host action record names no operation")
+	case !bytes.Equal(o.GetOpId(), b.GetOpId()) || o.GetKind() != b.GetKind() || o.GetAttempt() != b.GetAttempt():
+		return mismatch(RuleAdminRecord, "the host action record names another operation")
+	case o.GetVmUid() != b.GetVmUid() || !bytes.Equal(o.GetBindingId(), b.GetBindingId()):
+		return mismatch(RuleAdminRecord, "the host action record names another placement")
+	case len(o.GetResidueAnswerDigest()) != DigestLen || len(o.GetOperationAnswerDigest()) != DigestLen ||
+		!validRecordTime(o.GetResidueVerifiedAt()) || !validRecordTime(o.GetOperationVerifiedAt()):
+		return mismatch(RuleAdminRecord, "the host action record names no signed answers of a gone VirtualMachine's operation")
+	case p.GetTargetCounter() != 0 || p.GetCounter() != 0 || p.GetPlacementDelete() != nil || p.GetClaimRelease() != nil ||
+		p.GetRekeyRequest() != "" || p.GetFinished() || p.GetCompleted():
+		return mismatch(RuleAdminRecord, "a release's host action record carries a field of another action")
+	}
+	return nil
+}
+
+// validRecordTime reports whether t is a set, valid time after the epoch.
+func validRecordTime(t *timestamppb.Timestamp) bool {
+	return t.CheckValid() == nil && t.GetSeconds() > 0
 }
 
 // checkRegulatedApprovals applies, on a verifier for a host that runs the

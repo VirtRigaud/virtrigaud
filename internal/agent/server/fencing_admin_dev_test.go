@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
@@ -200,4 +201,66 @@ func TestFencingServer_AdminOperationAction(t *testing.T) {
 	st, _, err := e.store.Fencing(t.Context())
 	require.NoError(t, err)
 	assert.Zero(t, st.ConsumedRequests, "nothing applied, nothing journalled")
+}
+
+// releaseRecordOf is the host action record of a release of o, of a
+// VirtualMachine that is gone, for request uid.
+func releaseRecordOf(e *authEnv, s *signtest.Signer, uid string, store []byte, o *op) *providerv1.EALRecord {
+	m := jumpApprovalRecord(e, s, uid, store, 1)
+	at := timestamppb.New(time.Now().Add(-time.Minute))
+	m.Payload = &providerv1.EALRecord_HostAction{HostAction: &providerv1.HostAction{Action: grantverify.AdminActionOperationRelease,
+		StoreId: store, Operation: &providerv1.HostActionOperation{OpId: o.id.OpID, BindingId: o.id.BindingID, VmUid: o.id.VMUID,
+			Kind: o.id.Kind, Attempt: o.id.Attempt, ResidueAnswerDigest: make([]byte, 32), ResidueVerifiedAt: at,
+			OperationAnswerDigest: make([]byte, 32), OperationVerifiedAt: at}}}
+	return m
+}
+
+// TestFencingServer_AdminReleaseStoppedOperation: an accepted operation is
+// released only on a grant that carries the record of a gone VirtualMachine,
+// only once a later epoch is activated, and only at that epoch. A release
+// without the record, which is what a manager sends that does not know the
+// stopped form, is answered as by an older agent: NOT_APPLICABLE with the
+// operation's state and no reason.
+func TestFencingServer_AdminReleaseStoppedOperation(t *testing.T) {
+	e := newFencingEnv(t)
+	_, c := e.attestV3(t, pAttest, termEpoch(), 1, nil)
+	s := ceremonySigner(t, e, e.grants.AuthorityGeneration())
+	l := e.store.Position()
+	store := l.StoreID[:]
+	o := e.newOp(kCreate, "vm-1", randID(), 1, createReq("vm-1", nil))
+	require.NoError(t, e.sendV3(t, o, termEpoch(), c))
+	rec := sealRecord(t, s, releaseRecordOf(e, s, "req-r", store, o))
+	release := func(epoch *providerv1.Epoch, record *providerv1.SignedBlob) *providerv1.AuthorityAnswer {
+		t.Helper()
+		var a *providerv1.AuthorityAnswer
+		require.Eventually(t, func() bool {
+			a = e.adminV3(t, s, grantverify.AdminActionOperationRelease, "req-r", epoch, store, record, func(b *providerv1.GrantBody) {
+				b.OpId, b.BindingId, b.VmUid, b.Kind, b.Attempt = o.id.OpID, o.id.BindingID, o.id.VMUID, o.id.Kind, o.id.Attempt
+			})
+			return a.GetOutcomeReason() != answer.ReasonStoreBusy
+		}, 10*time.Second, 10*time.Millisecond)
+		return a
+	}
+	accepted := providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED
+	na, refused := providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED
+	a := release(termEpoch(), rec)
+	wantOutcome(t, a, na, opstore.ReasonOperationRunnable)
+	assert.Equal(t, accepted, a.GetOpState())
+
+	next := &providerv1.Epoch{Counter: termEpoch().GetCounter() + 1, Holder: nonce(9)}
+	wantOutcome(t, release(next, rec), refused, opstore.ReasonEpochNotActivated)
+	wantOutcome(t, e.activateV3(t, c, next, 2, nil), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, "")
+	wantOutcome(t, release(termEpoch(), rec), refused, opstore.ReasonStaleEpoch)
+	a = release(next, nil)
+	wantOutcome(t, a, na, "")
+	assert.Equal(t, accepted, a.GetOpState())
+	exists := releaseRecordOf(e, s, "req-r", store, o)
+	exists.GetHostAction().GetOperation().OperationAnswerDigest = nil
+	wantOutcome(t, release(next, sealRecord(t, s, exists)), refused, answer.ReasonGrantInvalid)
+
+	a = release(next, rec)
+	wantOutcome(t, a, providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED, "")
+	assert.Equal(t, o.id.OpID, a.GetOpId())
+	assert.Equal(t, providerv1.OperationRecordState_OPERATION_RECORD_STATE_FAILED_DIRTY, a.GetOpState())
+	wantOutcome(t, release(next, rec), providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_ALREADY_APPLIED, "")
 }

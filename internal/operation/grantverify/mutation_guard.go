@@ -148,6 +148,9 @@ const (
 	// names the grant's op_id, VM uid and binding, carries a 32-byte
 	// evidence digest and nothing of another action.
 	guardAdminPlacementRecord mutationGuard = "verify-admin-placement-record"
+	// guardAdminReleaseRecord: a release's host action record names the
+	// grant's operation and the signed answers of a gone VirtualMachine.
+	guardAdminReleaseRecord mutationGuard = "verify-admin-release-record"
 	// guardApproverCertProfile: an approver certificate is a leaf with a
 	// digital-signature-only ECDSA P-256 key, valid now for at most
 	// MaxApproverCertLifetime, signed directly by a pinned anchor.
@@ -198,7 +201,7 @@ func mutationGuards() []mutationGuard {
 		guardResetRecordGenerationFloor, guardResetRecordBinding, guardResetApprovers, guardResetRecordKeyDigests,
 		guardAdminFields, guardAdminPrecondition, guardAdminRecordPaired, guardAdminRecordDigest, guardAdminRecordKind,
 		guardAdminRecordBinding, guardAdminPlacementShape, guardAdminPlacementSession, guardAdminPlacementRecordPaired,
-		guardAdminPlacementRecord, guardApproverCertProfile, guardApproverSignature, guardApproverIdentityBinding, guardApproverDistinct,
+		guardAdminPlacementRecord, guardAdminReleaseRecord, guardApproverCertProfile, guardApproverSignature, guardApproverIdentityBinding, guardApproverDistinct,
 		guardApproverCount, guardAdminRegulatedApprovals, guardApproverNotAfter,
 		guardApproverTarget,
 		guardTimeProofRadius, guardTimeProofRoughtimeBinding, guardTimeProofRoughtimeFields}

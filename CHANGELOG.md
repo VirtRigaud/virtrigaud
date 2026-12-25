@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-25 18:00] - Agent: release of a stopped operation of a gone VM (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/opstore/opresolve.go`: on an approved `operation_release` whose record says that the VirtualMachine is gone, the host can also end an operation that is `ACCEPTED` or `EXECUTING`, if a later epoch was activated and the operation was not adopted at it. It ends `FAILED_DIRTY{operation_release}`, after which only a Delete of the placement is admitted. An operation that may still run is never ended (`NOT_APPLICABLE`, reason `operation_runnable`). No manager sends such a request yet, so nothing changes for an operator.
+- `internal/operation/grantverify/admin.go`: an `operation_release` grant may name and carry the host action record of a gone VirtualMachine's operation, and the host verifies who signed it and which operation it names. The record carries no approvals: those of a release are still enforced by the manager only. Without the record a release acts on an operation held `OUTCOME_UNKNOWN` only, as before.
+- `internal/agent/journal/journalpb/journal.proto`, `internal/agent/opstore/store.go`, `internal/agent/daemon/daemon.go`: the audit event of an operation action names the operation's state before it, its accepted and adopted epochs, and its first step that was not done.
+
+### Changed
+- `internal/agent/opstore/opresolve.go`: a release is decided and committed under the store lock alone, so it can no longer end the run of an operation it does not change. A release that changes nothing writes nothing, as before.
+- `internal/agent/answer/answer.go`, `internal/providers/cloudhypervisor/hello.go`: agent API version 12. The Cloud Hypervisor Provider routes agents of versions 12 and 11, and no longer version 10: update Providers before agents.
+- `internal/hostidentity/ledger.go`: the manager's verifier knows the reason `operation_runnable`.
+- `docs/per-host-agent-development.md`, `docs/operation-grants-wire-shape.md`, `docs/fencing-recovery-requests.md`: the release of a stopped operation, its record and what the record does not prove to the host, and the versions.
+
+### Why
+An operation left running on a host after its VirtualMachine was force-deleted or orphaned is stopped by the next manager term, and nothing could settle it. This is the host's part of the way out; the manager's part follows.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-25 12:00] - Adopt the running operations of VMs in consumer namespaces after a manager restart (development builds)
 **Author:** @wrkode (William Rizzo)
 

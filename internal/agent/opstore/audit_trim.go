@@ -269,7 +269,9 @@ func (s *Store) replayAudit(ctx context.Context) {
 				s.emit(AuditEvent{Event: rec.GetEvent(),
 					Ref:   OpRef{EnrolmentID: rec.GetEnrolmentId(), OpID: rec.GetOpId()},
 					VMUID: rec.GetVmUid(), Kind: providerv1.OperationKind(rec.GetKind()), Actor: rec.GetActor(),
-					Reason: rec.GetReason(), State: rec.GetState(), Replayed: true, Seq: seq})
+					Reason: rec.GetReason(), State: rec.GetState(), PriorState: rec.GetPriorState(),
+					AcceptedEpoch: epochPtr(rec.GetAcceptedEpoch()), AdoptedEpoch: epochPtr(rec.GetAdoptedEpoch()), Step: rec.GetStep(),
+					Replayed: true, Seq: seq})
 				return nil
 			})
 		})
