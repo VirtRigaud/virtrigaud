@@ -174,10 +174,12 @@ func wantsPowerOn(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 // anew, is not delivered while a's host is not Ready. done is false when the
 // redelivery may go ahead (another kind, the gate does not apply, or the host
 // is Ready). Otherwise it is held with stepHeld, a hold a Delete may
-// supersede (a PowerOn, supersedableByDelete) and force-delete releases (a
-// PowerOn or a Create); a Create a plain Delete waits for, as for any Create
-// in flight. A PowerOn the spec no longer asks for never reaches this gate:
-// it is superseded first (powerIntentWithdrawn, supersedeForPowerChange).
+// supersede (a PowerOn, supersedableByDelete), and, for a Create,
+// force-delete releases at once, since its host signed that it holds nothing
+// of it (at its bound when the host waits for its request). A plain Delete
+// waits for a held Create, as for any Create in flight. A PowerOn the spec no
+// longer asks for never reaches this gate: it is superseded first
+// (powerIntentWithdrawn, supersedeForPowerChange).
 func (r *VirtualMachineReconciler) holdRedeliveryUntilHostReady(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) (step attemptStep, res ctrl.Result, done bool, err error) {
 	var op string
