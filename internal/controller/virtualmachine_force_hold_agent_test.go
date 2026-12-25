@@ -42,6 +42,8 @@ func TestForceDelete_AnswerOutsideTheSessionDoesNotRelease(t *testing.T) {
 		"heartbeat overlap": func(_ *testing.T, e *agentEnv) {
 			e.r.HostAnswers.updateLedger(e.provider, agentHost, func(st *hostLedgerState) { st.ready = false })
 		},
+		// The new process adopted no session of the host yet.
+		"manager restart": func(t *testing.T, e *agentEnv) { e.restartManager(t) },
 		"agent restart": func(t *testing.T, e *agentEnv) {
 			require.NoError(t, e.host.Stop())
 			_, _ = e.host.Wait(10 * time.Second)

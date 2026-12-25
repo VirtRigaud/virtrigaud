@@ -100,6 +100,39 @@ func TestIdentityDelete_ForceWaitsForTheTermToTakeOver(t *testing.T) {
 	assert.True(t, vmGone(t, r), "taken over: the force-delete is honoured, its bound long past")
 }
 
+// Once the term has taken the Delete over, a poll without a usable answer
+// releases the VM no more than before: the wait ends at the Delete's bound,
+// counted from its delivery and not from the takeover.
+func TestIdentityDelete_MissedAnswerAfterTheTakeoverDoesNotRelease(t *testing.T) {
+	stub := runningStub(contracts.OperationKindDelete)
+	r, req := createdIdentityVM(t, stub)
+	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+	reconcileN(t, r, req, 1)
+	d := findAttempt(idVM(t, r), contracts.OperationKindDelete)
+	require.NotNil(t, d)
+	host := stub.signed.host
+	enterFencingMode(t, host)
+	providerCR := providerOf(t, r)
+	term := operation.Epoch{Counter: 7, Holder: fid(7)}
+	r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerCR.UID): term}}
+	r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) {
+		st.scopeTo(host.trust.Enrolment.EnrolmentID)
+		st.activated, st.complete = term, true
+	})
+	setClock(r, 217*time.Second)
+	reconcileN(t, r, req, 1)
+	answered := idVM(t, r)
+	require.Contains(t, readyMsg(answered), "honoured at "+d.LastTransitionTime.Add(ForceReleaseDeleteAfter).UTC().Format(time.RFC3339))
+
+	stub.signed.unsigned = true
+	reconcileN(t, r, req, 3)
+	require.False(t, vmGone(t, r))
+	assert.Equal(t, answered.ResourceVersion, idVM(t, r).ResourceVersion)
+	setClock(r, ForceReleaseDeleteAfter+time.Second)
+	reconcileN(t, r, req, 1)
+	assert.True(t, vmGone(t, r))
+}
+
 // A new manager term starts with a force-delete already set and an old
 // delivery, and cannot use the host's answers yet. While the Host reports
 // that its agent answers, the VM is kept, and says why. A host that does not
