@@ -143,6 +143,7 @@ func newActivationFixture(t *testing.T) *activationFixture {
 		provider: &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "ch", Namespace: "ns", UID: trusttest.ProviderUID}},
 		rec:      &HostLedgerRecord{AttestationID: [16]byte{5}, StoreID: [16]byte{1}}, opOpen: bytes.Repeat([]byte{0x0a}, 16)}
 	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: "vm-uid"},
+		Spec: infravirtrigaudiov1beta1.VirtualMachineSpec{ProviderRef: infravirtrigaudiov1beta1.ObjectRef{Name: "ch"}},
 		Status: infravirtrigaudiov1beta1.VirtualMachineStatus{OperationAttempts: []infravirtrigaudiov1beta1.OperationAttempt{
 			{OpID: hex.EncodeToString(f.opOpen), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 1,
 				BindingID: hex.EncodeToString(bytes.Repeat([]byte{2}, 16)), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseAccepted}}}}

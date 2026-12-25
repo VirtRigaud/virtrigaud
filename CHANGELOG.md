@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-25 12:00] - Adopt the running operations of VMs in consumer namespaces after a manager restart (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/host_fencing.go`: after a manager restart or a new leader under host-scoped fencing, an operation that was running for a VM in another namespace than its Provider (`spec.consumerNamespaceSelector`) is adopted and goes on. Before, the manager looked for the VM in the Provider's namespace only, took the operation for an orphan and held the VM (`OrphanOperation`), so the operation stayed `EXECUTING` on its host. The VMs are now found in every namespace by the Provider they name or are bound to. The kind, attempt and binding must still match, and a VM of another Provider in the same namespace no longer counts.
+- `internal/controller/host_freeze.go`: the page size of the uncached VirtualMachine list is shared with the read above (renamed, same value).
+
+### Changed
+- `docs/fencing-activation.md`: which VMs are read, and that an operation of a VM whose namespace may no longer use the Provider waits, and is adopted once the access is restored.
+
+### Why
+A shared Provider is a supported setup, and a restart of the manager must not strand the work of its consumers.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-24 18:00] - Force-delete of a VM whose operation keeps running on its host (development builds)
 **Author:** @wrkode (William Rizzo)
 

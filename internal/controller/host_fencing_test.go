@@ -254,6 +254,7 @@ func TestFencingManager_InheritedOrphanHold(t *testing.T) {
 	opOpen, opClosed, opNone, opOther := fid(0x0a), fid(0x0b), fid(0x0c), fid(0x0d)
 	binding := fid(2)
 	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: types.UID("vm-uid")},
+		Spec: infravirtrigaudiov1beta1.VirtualMachineSpec{ProviderRef: infravirtrigaudiov1beta1.ObjectRef{Name: "p"}},
 		Status: infravirtrigaudiov1beta1.VirtualMachineStatus{OperationAttempts: []infravirtrigaudiov1beta1.OperationAttempt{
 			{OpID: hex.EncodeToString(opOpen), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 1,
 				BindingID: hex.EncodeToString(binding), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseSent},
@@ -289,7 +290,7 @@ func TestFencingManager_InheritedOrphanHold(t *testing.T) {
 
 	hf := &HostAnswers{VMs: failingReader{}, Fencing: &fakeFencingAuthority{}}
 	require.Error(t, hf.classifyInherited(ctx, provider, "h1", []*providerv1.InheritedOperation{op(opOpen)}, nil))
-	assert.Empty(t, hf.fencingOf(provider, "h1").runOrphans, "nothing is classified without the markers")
+	requireNothingClassified(t, hf, provider, "h1")
 }
 
 // markerVM is a VirtualMachine namespace/name with uid that names the
@@ -372,6 +373,61 @@ func TestFencingManager_InheritedConsumerNamespace(t *testing.T) {
 				assert.Equal(t, map[string][]string{tc.op.GetVmUid(): {opID}}, st.orphans)
 			}
 		})
+	}
+}
+
+// requireNothingClassified asserts that the run in progress of the host
+// recorded no adoption and no orphan.
+func requireNothingClassified(t *testing.T, h *HostAnswers, provider *infravirtrigaudiov1beta1.Provider, host string) {
+	t.Helper()
+	h.updateFencing(provider, host, func(st *hostFencingState) {
+		assert.Empty(t, st.runOrphans, "no orphan without the markers")
+		assert.Empty(t, st.runAdopt, "no adoption without the markers")
+	})
+}
+
+// failingPageReader fails the List of any page after the first.
+type failingPageReader struct{ *pagingVMReader }
+
+func (r failingPageReader) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	lo := client.ListOptions{}
+	if lo.ApplyOptions(opts); lo.Continue != "" {
+		return errors.New("the continue token expired")
+	}
+	return r.pagingVMReader.List(ctx, l, opts...)
+}
+
+// TestFencingManager_InheritedMarkersPaged: the markers are read from every
+// page of the VirtualMachines of all namespaces; a page that cannot be read
+// classifies nothing, also not the operations of the pages read before it,
+// and the next read starts again.
+func TestFencingManager_InheritedMarkersPaged(t *testing.T) {
+	ctx := context.Background()
+	ref := infravirtrigaudiov1beta1.ObjectRef{Namespace: "ns", Name: "p"}
+	opA, opB := fid(0x0a), fid(0x0b)
+	reader := &pagingVMReader{vms: []infravirtrigaudiov1beta1.VirtualMachine{
+		*markerVM("team-a", "a", "uid-a", ref, opA),
+		*markerVM("ns", "q", "uid-q", infravirtrigaudiov1beta1.ObjectRef{Name: "q"}, fid(0x0c)),
+		*markerVM("team-b", "b", "uid-b", ref, opB),
+	}}
+	provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", UID: "p-uid"}}
+	ops := []*providerv1.InheritedOperation{inheritedCreate(opA, "uid-a"), inheritedCreate(opB, "uid-b")}
+	cache := &markerCache{}
+
+	h := &HostAnswers{VMs: failingPageReader{reader}, Fencing: &fakeFencingAuthority{}}
+	require.Error(t, h.classifyInherited(ctx, provider, "h1", ops, cache))
+	requireNothingClassified(t, h, provider, "h1")
+
+	h.VMs, reader.calls = reader, nil
+	require.NoError(t, h.classifyInherited(ctx, provider, "h1", ops, cache))
+	h.updateFencing(provider, "h1", func(st *hostFencingState) {
+		assert.Equal(t, map[string]bool{hex.EncodeToString(opA): true, hex.EncodeToString(opB): true}, st.runAdopt)
+		assert.Empty(t, st.runOrphans)
+	})
+	require.Len(t, reader.calls, 3, "one bounded List per page")
+	for _, call := range reader.calls {
+		assert.Empty(t, call.Namespace)
+		assert.Equal(t, int64(liveVMListPage), call.Limit)
 	}
 }
 
