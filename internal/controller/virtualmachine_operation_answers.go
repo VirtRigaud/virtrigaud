@@ -314,6 +314,11 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		return r.noSignedAnswer(ctx, vm, ia, a, "the host's agent has not yet proved the continuity of its store")
 	}
 	pre := predecessor || poll.predecessor()
+	if !vm.DeletionTimestamp.IsZero() {
+		// A NO_RECORD right after a delivery does not count: the delivery may
+		// still be on its way.
+		r.attemptAnswers.answered(a.OpID, r.now(), !sent && poll.state() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD)
+	}
 	switch st := poll.state(); st {
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING:
 		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) && networkRefusedCreate(ia, a) {
@@ -386,7 +391,6 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		}
 		return r.closeSigned(ctx, vm, ia, a, poll, infravirtrigaudiov1beta1.OperationAttemptOutcomeRetired)
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD:
-		forceHoldOf(ctx).setNoRecord()
 		if isDelete {
 			if step, res, done := r.deleteByVMAnswer(ctx, vm, ia, a, ref); done {
 				return step, res, nil
@@ -450,9 +454,11 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			return stepWaiting, res, err
 		}
 		if step, res, done, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); done || err != nil {
-			// The host signed that it holds nothing of it, and nothing is
-			// delivered.
-			forceHoldOf(ctx).setDefinite()
+			if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate {
+				// The host signed that it holds nothing of it, and nothing is
+				// delivered. A PowerOn is superseded instead.
+				forceHoldOf(ctx).setDefinite()
+			}
 			return step, res, err
 		}
 		return r.sendAttempt(ctx, vm, ia, a, prepared, false)
@@ -650,12 +656,11 @@ const eventReasonSignedOutcome = "OperationSignedOutcome"
 // attempt keeps the reason its Delete supersedes it for.
 func (r *VirtualMachineReconciler) noSignedAnswer(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
 	a *infravirtrigaudiov1beta1.OperationAttempt, why string) (attemptStep, ctrl.Result, error) {
-	if !vm.DeletionTimestamp.IsZero() && attemptDelivered(a.Phase) && !repeatableKind(contracts.OperationKind(a.Kind)) &&
+	if f := forceHoldOf(ctx); f != nil && attemptDelivered(a.Phase) && !repeatableKind(contracts.OperationKind(a.Kind)) &&
 		(ia.force || r.lateFor(a)) {
 		log.FromContext(ctx).Info("No answer about the attempt can be used now; nothing is concluded and the host is asked again",
 			append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "host", a.HostID, "why", why)...)
-		t, h := forceHoldOf(ctx).time(ctx, vm)
-		r.reportUnended(ctx, vm, ia, a, h, t)
+		r.reportUnended(ctx, vm, ia, a, f)
 		return stepHeld, ctrl.Result{RequeueAfter: blockedRetryMin}, nil
 	}
 	msg := fmt.Sprintf("%s attempt %d: %s; nothing is concluded and the host is asked again", a.Kind, a.Attempt, why)

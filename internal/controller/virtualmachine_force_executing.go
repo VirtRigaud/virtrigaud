@@ -22,13 +22,11 @@ import (
 	"slices"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
-	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 )
 
 // The deletion of a VM waits for the operation its host still runs. The host
@@ -43,7 +41,7 @@ import (
 //     would leave a running guest nobody manages. The manager does not know
 //     the agent's Create deadline (it depends on the agent's image size cap).
 //     It waits until the Host has had an unhealthy component for a while, a
-//     sign (not a proof, forceReleaseAt) that the operation does not go on
+//     sign (not a proof, hostUnhealthySince) that the operation does not go on
 //     (ForceReleaseHostDownAfter), or for ForceReleaseCap.
 //
 // A test of the agent (internal/agent/daemon) checks the bounds against the
@@ -83,62 +81,18 @@ const (
 // delete, whose guest has a minute to shut down.
 const stillExecutingAfter = 2 * time.Minute
 
-// forceReleaseAt is when a force-delete no longer waits for a, delivered and
-// still run by its host, whose Host object is h (nil: not known). hostDown
-// reports that h is ComponentsReady=False/ComponentUnhealthy, which shortens
-// the wait.
-//
-// That reason is broader than a host helper that does not answer: the agent
-// reports it for a digest mismatch, an unexpected system extension, a failed
-// self-test or a digest limit too, and an operation may go on meanwhile (an
-// image download). A force-delete may then release a VM whose Create still
-// finishes, as a guest nobody manages.
-func forceReleaseAt(a *infravirtrigaudiov1beta1.OperationAttempt, h *infravirtrigaudiov1beta1.Host) (at time.Time, hostDown bool) {
-	sent := a.LastTransitionTime.Time
-	if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete {
-		return sent.Add(ForceReleaseDeleteAfter), false
-	}
-	at = sent.Add(ForceReleaseCap)
-	if repeatableKind(contracts.OperationKind(a.Kind)) {
-		at = sent.Add(sentAttemptDeadline)
-	}
-	if h == nil {
-		return at, false
-	}
-	c := meta.FindStatusCondition(h.Status.Conditions, infravirtrigaudiov1beta1.HostConditionComponentsReady)
-	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != infravirtrigaudiov1beta1.HostReasonComponentsUnhealthy {
-		return at, false
-	}
-	since := sent
-	if c.LastTransitionTime.After(since) {
-		since = c.LastTransitionTime.Time
-	}
-	if down := since.Add(ForceReleaseHostDownAfter); down.Before(at) {
-		return down, true
-	}
-	return at, true
-}
-
 // operationExecuting records that a, delivered, is still running by its
 // host's signed answer: OperationInProgress, and, for a VM being deleted,
 // OperationStillExecuting once it takes longer than usual or a force-delete
-// waits for it (reportUnended). ia.result.forceNow says whether an honoured
-// force-delete no longer waits.
+// waits for it (reportUnended).
 func (r *VirtualMachineReconciler) operationExecuting(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) ctrl.Result {
-	if vm.DeletionTimestamp.IsZero() || (!r.lateFor(a) && !ia.force) {
+	f := forceHoldOf(ctx)
+	f.setRunning()
+	if f == nil || (!r.lateFor(a) && !ia.force) {
 		return r.operationInProgress(ctx, vm, a, operationPollInterval)
 	}
-	h, err := r.providerHost(ctx, ia.providerCR, a.HostID)
-	if err != nil {
-		h = nil
-	}
-	// The host answers: only what it runs, and the manager's term, count.
-	at, hostDown := forceReleaseAt(a, h)
-	t := forceTime{at: at, sooner: a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete && !hostDown,
-		never: r.forceTermWait(ctx, ia.providerCR, a)}
-	ia.result.forceNow = ia.force && t.due(r.now())
-	r.reportUnended(ctx, vm, ia, a, h, t)
+	r.reportUnended(ctx, vm, ia, a, f)
 	return ctrl.Result{RequeueAfter: operationPollInterval}
 }
 
@@ -150,11 +104,12 @@ func (r *VirtualMachineReconciler) lateFor(a *infravirtrigaudiov1beta1.Operation
 
 // reportUnended writes the Ready condition of a VM being deleted whose
 // attempt a has not ended: OperationStillExecuting, with when a force-delete
-// is honoured (t). The message is the same whether the host answered this
+// is honoured. The message is the same whether the host answered this
 // time or not, and changes only with its facts, so a missed answer neither
 // changes the time an operator reads nor writes a status.
 func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt, h *infravirtrigaudiov1beta1.Host, t forceTime) {
+	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt, f *forceHold) {
+	in, h := f.facts(ctx, vm, a.Kind, holdTransient)
 	msg := fmt.Sprintf("%s attempt %d was delivered at %s and its host has not reported its end", a.Kind, a.Attempt,
 		a.LastTransitionTime.UTC().Format(time.RFC3339))
 	if a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete {
@@ -165,17 +120,18 @@ func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infrav
 			msg += fmt.Sprintf(". Host %s is not Ready: %s", a.HostID, cause)
 		}
 	}
-	msg += t.message(ia.force)
+	msg += forceBound(in).message(ia.force)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationStillExecuting, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 }
 
-// forceTermWait is why a force-delete must not release a VM whose attempt a
-// was delivered to a host under host-scoped fencing: this manager's term has
-// not taken a over. The host runs a's next step only after the term adopts
-// it, and only the attempt of a VM that exists is adopted, so a release
-// before that would stop the operation on its host for good. It is "" when
-// the term covers a, or without fencing.
+// forceTermWait is why a must neither be superseded nor given up by a
+// force-delete under host-scoped fencing: this manager's term has not taken it
+// over. The host runs a's next step, and takes another operation of the VM,
+// only after the term adopts a, and only an open attempt of a VM that exists
+// is adopted: closing a, or releasing its VM, before that would stop it on its
+// host for good, with every Delete of the VM refused. It is "" when the term
+// covers a, or without fencing.
 func (r *VirtualMachineReconciler) forceTermWait(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider,
 	a *infravirtrigaudiov1beta1.OperationAttempt) string {
 	h := r.HostAnswers

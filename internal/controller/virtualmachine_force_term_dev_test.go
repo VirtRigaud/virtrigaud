@@ -21,6 +21,7 @@ package controller
 import (
 	"context"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // enterFencingMode gives h a fencing-mode record of the same enrolment, so its
@@ -165,12 +167,82 @@ func TestIdentityDelete_ForceWaitsForTheTermWhileHeld(t *testing.T) {
 	})
 	t.Run("the host does not answer", func(t *testing.T) {
 		r, req := world(t, metav1.ConditionUnknown)
+		silent := time.Now().Add(2 * ForceReleaseDeleteAfter)
+		hostSilent(t, r, silent)
 		reconcileN(t, r, req, 1)
-		require.False(t, vmGone(t, r), "silent since the condition's last transition only")
-		assert.Contains(t, readyMsg(idVM(t, r)), "No answer of its host verifies since ")
-		hostSilent(t, r, time.Now().Add(2*ForceReleaseDeleteAfter-ForceReleaseHostGoneAfter-time.Minute))
-		setClock(r, 2*ForceReleaseDeleteAfter+hostAnswerTTL+time.Second)
-		reconcileN(t, r, req, 1)
-		assert.True(t, vmGone(t, r))
+		require.False(t, vmGone(t, r), "however old the Delete is, the silence counts")
+		assert.Contains(t, readyMsg(idVM(t, r)), "No answer of its host verifies since "+silent.UTC().Format(time.RFC3339))
+		waitsUntil(t, r, req, 2*ForceReleaseDeleteAfter+ForceReleaseHostGoneAfter)
 	})
+}
+
+// A new manager term under host-scoped fencing finds a power operation its
+// host still runs, on a VM being deleted. Its first poll has no usable answer.
+// The operation is not superseded before the term adopts it (it would stay at
+// the host for good, which then refuses every Delete), with or without a
+// force-delete; once the term covers it, it is, and the Delete is sent.
+func TestIdentityDelete_PowerOperationIsNotSupersededBeforeTheTakeover(t *testing.T) {
+	for name, annotations := range map[string]map[string]string{"plain": nil, "force": {forceDeleteAnnotation: "true"}} {
+		t.Run(name, func(t *testing.T) {
+			stub := runningStub(contracts.OperationKindPowerOff)
+			r, req := createdIdentityVM(t, stub)
+			stub.describeResp.PowerState = "On"
+			reconcileN(t, r, req, 2)
+			a := findAttempt(idVM(t, r), contracts.OperationKindPowerOff)
+			require.NotNil(t, a)
+			require.True(t, attemptDelivered(a.Phase))
+			markDeleted(t, r, annotations)
+			hostAnswers(t, r)
+			host := stub.signed.host
+			enterFencingMode(t, host)
+			providerCR := providerOf(t, r)
+			term := operation.Epoch{Counter: 7, Holder: fid(7)}
+			r = newProcessOf(r)
+			r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerCR.UID): term}}
+			r.HostAnswers.VMs = r.Client
+			open := func(why string) {
+				t.Helper()
+				reconcileN(t, r, req, 2)
+				require.False(t, vmGone(t, r))
+				got := inFlightAttempt(idVM(t, r))
+				require.NotNil(t, got, "superseded %s", why)
+				require.Equal(t, a.OpID, got.OpID)
+				assert.Zero(t, countKind(stub, contracts.OperationKindDelete))
+			}
+			stub.signed.unsigned = true
+			open("before the activation")
+			// Long past every bound: its outcome counts as unknown.
+			setClock(r, 2*sentAttemptDeadline)
+			open("before the activation, by an unusable answer")
+			stub.signed.unsigned = false
+			open("before the activation, past its deadline")
+
+			// The host activates the term and lists the operation: the
+			// manager classifies it as one to adopt, not as an orphan.
+			opID, err := hex.DecodeString(a.OpID)
+			require.NoError(t, err)
+			bind, err := hex.DecodeString(a.BindingID)
+			require.NoError(t, err)
+			r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) {
+				st.scopeTo(host.trust.Enrolment.EnrolmentID)
+				st.activated = term
+			})
+			require.NoError(t, r.HostAnswers.classifyInherited(context.Background(), providerCR, host.hostID, []*providerv1.InheritedOperation{{
+				OpId: opID, VmUid: "uid-vm-id", Kind: int32(wireKinds[contracts.OperationKindPowerOff]), Attempt: uint64(a.Attempt), // #nosec G115 -- a test's attempt number
+				BindingId: bind}}, nil))
+			r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) {
+				assert.Empty(t, st.runOrphans)
+				assert.True(t, st.runAdopt[a.OpID])
+				st.complete, st.sent = true, st.runAdopt
+			})
+			stub.signed.unsigned = true
+			open("before its adoption is confirmed")
+
+			r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) { st.sent = nil })
+			reconcileN(t, r, req, 1)
+			got := findAttempt(idVM(t, r), contracts.OperationKindPowerOff)
+			require.NotNil(t, got)
+			assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded, got.Outcome, "the Delete goes first now")
+		})
+	}
 }

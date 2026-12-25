@@ -200,7 +200,11 @@ var _ = Describe("Network address claims: release, redelivery and power (envtest
 			// The unreachable host gives no answer about the Delete: a
 			// force-delete waits its bound, counted from the attempt.
 			Eventually(func(g Gomega) {
-				g.Expect(findAttempt(getIdentityVM(ctx, g, key), contracts.OperationKindDelete)).NotTo(BeNil())
+				d := findAttempt(getIdentityVM(ctx, g, key), contracts.OperationKindDelete)
+				g.Expect(d).NotTo(BeNil())
+				// Its last transition before the clock is moved: the bound
+				// counts from it.
+				g.Expect(d.Phase).To(Equal(infravirtrigaudiov1beta1.OperationAttemptPhaseSent))
 			}, "30s", "100ms").Should(Succeed())
 			e.clockSkew.Store(int64(ForceReleaseDeleteAfter + time.Minute))
 			e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
