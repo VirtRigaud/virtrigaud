@@ -388,6 +388,9 @@ type VirtualMachineReconciler struct {
 	// clock returns the current time for the image-prepare backoff and stall
 	// bounds; nil uses time.Now. Tests set it.
 	clock func() time.Time
+	// forceSilentSince is when this process first weighed a silent host for a
+	// force-delete (forceHold.time).
+	forceSilentSince atomic.Pointer[time.Time]
 	// unsavedCreates holds, per VirtualMachine UID, the unsavedCreate of a
 	// single-host Create the provider confirmed whose record could not be
 	// written to the VM's status (recordCreatedVM). In-process state is
@@ -1443,6 +1446,16 @@ func (r *VirtualMachineReconciler) handleDeletion(ctx context.Context, vm *infra
 			// without any provider call.
 			providerInstance, err := r.getProviderInstance(ctx, provider)
 			if err != nil {
+				if force && identityRequired(provider) {
+					// The host may still run an operation of the VM, and an
+					// unavailable Provider (a rollout, a dropped connection)
+					// says nothing about it: the release has its bound.
+					fctx := withForceHold(ctx, r.newForceHold(provider, ref.HostID, force))
+					logger.Info("Cannot reach the Provider of a force-deleted VM", "error", err.Error())
+					res := r.holdOperation(fctx, vm, k8s.ReasonProviderUnavailable,
+						deleteBlockedMessages[k8s.ReasonProviderUnavailable], blockedRetryMin)
+					return r.forceHeld(fctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete, stepHeld, res)
+				}
 				if res, retain := r.retainForUnavailableProvider(ctx, vm, ref.Routed(), force, err); retain {
 					return res, nil
 				}

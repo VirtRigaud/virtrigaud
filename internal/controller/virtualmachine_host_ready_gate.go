@@ -154,7 +154,7 @@ func (r *VirtualMachineReconciler) holdForHost(ctx context.Context, vm *infravir
 	hostID, op, cause string) ctrl.Result {
 	log.FromContext(ctx).Info("Holding the VM's "+op+" until its host is Ready", "host", hostID, "cause", cause)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonWaitingForHostReady,
-		hostReadyHoldMessage(op, hostID, cause), vm.Generation)
+		hostReadyHoldMessage(op, hostID, cause)+forceHoldOf(ctx).note(ctx, vm, k8s.ReasonWaitingForHostReady), vm.Generation)
 	r.updateStatus(ctx, vm)
 	return ctrl.Result{RequeueAfter: hostReadyRecheckInterval}
 }

@@ -135,9 +135,12 @@ var releaseSites = map[releaseSite]int{
 	{"virtualmachine_operation_identity.go", "releaseAfterDelete", "removeFinalizerWith"}: 1,
 
 	// Operator overrides (force-delete or orphan-on-delete), audited.
-	{"virtualmachine_operation_identity.go", "identityDelete", "releaseLeavingHypervisorVM"}:       3,
+	{"virtualmachine_operation_identity.go", "identityDelete", "releaseLeavingHypervisorVM"}:       2,
 	{"virtualmachine_operation_identity.go", "confirmDeleteRelease", "releaseLeavingHypervisorVM"}: 1,
 	{"virtualmachine_operation_identity.go", "afterDeleteStep", "releaseLeavingHypervisorVM"}:      1,
+	// A definite hold, or a transient one past its bound (forceReleaseReasons,
+	// forceHold.time).
+	{"virtualmachine_force_hold.go", "forceHeld", "releaseLeavingHypervisorVM"}: 1,
 	// handleDeletion: under force-delete, or after retainForUnroutableDelete
 	// or retainForUnavailableProvider declined to retain (only under force),
 	// or on the bound path of a Provider without operation identity.

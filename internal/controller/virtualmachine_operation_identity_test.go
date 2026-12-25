@@ -60,6 +60,7 @@ type identityStub struct {
 
 	mu      sync.Mutex
 	caps    contracts.Capabilities
+	capsErr error // fails GetCapabilities
 	builds  []contracts.PreparedOperation
 	sends   []contracts.PreparedOperation
 	onSend  func(p contracts.PreparedOperation) (contracts.OperationAnswer, error)
@@ -83,7 +84,7 @@ func newIdentityStub() *identityStub {
 }
 
 func (s *identityStub) GetCapabilities(context.Context) (contracts.Capabilities, error) {
-	return s.caps, nil
+	return s.caps, s.capsErr
 }
 
 func (s *identityStub) ListVMsForOwner(context.Context, contracts.OwnerFilter) (contracts.VMList, error) {

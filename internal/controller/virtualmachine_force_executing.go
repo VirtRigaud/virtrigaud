@@ -68,8 +68,13 @@ const (
 	// the per-host agent's Create deadline for an image size cap of up to
 	// about 2 TB (about an hour for the default cap). A power operation or a
 	// Reconfigure is held as OperationOutcomeUnknown sooner
-	// (sentAttemptDeadline), and is then released.
+	// (sentAttemptDeadline), and is then superseded by the VM's Delete.
 	ForceReleaseCap = 24 * time.Hour
+	// ForceReleaseHostGoneAfter is how long the Host must have reported that
+	// no answer of its agent verifies (AgentAnswerVerified not True) before a
+	// force-delete takes the host for gone: longer than a restart of its agent
+	// or of the host, or a short network partition.
+	ForceReleaseHostGoneAfter = 20 * time.Minute
 )
 
 // stillExecutingAfter is how long after its delivery an attempt its host
@@ -117,50 +122,52 @@ func forceReleaseAt(a *infravirtrigaudiov1beta1.OperationAttempt, h *infravirtri
 // operationExecuting records that a, delivered, is still running by its
 // host's signed answer: OperationInProgress, and, for a VM being deleted,
 // OperationStillExecuting once it takes longer than usual or a force-delete
-// waits for it. The message says when a force-delete is honoured, and
-// ia.result.forceNow whether that is now. The message changes only with its
-// facts, so an unchanged wait writes no status.
+// waits for it (reportUnended). ia.result.forceNow says whether an honoured
+// force-delete no longer waits.
 func (r *VirtualMachineReconciler) operationExecuting(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) ctrl.Result {
-	// A delivery in the future (an edited status) counts as now.
-	late := r.now().Sub(a.LastTransitionTime.Time) >= stillExecutingAfter
-	if vm.DeletionTimestamp.IsZero() || (!late && !ia.force) {
+	if vm.DeletionTimestamp.IsZero() || (!r.lateFor(a) && !ia.force) {
 		return r.operationInProgress(ctx, vm, a, operationPollInterval)
-	}
-	msg := fmt.Sprintf("%s attempt %d was delivered at %s and its host still reports it running", a.Kind, a.Attempt,
-		a.LastTransitionTime.UTC().Format(time.RFC3339))
-	if a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete {
-		msg += "; the VM's Delete is sent once it ends"
 	}
 	h, err := r.providerHost(ctx, ia.providerCR, a.HostID)
 	if err != nil {
 		h = nil
 	}
-	if late && h != nil && agentHostGateApplies(ia.providerCR) {
+	// The host answers: only what it runs, and the manager's term, count.
+	at, hostDown := forceReleaseAt(a, h)
+	t := forceTime{at: at, sooner: a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete && !hostDown,
+		never: r.forceTermWait(ctx, ia.providerCR, a)}
+	ia.result.forceNow = ia.force && t.due(r.now())
+	r.reportUnended(ctx, vm, ia, a, h, t)
+	return ctrl.Result{RequeueAfter: operationPollInterval}
+}
+
+// lateFor reports whether a was delivered stillExecutingAfter ago (a delivery
+// in the future, from an edited status, counts as now).
+func (r *VirtualMachineReconciler) lateFor(a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	return r.now().Sub(a.LastTransitionTime.Time) >= stillExecutingAfter
+}
+
+// reportUnended writes the Ready condition of a VM being deleted whose
+// attempt a has not ended: OperationStillExecuting, with when a force-delete
+// is honoured (t). The message is the same whether the host answered this
+// time or not, and changes only with its facts, so a missed answer neither
+// changes the time an operator reads nor writes a status.
+func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt, h *infravirtrigaudiov1beta1.Host, t forceTime) {
+	msg := fmt.Sprintf("%s attempt %d was delivered at %s and its host has not reported its end", a.Kind, a.Attempt,
+		a.LastTransitionTime.UTC().Format(time.RFC3339))
+	if a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete {
+		msg += "; the VM's Delete is sent once it ends"
+	}
+	if r.lateFor(a) && h != nil && agentHostGateApplies(ia.providerCR) {
 		if cause := hostNotReadyCause(h); cause != "" {
 			msg += fmt.Sprintf(". Host %s is not Ready: %s", a.HostID, cause)
 		}
 	}
-	at, hostDown := forceReleaseAt(a, h)
-	when := "at " + at.UTC().Format(time.RFC3339)
-	if a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete && !hostDown {
-		when += fmt.Sprintf(", or sooner if its host reports an unhealthy component for %s", ForceReleaseHostDownAfter)
-	}
-	switch wait := r.forceTermWait(ctx, ia, a); {
-	case ia.force && wait != "":
-		msg += forceWaitsMessage(wait)
-	case ia.force:
-		ia.result.forceNow = !r.now().Before(at)
-		msg += fmt.Sprintf(". %s=true is set; it is honoured %s, if this still runs then. %s=true releases the VirtualMachine at once",
-			forceDeleteAnnotation, when, infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation)
-	default:
-		msg += fmt.Sprintf(". To release the VirtualMachine without waiting: %s=true (at once), or %s=true (honoured %s); "+
-			"either can leave the VM on its host (docs/operation-grants-manager.md)",
-			infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation, forceDeleteAnnotation, when)
-	}
+	msg += t.message(ia.force)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationStillExecuting, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
-	return ctrl.Result{RequeueAfter: operationPollInterval}
 }
 
 // forceTermWait is why a force-delete must not release a VM whose attempt a
@@ -169,21 +176,22 @@ func (r *VirtualMachineReconciler) operationExecuting(ctx context.Context, vm *i
 // it, and only the attempt of a VM that exists is adopted, so a release
 // before that would stop the operation on its host for good. It is "" when
 // the term covers a, or without fencing.
-func (r *VirtualMachineReconciler) forceTermWait(ctx context.Context, ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) string {
+func (r *VirtualMachineReconciler) forceTermWait(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider,
+	a *infravirtrigaudiov1beta1.OperationAttempt) string {
 	h := r.HostAnswers
 	if h == nil || h.Fencing == nil {
 		return ""
 	}
-	t, err := h.Trust.HostTrust(ctx, ia.providerCR, a.HostID)
+	t, err := h.Trust.HostTrust(ctx, provider, a.HostID)
 	switch {
 	case err != nil:
 		return "the enrolment of its host cannot be read"
 	case !t.FencingMode:
 		return ""
-	case !h.readyAtTerm(ia.providerCR, a.HostID, t.Enrolment.EnrolmentID):
+	case !h.readyAtTerm(provider, a.HostID, t.Enrolment.EnrolmentID):
 		return "its host has not activated this manager's term yet"
 	}
-	st := h.fencingOf(ia.providerCR, a.HostID)
+	st := h.fencingOf(provider, a.HostID)
 	if st.adopt[a.OpID] || st.sent[a.OpID] {
 		return "this manager's term has not taken over the operation at its host yet"
 	}
@@ -193,34 +201,4 @@ func (r *VirtualMachineReconciler) forceTermWait(ctx context.Context, ia identit
 		}
 	}
 	return ""
-}
-
-// forceWaitsMessage is the end of a Ready message of a VM whose force-delete
-// is not honoured for wait (forceTermWait).
-func forceWaitsMessage(wait string) string {
-	return fmt.Sprintf(". %s=true is set and is not honoured yet: %s. If that does not change, %s=true releases the VirtualMachine at once",
-		forceDeleteAnnotation, wait, infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation)
-}
-
-// noteForceWaits decides, for a delivered attempt a held because its host's
-// answer cannot be used now, whether an honoured force-delete waits for the
-// manager's term (forceTermWait), records it (attemptResult.forceWaits) and
-// returns the text the hold's message ends with. A force-delete waits only
-// while the Host reports that its agent answers: that the manager cannot use
-// the answers is then a matter of its new term. A host that does not answer
-// is released, as ever.
-func (r *VirtualMachineReconciler) noteForceWaits(ctx context.Context, ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) string {
-	if !ia.force || ia.result == nil || !attemptDelivered(a.Phase) {
-		return ""
-	}
-	wait := r.forceTermWait(ctx, ia, a)
-	if wait == "" {
-		return ""
-	}
-	h, err := r.providerHost(ctx, ia.providerCR, a.HostID)
-	if err != nil || h == nil || !meta.IsStatusConditionTrue(h.Status.Conditions, HostConditionAgentAnswer) {
-		return ""
-	}
-	ia.result.forceWaits = wait
-	return forceWaitsMessage(wait)
 }
