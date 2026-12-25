@@ -624,10 +624,6 @@ type identityAttempt struct {
 type attemptResult struct {
 	prepared *contracts.PreparedOperation
 	answer   *contracts.OperationAnswer
-	// forceNow reports that the attempt's host signed it still running and
-	// that an honoured force-delete no longer waits for it
-	// (operationExecuting).
-	forceNow bool
 }
 
 // identityAttemptFor checks the Provider's client and advertised capabilities
@@ -773,11 +769,6 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 				msg += forceHoldOf(ctx).note(ctx, vm, reason)
 				k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, msg, vm.Generation)
 				r.updateStatus(ctx, vm)
-				if ia.force {
-					// Judged against the force-delete's bound, as when the
-					// attempt ended.
-					return stepNotPerformed, ctrl.Result{RequeueAfter: wait}, nil
-				}
 				return stepWaiting, ctrl.Result{RequeueAfter: wait}, nil
 			}
 		case prev.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded &&
@@ -1310,6 +1301,7 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 			r.transientHoldRecheck(vm)), nil
 	}
 	r.transientHolds.clear(vm.UID)
+	r.attemptAnswers.delivered(a.OpID)
 	if r.operationCrashed(ctx, crashAfterSend) {
 		return stepWaiting, ctrl.Result{}, errOperationCrashed
 	}
@@ -1602,7 +1594,7 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 	ctx = withForceHold(ctx, r.newForceHold(providerCR, ref.HostID, force))
 	ia, res, ok := r.identityAttemptFor(ctx, vm, providerCR, instance)
 	if !ok {
-		return r.forceHeld(ctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete, stepHeld, res)
+		return r.forceHeld(ctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete, stepHeld, res, nil)
 	}
 	ia.deleteRef, ia.force = &ref, force
 	// An in-flight Create of a VM whose network attachments ask for a
@@ -1617,18 +1609,20 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 	}
 	if a := inFlightAttempt(vm); a != nil {
 		step, res, err := r.driveAttempt(ctx, vm, ia, a)
-		if err == nil && step == stepHeld && supersedableByDelete(vm, a) {
+		if err == nil && step == stepHeld && supersedableByDelete(vm, a) && r.forceTermWait(ctx, ia.providerCR, a) == "" {
 			// Also under force-delete: a release here would leave the VM on
-			// its host without its Delete ever being sent.
+			// its host without its Delete ever being sent. Never before the
+			// manager's term covers the attempt: it would never be adopted,
+			// and its host would refuse every Delete of the VM.
 			return r.supersedeForDelete(ctx, vm, ia.providerCR, a)
 		}
-		if err == nil && step == stepHeld && !force && createDirtyDeleteNow(vm, a) {
+		if err == nil && step == stepHeld && createDirtyDeleteNow(vm, a) {
 			// The Create just ended FailedDirty with a reason its host
 			// admits the VM's Delete for: the Delete follows on the next
 			// reconcile, not after the hold's re-check interval.
 			return ctrl.Result{Requeue: true}, nil
 		}
-		return r.afterDeleteStep(ctx, vm, ia, a.Kind, step, res, err, force)
+		return r.afterDeleteStep(ctx, vm, ia, a.Kind, step, res, err)
 	}
 	r.cleanupTerminalIntents(ctx, vm, providerCR)
 	if d := findAttempt(vm, contracts.OperationKindDelete); d != nil && d.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded {
@@ -1656,7 +1650,7 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 		return r.removeFinalizer(ctx, vm)
 	}
 	step, res, err := r.startAttempt(ctx, vm, ia, contracts.OperationRequest{Kind: contracts.OperationKindDelete, VM: ref}, ref.HostID)
-	return r.afterDeleteStep(ctx, vm, ia, infravirtrigaudiov1beta1.OperationAttemptKindDelete, step, res, err, force)
+	return r.afterDeleteStep(ctx, vm, ia, infravirtrigaudiov1beta1.OperationAttemptKindDelete, step, res, err)
 }
 
 // msgDeleteNotConfirmed is the hold of a Delete recorded Succeeded that its
@@ -1742,27 +1736,20 @@ func (r *VirtualMachineReconciler) releaseAfterDelete(ctx context.Context, vm *i
 
 // afterDeleteStep maps a step of an attempt of kind driven by identityDelete.
 func (r *VirtualMachineReconciler) afterDeleteStep(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	ia identityAttempt, kind infravirtrigaudiov1beta1.OperationAttemptKind, step attemptStep, res ctrl.Result, err error,
-	force bool) (ctrl.Result, error) {
+	ia identityAttempt, kind infravirtrigaudiov1beta1.OperationAttemptKind, step attemptStep, res ctrl.Result, err error) (ctrl.Result, error) {
 	switch {
-	case err != nil:
-		return res, err
-	case step == stepSucceeded && kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete:
+	case err == nil && step == stepSucceeded && kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete:
 		opID := ""
 		if d := findAttempt(vm, contracts.OperationKindDelete); d != nil {
 			opID = d.OpID
 		}
 		return r.releaseAfterDelete(ctx, vm, ia, opID)
-	case step == stepSucceeded:
+	case err == nil && step == stepSucceeded:
 		// The Create in flight is over (its id is recorded): the Delete
 		// follows on the next reconcile.
 		return ctrl.Result{Requeue: true}, nil
-	case force && ia.result.forceNow:
-		return r.releaseLeavingHypervisorVM(ctx, vm, vmLeftOperationExecuting)
-	case step == stepHeld || step == stepNotPerformed:
-		return r.forceHeld(ctx, vm, kind, step, res)
 	}
-	return res, nil
+	return r.forceHeld(ctx, vm, kind, step, res, err)
 }
 
 // nothingCreated reports whether no Create of vm was ever performed: it has
@@ -1786,7 +1773,7 @@ func nothingCreated(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 const vmLeftOperationHeld = "its operation-identity delete was held"
 
 // vmLeftOperationExecuting is why a force-delete released a VM one of whose
-// operations its host had not finished (attemptResult.forceNow).
+// operations its host had not finished (decideForceDelete).
 const vmLeftOperationExecuting = "an operation of it was still running on its host, which may finish it later"
 
 // identityAttemptsNeedHost reports whether an unbound VM still has an

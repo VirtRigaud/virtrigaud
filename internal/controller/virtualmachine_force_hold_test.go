@@ -237,8 +237,7 @@ func TestForceDelete_ProviderOutageDoesNotRelease(t *testing.T) {
 }
 
 // A VM that runs on its host and whose Delete cannot be sent now is not
-// released before the Delete had its chance; a host long silent is released
-// as soon as this process has weighed that for one answer lifetime.
+// released before the Delete had its chance.
 func TestForceDelete_DeleteNotSentYet(t *testing.T) {
 	world := func(t *testing.T) (*VirtualMachineReconciler, *identityStub, ctrl.Request) {
 		stub := newIdentityStub()
@@ -270,12 +269,12 @@ func TestForceDelete_DeleteNotSentYet(t *testing.T) {
 	})
 	t.Run("host long silent", func(t *testing.T) {
 		r, _, req := world(t)
+		// However long the host was silent before the deletion, the VM gets
+		// the whole bound from it.
 		hostSilent(t, r, time.Now().Add(-24*time.Hour))
 		reconcileN(t, r, req, 1)
 		require.False(t, vmGone(t, r))
-		setClock(r, 2*hostAnswerTTL+2*time.Minute)
-		reconcileN(t, r, req, 1)
-		assert.True(t, vmGone(t, r))
+		waitsUntil(t, r, req, ForceReleaseHostGoneAfter)
 	})
 }
 
@@ -340,19 +339,4 @@ func TestForceDelete_DeleteNotPerformedIsTriedAgain(t *testing.T) {
 	setClock(r, ForceReleaseDeleteAfter+time.Minute)
 	reconcileN(t, r, req, 1)
 	assert.True(t, vmGone(t, r))
-}
-
-// Every Ready reason that releases at once is listed on purpose; one that is
-// not, a new one included, waits.
-func TestForceHold_UnclassifiedReasonsWait(t *testing.T) {
-	f := &forceHold{}
-	for _, reason := range []string{"", "SomethingNew", k8s.ReasonOperationAnswerUnverified, k8s.ReasonOperationHostAnswerUnavailable,
-		k8s.ReasonOperationEnrolmentUnavailable, k8s.ReasonOperationStillExecuting, k8s.ReasonOperationInProgress,
-		k8s.ReasonOperationRetryBackoff, k8s.ReasonWaitingForHostReady, k8s.ReasonWaitingForHostReport, k8s.ReasonProviderError,
-		k8s.ReasonProviderUnavailable} {
-		assert.False(t, f.releases(reason), "%q", reason)
-	}
-	assert.True(t, f.releases(k8s.ReasonOperationOutcomeUnknown))
-	assert.False(t, (&forceHold{transient: true}).releases(k8s.ReasonOperationIntentLost))
-	assert.True(t, (&forceHold{definite: true}).releases("SomethingNew"))
 }

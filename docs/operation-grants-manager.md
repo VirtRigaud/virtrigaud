@@ -420,7 +420,9 @@ deleted, a power or Reconfigure attempt in flight that is held as `OperationUnkn
 Provider's namespace as evidence while the VM exists (the sweeper removes it only once the
 VM is gone), and the signed Delete follows. The VM is released only once that Delete is
 confirmed. Whatever the superseded attempt did or still does, a confirmed Delete removes the
-VM. Nothing else supersedes a held attempt:
+VM. On a host in fencing mode the attempt is superseded only once this manager's term has
+taken it over (see "An operation that keeps running on its host"). Nothing else supersedes a
+held attempt:
 
 - a held or in-flight `Create` is never superseded: the Delete needs the VM's id, and a
   Create that may still run could create the VM after the Delete;
@@ -724,8 +726,10 @@ out:
 
   After the manager restarts or another replica leads (host-scoped fencing), a force-delete
   is not honoured until the new term has taken the operation over, as long as the host
-  answers. A release before that would leave the operation stopped at the host (below). The
-  message says so. If the takeover cannot happen, `orphan-on-delete` still releases the VM.
+  answers. A release before that would leave the operation stopped at the host (below). For
+  the same reason no Delete, plain or forced, supersedes a power operation before the
+  takeover: the host would then refuse every Delete of the VM. The message says so. If the
+  takeover cannot happen, `orphan-on-delete` still releases the VM.
 
 **A missed answer releases nothing.** An answer the manager cannot use says nothing about the
 operation: a dropped connection, an agent that restarted and is not attested again yet, a
@@ -733,28 +737,43 @@ poll that overlaps the host's heartbeat, an answer that does not verify, a Provi
 rolled out. A force-delete then waits as if the host had answered that the operation still
 runs. The condition and the time it announces stay the same. The times are read from the
 delivery of the operation, the VM's deletion and the Host's conditions, so a restart of the
-manager does not move them.
+manager moves a time only if it would come within the 5 minutes below.
 
 - **A host that is gone** ends the wait sooner. The evidence is its Host's
-  `AgentAnswerVerified` condition: once it has not been `True` for 20 minutes (counted from
-  the delivery at the earliest), a force-delete releases the VM. The condition leaves `True`
-  about two minutes after the last verified answer, so a host that died is given up about 22
-  minutes after it last answered. A change between `False` and `Unknown` starts the 20
-  minutes again. Silence counts only after the running manager process has seen it for two
-  minutes, because nobody updated the condition while the manager was down. The message says
-  since when no answer verifies.
+  `AgentAnswerVerified` condition: once it has not been `True` for 20 minutes, a force-delete
+  releases the VM. The 20 minutes count from the delivery of the operation, or from the
+  deletion when only the Delete is left, at the earliest, and from the host's last signed
+  answer about the operation. The condition leaves `True` about two minutes after the last
+  verified answer, so a host that died is given up about 22 minutes after it last answered.
+  A change between `False` and `Unknown` starts the 20 minutes again. The message says since
+  when no answer verifies. A Host that is being deleted counts as silent: the manager drops
+  its enrolment first, so none of its answers verifies any more (and a Delete that was not
+  sent yet never can be, which releases the VM at once). When the host has no Host object any
+  more, the 20 minutes count from the last signed answer about the operation, or from the
+  times above.
 - **A Delete that could not be sent yet** (the host is not attested, or its last verified
   answer is too old) is waited for until 20 minutes after the VM's deletion, or after the last
   other operation the Delete had to wait for. The same holds for a Delete the host did not
   perform, which is tried again until then.
+- **A Create the host holds no record of** is delivered again, and counts as delivered to a
+  host that may run it. While something keeps the manager from delivering it (its address
+  claims cannot be read), a force-delete releases the VM 20 minutes after the host first
+  signed that it holds nothing of it.
+- **After a manager restart** every wait above lasts at least until the new process has
+  handled deletions for 5 minutes. While the manager was down, nobody updated the Host's
+  conditions and nobody tried the Delete, however old both are.
 - **What still releases at once:** a hold the manager cannot resolve by asking again. The
   host signed that it cannot tell the outcome or does not know the operation; the operation
   failed dirty; the attempt's record or intent is lost or does not verify; the host is
   revoked, re-keyed or its store regressed; the host holds nothing of a Create that is not
   delivered again; the manager or the Provider is not set up for signed operations.
-- **A power operation or Reconfigure in the way** never makes a force-delete give up the
-  Delete. One whose outcome cannot be learned is superseded, one that ended lets it go, and
-  the signed Delete is sent.
+- **A power operation or Reconfigure in the way** is superseded when its outcome cannot be
+  learned, and lets the Delete go when it ended; the signed Delete is sent then. In two cases
+  a force-delete releases the VM without it. While the host signs that the operation still
+  runs it would refuse the Delete, so 20 minutes of an unhealthy component release the VM as
+  in the table above. And a power operation from an earlier manager term, which the manager
+  does not let go on because the VM's networks are no longer authorised as they were, releases
+  the VM at once.
 
 The price is that a force-delete on a dead host is not immediate. A partitioned host may
 still run the VM and finish its Create, so the manager gives it time to come back. If you
@@ -1091,7 +1110,9 @@ sent) and its message says to delete it without `orphan-on-delete` or `force-del
   did nothing, not which step it was or that no VMM ever ran (a `not_performed` boot
   follows a spawned, killed VMM). And `orphan-on-delete` must release a VM whose host is
   unreachable, which a host Delete could not do;
-- `force-delete` also sends nothing (the claims are orphaned by the claim controller).
+- `force-delete` sends the signed Delete too, as a plain delete does, and stops waiting for
+  it at the bounds of "An operation that keeps running on its host" above (the claims are then
+  orphaned by the claim controller).
 
 An `Orphaned` claim is released only by an approved `claim_release` recovery request, on
 the claims' host's fresh signed answer that the VM's placement of the claims' binding is

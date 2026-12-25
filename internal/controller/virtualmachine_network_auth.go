@@ -630,9 +630,11 @@ func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm
 	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != reason || c.Message != msg {
 		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
 	}
-	// Nothing of the Create is at the host by its own signed word, and the
-	// manager never delivers it again.
-	forceHoldOf(ctx).setDefinite()
+	if reason != k8s.ReasonNetworkClaimStoreUnavailable {
+		// Nothing of the Create is at the host by its own signed word, and
+		// the manager does not deliver it again.
+		forceHoldOf(ctx).setDefinite()
+	}
 	return stepHeld, r.holdOperation(ctx, vm, reason, msg, operationHoldRecheckInterval), true, nil
 }
 
@@ -721,6 +723,12 @@ func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *
 	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != k8s.ReasonOperationOutcomeUnknown ||
 		c.Message != msg {
 		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
+	}
+	if reason == k8s.ReasonNetworkClaimStoreUnavailable {
+		// The claims could not be read: the next read may authorise it.
+		forceHoldOf(ctx).setTransient()
+	} else {
+		forceHoldOf(ctx).setDefinite()
 	}
 	return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msg, operationHoldRecheckInterval), true, nil
 }

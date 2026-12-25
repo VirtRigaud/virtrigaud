@@ -18,8 +18,8 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -28,7 +28,6 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
-	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 )
 
 // A hold met while a VM is being deleted is definite or transient for a
@@ -38,46 +37,46 @@ import (
 //     operation stands. Waiting teaches the manager nothing, so an honoured
 //     force-delete releases the VM at once;
 //   - transient: the next answer may move the VM on (a missed or unusable
-//     answer, a host not attested yet, a Provider being rolled out). A release
-//     could leave a guest nobody manages, so the force-delete waits, no less
-//     than for an answer that says the operation is running.
+//     answer, a host not attested yet, a Provider being rolled out, a failed
+//     read of the API server). A release could leave a guest nobody manages,
+//     so the force-delete waits, no less than for an answer that says the
+//     operation is running.
 //
 // Definite holds are named (forceReleaseReasons, or setDefinite where the
 // reason alone does not tell). Every other hold is transient, so a new one
-// waits until somebody decides about it.
-//
-// How long a transient hold makes a force-delete wait is read from what
-// survives a restart of the manager (the attempt's delivery time, the VM's
-// deletion time, the Host's conditions), never from a count of missed answers.
+// waits until somebody decides about it. What follows from it is decided in
+// one place, decideForceDelete.
 
-// forceReleaseReasons are the Ready reasons of the definite holds.
-var forceReleaseReasons = map[string]bool{
+// forceReleaseReasons are the Ready reasons of the holds that are not
+// transient.
+var forceReleaseReasons = map[string]holdClass{
 	// The host signed that it cannot tell, or that it does not know the
-	// operation; or the manager will never deliver or adopt it again.
-	k8s.ReasonOperationOutcomeUnknown: true,
-	k8s.ReasonOperationUnknownToAgent: true,
-	k8s.ReasonNetworkNotSupported:     true,
-	k8s.ReasonOperationOrphan:         true,
+	// operation.
+	k8s.ReasonOperationOutcomeUnknown: holdUnknown,
+	k8s.ReasonOperationUnknownToAgent: holdUnknown,
+	// The manager will never deliver or adopt it again.
+	k8s.ReasonNetworkNotSupported: holdDefinite,
+	k8s.ReasonOperationOrphan:     holdDefinite,
 	// The attempt ended, dirty.
-	k8s.ReasonOperationFailedDirty: true,
+	k8s.ReasonOperationFailedDirty: holdDefinite,
 	// The manager's own record is lost, does not verify, or cannot be used.
-	k8s.ReasonOperationStateLost:       true,
-	k8s.ReasonOperationIntentLost:      true,
-	k8s.ReasonOperationIntentTampered:  true,
-	k8s.ReasonOperationRequestTooLarge: true,
+	k8s.ReasonOperationStateLost:       holdDefinite,
+	k8s.ReasonOperationIntentLost:      holdDefinite,
+	k8s.ReasonOperationIntentTampered:  holdDefinite,
+	k8s.ReasonOperationRequestTooLarge: holdDefinite,
 	// The host is no longer the one the attempt was made for.
-	k8s.ReasonOperationHostRevoked:        true,
-	k8s.ReasonOperationHostRekeyed:        true,
-	k8s.ReasonOperationHostStoreRegressed: true,
-	k8s.ReasonOperationProviderMismatch:   true,
+	k8s.ReasonOperationHostRevoked:        holdDefinite,
+	k8s.ReasonOperationHostRekeyed:        holdDefinite,
+	k8s.ReasonOperationHostStoreRegressed: holdDefinite,
+	k8s.ReasonOperationProviderMismatch:   holdDefinite,
 	// The manager or the Provider is not configured for it.
-	k8s.ReasonOperationSignerUnavailable: true,
-	k8s.ReasonOperationIdentityMismatch:  true,
+	k8s.ReasonOperationSignerUnavailable: holdDefinite,
+	k8s.ReasonOperationIdentityMismatch:  holdDefinite,
 }
 
-// forceHold is what one reconcile of a VM being deleted needs to judge an
-// honoured force-delete against a hold. It travels in the context to the
-// places that write a hold's message. A nil forceHold judges nothing.
+// forceHold collects what one reconcile of a VM being deleted learns that
+// decideForceDelete needs. It travels in the context to the places that meet
+// a hold. A nil forceHold learns nothing.
 type forceHold struct {
 	r        *VirtualMachineReconciler
 	provider *infravirtrigaudiov1beta1.Provider
@@ -86,16 +85,27 @@ type forceHold struct {
 	hostID string
 	// force: an honoured force-delete is set.
 	force bool
-	// definite and transient decide for a hold whose reason does not tell.
+	// definite and transient say the class of a hold whose reason does not
+	// tell.
 	definite, transient bool
-	// noRecord: the host signed, in this reconcile, that it holds no record of
-	// the attempt in flight.
-	noRecord bool
+	// running: the host signed, in this reconcile, that the attempt runs.
+	running bool
 }
 
 // newForceHold returns the forceHold of a reconcile of a VM being deleted.
 func (r *VirtualMachineReconciler) newForceHold(provider *infravirtrigaudiov1beta1.Provider, hostID string, force bool) *forceHold {
+	r.deletionWatch()
 	return &forceHold{r: r, provider: provider, hostID: hostID, force: force}
+}
+
+// deletionWatch is since when this process weighs deletions of VMs of
+// Providers that require operation identity.
+func (r *VirtualMachineReconciler) deletionWatch() time.Time {
+	now := r.now()
+	if r.deletionsWatchedSince.CompareAndSwap(nil, &now) {
+		return now
+	}
+	return *r.deletionsWatchedSince.Load()
 }
 
 // forceHoldKey is the context key of the forceHold.
@@ -126,149 +136,150 @@ func (f *forceHold) setTransient() {
 	}
 }
 
-// setNoRecord records that the host signed it holds no record of the attempt
-// in flight.
-func (f *forceHold) setNoRecord() {
+// setRunning records that the host signed the attempt in flight running.
+func (f *forceHold) setRunning() {
 	if f != nil {
-		f.noRecord = true
+		f.running = true
 	}
 }
 
-// releases reports whether a hold with reason is definite.
-func (f *forceHold) releases(reason string) bool {
-	return !f.transient && (f.definite || forceReleaseReasons[reason])
+// class is the class of a hold with reason.
+func (f *forceHold) class(reason string) holdClass {
+	switch {
+	case f.transient:
+		return holdTransient
+	case f.definite:
+		return holdDefinite
+	}
+	return forceReleaseReasons[reason]
 }
 
-// forceTime is when an honoured force-delete no longer waits.
-type forceTime struct {
+// attemptAnswers is what the hosts signed about the attempts of VMs being
+// deleted, as this process saw it. A new process knows nothing: what it
+// decides then waits for forceWatch. The zero value is ready and it is safe
+// for concurrent use.
+type attemptAnswers struct {
+	mu   sync.Mutex
+	byOp map[string]attemptAnswer
+}
+
+// attemptAnswer is one attempt's record.
+type attemptAnswer struct {
+	// at is when the host last signed anything about the attempt.
 	at time.Time
-	// sooner: the host's condition may bring at forward.
-	sooner bool
-	// never is why the force-delete is not honoured as things stand, whatever
-	// the time (forceTermWait); empty when at holds.
-	never string
-	// silentSince is since when no answer of the host verifies, when that is
-	// so.
-	silentSince time.Time
+	// noRecordSince is since when it signs that it holds no record of the
+	// attempt, with nothing delivered to it in between.
+	noRecordSince time.Time
 }
 
-// due reports whether the wait is over at now.
-func (t forceTime) due(now time.Time) bool { return t.never == "" && !now.Before(t.at) }
+// attemptAnswersKept is how long the record of an attempt is kept after the
+// host's last answer about it: longer than any wait it can shorten.
+const attemptAnswersKept = 2 * ForceReleaseCap
 
-// message is the end of a Ready message that says when a force-delete is
-// honoured: the one that is set (force), or one the operator may set.
-func (t forceTime) message(force bool) string {
-	orphan := infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation
-	silent := ""
-	if !t.silentSince.IsZero() {
-		silent = ". No answer of its host verifies since " + t.silentSince.UTC().Format(time.RFC3339)
+// answered records that the host signed an answer about opID at now, and
+// whether it says that it holds no record of it.
+func (t *attemptAnswers) answered(opID string, now time.Time, noRecord bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.byOp == nil {
+		t.byOp = map[string]attemptAnswer{}
 	}
-	if t.never != "" && force {
-		return silent + fmt.Sprintf(". %s=true is set and is not honoured yet: %s. If that does not change, %s=true releases the "+
-			"VirtualMachine at once", forceDeleteAnnotation, t.never, orphan)
+	e, known := t.byOp[opID]
+	if !known {
+		for id, old := range t.byOp {
+			if now.Sub(old.at) > attemptAnswersKept {
+				delete(t.byOp, id)
+			}
+		}
 	}
-	when := "at " + t.at.UTC().Format(time.RFC3339)
-	if t.sooner {
-		when += fmt.Sprintf(", or sooner if its host reports an unhealthy component for %s or no answer of it verifies for %s",
-			ForceReleaseHostDownAfter, ForceReleaseHostGoneAfter)
+	e.at = now
+	if !noRecord {
+		e.noRecordSince = time.Time{}
+	} else if e.noRecordSince.IsZero() {
+		e.noRecordSince = now
 	}
-	if force {
-		return silent + fmt.Sprintf(". %s=true is set; it is honoured %s, unless this ends before. %s=true releases the VirtualMachine at once",
-			forceDeleteAnnotation, when, orphan)
+	t.byOp[opID] = e
+}
+
+// delivered records that opID is delivered to its host again: an earlier
+// answer that the host holds no record of it says nothing any more.
+func (t *attemptAnswers) delivered(opID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.byOp[opID]; ok {
+		e.noRecordSince = time.Time{}
+		t.byOp[opID] = e
 	}
-	return silent + fmt.Sprintf(". To release the VirtualMachine without waiting: %s=true (at once), or %s=true (honoured %s); either can "+
-		"leave the VM on its host (docs/operation-grants-manager.md)", orphan, forceDeleteAnnotation, when)
+}
+
+// of returns the record of opID.
+func (t *attemptAnswers) of(opID string) attemptAnswer {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.byOp[opID]
 }
 
 // hostSilentSince is since when no signed answer of h verifies, as its
-// AgentAnswerVerified condition records it. ok is false while the condition
-// is True, or missing. A True one that has expired meanwhile is not silence:
-// nobody may have asked the host (the manager was down); the Host controller
-// turns it Unknown when it does not answer.
-func hostSilentSince(h *infravirtrigaudiov1beta1.Host) (since time.Time, ok bool) {
-	if h == nil {
-		return time.Time{}, false
-	}
+// AgentAnswerVerified condition records it; zero while the condition is True,
+// or missing. A True one that has expired meanwhile is not silence: nobody may
+// have asked the host (the manager was down); the Host controller turns it
+// Unknown when it does not answer.
+func hostSilentSince(h *infravirtrigaudiov1beta1.Host) time.Time {
 	c := meta.FindStatusCondition(h.Status.Conditions, HostConditionAgentAnswer)
 	if c == nil || c.Status == metav1.ConditionTrue {
-		return time.Time{}, false
+		return time.Time{}
 	}
-	return c.LastTransitionTime.Time, true
+	return c.LastTransitionTime.Time
 }
 
-// time is when an honoured force-delete of vm no longer waits in a transient
-// hold, and the Host it was read from (nil: not known):
+// hostUnhealthySince is since when h is
+// ComponentsReady=False/ComponentUnhealthy; zero when it is not.
 //
-//   - behind an attempt in flight: when it would for an answer that says the
-//     attempt is running (forceReleaseAt), or, when its host signed that it
-//     holds no record of it, ForceReleaseDeleteAfter after its delivery;
-//   - with none in flight (the Delete could not be sent, or was not
-//     performed): ForceReleaseDeleteAfter after the deletion of vm, or after
-//     the last operation the Delete had to wait for;
-//   - in both cases sooner once the Host has reported for
-//     ForceReleaseHostGoneAfter that no answer of it verifies, counted from
-//     the delivery at the earliest;
-//   - under host-scoped fencing, never while the host answers and the
-//     manager's term has not taken over the attempt (forceTermWait).
-//
-// A manager that just started finds a Host condition that nobody updated
-// while it was down. Silence therefore counts only once this process has
-// weighed a silent host for hostAnswerTTL, which gives the Host's heartbeat
-// the time to correct it.
-func (f *forceHold) time(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) (forceTime, *infravirtrigaudiov1beta1.Host) {
-	if f == nil {
-		return forceTime{}, nil
+// That reason is broader than a host helper that does not answer: the agent
+// reports it for a digest mismatch, an unexpected system extension, a failed
+// self-test or a digest limit too, and an operation may go on meanwhile (an
+// image download). A force-delete may then release a VM whose Create still
+// finishes, as a guest nobody manages.
+func hostUnhealthySince(h *infravirtrigaudiov1beta1.Host) time.Time {
+	c := meta.FindStatusCondition(h.Status.Conditions, infravirtrigaudiov1beta1.HostConditionComponentsReady)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != infravirtrigaudiov1beta1.HostReasonComponentsUnhealthy {
+		return time.Time{}
 	}
-	a := inFlightAttempt(vm)
+	return c.LastTransitionTime.Time
+}
+
+// facts gathers the forceFacts of vm, whose deletion waits for its operation
+// of kind in a hold of class hold, and returns the Host they were read from
+// (nil: not known). An attempt in flight counts before kind.
+func (f *forceHold) facts(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+	kind infravirtrigaudiov1beta1.OperationAttemptKind, hold holdClass) (forceFacts, *infravirtrigaudiov1beta1.Host) {
+	in := forceFacts{now: f.r.now(), watchedSince: f.r.deletionWatch(), kind: kind, since: deleteDueSince(vm),
+		running: f.running, hold: hold}
 	hostID := f.hostID
-	if a != nil {
+	var last attemptAnswer
+	if a := inFlightAttempt(vm); a != nil {
 		hostID = a.HostID
+		in.kind, in.inFlight, in.since = a.Kind, true, a.LastTransitionTime.Time
+		in.term = f.r.forceTermWait(ctx, f.provider, a)
+		last = f.r.attemptAnswers.of(a.OpID)
+		in.noRecordSince = last.noRecordSince
+	}
+	if hostID == "" {
+		return in, nil
 	}
 	h, err := f.r.providerHost(ctx, f.provider, hostID)
-	if err != nil {
-		h = nil
+	switch {
+	case err != nil:
+		return in, nil
+	case h == nil:
+		in.hostMissing, in.silentSince = true, in.since
+	default:
+		in.silentSince, in.unhealthySince = hostSilentSince(h), hostUnhealthySince(h)
 	}
-	var t forceTime
-	var delivered time.Time
-	if a != nil {
-		at, hostDown := forceReleaseAt(a, h)
-		t.at, t.sooner = at, a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete && !hostDown
-		if end := a.LastTransitionTime.Add(ForceReleaseDeleteAfter); f.noRecord && end.Before(t.at) {
-			t.at, t.sooner = end, false
-		}
-		if attemptDelivered(a.Phase) {
-			delivered = a.LastTransitionTime.Time
-			t.never = f.r.forceTermWait(ctx, f.provider, a)
-		}
-	} else {
-		t.at = deleteDueSince(vm).Add(ForceReleaseDeleteAfter)
+	if !in.silentSince.IsZero() && last.at.After(in.silentSince) {
+		in.silentSince = last.at
 	}
-	since, silent := hostSilentSince(h)
-	if !silent {
-		return t, h
-	}
-	t.silentSince = since
-	if delivered.After(since) {
-		since = delivered
-	}
-	gone := since.Add(ForceReleaseHostGoneAfter)
-	if watched := f.r.silentWatch().Add(hostAnswerTTL); watched.After(gone) {
-		gone = watched
-	}
-	if t.never != "" || gone.Before(t.at) {
-		// A host that does not answer never lets the term take over.
-		t.at, t.sooner, t.never = gone, false, ""
-	}
-	return t, h
-}
-
-// silentWatch is when this process first weighed a silent host.
-func (r *VirtualMachineReconciler) silentWatch() time.Time {
-	now := r.now()
-	if r.forceSilentSince.CompareAndSwap(nil, &now) {
-		return now
-	}
-	return *r.forceSilentSince.Load()
+	return in, h
 }
 
 // deleteDueSince is since when nothing but the VM's own Delete is left to do:
@@ -288,59 +299,54 @@ func deleteDueSince(vm *infravirtrigaudiov1beta1.VirtualMachine) time.Time {
 }
 
 // note is the end of the message of a hold with reason: when the honoured
-// force-delete releases the VM. It is empty without one, and for a definite
-// hold, which it releases at once.
+// force-delete releases the VM. It is empty without one, and when the
+// force-delete does not wait.
 func (f *forceHold) note(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, reason string) string {
-	if f == nil || !f.force || f.releases(reason) {
+	if f == nil || !f.force {
 		return ""
 	}
-	t, _ := f.time(ctx, vm)
-	return t.message(true)
+	in, _ := f.facts(ctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete, f.class(reason))
+	v := decideForceDelete(in)
+	if v.at.IsZero() {
+		return ""
+	}
+	return v.message(true)
 }
 
-// forceHeld decides about a deletion that is held (step stepHeld) or whose
-// attempt of kind was not performed (stepNotPerformed), with res as the
-// requeue. Without an honoured force-delete it returns res. With one, it
-// releases the VM at once from a definite hold, and from a transient one when
-// its bound has passed (forceHold.time); until then it waits:
-//
-//   - a power operation or a Reconfigure that ended, however it did, lets the
-//     VM's Delete go, which is sent next;
-//   - a Create that was not performed left nothing on the host;
-//   - a Delete that was not performed is tried again until the bound.
+// forceHeld acts on what decideForceDelete says about a deletion that cannot
+// go on now: step is how the reconcile's step of the attempt of kind ended (or
+// of the Delete that could not be sent), and res and err are what the
+// reconcile returns while the VM waits. Without an honoured force-delete it
+// returns them.
 func (r *VirtualMachineReconciler) forceHeld(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	kind infravirtrigaudiov1beta1.OperationAttemptKind, step attemptStep, res ctrl.Result) (ctrl.Result, error) {
+	kind infravirtrigaudiov1beta1.OperationAttemptKind, step attemptStep, res ctrl.Result, err error) (ctrl.Result, error) {
 	f := forceHoldOf(ctx)
 	if f == nil || !f.force {
-		return res, nil
+		return res, err
 	}
-	reason := ""
 	c := k8s.GetCondition(vm.Status.Conditions, k8s.ConditionReady)
-	if c != nil {
+	reason := ""
+	if c != nil && step == stepHeld && err == nil {
+		// Only a hold wrote its reason in this reconcile.
 		reason = c.Reason
 	}
-	if repeatableKind(contracts.OperationKind(kind)) && inFlightAttempt(vm) == nil {
+	in, _ := f.facts(ctx, vm, kind, f.class(reason))
+	in.notPerformed = step == stepNotPerformed && err == nil
+	v := decideForceDelete(in)
+	switch {
+	case v.action == forceRelease:
+		return r.releaseLeavingHypervisorVM(ctx, vm, v.why)
+	case err != nil:
+		return res, err
+	case v.action == forceSendDelete:
 		return ctrl.Result{Requeue: true}, nil
 	}
-	t, _ := f.time(ctx, vm)
-	now := r.now()
-	why := ""
-	switch {
-	case step == stepNotPerformed && kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate,
-		step == stepHeld && f.releases(reason):
-		why = vmLeftOperationHeld
-	case t.due(now):
-		why = vmLeftNoAnswer
-	}
-	if why != "" {
-		return r.releaseLeavingHypervisorVM(ctx, vm, why)
-	}
-	if c != nil && !strings.Contains(c.Message, forceDeleteAnnotation+"=true is set") {
+	if c != nil && c.Status == metav1.ConditionFalse && !strings.Contains(c.Message, forceDeleteAnnotation+"=true is set") {
 		// A hold that does not say it itself.
-		k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, c.Message+t.message(true), vm.Generation)
+		k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, c.Reason, c.Message+v.message(true), vm.Generation)
 		r.updateStatus(ctx, vm)
 	}
-	if left := t.at.Sub(now); t.never == "" && (res.RequeueAfter == 0 || left < res.RequeueAfter) {
+	if left := v.at.Sub(in.now); v.never == "" && !res.Requeue && (res.RequeueAfter == 0 || left < res.RequeueAfter) {
 		res.RequeueAfter = left
 	}
 	return res, nil
