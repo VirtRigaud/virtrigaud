@@ -544,7 +544,8 @@ func placementBusyMessage(busy []byte, state providerv1.OperationRecordState) st
 	op := hex.EncodeToString(busy)
 	switch {
 	case len(busy) == 0:
-		return "the host reports the placement CREATING: its Create is not finished" + again
+		return "the host reports the placement CREATING, and its last residue snapshot names no operation that holds it. Its next " +
+			"snapshot, taken about every minute, names the operation to settle with an operation_reinspect or an operation_release" + again
 	case unfinishedState(state):
 		return fmt.Sprintf("the operation %s still holds the placement (%s). %s%s", op, stateName(state), stoppedAdvice(busy), again)
 	case state == providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN:

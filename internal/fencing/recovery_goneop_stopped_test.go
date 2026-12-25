@@ -257,6 +257,7 @@ func TestStoppedOperation_StrandedPlacementDelete(t *testing.T) {
 	requirePD(t, pd, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
 	require.Len(t, g.host.admitted, 1)
 	del := g.host.admitted[0]
+	filed := g.now
 	g.now = pd.Spec.NotAfter.Add(time.Second)
 	pd = g.reconcile(pd)
 	c := requirePD(t, pd, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
@@ -268,6 +269,7 @@ func TestStoppedOperation_StrandedPlacementDelete(t *testing.T) {
 	assert.Contains(t, c.Message, "operation_release that names opID "+hex.EncodeToString(del))
 	assert.Equal(t, 1, g.host.delivered())
 
+	g.now = filed // the fixture's requests all expire at the same time
 	rel := g.run(g.fileOp("rel", infrav1alpha1.ActionOperationRelease, hex.EncodeToString(del), nil))
 	g.executing(rel)
 	taken, res := g.deliverOp()

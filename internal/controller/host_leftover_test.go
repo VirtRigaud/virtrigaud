@@ -144,9 +144,13 @@ func TestFencingManager_InheritedAt(t *testing.T) {
 	assert.False(t, stopped(fid(0x32)), "another enrolment")
 	set(func(st *hostFencingState) { st.complete = false })
 	assert.False(t, stopped(f.enrol), "an incomplete run")
-	set(func(st *hostFencingState) { st.complete, st.activated = true, operation.Epoch{Counter: 8, Holder: fid(0xE8)} })
+	set(func(st *hostFencingState) {
+		st.complete, st.activated = true, operation.Epoch{Counter: 8, Holder: fid(0xE8)}
+	})
 	assert.False(t, stopped(f.enrol), "an earlier term")
-	set(func(st *hostFencingState) { st.activated, st.orphans, st.adopt = f.term, nil, map[string]bool{op: true} })
+	set(func(st *hostFencingState) {
+		st.activated, st.orphans, st.adopt = f.term, nil, map[string]bool{op: true}
+	})
 	assert.True(t, stopped(f.enrol), "listed while its VirtualMachine still existed")
 	f.h.adoptionSent(f.prov, "h1", op)
 	assert.False(t, stopped(f.enrol), "sent again, not checked yet")
