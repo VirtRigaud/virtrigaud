@@ -96,6 +96,9 @@ const (
 	// has not finished ends once its notAfter passed and a new manager term
 	// stopped the Delete.
 	guardPlacementStrandedEnds mutationGuard = "fencing-placement-stranded-ends"
+	// guardPlacementStrandedWaits: such a request ends only after a step of
+	// the Delete that was running when it was stopped must have ended.
+	guardPlacementStrandedWaits mutationGuard = "fencing-placement-stranded-waits"
 )
 
 // goneOpMutationGuards lists the guards declared in this file.
@@ -104,5 +107,6 @@ func goneOpMutationGuards() []mutationGuard {
 		guardGoneOpProvider, guardGoneOpOwner, guardGoneOpBusy, guardGoneOpSameEnrolment, guardGoneOpSameStore, guardGoneOpIdentity,
 		guardGoneOpOutcomeUnknown, guardGoneOpRecordFromAnswers, guardPlacementReleasedProof, guardGoneOpRecordAnswers,
 		guardPlacementRecordReleased, guardPlacementSettlesDirty, guardStoppedOpNamed, guardStoppedAgentAPI, guardStoppedInherited,
-		guardStoppedRecordAttached, guardStoppedVMGoneAtSend, guardStoppedNotAfterAtSend, guardPlacementStrandedEnds}
+		guardStoppedRecordAttached, guardStoppedVMGoneAtSend, guardStoppedNotAfterAtSend, guardPlacementStrandedEnds,
+		guardPlacementStrandedWaits}
 }

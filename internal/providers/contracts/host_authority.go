@@ -285,15 +285,16 @@ type AdminOrder struct {
 }
 
 // ErrRecordSignerChanged is wrapped by Admin when it sent nothing because
-// the order's AuthorityRecord was not signed by the issuer of the grant, or
-// at an earlier authority generation than the grant's: a host refuses such a
-// record whenever it is sent.
+// the order's AuthorityRecord was signed by an earlier issuer certificate,
+// or at an earlier authority generation, than the grants are: no later grant
+// matches it, so a host would refuse it whenever it is sent.
 var ErrRecordSignerChanged = errors.New("the authority record was signed by an earlier authority signer or generation")
 
 // ErrRecordSignerAhead is wrapped by Admin when it sent nothing because the
-// order's AuthorityRecord is of a later authority generation than the grants
-// are now (the authority is moving to it): the order is made again later.
-var ErrRecordSignerAhead = errors.New("the authority record is of a later authority generation than the grants are")
+// order's AuthorityRecord is of a later authority generation, or was signed
+// by a later issuer certificate, than the grants are now: the order is made
+// again later, once the grants name it.
+var ErrRecordSignerAhead = errors.New("the authority record is of a later authority signer or generation than the grants are yet")
 
 // HostAdministrator is an optional capability of a Provider client: the
 // administrative call of host-scoped fencing (development builds). A

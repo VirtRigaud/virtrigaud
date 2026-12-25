@@ -52,7 +52,8 @@ const leftoverRunbook = "docs/fencing-recovery-requests.md, Left-over operations
 //
 //   - an operation held OUTCOME_UNKNOWN, or one that ended FAILED_DIRTY;
 //   - an accepted or executing one that a new manager term stopped
-//     (HostAnswers.inheritedAt). One that may still run is not left over.
+//     (HostAnswers.inheritedAt). One that may still run is not left over, nor
+//     is the Delete of a placement_delete that delivers it again.
 //
 // A VirtualMachine is gone when no object of the owner the host recorded for
 // the placement has the placement's uid. A placement without a recorded
@@ -107,7 +108,7 @@ func (r *HostReconciler) hostLeftovers(ctx context.Context, provider *infravirtr
 			continue
 		}
 		if unfinished(p.GetBusyState()) && !mutationOff(guardLeftoverStoppedOnly) {
-			if r.HostAnswers == nil {
+			if r.HostAnswers == nil || (r.HostAnswers.PlacementDeletes != nil && r.HostAnswers.PlacementDeletes.Delivers(p.GetBusyOpId())) {
 				continue
 			}
 			if stopped, _ := r.HostAnswers.inheritedAt(provider, host.Name, enrolment, op); !stopped &&

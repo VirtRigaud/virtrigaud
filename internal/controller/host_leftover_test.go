@@ -20,14 +20,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/fencing"
@@ -104,6 +109,13 @@ func TestHostResidue_Leftover(t *testing.T) {
 	stop(nil)
 	requireCond(t, next(), typ, metav1.ConditionFalse, infravirtrigaudiov1beta1.HostReasonResidueNone)
 
+	// A placement_delete that delivers its own Delete again is not left over.
+	stop(map[string][]string{string(uid): {hex.EncodeToString(leftoverOp)}})
+	f.r.HostAnswers.PlacementDeletes = delivers{hex.EncodeToString(leftoverOp): true}
+	requireCond(t, next(), typ, metav1.ConditionFalse, infravirtrigaudiov1beta1.HostReasonResidueNone)
+	f.r.HostAnswers.PlacementDeletes = delivers{}
+	requireCond(t, next(), typ, metav1.ConditionTrue, infravirtrigaudiov1beta1.HostReasonResidueLeftoverOperation)
+
 	// Held, then released: the next step of the way out.
 	state = providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN
 	c = requireCond(t, next(), typ, metav1.ConditionTrue, infravirtrigaudiov1beta1.HostReasonResidueLeftoverOperation)
@@ -119,6 +131,51 @@ func TestHostResidue_Leftover(t *testing.T) {
 	requireCond(t, next(), typ, metav1.ConditionFalse, infravirtrigaudiov1beta1.HostReasonResidueNone)
 	_, kept := f.r.leftoverGone.Load(clusteredNS + "/host-alpha")
 	assert.False(t, kept)
+}
+
+// delivers are the operations (hex) a placement_delete delivers again.
+type delivers map[string]bool
+
+func (d delivers) Delivers(op []byte) bool { return d[hex.EncodeToString(op)] }
+
+// TestHostResidue_LeftoverVMGone: only a VirtualMachine that is positively
+// gone counts: one of the same name with another uid does not stand for it,
+// and a VirtualMachine that cannot be read, or a placement without a recorded
+// owner, is not reported.
+func TestHostResidue_LeftoverVMGone(t *testing.T) {
+	f := newPDDeliveryFixture(t)
+	now := time.Now()
+	p := &providerv1.ResiduePlacement{VmUid: "vm-uid", BindingId: bytes.Repeat([]byte{1}, 16), OwnerNamespace: "ns", OwnerName: "vm",
+		BusyOpId: leftoverOp, BusyState: providerv1.OperationRecordState_OPERATION_RECORD_STATE_FAILED_DIRTY}
+	host := &infravirtrigaudiov1beta1.Host{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "h1"}}
+	leftovers := func(p *providerv1.ResiduePlacement, getErr error, vms ...client.Object) int {
+		t.Helper()
+		b := fake.NewClientBuilder().WithScheme(cloudInitScheme(t)).WithObjects(vms...)
+		b.WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+			opts ...client.GetOption) error {
+			if getErr != nil {
+				return getErr
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}})
+		clock := now
+		f.h.Now = func() time.Time { return clock }
+		r := &HostReconciler{Client: b.Build(), HostAnswers: f.h}
+		rep := &providerv1.ResidueReport{Placements: []*providerv1.ResiduePlacement{p}}
+		require.Empty(t, r.hostLeftovers(context.Background(), f.prov, host, f.enrol, rep), "first seen now")
+		clock = clock.Add(time.Minute)
+		return len(r.hostLeftovers(context.Background(), f.prov, host, f.enrol, rep))
+	}
+	vm := func(uid string) client.Object {
+		return &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "vm", UID: types.UID(uid)}}
+	}
+	assert.Equal(t, 1, leftovers(p, nil), "gone")
+	assert.Equal(t, 1, leftovers(p, nil, vm("a-new-vm")), "another VirtualMachine of the same name")
+	assert.Zero(t, leftovers(p, nil, vm("vm-uid")), "it exists")
+	assert.Zero(t, leftovers(p, errors.New("the API server is unavailable")), "not known")
+	noOwner := proto.CloneOf(p)
+	noOwner.OwnerNamespace, noOwner.OwnerName = "", ""
+	assert.Zero(t, leftovers(noOwner, nil), "no recorded owner")
 }
 
 // TestHostResidue_LeftoverMessage: a more serious finding keeps its reason
@@ -191,6 +248,14 @@ func TestFencingManager_PlacementResent(t *testing.T) {
 	assert.False(t, ok)
 	st := f.h.fencingOf(f.prov, "h1")
 	assert.True(t, st.sent[op], "the next adoption check decides")
+	assert.EqualValues(t, 2, st.sentMark[op], "marked before and after the send")
 	assert.Equal(t, map[string][]string{"other": {"x"}}, st.orphans)
 	assert.Equal(t, []string{op}, before["vm-uid"], "an earlier copy is untouched")
+
+	// One a check still found listed (the adopt set) is taken out of it too.
+	f.h.updateFencing(f.prov, "h1", func(st *hostFencingState) { st.adopt, st.sent = map[string]bool{op: true}, nil })
+	f.h.inheritedResent(f.prov, "h1", op)
+	st = f.h.fencingOf(f.prov, "h1")
+	assert.False(t, st.adopt[op])
+	assert.True(t, st.sent[op])
 }

@@ -19,6 +19,8 @@ package grpc
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"time"
 
@@ -277,9 +279,16 @@ func (c *Client) Admin(ctx context.Context, o contracts.AdminOrder) (contracts.A
 
 // recordSignedBy checks that a host can verify record beside grant: the
 // record's signer is the issuer in the grant's chain, byte for byte, and the
-// record is of the grant's authority generation. It returns
-// contracts.ErrRecordSignerAhead for a record of a later generation and
-// contracts.ErrRecordSignerChanged for any other difference.
+// record is of the grant's authority generation. A nil error is the only
+// result on which the record may be sent.
+//
+// It returns contracts.ErrRecordSignerChanged when the grants are past the
+// record, so that no later grant can match it: the record is of an earlier
+// generation, or, within one generation, its issuer certificate was issued
+// before the grant's. It returns contracts.ErrRecordSignerAhead when the
+// grants may still reach it: a later generation, or an issuer certificate
+// that is not older than the grant's (the issuer was renewed and the grant
+// key still names the certificate before).
 func recordSignedBy(record *providerv1.SignedBlob, grant *providerv1.OperationGrant) error {
 	m, err := operation.DecodeAuthorityRecord(record.GetBody())
 	if err != nil {
@@ -290,14 +299,30 @@ func recordSignedBy(record *providerv1.SignedBlob, grant *providerv1.OperationGr
 		return fmt.Errorf("the grant's body: %w", err)
 	}
 	chain := grant.GetSignerCertChain()
+	if len(chain) == 0 {
+		return errors.New("the grant names no issuer")
+	}
+	issuer := chain[len(chain)-1]
 	switch {
 	case m.GetAuthorityGeneration() > b.GetAuthorityGeneration():
 		return contracts.ErrRecordSignerAhead
-	case m.GetAuthorityGeneration() < b.GetAuthorityGeneration(), len(chain) == 0,
-		!bytes.Equal(chain[len(chain)-1], record.GetSignerCertificate()):
+	case m.GetAuthorityGeneration() < b.GetAuthorityGeneration():
+		return contracts.ErrRecordSignerChanged
+	case bytes.Equal(issuer, record.GetSignerCertificate()):
+		return nil
+	}
+	of, err := x509.ParseCertificate(record.GetSignerCertificate())
+	if err != nil {
+		return fmt.Errorf("the authority record's signer: %w", err)
+	}
+	now, err := x509.ParseCertificate(issuer)
+	if err != nil {
+		return fmt.Errorf("the grant's issuer: %w", err)
+	}
+	if of.NotBefore.Before(now.NotBefore) {
 		return contracts.ErrRecordSignerChanged
 	}
-	return nil
+	return contracts.ErrRecordSignerAhead
 }
 
 // TimeSync implements contracts.HostTimeSyncer: it mints a time

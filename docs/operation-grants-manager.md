@@ -746,11 +746,13 @@ holds the operation:
 - **A new manager term begins first** (host-scoped fencing: the manager restarts or another
   replica leads). The host runs the operation's next step only after the manager adopts it,
   and the manager adopts only operations of a VM that still exists. So the operation stops
-  where it is, the guest may keep running, and the placement stays busy. No recovery request
-  applies while the host holds it `EXECUTING` (`operation_reinspect` and `operation_release`
-  need `OUTCOME_UNKNOWN`, and a `placement_delete` waits `PlacementBusy`). Repair the host
-  before releasing such a VM where you can, and do not restart the manager before the host
-  has finished the operation.
+  where it is, the guest may keep running, and the placement stays busy. The Host's
+  `HostResidue` condition then names the operation. End it with an approved
+  `operation_release` that names its `opID`, then remove the placement with a
+  `placement_delete`: see
+  [Left-over operations](fencing-recovery-requests.md#left-over-operations). It is less work
+  to repair the host before releasing such a VM, and not to restart the manager before the
+  host has finished the operation.
 
 ### Delete: an absent VM never releases the finalizer
 

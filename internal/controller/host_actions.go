@@ -49,8 +49,8 @@ type HostActionDriver interface {
 	Observe(ctx context.Context, providerUID, host string, v fencing.HostActionView)
 	// Take returns the administrative grant the host is to receive now.
 	Take(ctx context.Context, providerUID, host string, v fencing.HostActionView) (fencing.HostActionAttempt, bool)
-	// Delivered reports the verified answer to the grant Take returned.
-	Delivered(providerUID, host string, applied, final bool, reason string)
+	// Delivered reports the verified answer to the grant a Take returned.
+	Delivered(providerUID, host string, a fencing.HostActionAttempt, applied, final bool, reason string)
 }
 
 // Compile-time assertion: the executor is the driver.
@@ -98,7 +98,7 @@ func (h *HostAnswers) driveHostAction(ctx context.Context, provider *infravirtri
 		return
 	}
 	applied, final, reason := h.deliverAdmin(ctx, provider, reader, hostID, t, a)
-	h.HostActions.Delivered(string(provider.UID), hostID, applied, final, reason)
+	h.HostActions.Delivered(string(provider.UID), hostID, a, applied, final, reason)
 	if !applied {
 		log.FromContext(ctx).Info("A host action was not applied at the host", "host", hostID, "action", a.Action, "reason", reason,
 			"final", final)

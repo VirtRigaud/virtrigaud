@@ -439,3 +439,67 @@ func TestFencingManager_RetireSiteRestoredHeld(t *testing.T) {
 	assert.Contains(t, readyMessage(got), hostidentity.AuthorityReasonSiteRestored)
 	assert.Equal(t, opstore.ReasonSiteRestored, hostidentity.AuthorityReasonSiteRestored, "the agent's reason is the manager's")
 }
+
+// checkDuring is an activator that runs during, once, while its first page is
+// on its way: after the host listed its operations.
+type checkDuring struct {
+	*fakeActivator
+	during func()
+}
+
+func (c *checkDuring) Activate(ctx context.Context, o contracts.ActivateOrder) (contracts.AuthorityRead, error) {
+	r, err := c.fakeActivator.Activate(ctx, o)
+	if f := c.during; f != nil {
+		c.during = nil
+		f()
+	}
+	return r, err
+}
+
+// TestFencingManager_AdoptionCheckDuringSend: an adoption check that listed
+// the host before a send reached it decides nothing about that send (guard
+// adoption-check-sent-before): the operation does not count as stopped again
+// after the host took it over.
+func TestFencingManager_AdoptionCheckDuringSend(t *testing.T) {
+	f := newActivationFixture(t)
+	del := bytes.Repeat([]byte{0x0d}, 16)
+	op := hex.EncodeToString(del)
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, del, "gone-uid")})
+	require.NoError(t, f.activate(act))
+	stopped := func() bool {
+		ok, _ := f.h.inheritedAt(f.provider, trusttest.HostName, f.p.Record.EnrolmentID, op)
+		return ok
+	}
+	require.True(t, stopped())
+	check := func(a contracts.HostAuthorityCaller) error {
+		return f.h.verifyAdoptions(context.Background(), f.provider, a, trusttest.HostName, f.tr, f.rec)
+	}
+
+	// A whole check between the marks: listed, so stopped again; the mark
+	// after the send corrects it.
+	f.h.inheritedResent(f.provider, trusttest.HostName, op)
+	require.NoError(t, check(act))
+	require.True(t, stopped())
+	act.adopted[op] = true
+	f.h.inheritedResent(f.provider, trusttest.HostName, op)
+	assert.False(t, stopped())
+	require.NoError(t, check(act))
+	assert.False(t, stopped(), "the next check finds it taken over")
+
+	// A check that began before the send and ends after both marks.
+	act.adopted[op] = false
+	f.h.updateFencing(f.provider, trusttest.HostName, func(st *hostFencingState) {
+		st.orphans = map[string][]string{"gone-uid": {op}}
+		st.markSent("other")
+	})
+	require.NoError(t, check(&checkDuring{fakeActivator: act, during: func() {
+		f.h.inheritedResent(f.provider, trusttest.HostName, op)
+		act.adopted[op] = true
+		f.h.inheritedResent(f.provider, trusttest.HostName, op)
+	}}))
+	assert.False(t, stopped())
+	assert.True(t, f.h.adoptionsToVerify(f.provider, trusttest.HostName), "a later check decides")
+	require.NoError(t, check(act))
+	assert.False(t, stopped())
+	assert.False(t, f.h.adoptionsToVerify(f.provider, trusttest.HostName))
+}

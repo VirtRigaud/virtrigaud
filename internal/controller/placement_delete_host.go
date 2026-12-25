@@ -234,6 +234,7 @@ func (p *PlacementDeleteHost) DeliverPlacementDelete(ctx context.Context, o fenc
 		// The host adopts its own unfinished Delete on this delivery, whether
 		// or not the answer arrives: it no longer counts as stopped.
 		h.inheritedResent(prov, o.HostID, hex.EncodeToString(o.OpID))
+		defer h.inheritedResent(prov, o.HostID, hex.EncodeToString(o.OpID))
 	}
 	ar, err := adm.Admin(ctx, contracts.AdminOrder{HostID: o.HostID, ProviderUID: string(prov.UID), TargetNamespace: prov.Namespace,
 		EnrolmentID: bytes.Clone(o.EnrolmentID), Epoch: contracts.OperationEpoch{Counter: o.Epoch.Counter, Holder: bytes.Clone(o.Epoch.Holder)},

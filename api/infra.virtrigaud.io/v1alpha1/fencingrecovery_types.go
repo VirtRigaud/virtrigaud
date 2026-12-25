@@ -229,8 +229,9 @@ type RecoveryVMRef struct {
 // its status. With bindingID the VirtualMachine must be gone (no object with
 // its uid anywhere): the request names the placement (vm.uid and bindingID)
 // on the request's one host, and the manager names the operation only from
-// that host's fresh signed answers; opID may then be left out to act on the
-// operation that holds the placement.
+// that host's fresh signed answers. opID may then be left out to act on the
+// operation that holds the placement, if the host holds it with its outcome
+// unknown. A release of one that is still accepted or executing must name it.
 // +kubebuilder:validation:XValidation:rule="has(self.opID) || has(self.bindingID)",message="opID is required unless bindingID names the placement of a gone VirtualMachine"
 type OperationParameters struct {
 	// VM is the VirtualMachine whose attempt is held. It must use the
@@ -239,7 +240,8 @@ type OperationParameters struct {
 	VM RecoveryVMRef `json:"vm"`
 	// OpID is the held attempt's op_id (status.operationAttempts[].opID).
 	// Required unless bindingID is set; with bindingID and no opID the
-	// request acts on the operation that holds the placement.
+	// request acts on the operation that holds the placement, and is
+	// rejected when the host records that operation accepted or executing.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{32}$`
 	// +optional
 	OpID string `json:"opID,omitempty"`

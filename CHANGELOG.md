@@ -13,13 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/controller/host_leftover.go`, `api/infra.virtrigaud.io/v1beta1/host_types.go`: the Host condition `HostResidue` names an operation of a deleted VM that still holds its placement (reason `LeftoverOperation`) and the request that settles it, until the placement is gone. Before, only a manager log line showed it. No CRD schema change.
 
 ### Fixed
-- `internal/fencing/placementdelete_exec.go`: a `placement_delete` whose Delete was stopped by a manager change after the request's `notAfter` ends `Failed` and says what to do. It stayed `Executing` for ever.
+- `internal/fencing/placementdelete_exec.go`: a `placement_delete` whose Delete was stopped by a manager change after the request's `notAfter` ends `Failed` after 20 minutes and says what to do. It stayed `Executing` for ever.
 - `internal/fencing/placementdelete.go`: the message of a busy placement names the operation and a way out that works for its state. It pointed to `operation_reinspect` and `operation_release` also for an operation both refused.
-- `internal/fencing/hostaction_executor.go`: a quarantine of a host is no longer held up by another recovery request that waits for the same host, and an answer is never counted for another request of the host.
-- `internal/transport/grpc/client_authority.go`, `internal/controller/host_actions.go`: a release whose record was signed by an earlier authority signer or generation is not sent. The request ends `Failed` and says that a new one is needed, because the host could never verify that record.
+- `internal/fencing/hostaction_executor.go`: a recovery request that waits for a host no longer holds up another request of the same host that could go, such as a quarantine or a jump approval. A host's answer counts only for the exact delivery it answers.
+- `internal/controller/host_fencing.go`: a check of which operations a host took over no longer decides about an operation that was sent while the check was running.
+- `internal/transport/grpc/client_authority.go`, `internal/controller/host_actions.go`: a release whose record was signed by an earlier authority signer or generation is not sent. The request ends `Failed` and says that a new one is needed, because the host could never verify that record. While a renewed certificate has not reached the grants yet, the request waits.
 
 ### Changed
-- `docs/fencing-recovery-requests.md`: runbook for left-over operations. `docs/clustered-observability.md`, `docs/operation-grants-manager.md`, `docs/per-host-agent-development.md`: the new condition reason and the manager's part.
+- `docs/fencing-recovery-requests.md`: runbook for left-over operations. `docs/clustered-observability.md`, `docs/operation-grants-manager.md`, `docs/per-host-agent-development.md`: the new condition reason and the manager's part. `api/infra.virtrigaud.io/v1alpha1/fencingrecovery_types.go`: the description of `opID` (no schema change).
 
 ### Why
 A manager restart while a host still ran an operation of a deleted VM left the guest, its disks and its addresses with no supported way to remove them.

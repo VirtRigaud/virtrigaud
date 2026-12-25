@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -56,7 +57,7 @@ func (f *fakeHostActions) Take(context.Context, string, string, fencing.HostActi
 	return *f.take, true
 }
 
-func (f *fakeHostActions) Delivered(_, _ string, applied, final bool, reason string) {
+func (f *fakeHostActions) Delivered(_, _ string, _ fencing.HostActionAttempt, applied, final bool, reason string) {
 	f.reported = append(f.reported, reason)
 	_ = applied
 	_ = final
@@ -188,4 +189,31 @@ func TestFencingManager_HostActionsRecordSigner(t *testing.T) {
 		assert.Equal(t, final, gotFinal, reason)
 		assert.Equal(t, final, reason == fencing.ReasonRecordSignerChanged, reason)
 	}
+}
+
+// recordingAdmin keeps the order it is given and answers nothing.
+type recordingAdmin struct {
+	contracts.HostAnswerReader
+	order contracts.AdminOrder
+}
+
+func (r *recordingAdmin) Admin(_ context.Context, o contracts.AdminOrder) (contracts.AuthorityRead, error) {
+	r.order = o
+	return contracts.AuthorityRead{}, errors.New("no answer")
+}
+
+// The order names everything the attempt does: the host's record and the
+// operation included.
+func TestFencingManager_HostActionsOrder(t *testing.T) {
+	a := fencing.HostActionAttempt{Action: fencing.HostActionOperationRelease, RequestUID: "req", SpecDigest: []byte{1}, TargetNamespace: "ns",
+		EnrolmentID: []byte{2}, StoreID: []byte{3}, Epoch: operation.Epoch{Counter: 4, Holder: []byte{5}}, EALSeq: 6, Record: []byte("record"),
+		Operation: &fencing.HostActionOperation{OpID: []byte{7}, BindingID: []byte{8}, VMUID: "vm", Attempt: 9}}
+	c := &recordingAdmin{}
+	applied, final, _ := (&HostAnswers{}).deliverAdmin(context.Background(), hostActionProvider(), c, "h1", HostTrust{FencingMode: true}, a)
+	assert.False(t, applied)
+	assert.False(t, final)
+	assert.Equal(t, contracts.AdminOrder{HostID: "h1", ProviderUID: "p-uid", TargetNamespace: "ns", EnrolmentID: []byte{2},
+		Epoch: contracts.OperationEpoch{Counter: 4, Holder: []byte{5}}, EALSeq: 6, Action: fencing.HostActionOperationRelease, RequestUID: "req",
+		SpecDigest: []byte{1}, StoreID: []byte{3}, AuthorityRecord: []byte("record"),
+		Operation: &contracts.AdminOperation{OpID: []byte{7}, BindingID: []byte{8}, VMUID: "vm", Attempt: 9}}, c.order)
 }

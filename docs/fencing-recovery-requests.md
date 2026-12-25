@@ -1197,8 +1197,13 @@ message names the operation's `opID`, its state, the VM uid and the binding, and
 request to file next. It names no VirtualMachine: the owner may be another tenant's. The
 Host stays `Ready`. It covers every operation of a gone VirtualMachine that holds a
 placement and that nothing settles by itself: stopped, `OUTCOME_UNKNOWN`, or ended
-`FAILED_DIRTY`. It clears once the placement is gone. A guest left by `orphan-on-delete`
-with **no** operation on it is not reported.
+`FAILED_DIRTY`. A Delete that a running `placement_delete` still delivers is not left over. It
+clears once the placement is gone. **Not reported:**
+
+- a guest left by `orphan-on-delete` with no operation on it;
+- a placement whose owner the host never recorded (made by an older agent): the manager cannot
+  tell whether its VirtualMachine exists. The agent's log and its residue report still name
+  its operation.
 
 ```bash
 kubectl get host <host> -n <namespace> \
@@ -1211,7 +1216,10 @@ kubectl get host <host> -n <namespace> \
 2. Decide whether the guest may be stopped. After an etcd restore, check first that the
    VirtualMachine is really unwanted: a restore can lose the object of a VM that is in use.
 3. File an `operation_release` in the gone-VM form above, **with `opID`**, and have it
-   approved. It ends the operation as `FAILED_DIRTY`. No step of it runs any more; a running
+   approved. `vm.namespace` and `vm.name` must be those of the deleted VirtualMachine: a wrong
+   name is `Rejected` for good, because the host recorded the owner. The condition does not name
+   it. Take it from the VM's `Orphaned` address claims (`spec.owner`), the API server's audit
+   log, or the event and manager log line of the force-delete, by the VM uid. It ends the operation as `FAILED_DIRTY`. No step of it runs any more; a running
    guest, its disks and its addresses are not touched.
 4. File a `placement_delete` for the placement, with `whenRunning: Stop` if the guest still
    runs. The host stops the guest and removes its disks and records.
@@ -1239,8 +1247,15 @@ only; the host verifies none.
 no longer verify the record. Nothing is sent, and the request ends `Failed` with that reason: file
 a new one. It needs new approvals.
 
-An operation of a gone VirtualMachine that is **not** stopped cannot be released: it goes on
-by itself once the host can run it.
+With the **development signer** every manager restart makes a new signer. A release that was
+recorded but not yet delivered is then lost with its approvals. File it again after the restart.
+While the authority's certificate is only being renewed within one generation, the request waits
+for the grants to catch up, at the latest until its `notAfter`.
+
+An operation of a gone VirtualMachine that is **not** stopped cannot be released. It goes on by
+itself once the host can run it, with one exception: a Create that is still `ACCEPTED` and whose
+request bytes were lost in an agent restart waits for a delivery that no longer comes. It can be
+released after the next restart or change of the manager.
 
 ## Orphaned network address claims
 
@@ -1510,7 +1525,7 @@ before the status says `Failed`, and nothing is sent for the request afterwards:
 |---|---|
 | A check fails again after consumption with a final verdict (the VirtualMachine re-appeared, the host now signs `DELETED`, `NO_RECORD` or `OTHER_BINDING`, another owner or Provider), or the evidence is now signed under another enrolment or store than the record's | `Failed` (`PreconditionFailed`); nothing is sent |
 | A check that waits (stale or missing evidence, a held Provider, a busy placement) | stays `Executing`, nothing sent; `Failed` at `notAfter` |
-| The host has not finished the Delete at `notAfter` | nothing more is sent. The request follows a Delete that still runs. If a restart or change of the manager stopped it, the request ends `Failed` (`HostActionFailed`) and names the Delete: end it with an `operation_release` ([Left-over operations](#left-over-operations)), then file a new `placement_delete` |
+| The host has not finished the Delete at `notAfter` | nothing more is sent. The request follows a Delete that still runs. If a restart or change of the manager stopped it, the request ends `Failed` (`HostActionFailed`) and names the Delete, 20 minutes after this was found: a step that was running then is not stopped, and the host's answers do not show it. End it with an `operation_release` ([Left-over operations](#left-over-operations)), then file a new `placement_delete` |
 | The host refuses `vm_running` (`whenRunning: Refuse`) | `Failed` (`HostActionFailed`); the host changed nothing and keeps the refusal in its own audit; file a request with `whenRunning: Stop` |
 | `VM_NOT_OWNED`, `VM_BINDING_STALE`, `PROVIDER_MISMATCH`, `VM_BUSY` (settle that operation first), another store (`PRECONDITION_FAILED`), a full request index, `grant_invalid`, a quarantined store | `Failed` (`HostActionFailed`) |
 | An agent that answers the call Unimplemented although it advertises agent API 11 (a release build) | `Failed` (`HostActionFailed`): upgrade the agent to a development build, then file a new request |

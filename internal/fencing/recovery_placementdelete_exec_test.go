@@ -72,6 +72,9 @@ type pdExec struct {
 	// whose effect is absent: the Create, irreversible after its Once
 	// step, ends FAILED_DIRTY{effect_error} on its own.
 	dirtyCreate bool
+	// onDelete, when set, runs at the start of a Delete's step, outside the
+	// lock.
+	onDelete func()
 }
 
 // stepSettle is the dirty Create's second step (pdExec.dirtyCreate).
@@ -87,6 +90,12 @@ func (e *pdExec) Plan(kind providerv1.OperationKind) ([]executor.Step, error) {
 }
 
 func (e *pdExec) Run(_ context.Context, op executor.Operation, st executor.Step) error {
+	e.mu.Lock()
+	hook := e.onDelete
+	e.mu.Unlock()
+	if hook != nil && op.Kind == providerv1.OperationKind_OPERATION_KIND_DELETE {
+		hook()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if st.Name == stepSettle {

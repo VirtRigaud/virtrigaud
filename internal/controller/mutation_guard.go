@@ -227,6 +227,9 @@ const (
 	// sent to its host again no longer counts as stopped until an adoption
 	// check finds it still listed.
 	guardPlacementResentAdopts mutationGuard = "placement-resent-adopts"
+	// guardAdoptionCheckSentBefore: an adoption check decides only about
+	// operations sent before its listing began.
+	guardAdoptionCheckSentBefore mutationGuard = "adoption-check-sent-before"
 	// guardLeftoverStoppedOnly: an accepted or executing operation of a gone
 	// VirtualMachine is reported as left over only when a new manager term
 	// stopped it.
@@ -320,5 +323,5 @@ func mutationGuards() []mutationGuard {
 		guardMultiNICAgentLabel, guardNICSegmentVerified, guardResidueUnchangedKeepsMirror, guardResidueStatusPlacements,
 		guardResidueNotMeasuredUnknown, guardResidueWithdrawnUnknown, guardResidueStaleUnknown, guardResidueSnapshotStale,
 		guardPlacementDeliverFencingMode, guardPlacementDeliverAPIVersion, guardPlacementDeliverActivated, guardPlacementDeliverSession,
-		guardPlacementResentAdopts, guardLeftoverStoppedOnly, guardLeftoverSettledSnapshot}
+		guardPlacementResentAdopts, guardAdoptionCheckSentBefore, guardLeftoverStoppedOnly, guardLeftoverSettledSnapshot}
 }

@@ -290,7 +290,8 @@ spec:
                         description: |-
                           OpID is the held attempt's op_id (status.operationAttempts[].opID).
                           Required unless bindingID is set; with bindingID and no opID the
-                          request acts on the operation that holds the placement.
+                          request acts on the operation that holds the placement, and is
+                          rejected when the host records that operation accepted or executing.
                         pattern: ^[0-9a-f]{32}$
                         type: string
                       vm:

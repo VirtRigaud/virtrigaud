@@ -19,13 +19,18 @@ package fencing
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
+	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
@@ -46,6 +51,30 @@ func (g *goneOpFixture) executing(req *infrav1alpha1.FencingRecoveryRequest) {
 	requirePD(g.t, req, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
 	_, recorded := g.pdRecord(req)
 	require.True(g.t, recorded)
+}
+
+// vmAnswers makes the executor's uncached read of the gone VirtualMachine
+// answer an object with its uid, edited by edit, or edit's error.
+func (g *goneOpFixture) vmAnswers(edit func(*infrav1beta1.VirtualMachine) error) {
+	g.x.GoneVM.Reader = &vmReader{Reader: g.cl, key: client.ObjectKey{Namespace: g.ns, Name: g.vmName}, uid: g.owner, edit: edit}
+}
+
+// vmReader reads through Reader, except for one VirtualMachine.
+type vmReader struct {
+	client.Reader
+	key  client.ObjectKey
+	uid  types.UID
+	edit func(*infrav1beta1.VirtualMachine) error
+}
+
+// Get implements client.Reader.
+func (r *vmReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	vm, ok := obj.(*infrav1beta1.VirtualMachine)
+	if !ok || key != r.key {
+		return r.Reader.Get(ctx, key, obj, opts...)
+	}
+	vm.Namespace, vm.Name, vm.UID = key.Namespace, key.Name, r.uid
+	return r.edit(vm)
 }
 
 // waitOut lets the host's back-off pass.
@@ -82,8 +111,6 @@ func TestStoppedOperation_EndToEnd(t *testing.T) {
 			g.executing(rel)
 
 			g.goneRestart()
-			taken, _ := g.deliverOp()
-			require.False(t, taken, "a restarted manager sends nothing before it asked the host")
 			rel = g.reconcile(rel)
 			taken, res := g.deliverOp()
 			require.True(t, taken)
@@ -184,6 +211,26 @@ func TestStoppedOperation_BeforeEveryDelivery(t *testing.T) {
 		requirePD(t, rel, infrav1alpha1.PhaseFailed, ReasonHostActionFailed)
 		assert.Contains(t, rel.Status.Hosts[0].Reason, "exists again")
 	})
+	t.Run("the VirtualMachine is being deleted", func(t *testing.T) {
+		g, rel := setup(t)
+		g.vmAnswers(func(vm *infrav1beta1.VirtualMachine) error {
+			at := metav1.NewTime(g.now)
+			vm.DeletionTimestamp = &at
+			return nil
+		})
+		unchanged(t, g)
+		rel = g.reconcile(rel)
+		requirePD(t, rel, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+		assert.Contains(t, rel.Status.Hosts[0].Reason, "is being deleted")
+	})
+	t.Run("the VirtualMachine cannot be read", func(t *testing.T) {
+		g, rel := setup(t)
+		g.vmAnswers(func(*infrav1beta1.VirtualMachine) error { return errors.New("the API server is unavailable") })
+		unchanged(t, g)
+		rel = g.reconcile(rel)
+		requirePD(t, rel, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+		assert.Contains(t, rel.Status.Hosts[0].Reason, "the API server is unavailable")
+	})
 	t.Run("after notAfter", func(t *testing.T) { // guard fencing-stopped-not-after-at-send
 		g, rel := setup(t)
 		g.now = rel.Spec.NotAfter.Add(time.Second)
@@ -198,7 +245,7 @@ func TestStoppedOperation_BeforeEveryDelivery(t *testing.T) {
 		a, ok := g.x.Take(context.Background(), string(g.provider.UID), "h1", g.view())
 		require.True(t, ok)
 		require.NotNil(t, a.Record)
-		g.x.Delivered(string(g.provider.UID), "h1", false, true, ReasonRecordSignerChanged)
+		g.x.Delivered(string(g.provider.UID), "h1", a, false, true, ReasonRecordSignerChanged)
 		rel = g.reconcile(rel)
 		requirePD(t, rel, infrav1alpha1.PhaseFailed, ReasonHostActionFailed)
 		assert.Contains(t, rel.Status.Hosts[0].Reason, "file a new operation_release")
@@ -210,21 +257,173 @@ func TestStoppedOperation_BeforeEveryDelivery(t *testing.T) {
 	})
 }
 
-// A release that waits never holds up a quarantine of its host, and an answer
-// is counted for the request whose grant is out, also while the host is
-// asked about another request's operation.
-func TestStoppedOperation_QuarantineFirst(t *testing.T) {
-	uid := "provider"
-	rel := &hostActionRun{uid: "a", action: HostActionOperationRelease, provider: ProviderRef{UID: uid},
-		hosts: map[string]*hostActionHost{"h1": {step: infrav1alpha1.HostStepPending, busy: true}}}
-	q := &hostActionRun{uid: "b", action: HostActionQuarantine, provider: ProviderRef{UID: uid},
-		hosts: map[string]*hostActionHost{"h1": {step: infrav1alpha1.HostStepPending, busy: true, taken: true}}}
-	x := &HostActionExecutor{runs: map[string]*hostActionRun{"a": rel, "b": q}}
-	run, _ := x.hostOf(uid, "h1")
-	assert.Equal(t, q, run)
-	x.Delivered(uid, "h1", true, false, "quarantined")
-	assert.Equal(t, infrav1alpha1.HostStepApplied, q.hosts["h1"].step)
-	assert.Equal(t, infrav1alpha1.HostStepPending, rel.hosts["h1"].step)
+// two consumes a quarantine while the release rel is out, and returns both
+// grants.
+func (g *goneOpFixture) two(rel *infrav1alpha1.FencingRecoveryRequest) (release, quarantine HostActionAttempt,
+	q *infrav1alpha1.FencingRecoveryRequest) {
+	g.t.Helper()
+	ctx, uid := context.Background(), string(g.provider.UID)
+	release, ok := g.x.Take(ctx, uid, "h1", g.view())
+	require.True(g.t, ok)
+	require.Equal(g.t, string(rel.UID), release.RequestUID)
+	_, ok = g.x.Take(ctx, uid, "h1", g.view())
+	require.False(g.t, ok, "a request is never taken twice")
+	q = g.run(g.fileApproved("q", infrav1alpha1.ActionQuarantine, []string{"h1"}, nil))
+	quarantine, ok = g.x.Take(ctx, uid, "h1", g.view())
+	require.True(g.t, ok, "a quarantine never waits for another request")
+	require.Equal(g.t, string(q.UID), quarantine.RequestUID)
+	return release, quarantine, q
+}
+
+// Two grants are out at one host: each answer counts for exactly the
+// request and the delivery it answers, in either order; an answer reported
+// again, or of a request or delivery that is not out, does nothing.
+func TestHostAction_AnswerCountsForItsRequest(t *testing.T) {
+	const applied = true
+	for name, quarantineFirst := range map[string]bool{"release first": false, "quarantine first": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newGoneOpFixtureEnd(t, createExecuting)
+			g.host.raiseTerm()
+			rel := g.run(g.releaseStopped("rel"))
+			g.executing(rel)
+			uid := string(g.provider.UID)
+			a, b, q := g.two(rel)
+			first, second, firstReq, secondReq := a, b, rel, q
+			if quarantineFirst {
+				first, second, firstReq, secondReq = b, a, q, rel
+			}
+			wrong := first
+			wrong.Attempt += 100
+			g.x.Delivered(uid, "h1", wrong, applied, false, "another delivery")
+			g.x.Delivered(uid, "h1", HostActionAttempt{RequestUID: "unknown", Attempt: first.Attempt}, applied, false, "another request")
+			g.x.Delivered(uid, "h1", HostActionAttempt{RequestUID: first.RequestUID}, applied, false, "no delivery")
+			requirePD(t, g.reconcile(firstReq), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+
+			g.x.Delivered(uid, "h1", first, applied, false, "first")
+			requirePD(t, g.reconcile(firstReq), infrav1alpha1.PhaseCompleted, ReasonCompleted)
+			requirePD(t, g.reconcile(secondReq), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+			g.x.Delivered(uid, "h1", first, applied, false, "first again")
+			requirePD(t, g.reconcile(secondReq), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+			g.x.Delivered(uid, "h1", second, applied, false, "second")
+			requirePD(t, g.reconcile(secondReq), infrav1alpha1.PhaseCompleted, ReasonCompleted)
+		})
+	}
+	t.Run("an earlier delivery of the same request", func(t *testing.T) {
+		g := newGoneOpFixtureEnd(t, createExecuting)
+		g.host.raiseTerm()
+		rel := g.run(g.releaseStopped("rel"))
+		ctx, uid := context.Background(), string(g.provider.UID)
+		a, ok := g.x.Take(ctx, uid, "h1", g.view())
+		require.True(t, ok)
+		g.x.Delivered(uid, "h1", a, false, false, "no signed answer")
+		g.waitOut()
+		b, ok := g.x.Take(ctx, uid, "h1", g.view())
+		require.True(t, ok)
+		require.NotEqual(t, a.Attempt, b.Attempt)
+		g.x.Delivered(uid, "h1", a, applied, false, "late")
+		requirePD(t, g.reconcile(rel), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+		g.x.Delivered(uid, "h1", b, applied, false, "in time")
+		requirePD(t, g.reconcile(rel), infrav1alpha1.PhaseCompleted, ReasonCompleted)
+	})
+}
+
+// A request that waits never holds up another one of the same host, whatever
+// their uids: a release waits (its operation is not known stopped) while a
+// jump approval, a re-enrolment, a fence and a second release go on.
+func TestHostAction_WaitingRequestIsPassedOver(t *testing.T) {
+	ctx := context.Background()
+	take := func(g *goneOpFixture, want *infrav1alpha1.FencingRecoveryRequest) {
+		g.t.Helper()
+		requirePD(g.t, want, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+		g.waitOut()
+		a, ok := g.x.Take(ctx, string(g.provider.UID), "h1", g.view())
+		require.True(g.t, ok)
+		require.Equal(g.t, string(want.UID), a.RequestUID)
+		g.x.Delivered(string(g.provider.UID), "h1", a, true, false, "applied")
+		requirePD(g.t, g.reconcile(want), infrav1alpha1.PhaseCompleted, ReasonCompleted)
+	}
+	// Several rounds: a request's uid is random, and none may decide.
+	for range 4 {
+		g := newGoneOpFixtureEnd(t, createExecuting)
+		g.host.raiseTerm()
+		waits := g.run(g.releaseStopped("waits"))
+		g.executing(waits)
+		g.host.set(func() { g.host.resent = true })
+		te, _, ok := g.auth.TermEpoch(string(g.provider.UID))
+		require.True(t, ok)
+		take(g, g.run(g.fileApproved("jump", infrav1alpha1.ActionJumpApproval, nil, func(r *infrav1alpha1.FencingRecoveryRequest) {
+			r.Spec.Parameters = &infrav1alpha1.RecoveryParameters{JumpApproval: &infrav1alpha1.JumpApprovalParameters{Host: "h1",
+				TargetCounter: int64(te.Counter)}}
+		})))
+		for _, act := range []infrav1alpha1.FencingRecoveryAction{infrav1alpha1.ActionReenrol, infrav1alpha1.ActionFence} {
+			req := g.run(g.fileApproved(string(act), act, []string{"h1"}, nil))
+			requirePD(t, req, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+			g.x.Observe(ctx, string(g.provider.UID), "h1", g.view())
+			_, recorded := g.pdRecord(req)
+			assert.True(t, recorded, "%s goes on", act)
+		}
+		requirePD(t, g.reconcile(waits), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	}
+	// A second release (of a held operation) while the first waits.
+	for range 4 {
+		g := newGoneOpFixture(t, true)
+		first := g.run(g.fileOp("first", infrav1alpha1.ActionOperationRelease, "", nil))
+		g.executing(first)
+		g.x.mu.Lock()
+		h := g.x.runs[string(first.UID)].hosts["h1"]
+		h.settle, h.retryAt = settleStopped, g.mono.Add(1000*time.Hour) // backing off
+		g.x.mu.Unlock()
+		take(g, g.run(g.fileOp("second", infrav1alpha1.ActionOperationRelease, hex.EncodeToString(g.host.createOp), nil)))
+	}
+}
+
+// The order in which waiting requests are tried.
+func TestHostAction_Rank(t *testing.T) {
+	pending := func(a string) *hostActionRun {
+		return &hostActionRun{uid: a, action: a, provider: ProviderRef{UID: "p"},
+			hosts: map[string]*hostActionHost{"h1": {step: infrav1alpha1.HostStepPending}}}
+	}
+	x := &HostActionExecutor{runs: map[string]*hostActionRun{}}
+	for _, a := range []string{HostActionOperationRelease, HostActionFence, HostActionReenrol, HostActionJumpApproval, HostActionQuarantine} {
+		x.runs[a] = pending(a)
+	}
+	var got []string
+	for _, p := range x.waitingOn("p", "h1") {
+		got = append(got, p.run.action)
+	}
+	assert.Equal(t, []string{HostActionQuarantine, HostActionJumpApproval, HostActionReenrol, HostActionFence, HostActionOperationRelease}, got)
+}
+
+// After a restart the manager does not know whether the operation is held or
+// stopped, and so not which grant to send: it sends none before a verified,
+// fresh answer of the request's host about that operation says so.
+func TestStoppedOperation_RestartAsksFirst(t *testing.T) {
+	for name, edit := range map[string]func(g *goneOpFixture, a *PlacementOperationAnswer){
+		"not verified":      func(_ *goneOpFixture, a *PlacementOperationAnswer) { a.Verified = false },
+		"another host":      func(_ *goneOpFixture, a *PlacementOperationAnswer) { a.HostID = "h2" },
+		"stale":             func(g *goneOpFixture, a *PlacementOperationAnswer) { a.VerifiedAt = g.now.Add(-time.Hour) },
+		"another operation": func(_ *goneOpFixture, a *PlacementOperationAnswer) { a.OpID = make([]byte, 16) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGoneOpFixtureEnd(t, createExecuting)
+			g.host.raiseTerm()
+			rel := g.run(g.releaseStopped("rel"))
+			g.executing(rel)
+			g.goneRestart()
+			g.host.set(func() { g.host.editOp = func(a *PlacementOperationAnswer) { edit(g, a) } })
+			rel = g.reconcile(rel)
+			require.True(t, g.x.Pending(string(g.provider.UID), "h1"), "the request is followed again")
+			taken, _ := g.deliverOp()
+			require.False(t, taken, "nothing is sent")
+			assert.Contains(t, g.reconcile(rel).Status.Hosts[0].Reason, "waiting for the host's signed answer")
+			g.host.set(func() { g.host.editOp = nil })
+			g.reconcile(rel)
+			taken, res := g.deliverOp()
+			require.True(t, taken)
+			require.NotNil(t, g.taken[0].Record)
+			assert.Equal(t, opstore.OperationAdminApplied, res.Outcome)
+		})
+	}
 }
 
 // A release the host applied, whose answer was lost before the manager
@@ -281,6 +480,12 @@ func TestStoppedOperation_StrandedPlacementDelete(t *testing.T) {
 	assert.Contains(t, c.Message, "nothing more is sent")
 
 	g.host.raiseTerm()
+	pd = g.reconcile(pd) // guard fencing-placement-stranded-waits
+	c = requirePD(t, pd, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	assert.Contains(t, c.Message, "The request ends 20m0s after this was found")
+	g.now = g.now.Add(placementDeleteStranded - time.Second)
+	requirePD(t, g.reconcile(pd), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	g.now = g.now.Add(time.Second)
 	pd = g.reconcile(pd) // guard fencing-placement-stranded-ends
 	c = requirePD(t, pd, infrav1alpha1.PhaseFailed, ReasonHostActionFailed)
 	assert.Contains(t, c.Message, "operation_release that names opID "+hex.EncodeToString(del))
@@ -300,4 +505,61 @@ func TestStoppedOperation_StrandedPlacementDelete(t *testing.T) {
 	require.NoError(t, err)
 	requirePD(t, g.reconcile(pd2), infrav1alpha1.PhaseCompleted, ReasonPlacementDeleted)
 	assert.Zero(t, g.host.exec.effects[hex.EncodeToString(del)], "the stopped Delete never ran")
+}
+
+// A step of the Delete that still runs when the new term stops it ends the
+// Delete: the request follows it to its end and is never Failed meanwhile.
+func TestStoppedOperation_StrandedStillRunning(t *testing.T) {
+	g := newGoneOpFixture(t, false)
+	g.host.set(func() { g.host.exec.vmm = false })
+	pd := g.run(g.filePD("pd", false))
+	requirePD(t, pd, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	require.Len(t, g.host.admitted, 1)
+	del := g.host.admitted[0]
+	in, out, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	g.host.exec.mu.Lock()
+	g.host.exec.onDelete = func() { close(in); <-out }
+	g.host.exec.mu.Unlock()
+	go func() {
+		_, err := g.host.s.Execute(context.Background(), opstore.OpRef{EnrolmentID: g.host.enrol, OpID: del}, nil)
+		done <- err
+	}()
+	<-in
+	g.now = pd.Spec.NotAfter.Add(time.Second)
+	g.host.raiseTerm()
+	requirePD(t, g.reconcile(pd), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	close(out)
+	require.NoError(t, <-done)
+	pd = g.reconcile(pd)
+	requirePD(t, pd, infrav1alpha1.PhaseCompleted, ReasonPlacementDeleted)
+}
+
+// Before its notAfter a placement_delete delivers its stopped Delete again,
+// which takes it over: it never ends as stranded, and the Delete does not
+// count as left over meanwhile.
+func TestStoppedOperation_LivePlacementDelete(t *testing.T) {
+	g := newGoneOpFixture(t, false)
+	g.host.set(func() { g.host.exec.vmm = false })
+	pd := g.run(g.filePD("pd", false))
+	requirePD(t, pd, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	del := g.host.admitted[0]
+	requirePD(t, g.reconcile(pd), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	g.host.raiseTerm()
+	assert.True(t, g.pdx.Delivers(del))
+	assert.False(t, g.pdx.Delivers(g.host.createOp))
+	for range 20 {
+		g.now = g.now.Add(placementDeleteRedeliver)
+		if !g.now.Before(pd.Spec.NotAfter.Time) {
+			break
+		}
+		requirePD(t, g.reconcile(pd), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	}
+	inherited, _ := g.host.OperationInherited(ProviderRef{}, "h1", g.host.enrol, del)
+	assert.False(t, inherited, "delivered again: taken over")
+	g.now = pd.Spec.NotAfter.Add(time.Second)
+	assert.False(t, g.pdx.Delivers(del), "nothing more is delivered")
+	g.host.runAll()
+	requirePD(t, g.reconcile(pd), infrav1alpha1.PhaseCompleted, ReasonPlacementDeleted)
+	g.now = pd.Spec.NotAfter.Add(-time.Second)
+	assert.False(t, g.pdx.Delivers(del), "the request has ended")
 }

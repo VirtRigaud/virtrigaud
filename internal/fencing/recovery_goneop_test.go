@@ -159,12 +159,12 @@ func (g *goneOpFixture) deliverOp() (bool, opstore.OperationAdminResult) {
 		if reason == "" {
 			reason = err.Error()
 		}
-		g.x.Delivered(uid, "h1", false, true, reason)
+		g.x.Delivered(uid, "h1", a, false, true, reason)
 		return true, res
 	}
 	if g.loseAnswer {
 		g.loseAnswer = false
-		g.x.Delivered(uid, "h1", false, false, "no signed answer")
+		g.x.Delivered(uid, "h1", a, false, false, "no signed answer")
 		return true, res
 	}
 	want := opstore.StateCompleted
@@ -173,11 +173,11 @@ func (g *goneOpFixture) deliverOp() (bool, opstore.OperationAdminResult) {
 	}
 	switch {
 	case (res.Outcome == opstore.OperationAdminApplied || res.Outcome == opstore.OperationAdminAlreadyApplied) && res.State == want:
-		g.x.Delivered(uid, "h1", true, false, "the host recorded the operation "+string(res.State))
+		g.x.Delivered(uid, "h1", a, true, false, "the host recorded the operation "+string(res.State))
 	case res.Outcome == opstore.OperationAdminNotApplicable && res.State == opstore.StateOutcomeUnknown:
-		g.x.Delivered(uid, "h1", false, res.Reason != opstore.ReasonEvidenceUndecided, "the host kept the hold ("+res.Reason+")")
+		g.x.Delivered(uid, "h1", a, false, res.Reason != opstore.ReasonEvidenceUndecided, "the host kept the hold ("+res.Reason+")")
 	default:
-		g.x.Delivered(uid, "h1", false, true, "the host answered "+string(res.State))
+		g.x.Delivered(uid, "h1", a, false, true, "the host answered "+string(res.State))
 	}
 	return true, res
 }
