@@ -1365,14 +1365,25 @@ without renumbering anything above.
   grant, `grant_invalid`). A manager must not decide to deliver a placement delete from
   the version alone: it needs a host it holds in fencing mode (a fencing-mode
   certificate, `AGENT_MODE_FENCING`) at version 11 or later, and treats `Unimplemented`
-  or `grant_invalid` from a host of version 11 as final, never as a reason to retry. The Cloud Hypervisor Provider speaks agent API version
-  11 and routes agents of versions 11 and 10; update Providers before agents.
+  or `grant_invalid` from a host of version 11 or later as final, never as a reason to
+  retry. Agent API version 12 marks an agent that, in a development build on a host in
+  fencing mode, accepts an `operation_release` that carries a host action record and can end
+  a stopped operation on it (below). The Cloud Hypervisor Provider speaks
+  agent API version 12 and routes agents of versions 12 and 11; update Providers before
+  agents.
 - The placement delete (`HostAction.placement_delete`, `HostActionPlacementDelete`,
   the `placement_delete` action of a version 3 `ADMIN` grant) is additive in the same
   way: a new message at a new field number of `HostAction`. A host action record of
   every other action encodes byte for byte as before, so the digests of records already
   in an authority log do not change. An agent before version 11 refuses the action
   (`grant_invalid`).
+- The record of a release adds no message and no field: a version
+  3 `ADMIN` grant with action `operation_release` **may** name a host action record in
+  `ceremony_record_digest` (29), and the request then carries it in `authority_record`. An
+  agent before version 12 refuses such a grant (`grant_invalid`); a grant without a record
+  means what it meant. The answer's `outcome_reason` gains the value `operation_runnable`,
+  sent only for a release that carries a record, so a manager that does not know the value
+  never receives it.
 - The host ledger reservation is additive in the same way: new messages, enums and a
   new file and service, and fields at unused numbers only. `GrantBody` 19 stays
   unassigned and 27 reserved. Because generated code now knows the reserved fields,

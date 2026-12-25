@@ -870,7 +870,8 @@ carrying one host's part of an approved recovery request. Five actions exist:
   epoch is more than 2^20 above its activated one;
 - **`operation_reinspect`** and **`operation_release`**: the host settles one operation
   held `OutcomeUnknown` (see
-  [Operation actions](#operation-actions) below);
+  [Operation actions](#operation-actions) below, also for the one other case a release
+  covers on the host);
 - **`placement_delete`**: the host runs its own Delete plan for one VM placement whose
   VirtualMachine is gone (see [Placement deletes](#placement-deletes) below; agent API
   version 11).
@@ -946,8 +947,8 @@ then:
    is refused `op_not_found`, other identity fields `op_known`;
 2. a request the store journalled already is answered `ALREADY_APPLIED` while the
    operation is in the action's state, and refused `REQUEST_CONSUMED` otherwise;
-3. an operation that is not `OutcomeUnknown` is answered `NOT_APPLICABLE` with its state;
-   its VM record must name it as busy under its binding (`op_known` otherwise), and it
+3. an operation that is not `OutcomeUnknown` is answered `NOT_APPLICABLE` with its state
+   (except a stopped one, [below](#release-of-a-stopped-operation)); its VM record must name it as busy under its binding (`op_known` otherwise), and it
    must have no runner (`store_busy`);
 4. **`operation_reinspect`** probes every step and never runs one (the probes are those of
    restart recovery; a goal check may drop a kept boot handle of a VM whose VMM is gone, as
@@ -970,7 +971,47 @@ then:
 
 The signed answer names the operation (`op_id`) and its state after the grant. Each step's
 proof is logged by the agent with the request uid, and the store's audit log records the
-commit with the actor `recovery-request/<uid>`.
+commit with the actor `recovery-request/<uid>`. That audit event also names what the
+operation was before the commit: its state, the epochs it was accepted and adopted at, and
+its first step that was not done.
+
+#### Release of a stopped operation
+
+An operation of a VirtualMachine that is gone can stay `ACCEPTED` or `EXECUTING` for good:
+once a later epoch is activated the host starts no step of it until a re-delivery adopts it,
+and the manager re-delivers only operations of a VirtualMachine that exists. From agent API
+version 12, the host can end such an operation on an `operation_release`.
+
+**No manager asks for it yet.** The manager still rejects a request for an operation the host
+does not hold `OUTCOME_UNKNOWN`, so the way out described in
+[operation-grants-manager.md](operation-grants-manager.md) is unchanged: repair the host
+before the manager restarts.
+
+The grant must name, and the request carry, the host action record of the release
+(`ceremony_record_digest`, `authority_record`). The host verifies it as it verifies a placement
+delete's: signed by the issuer in the grant's chain, for the grant's installation, Provider,
+authority generation, host, enrolment, request, spec digest and store, with action
+`operation_release`. Its `operation` must be exactly the grant's, and must name the two signed
+host answers it was read from (`residue_answer_digest`, `operation_answer_digest` and their
+times), which a manager sets only after it read the VirtualMachine gone. Anything else is
+`grant_invalid`. A release without a record is as before: it acts on an `OutcomeUnknown`
+operation only, and any other is `NOT_APPLICABLE` with its state and no reason.
+
+With the record, an `ACCEPTED` or `EXECUTING` operation is ended only when, under the store
+lock and again in the commit:
+
+- no run of it is in progress (`store_busy` otherwise; the manager asks again);
+- the grant's epoch **equals** the activated one (`STALE_EPOCH` below, `EPOCH_NOT_ACTIVATED`
+  above);
+- it was neither accepted nor adopted at that epoch. Otherwise it may still run, nothing
+  changes, and the answer is `NOT_APPLICABLE` with the reason `operation_runnable`.
+
+It is then recorded `FAILED_DIRTY{operation_release}` like any released operation: also when it
+never started, so that the placement stays recorded and can be deleted. Its step flags and
+witnesses stay as they were. A release proves nothing about effects and is not a retirement. An
+adoption that arrives later is answered with the final state, and no step runs. If the adoption
+came first, the release is not applicable. The release changes nothing outside the store: a
+running guest keeps running until the placement is deleted.
 
 ### Placement deletes
 
@@ -1059,7 +1100,7 @@ action it does not know) and changes nothing. The journal changes are additive (
 the operation record and the index bucket): an earlier agent opening the store finishes an
 admitted Delete through recovery and never admits the request again (its replay is
 `grant_invalid` there). Update the Cloud Hypervisor Providers before the agents: a
-Provider of version 11 routes agents of versions 11 and 10.
+Provider of version 12 routes agents of versions 12 and 11, and no older one.
 
 ## Operations
 
