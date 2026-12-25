@@ -292,6 +292,89 @@ func TestFencingManager_InheritedOrphanHold(t *testing.T) {
 	assert.Empty(t, hf.fencingOf(provider, "h1").runOrphans, "nothing is classified without the markers")
 }
 
+// markerVM is a VirtualMachine namespace/name with uid that names the
+// Provider ref and has one open Create attempt opID.
+func markerVM(namespace, name, uid string, ref infravirtrigaudiov1beta1.ObjectRef, opID []byte) *infravirtrigaudiov1beta1.VirtualMachine {
+	return &infravirtrigaudiov1beta1.VirtualMachine{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(uid)},
+		Spec:       infravirtrigaudiov1beta1.VirtualMachineSpec{ProviderRef: ref},
+		Status: infravirtrigaudiov1beta1.VirtualMachineStatus{OperationAttempts: []infravirtrigaudiov1beta1.OperationAttempt{{
+			OpID: hex.EncodeToString(opID), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 1,
+			BindingID: hex.EncodeToString(fid(2)), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseAccepted}}},
+	}
+}
+
+// inheritedCreate is an inherited Create of the VM vmUID, attempt 1, under
+// the binding markerVM records.
+func inheritedCreate(id []byte, vmUID string) *providerv1.InheritedOperation {
+	return &providerv1.InheritedOperation{OpId: id, VmUid: vmUID, Attempt: 1, BindingId: fid(2),
+		Kind: int32(providerv1.OperationKind_OPERATION_KIND_CREATE)}
+}
+
+// TestFencingManager_InheritedConsumerNamespace: a Provider serves the VMs of
+// other namespaces its spec.consumerNamespaceSelector selects, so an
+// inherited operation of such a VM is adopted by its open attempt marker,
+// also when the grant was withdrawn while the operation ran. The marker must
+// still name that operation, and a VM that belongs to another Provider names
+// none of this Provider's operations, whatever its namespace.
+func TestFencingManager_InheritedConsumerNamespace(t *testing.T) {
+	const consumerUID, ownNS, consumerNS = "uid-consumer", "ns", "team-a"
+	op, other := fid(0x0a), fid(0x0b)
+	ref := func(namespace, name string) infravirtrigaudiov1beta1.ObjectRef {
+		return infravirtrigaudiov1beta1.ObjectRef{Namespace: namespace, Name: name}
+	}
+	changed := func(change func(o *providerv1.InheritedOperation)) *providerv1.InheritedOperation {
+		o := inheritedCreate(op, consumerUID)
+		change(o)
+		return o
+	}
+	bound := markerVM(consumerNS, "vm", consumerUID, ref(ownNS, "renamed"), op)
+	bound.Status.BoundProvider = &infravirtrigaudiov1beta1.BoundProviderRef{Namespace: ownNS, Name: "p"}
+	closed := markerVM(consumerNS, "vm", consumerUID, ref(ownNS, "p"), op)
+	closed.Status.OperationAttempts[0].Phase = infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal
+	consumer := markerVM(consumerNS, "vm", consumerUID, ref(ownNS, "p"), op)
+
+	for name, tc := range map[string]struct {
+		vm    *infravirtrigaudiov1beta1.VirtualMachine
+		op    *providerv1.InheritedOperation
+		adopt bool
+	}{
+		"own namespace, defaulted":           {vm: markerVM(ownNS, "vm", consumerUID, ref("", "p"), op), op: inheritedCreate(op, consumerUID), adopt: true},
+		"own namespace, explicit":            {vm: markerVM(ownNS, "vm", consumerUID, ref(ownNS, "p"), op), op: inheritedCreate(op, consumerUID), adopt: true},
+		"consumer namespace":                 {vm: consumer, op: inheritedCreate(op, consumerUID), adopt: true},
+		"consumer namespace, by its binding": {vm: bound, op: inheritedCreate(op, consumerUID), adopt: true},
+
+		"same Provider name in the VM's namespace": {vm: markerVM(consumerNS, "vm", consumerUID, ref("", "p"), op), op: inheritedCreate(op, consumerUID)},
+		"another Provider of the namespace":        {vm: markerVM(ownNS, "vm", consumerUID, ref("", "q"), op), op: inheritedCreate(op, consumerUID)},
+		"same Provider name in a third namespace":  {vm: markerVM(consumerNS, "vm", consumerUID, ref("team-b", "p"), op), op: inheritedCreate(op, consumerUID)},
+		"another VM's operation":                   {vm: consumer, op: changed(func(o *providerv1.InheritedOperation) { o.VmUid = "uid-victim" })},
+		"another op_id":                            {vm: consumer, op: changed(func(o *providerv1.InheritedOperation) { o.OpId = other })},
+		"another attempt":                          {vm: consumer, op: changed(func(o *providerv1.InheritedOperation) { o.Attempt = 2 })},
+		"another binding":                          {vm: consumer, op: changed(func(o *providerv1.InheritedOperation) { o.BindingId = fid(3) })},
+		"another kind": {vm: consumer, op: changed(func(o *providerv1.InheritedOperation) {
+			o.Kind = int32(providerv1.OperationKind_OPERATION_KIND_DELETE)
+		})},
+		"a closed marker": {vm: closed, op: inheritedCreate(op, consumerUID)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vm := tc.vm.DeepCopy()
+			c := fake.NewClientBuilder().WithScheme(cloudInitScheme(t)).WithObjects(vm).WithStatusSubresource(vm).Build()
+			// No spec.consumerNamespaceSelector: the grant was withdrawn.
+			provider := &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ownNS, UID: "p-uid"}}
+			h := &HostAnswers{VMs: c, Fencing: &fakeFencingAuthority{}}
+			require.NoError(t, h.classifyInherited(context.Background(), provider, "h1", []*providerv1.InheritedOperation{tc.op}, nil))
+			h.updateFencing(provider, "h1", func(st *hostFencingState) { st.orphans, st.adopt = st.runOrphans, st.runAdopt })
+			st, opID := h.fencingOf(provider, "h1"), hex.EncodeToString(tc.op.GetOpId())
+			assert.Equal(t, tc.adopt, st.adopt[opID], "to adopt")
+			if tc.adopt {
+				assert.Empty(t, st.orphans)
+			} else {
+				assert.Equal(t, map[string][]string{tc.op.GetVmUid(): {opID}}, st.orphans)
+			}
+		})
+	}
+}
+
 // TestFencingManager_AdoptionSent: a re-sent adoption request is no longer
 // pending (not sent again) and waits for an adoption check (guard
 // adoption-until-verified); a send of an operation that was not to adopt

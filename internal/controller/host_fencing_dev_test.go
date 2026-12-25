@@ -208,6 +208,25 @@ func TestFencingManager_ActivationPages(t *testing.T) {
 	assert.Empty(t, act.orders)
 }
 
+// TestFencingManager_ActivationConsumerNamespace: the activation of a new
+// term adopts the operation of a VM in another namespace that uses the shared
+// Provider, instead of holding the VM for an operator.
+func TestFencingManager_ActivationConsumerNamespace(t *testing.T) {
+	f := newActivationFixture(t)
+	const vmUID = "consumer-uid"
+	opID := bytes.Repeat([]byte{0x0d}, 16)
+	c, ok := f.h.VMs.(client.Client)
+	require.True(t, ok)
+	require.NoError(t, c.Create(context.Background(), markerVM("team-a", "vm", vmUID,
+		infravirtrigaudiov1beta1.ObjectRef{Namespace: f.provider.Namespace, Name: f.provider.Name}, opID)))
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid"), inheritedOp(f.p, opID, vmUID)})
+	require.NoError(t, f.activate(act))
+	require.True(t, f.ready())
+	assert.True(t, f.h.adoptionPending(f.provider, trusttest.HostName, hex.EncodeToString(opID)), "the consumer VM's operation")
+	assert.Empty(t, f.h.orphanHold(f.provider, trusttest.HostName, vmUID))
+	assert.True(t, f.h.adoptionPending(f.provider, trusttest.HostName, hex.EncodeToString(f.opOpen)), "the VM of the Provider's namespace")
+}
+
 // TestFencingManager_ActivationEmptyTruncatedPage: an empty page that says
 // more follows ("ask again") is not the end: the host is activated but not
 // ready, the same cursor is asked again at the next drive, and the run
