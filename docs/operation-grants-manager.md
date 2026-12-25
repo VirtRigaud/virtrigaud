@@ -794,11 +794,13 @@ holds the operation:
 - **A new manager term begins first** (host-scoped fencing: the manager restarts or another
   replica leads). The host runs the operation's next step only after the manager adopts it,
   and the manager adopts only operations of a VM that still exists. So the operation stops
-  where it is, the guest may keep running, and the placement stays busy. No recovery request
-  applies while the host holds it `EXECUTING` (`operation_reinspect` and `operation_release`
-  need `OUTCOME_UNKNOWN`, and a `placement_delete` waits `PlacementBusy`). Repair the host
-  before releasing such a VM where you can, and do not restart the manager before the host
-  has finished the operation.
+  where it is, the guest may keep running, and the placement stays busy: a `placement_delete`
+  waits `PlacementBusy` until the operation has ended. An approved `operation_release` can
+  end it where both the host's agent (API version 12 or later) and the manager support
+  releasing a stopped operation of a gone VM; otherwise it needs an operation held
+  `OUTCOME_UNKNOWN`, as `operation_reinspect` always does. Repair the host before releasing
+  such a VM where you can, and do not restart the manager before the host has finished the
+  operation.
 
 ### Delete: an absent VM never releases the finalizer
 
