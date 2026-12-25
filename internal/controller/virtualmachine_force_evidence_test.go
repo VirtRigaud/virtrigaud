@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -326,4 +327,28 @@ func TestForceDelete_HostObjectGone(t *testing.T) {
 	require.False(t, vmGone(t, r))
 	assert.Contains(t, readyMsg(idVM(t, r)), "Its host has no Host object")
 	waitsUntil(t, r, req, time.Hour+ForceReleaseHostGoneAfter)
+}
+
+// A Host being deleted is not asked any more, so its conditions stay True. It
+// counts as silent from its deletion. With an unavailable Provider and a host
+// in fencing mode, nothing else would ever end the wait.
+func TestForceDelete_HostBeingDeleted(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		r, stub, req := deletingWorld(t, contracts.OperationKindCreate)
+		h := getGateHost(t, r)
+		if !gone {
+			h.Finalizers = []string{infravirtrigaudiov1beta1.HostInUseFinalizer}
+			require.NoError(t, r.Update(context.Background(), h))
+		}
+		r.HostAnswers.Fencing = &fakeFencingAuthority{}
+		r.HostAnswers.Trust = &staticTrust{} // its enrolment is removed
+		stub.capsErr = errors.New("connection refused")
+		reconcileN(t, r, req, 1)
+		require.False(t, vmGone(t, r))
+		require.Contains(t, readyMsg(idVM(t, r)), "is not honoured yet: ")
+		require.NoError(t, r.Delete(context.Background(), h))
+		reconcileN(t, r, req, 1)
+		require.False(t, vmGone(t, r))
+		waitsUntil(t, r, req, ForceReleaseHostGoneAfter)
+	}
 }

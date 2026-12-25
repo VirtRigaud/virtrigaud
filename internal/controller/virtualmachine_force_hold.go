@@ -275,6 +275,11 @@ func (f *forceHold) facts(ctx context.Context, vm *infravirtrigaudiov1beta1.Virt
 		in.hostMissing, in.silentSince = true, in.since
 	default:
 		in.silentSince, in.unhealthySince = hostSilentSince(h), hostUnhealthySince(h)
+		if in.silentSince.IsZero() && !h.DeletionTimestamp.IsZero() {
+			// A Host being deleted is not asked any more, so its conditions
+			// stay as they are, and its enrolment is removed.
+			in.silentSince = h.DeletionTimestamp.Time
+		}
 	}
 	if !in.silentSince.IsZero() && last.at.After(in.silentSince) {
 		in.silentSince = last.at
