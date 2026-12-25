@@ -285,7 +285,8 @@ func (s *Scope) KillAndWait(ctx context.Context, vmUID string) error {
 		return unknown("the VM scope is not verified")
 	}
 	if err := s.o.VMM.KillLeaf(ctx, gen, layout.KindVM, vmUID); err != nil {
-		return unknown("kill the VM leaf: %v", err)
+		// The cause is kept: a caller tells a helper that did not answer.
+		return fmt.Errorf("%w: kill the VM leaf: %w", ErrUnknown, err)
 	}
 	return s.reread(ctx, layout.VMsDir, vmUID)
 }

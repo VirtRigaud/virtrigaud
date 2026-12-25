@@ -5,6 +5,50 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-24 18:00] - Force-delete of a VM whose operation keeps running on its host (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/controller/virtualmachine_force_executing.go`, `internal/k8s/conditions.go`: a VM being deleted shows the Ready reason `OperationStillExecuting` when its host still runs an operation two minutes after its delivery. The message says since when, why the VM's Host is not Ready, and when a force-delete is honoured.
+
+### Fixed
+- `internal/controller/virtualmachine_force_executing.go`: `virtrigaud.io/force-delete=true` releases a VM whose operation keeps running on its host. A Delete is waited for 20 minutes; a healthy one can take longer, and the host then finishes it while the address claims stay `Orphaned` until a `claim_release`. A Create or power operation is waited for until its host has been `ComponentUnhealthy` for 20 minutes, or for at most 24 hours, so that a long Create on a healthy host ends and the signed Delete follows. `ComponentUnhealthy` has other causes than a helper that does not answer, such as a digest mismatch, so a force-delete can then release a VM whose Create still finishes as a guest nobody manages. Since a host waits without a bound for a stopped vmm helper, such a VM could not be force-deleted while the helper was down. `orphan-on-delete` always worked.
+- `internal/controller/virtualmachine_force_executing.go`: after a manager restart under host-scoped fencing, a force-delete set before is not honoured until the new term has taken over the operation of a host that answers. Before, it released the VM first, and the host then stopped the operation where it was.
+- `internal/agent/opstore/steps.go`: a create stopped by a helper outage at its `boot` step goes on once the helper is back. It ended `OUTCOME_UNKNOWN{probe_error}` and held the VM.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: a delete's `kill` asks the vmm helper for an answer first, so a kill is no longer sent to a helper that keeps crashing.
+
+### Changed
+- `docs/operation-grants-manager.md`, `docs/per-host-agent-development.md`: the ways out while an operation waits on its host, what happens if the host finishes it after the VM was released, and what is still not covered. Corrects that a step in doubt is never run again: after an agent restart, recovery runs an idempotent step again.
+
+### Why
+A review found that the wait for the helper, added below, left an operator no visible cause and no working force-delete.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-24 14:00] - Cloud Hypervisor agent: a stopped vmm helper no longer strands a delete or a power-off (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/opstore/steps.go`, `internal/agent/executor/executor.go`: an operation that needs a host helper which does not answer now waits for it, without a bound, and then goes on by itself. Before, a delete or power-off begun while the vmm helper was stopped ended `OUTCOME_UNKNOWN{probe_error}` after a minute. That outcome held the VM for good, and only an operator could clear it. An idempotent step runs again. A step in doubt is inspected again and never run again. An irreversible step starts afresh only when it was definitely not performed.
+- `internal/agent/executor/cloudhypervisor/executor_linux.go`: a delete's `kill` that could not be sent to the helper, and its `storage-delete` while the helper is down, are reported not performed. A power-off that finds the VMM already gone now also stops its NICs from forwarding.
+- `internal/agent/daemon/chvmm_dev.go`, `internal/agent/storage/vmmfence/scope_linux.go`: tell a vmm helper that gave no answer from one that refused, and a kill that was never sent from one whose answer was lost.
+
+### Changed
+- `docs/per-host-agent-development.md`: what waits for the helper, what each step does next, and what the wait does not cover.
+
+### Why
+In a lab run, a delete sent while the vmm helper was stopped never completed after the helper came back. The guest kept running, and only a force-delete released the VirtualMachine.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-24 12:00] - Host bundle: documentation from the first run on a host installed from one (development builds)
 **Author:** @wrkode (William Rizzo)
 

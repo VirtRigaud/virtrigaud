@@ -233,7 +233,7 @@ func (r *VirtualMachineReconciler) retireUnknown(ctx context.Context, vm *infrav
 	old, err := r.HostAnswers.predatesCeremony(ctx, ia.providerCR, a.LastTransitionTime.Time)
 	if err != nil {
 		logger.Info("The last restore ceremony cannot be read; the attempt is not retired now", "error", err.Error())
-		return decided(r.noSignedAnswer(ctx, vm, a, "the last restore ceremony cannot be read to decide a retirement")), true
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, "the last restore ceremony cannot be read to decide a retirement")), true
 	}
 	if old && !mutationOff(guardRetireAfterCeremony) {
 		logger.V(1).Info("The attempt predates the last restore ceremony; it is not retired as unknown")
@@ -242,7 +242,7 @@ func (r *VirtualMachineReconciler) retireUnknown(ctx context.Context, vm *infrav
 	rec, err := r.HostAnswers.Ledger.LoadBound(ctx, ia.providerCR, a.HostID, poll.v.Position.StoreID)
 	if err != nil {
 		logger.Info("The store's ledger cannot be read; the attempt is not retired now", "error", err.Error())
-		return decided(r.noSignedAnswer(ctx, vm, a, "the host's ledger cannot be read to decide a retirement")), true
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host's ledger cannot be read to decide a retirement")), true
 	}
 	verdict, why := decideRetire(retireEvidence{attempt: a, receiptBound: r.receiptBound(vm, a), prepared: p, answer: poll.v, ledger: rec})
 	switch verdict {
@@ -253,17 +253,17 @@ func (r *VirtualMachineReconciler) retireUnknown(ctx context.Context, vm *infrav
 		return held(r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgReceiptUnbound+operationHoldRecovery,
 			operationHoldRecheckInterval)), true
 	case retireAskAgain:
-		return decided(r.noSignedAnswer(ctx, vm, a, "a retirement is not decided now ("+why+")")), true
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, "a retirement is not decided now ("+why+")")), true
 	}
 	auth, ok := ia.reader.(contracts.HostAuthorityCaller)
 	if !ok {
-		return decided(r.noSignedAnswer(ctx, vm, a, "the Provider's client cannot ask the host to retire the operation")), true
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, "the Provider's client cannot ask the host to retire the operation")), true
 	}
 	session, _ := sessionOf(poll.v.Context)
 	read, err := r.HostAnswers.sendRetire(ctx, auth, rec, p, session)
 	if read.Answer == nil {
 		logger.Info("No signed answer to the retirement", "error", errString(err))
-		return decided(r.noSignedAnswer(ctx, vm, a, "the host gave no signed answer to its retirement")), true
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host gave no signed answer to its retirement")), true
 	}
 	return r.retireAnswer(ctx, vm, ia, a, p, read, session), true
 }
@@ -315,14 +315,14 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 	h := r.HostAnswers
 	hr, err := h.begin(ctx, ia.providerCR, a.HostID)
 	if err != nil {
-		return decided(r.noSignedAnswer(ctx, vm, a, "the host's trust cannot be read to verify its answer to the retirement"))
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host's trust cannot be read to verify its answer to the retirement"))
 	}
 	exp := hr.trust.expectation(ia.providerCR, a.HostID, hostidentity.BodyTypeAuthorityAnswer, read.Nonce, r.now())
 	exp.GrantKind, exp.GrantDigest = providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN, read.GrantDigest
 	va, err := hostidentity.VerifyAnswer(blobOf(read.Answer), exp)
 	if err != nil {
 		logger.Info("The host's answer to the retirement did not verify; nothing is concluded", "check", err.Error())
-		return decided(r.noSignedAnswer(ctx, vm, a, "the host's answer to its retirement did not verify"))
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host's answer to its retirement did not verify"))
 	}
 	au := va.Authority
 	switch au.GetOutcome() {
@@ -330,7 +330,7 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 		s, ok := sessionOf(va.Context)
 		if !ok || s != session || !va.Ready() || !bytes.Equal(au.GetOpId(), p.Identity.OpID) ||
 			au.GetOpState() != providerv1.OperationRecordState_OPERATION_RECORD_STATE_RETIRED {
-			return decided(r.noSignedAnswer(ctx, vm, a, "the host's answer to its retirement is not about this operation in this session"))
+			return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host's answer to its retirement is not about this operation in this session"))
 		}
 		// The answer decides the attempt. Its position (at or above the
 		// tombstone's commit) is first covered by the ledger, so a store
@@ -340,14 +340,14 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 		// (An authority request names no continuity position, so its answer
 		// is not put through the store continuity check.)
 		if (va.Position.StoreID != hr.snapshot.StoreID || va.Position.Seq < hr.snapshot.Seq) && !mutationOff(guardRetireAnswerPosition) {
-			return decided(r.noSignedAnswer(ctx, vm, a, "the host's answer to its retirement is behind its store's known position"))
+			return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host's answer to its retirement is behind its store's known position"))
 		}
 		if r.operationCrashed(ctx, crashBeforeRetireCover) {
 			return attemptDecision{step: stepWaiting, err: errOperationCrashed}
 		}
 		if err := h.coverRetirement(ctx, ia.providerCR, a.HostID, session, va.Position); err != nil {
 			logger.Info("The host's ledger does not cover the retirement; it is asked again", "error", err.Error())
-			return decided(r.noSignedAnswer(ctx, vm, a, "the host's ledger does not cover its retirement yet"))
+			return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host's ledger does not cover its retirement yet"))
 		}
 		return r.closeRetired(ctx, vm, ia, a, read.SignedRead, va, retiredNeverReceived, "retired by the host it was never delivered to")
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE:
@@ -368,7 +368,7 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 		// The agent holds another session: the ledger driver attests it
 		// again, and the next answer decides.
 		h.DriveHostLedger(ctx, ia.providerCR, ia.reader, a.HostID)
-		return decided(r.noSignedAnswer(ctx, vm, a, "the host's agent is in another attestation session than the one the retirement named"))
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host's agent is in another attestation session than the one the retirement named"))
 	default:
 		if msg, hold := retireRefusalHold(reason); hold {
 			// A refusal that asking again does not change: held, and asked
@@ -376,7 +376,7 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 			return held(r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf("%s attempt %d: %s (%s); %s",
 				a.Kind, a.Attempt, msg, reason, operationHoldRecovery), operationHoldRecheckInterval))
 		}
-		return decided(r.noSignedAnswer(ctx, vm, a, fmt.Sprintf("the host refused its retirement (%s)", reason)))
+		return decided(r.noSignedAnswer(ctx, vm, ia, a, fmt.Sprintf("the host refused its retirement (%s)", reason)))
 	}
 }
 

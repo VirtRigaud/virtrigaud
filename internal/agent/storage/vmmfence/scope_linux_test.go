@@ -184,8 +184,8 @@ func TestScopeKillAndWait(t *testing.T) {
 		t.Errorf("populated after the kill: %v", err)
 	}
 	h.vmm.err = errors.New("helper unreachable")
-	if err := h.f.KillAndWait(ctx, "vm-1"); !errors.Is(err, ErrUnknown) {
-		t.Errorf("helper error: %v", err)
+	if err := h.f.KillAndWait(ctx, "vm-1"); !errors.Is(err, ErrUnknown) || !errors.Is(err, h.vmm.err) {
+		t.Errorf("helper error: %v, want unknown with its cause", err)
 	}
 	h.vmm.err = nil
 	h.src.ok = false

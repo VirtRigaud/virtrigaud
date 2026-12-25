@@ -461,4 +461,5 @@ func (s *Store) forgetRecovered(ref OpRef) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.recoveredIntents, runKey(ref))
+	delete(s.uninspected, runKey(ref))
 }

@@ -495,3 +495,47 @@ func TestCHVMMProbe(t *testing.T) {
 	assert.Empty(t, x.h.gotRemove)
 	assert.Zero(t, x.h.gotSpawn.VM)
 }
+
+// A call the vmm helper gave no answer to (Probe, Find, Kill, Remove) is
+// marked executor.ErrHelperUnavailable, and a Kill whose connection could not
+// even be made also ErrKillNotSent. A refusal, a protocol or an
+// authentication error and an unverified scope are not marked, and no mark
+// says by itself that the call was not performed.
+func TestCHVMMHelperUnavailable(t *testing.T) {
+	x := newCHHarness(t)
+	ctx := context.Background()
+	calls := map[string]func(err error) error{
+		"probe":  func(err error) error { x.h.identifyErr = err; return x.v.Probe(ctx) },
+		"find":   func(err error) error { x.h.scanErr = err; _, _, e := x.v.Find(ctx, "vm-a", 300001); return e },
+		"kill":   func(err error) error { x.f.killErr = err; return x.v.Kill(ctx, "vm-a") },
+		"remove": func(err error) error { x.h.removeErr = err; return x.v.Remove(ctx, "vm-a") },
+	}
+	dial := func(errno error) error {
+		return fmt.Errorf("host helper vmm: %w", &net.OpError{Op: "dial", Net: "unixpacket", Err: os.NewSyscallError("connect", errno)})
+	}
+	for name, call := range calls {
+		for e, sent := range map[error]bool{
+			dial(unix.ECONNREFUSED): false,
+			dial(unix.ENOENT):       false,
+			fmt.Errorf("host helper vmm: recv: %w", unix.ECONNRESET):        true,
+			fmt.Errorf("host helper vmm: %w", io.EOF):                       true,
+			fmt.Errorf("host helper vmm: recv: %w", os.ErrDeadlineExceeded): true,
+		} {
+			err := call(e)
+			assert.ErrorIs(t, err, executor.ErrHelperUnavailable, "%s: %v", name, e)
+			assert.ErrorIs(t, err, e, name)
+			assert.NotErrorIs(t, err, executor.ErrNotPerformed, name)
+			assert.Equal(t, name == "kill" && !sent, errors.Is(err, chexec.ErrKillNotSent), "%s: %v", name, e)
+		}
+		for _, e := range []error{
+			&client.StatusError{Status: pb.Status_LEAF_BUSY, Reason: role.ReasonLeafPopulated},
+			fmt.Errorf("%w: %w", &client.StatusError{Status: pb.Status_INTERNAL, Reason: role.ReasonInternal}, io.EOF),
+			client.ErrProtocol, client.ErrUnauthenticated, vmmfence.ErrUnknown,
+		} {
+			err := call(e)
+			require.Error(t, err, name)
+			assert.NotErrorIs(t, err, executor.ErrHelperUnavailable, "%s: %v", name, e)
+			assert.NotErrorIs(t, err, chexec.ErrKillNotSent, "%s: %v", name, e)
+		}
+	}
+}

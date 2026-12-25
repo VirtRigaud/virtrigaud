@@ -805,6 +805,12 @@ const (
 	// ReasonOperationInProgress: an operation is recorded and in flight;
 	// nothing else is sent for the VM until it is over.
 	ReasonOperationInProgress = "OperationInProgress"
+	// ReasonOperationStillExecuting: an operation that the deletion of a VM
+	// waits for has been running on its host for longer than usual (it may
+	// wait for something on the host, such as a host helper that does not
+	// answer), or a force-delete waits for it. The message says since when, what the VM's Host reports,
+	// and when a force-delete is honoured.
+	ReasonOperationStillExecuting = "OperationStillExecuting"
 	// ReasonOperationRetryBackoff: the last attempt of an operation was
 	// not performed (Retired, FailedClean, Cancelled or Rejected); a new
 	// attempt is sent after a backoff.

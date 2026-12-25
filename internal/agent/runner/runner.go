@@ -33,10 +33,12 @@ limitations under the License.
 // operation's VM busy: clearing it is an operator path that a later change
 // adds.
 //
-// A Delete step the store reports refused not ready (opstore.ErrAwaitingHost,
-// the refusal committed) is not a failure either: the run waits the time the
-// store gives (opstore.NotReadyAfter), counting no resumption and holding no
-// store runner, and calls Execute again; the store bounds those runs.
+// A step the store reports waiting for the host (opstore.ErrAwaitingHost: a
+// Delete step refused not ready, or a step that needs a host helper that does
+// not answer) is not a failure either: the run waits the time the store gives
+// (opstore.NotReadyAfter), counting no resumption and holding no store
+// runner, and calls Execute again. The store bounds the runs of a step
+// refused not ready, and not the wait for a helper.
 //
 // An operation that the store's ledger gate parks (opstore.ErrAwaitingLedger,
 // opstore.ErrAwaitingRequest), or whose next step waits for an adoption
@@ -269,9 +271,10 @@ func (p *Pool) run(ref opstore.OpRef, payload []byte) {
 			failures, backoff, firstFailure = -1, p.opts.InitialBackoff, time.Time{}
 			continue
 		case errors.Is(err, opstore.ErrAwaitingHost):
-			// A Delete step refused not ready: the store committed the
-			// refusal (the step starts afresh on the next run) and gave
-			// the wait. Not a failure; the run holds nothing meanwhile.
+			// A Delete step refused not ready (the store committed the
+			// refusal: the step starts afresh on the next run), or a step
+			// that waits for a host helper. The store gave the wait. Not a
+			// failure; the run holds nothing meanwhile.
 			after, _ := opstore.NotReadyAfter(err)
 			if !p.wait(ref, after, err) {
 				return

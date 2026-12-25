@@ -1,0 +1,136 @@
+//go:build virtrigaud_dev
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity/hostidentitytest"
+	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+)
+
+// enterFencingMode gives h a fencing-mode record of the same enrolment, so its
+// answers verify under it.
+func enterFencingMode(t *testing.T, h *testHost) {
+	t.Helper()
+	ca := hostidentitytest.NewCA(t)
+	uris := hostidentity.RequestURIs(h.trust.HostURI, hostidentity.Record{EnrolmentID: h.trust.Enrolment.EnrolmentID,
+		ProviderUID: h.providerUID, InstallID: h.trust.InstallID, Mode: hostidentity.ModeFencing, FenceFloor: 1})
+	csr := hostidentitytest.NewCSR(t, h.key, hostidentitytest.CSROptions{URIs: uris})
+	block, _ := pem.Decode(ca.Issue(t, csr, hostidentitytest.IssueOptions{URIs: uris}))
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.Cert)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cert, h.trust.Anchors, h.trust.FencingMode, h.trust.FenceFloor = block.Bytes, pool, true, 1
+}
+
+// A new manager term under host-scoped fencing starts with a force-delete
+// already set and a delivery older than its bound; the host still runs the
+// Delete and its answers verify. The VM is released only once the term has
+// taken the Delete over (activated, then adopted): before, the release would
+// stop the Delete at the host for good. Until then the VM says why.
+func TestIdentityDelete_ForceWaitsForTheTermToTakeOver(t *testing.T) {
+	stub := runningStub(contracts.OperationKindDelete)
+	r, req := createdIdentityVM(t, stub)
+	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+	reconcileN(t, r, req, 1)
+	d := findAttempt(idVM(t, r), contracts.OperationKindDelete)
+	require.NotNil(t, d)
+	host := stub.signed.host
+	enterFencingMode(t, host)
+	providerCR := providerOf(t, r)
+	term := operation.Epoch{Counter: 7, Holder: fid(7)}
+	r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerCR.UID): term}}
+	setClock(r, 2*ForceReleaseDeleteAfter)
+
+	waits := func(why string) {
+		t.Helper()
+		reconcileN(t, r, req, 2)
+		require.False(t, vmGone(t, r))
+		vm := idVM(t, r)
+		assert.Equal(t, k8s.ReasonOperationStillExecuting, readyReason(vm))
+		assert.Contains(t, readyMsg(vm), "is not honoured yet: "+why)
+	}
+	waits("its host has not activated this manager's term yet")
+
+	set := func(f func(st *hostFencingState)) {
+		r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) {
+			st.scopeTo(host.trust.Enrolment.EnrolmentID)
+			st.activated, st.complete = term, true
+			f(st)
+		})
+	}
+	set(func(st *hostFencingState) { st.sent = map[string]bool{d.OpID: true} })
+	waits("this manager's term has not taken over the operation at its host yet")
+	set(func(st *hostFencingState) { st.sent, st.orphans = nil, map[string][]string{"uid-vm-id": {d.OpID}} })
+	waits("its host refused to hand the operation over to this manager's term")
+
+	set(func(st *hostFencingState) { st.orphans = nil })
+	reconcileN(t, r, req, 1)
+	assert.True(t, vmGone(t, r), "taken over: the force-delete is honoured, its bound long past")
+}
+
+// A new manager term starts with a force-delete already set and an old
+// delivery, and cannot use the host's answers yet. While the Host reports
+// that its agent answers, the VM is kept, and says why; a host that does not
+// answer is released as ever, and so is orphan-on-delete.
+func TestIdentityDelete_ForceWaitsForTheTermWhileHeld(t *testing.T) {
+	world := func(t *testing.T, answers metav1.ConditionStatus) (*VirtualMachineReconciler, ctrl.Request) {
+		stub := runningStub(contracts.OperationKindDelete)
+		r, req := createdIdentityVM(t, stub)
+		markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+		reconcileN(t, r, req, 1)
+		setHostConditions(t, r, func(h *infravirtrigaudiov1beta1.Host) { hostCond(h, HostConditionAgentAnswer, answers, "Test") })
+		r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{}}
+		// The host is in fencing mode; the fixture's answers do not verify
+		// under that, as the answers of a session not adopted yet.
+		stub.signed.host.trust.FencingMode = true
+		setClock(r, 2*ForceReleaseDeleteAfter)
+		return r, req
+	}
+	t.Run("the host answers", func(t *testing.T) {
+		r, req := world(t, metav1.ConditionTrue)
+		reconcileN(t, r, req, 2)
+		require.False(t, vmGone(t, r))
+		vm := idVM(t, r)
+		assert.Contains(t, readyMsg(vm), "is not honoured yet: its host has not activated this manager's term yet")
+		vm.Annotations[infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation] = "true"
+		require.NoError(t, r.Update(context.Background(), vm))
+		reconcileN(t, r, req, 1)
+		assert.True(t, vmGone(t, r), "orphan-on-delete never waits")
+	})
+	t.Run("the host does not answer", func(t *testing.T) {
+		r, req := world(t, metav1.ConditionUnknown)
+		reconcileN(t, r, req, 1)
+		assert.True(t, vmGone(t, r))
+	})
+}

@@ -605,6 +605,9 @@ type identityAttempt struct {
 	// deleteRef is the VM reference a Delete attempt must name (set by
 	// identityDelete); a stored Delete intent naming another is tampered.
 	deleteRef *contracts.VMRef
+	// force is set by identityDelete when the operator's force-delete of the
+	// VM is honoured (forceDeleteHonoured).
+	force bool
 	// result is what this reconcile learned about the attempt it drove
 	// (shared by the copies of the identityAttempt).
 	result *attemptResult
@@ -620,6 +623,13 @@ type identityAttempt struct {
 type attemptResult struct {
 	prepared *contracts.PreparedOperation
 	answer   *contracts.OperationAnswer
+	// forceNow reports that the attempt's host signed it still running and
+	// that an honoured force-delete no longer waits for it
+	// (operationExecuting).
+	forceNow bool
+	// forceWaits is why a force-delete is not honoured yet although the
+	// attempt is held (noteForceWaits); empty when it is.
+	forceWaits string
 }
 
 // identityAttemptFor checks the Provider's client and advertised capabilities
@@ -1290,7 +1300,8 @@ func (r *VirtualMachineReconciler) sendAttempt(ctx context.Context, vm *infravir
 	answer, err := r.signedSend(ctx, vm, ia, a, &prepared, first)
 	if errors.Is(err, errLedgerNotAttested) {
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable,
-			fmt.Sprintf("host %s is not attested in its host ledger (%s); nothing is sent to it", a.HostID, err.Error()),
+			fmt.Sprintf("host %s is not attested in its host ledger (%s); nothing is sent to it", a.HostID, err.Error())+
+				r.noteForceWaits(ctx, ia, a),
 			r.transientHoldRecheck(vm)), nil
 	}
 	r.transientHolds.clear(vm.UID)
@@ -1577,7 +1588,10 @@ func (r *VirtualMachineReconciler) afterCreateSucceeded(ctx context.Context, vm 
 // Delete attempt is Terminal and Succeeded, or when nothing was ever created
 // (no Create attempt, or the latest one was not performed and no id is
 // recorded). Orphan-on-delete is decided before this is reached;
-// force-delete releases the VM wherever this would hold it.
+// force-delete releases the VM wherever this would hold it, except while the
+// manager's new term takes over an attempt of a host that answers
+// (forceTermWait), and for an attempt its host still runs once
+// forceReleaseAt has passed.
 func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, instance contracts.Provider, ref contracts.VMRef, force bool) (ctrl.Result, error) {
 	ia, res, ok := r.identityAttemptFor(ctx, vm, providerCR, instance)
@@ -1587,7 +1601,7 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 		}
 		return res, nil
 	}
-	ia.deleteRef = &ref
+	ia.deleteRef, ia.force = &ref, force
 	// An in-flight Create of a VM whose network attachments ask for a
 	// security control the Provider does not enforce is never delivered
 	// again for its Delete either.
@@ -1738,8 +1752,12 @@ func (r *VirtualMachineReconciler) afterDeleteStep(ctx context.Context, vm *infr
 		// The Create in flight is over (its id is recorded): the Delete
 		// follows on the next reconcile.
 		return ctrl.Result{Requeue: true}, nil
-	case force && (step == stepHeld || step == stepNotPerformed):
-		return r.releaseLeavingHypervisorVM(ctx, vm, vmLeftOperationHeld)
+	case force && ia.result.forceWaits == "" && (step == stepHeld || step == stepNotPerformed || ia.result.forceNow):
+		why := vmLeftOperationHeld
+		if step == stepWaiting {
+			why = vmLeftOperationExecuting
+		}
+		return r.releaseLeavingHypervisorVM(ctx, vm, why)
 	}
 	return res, nil
 }
@@ -1763,6 +1781,10 @@ func nothingCreated(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
 // vmLeftOperationHeld is why a force-delete released a VM whose
 // operation-identity delete was held.
 const vmLeftOperationHeld = "its operation-identity delete was held"
+
+// vmLeftOperationExecuting is why a force-delete released a VM one of whose
+// operations its host had not finished (attemptResult.forceNow).
+const vmLeftOperationExecuting = "an operation of it was still running on its host, which may finish it later"
 
 // identityAttemptsNeedHost reports whether an unbound VM still has an
 // operation attempt that may have done something on a host (its pending host

@@ -92,6 +92,17 @@ type fakeVMM struct {
 	findUIDs  []uint32
 	removeErr error
 	killNoop  bool // Kill answers nil and kills nothing
+	// down stops the vmm helper: every call that needs it is refused at its
+	// socket. An empty leaf is still read (the agent reads it itself).
+	down bool
+	// killLost and probeLost lose each Kill and Probe after it was sent (the
+	// helper dies before it serves it): nothing is killed.
+	killLost, probeLost bool
+	// beforeKill, beforeRemove and onButton, when set, run before each Kill
+	// and Remove, and once the power button was pressed (outside the lock).
+	beforeKill, beforeRemove, onButton func()
+	// buttons counts the power button presses.
+	buttons int
 	// afterKill, when set, runs after each Kill (outside the lock).
 	afterKill    func()
 	ignoreButton bool // the guest ignores the power button
@@ -162,10 +173,35 @@ func (f *fakeVMM) EnsureLeaf(_ context.Context, vm string, uid uint32, mem uint6
 	return nil
 }
 
+// errHelperDown is a call refused at the stopped helper's socket.
+var errHelperDown = fmt.Errorf("%w: fake: %w", executor.ErrHelperUnavailable, unix.ECONNREFUSED)
+
+// errHelperLostAnswer is a call whose helper died before it answered.
+var errHelperLostAnswer = fmt.Errorf("%w: fake: %w", executor.ErrHelperUnavailable, io.EOF)
+
+// setDown stops or starts the vmm helper.
+func (f *fakeVMM) setDown(down bool) { f.knobs(func(f *fakeVMM) { f.down = down }) }
+
+// hook runs the hook that get returns, if any, outside the lock.
+func (f *fakeVMM) hook(get func() func()) {
+	f.mu.Lock()
+	h := get()
+	f.mu.Unlock()
+	if h != nil {
+		h()
+	}
+}
+
 func (f *fakeVMM) Probe(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.probes++
+	if f.probeLost {
+		return errHelperLostAnswer
+	}
+	if f.down {
+		return errHelperDown
+	}
 	if f.probeFails > 0 {
 		f.probeFails--
 		return errors.New("fake: the helper does not answer")
@@ -292,6 +328,9 @@ func (f *fakeVMM) Find(_ context.Context, vm string, uid uint32) (ch.Process, bo
 	if !ok {
 		return ch.Process{}, false, nil
 	}
+	if f.down {
+		return ch.Process{}, false, errHelperDown
+	}
 	if f.walkEvery > 0 {
 		if now := time.Now(); f.walk == nil || now.Sub(f.walkAt) >= f.walkEvery {
 			f.walk, f.walkAt = map[string]uint32{}, now
@@ -325,8 +364,12 @@ func (f *fakeVMM) present(vm string) bool {
 }
 
 func (f *fakeVMM) Remove(_ context.Context, vm string) error {
+	f.hook(func() func() { return f.beforeRemove })
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.down {
+		return errHelperDown
+	}
 	if f.removeErr != nil {
 		return f.removeErr
 	}
@@ -356,7 +399,16 @@ func (f *fakeVMM) Kill(ctx context.Context, vm string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	f.hook(func() func() { return f.beforeKill })
 	f.mu.Lock()
+	if f.down {
+		f.mu.Unlock()
+		return fmt.Errorf("%w: %w", ch.ErrKillNotSent, errHelperDown)
+	}
+	if f.killLost {
+		f.mu.Unlock()
+		return errHelperLostAnswer
+	}
 	f.kills++
 	noop := f.killNoop
 	p := f.procs[vm]
@@ -634,6 +686,8 @@ func (f *fakeVMM) handler(p *fakeProc) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		f.knobs(func(f *fakeVMM) { f.buttons++ })
+		f.hook(func() func() { return f.onButton })
 		w.WriteHeader(http.StatusNoContent)
 		if !knob(func() bool { return f.ignoreButton }) {
 			// The guest powers off: the VMM exits.
@@ -695,6 +749,9 @@ type fakeStorage struct {
 	// prepareErr, when set, makes a prepare with a request fail with it
 	// (not a definite refusal), nothing of the binding made.
 	prepareErr error
+	// deleteHeld is set by a delete begun while the vmm helper was down: like
+	// the bindings, it then holds, undecided, until a restart.
+	deleteHeld bool
 }
 
 // crash drops every open handle, as the death of the agent's process does
@@ -776,6 +833,10 @@ func (s *fakeStorage) DeleteBinding(_ context.Context, _ binding.StepRef, vm str
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.vmm.Probe(context.Background()) != nil {
+		s.deleteHeld = true
+		return errors.New("fake storage: the binding is held")
+	}
 	delete(s.bindings, vm)
 	return os.RemoveAll(s.vmDir(vm))
 }
@@ -783,6 +844,9 @@ func (s *fakeStorage) DeleteBinding(_ context.Context, _ binding.StepRef, vm str
 func (s *fakeStorage) DeleteGoal(_ context.Context, _ binding.StepRef, vm string, _ []byte) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.deleteHeld {
+		return false, errors.New("fake storage: the binding is held")
+	}
 	_, ok := s.bindings[vm]
 	return !ok, nil
 }

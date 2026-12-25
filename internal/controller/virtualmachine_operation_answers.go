@@ -298,7 +298,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 				return step, res, nil
 			}
 		}
-		return r.noSignedAnswer(ctx, vm, a, "the host gave no verified signed answer about it")
+		return r.noSignedAnswer(ctx, vm, ia, a, "the host gave no verified signed answer about it")
 	}
 	ctxState := poll.v.Context.GetAgentState()
 	if !poll.v.Ready() {
@@ -307,7 +307,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 				"the host's agent is quarantined (%s): nothing it answers is definite; %s", poll.v.Context.GetStateReason(),
 				operationHoldRecovery), operationHoldRecheckInterval), nil
 		}
-		return r.noSignedAnswer(ctx, vm, a, "the host's agent has not yet proved the continuity of its store")
+		return r.noSignedAnswer(ctx, vm, ia, a, "the host's agent has not yet proved the continuity of its store")
 	}
 	pre := predecessor || poll.predecessor()
 	switch st := poll.state(); st {
@@ -361,7 +361,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 					"about, and a Delete of the VM supersedes it); %s", a.Kind, a.Attempt, sentAttemptDeadline, operationHoldRecovery),
 				operationHoldRecheckInterval), nil
 		}
-		return stepWaiting, r.operationInProgress(ctx, vm, cur, operationPollInterval), nil
+		return stepWaiting, r.operationExecuting(ctx, vm, ia, cur), nil
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_COMPLETED:
 		if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate && a.ID == "" {
 			return r.learnCreateID(ctx, vm, ia, a, prepared, sent || pre)
@@ -396,7 +396,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			if step, res, done, err := r.redeliveryNetworkGate(ctx, vm, ia, a, prepared, true); done || err != nil {
 				return step, res, err
 			}
-			return r.noSignedAnswer(ctx, vm, a, "the host has no record of it after it was delivered; it is delivered again later")
+			return r.noSignedAnswer(ctx, vm, ia, a, "the host has no record of it after it was delivered; it is delivered again later")
 		}
 		if poll.ledger {
 			// A host the ledger drives retires an operation it holds no
@@ -632,9 +632,10 @@ const eventReasonSignedOutcome = "OperationSignedOutcome"
 
 // noSignedAnswer leaves a as it is: nothing is concluded, and the host is
 // asked again.
-func (r *VirtualMachineReconciler) noSignedAnswer(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
+func (r *VirtualMachineReconciler) noSignedAnswer(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
 	a *infravirtrigaudiov1beta1.OperationAttempt, why string) (attemptStep, ctrl.Result, error) {
-	msg := fmt.Sprintf("%s attempt %d: %s; nothing is concluded and the host is asked again", a.Kind, a.Attempt, why)
+	msg := fmt.Sprintf("%s attempt %d: %s; nothing is concluded and the host is asked again", a.Kind, a.Attempt, why) +
+		r.noteForceWaits(ctx, ia, a)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationAnswerUnverified, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return stepHeld, ctrl.Result{RequeueAfter: blockedRetryMin}, nil

@@ -546,6 +546,11 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 		// epoch. Nothing is committed while it waits.
 		return false, err
 	}
+	if reason, ok := s.takeUninspected(refOf(rec), i); ok {
+		// An earlier run of the step in this process is in doubt and could
+		// not be inspected: it is inspected, never simply run again.
+		return s.resolveByInspection(ctx, rec, i, op, reason, st.GetOnce())
+	}
 	if st.GetOnce() {
 		created, err := s.createWitness(rec.GetIdentity(), i)
 		if err != nil {
@@ -566,7 +571,12 @@ func (s *Store) runStep(ctx context.Context, rec *pb.OpRecord, i int, op executo
 		return false, err
 	}
 	if runErr != nil && ctx.Err() == nil && s.retriesNotReady(rec, i, runErr) {
-		return s.refusedNotReady(ctx, rec, i)
+		return s.refusedNotReady(ctx, rec, i, errors.Is(runErr, executor.ErrHelperUnavailable))
+	}
+	if ctx.Err() == nil && runsAgainForHelper(rec, i, runErr) {
+		// Nothing to commit: the step keeps its intent, and its class lets
+		// the next run (or recovery's) run it again.
+		return false, awaitHelper(st)
 	}
 	if runErr == nil {
 		return false, s.markDone(ctx, rec, i, evidenceEffect)
@@ -620,7 +630,8 @@ func (s *Store) runOnce(ctx context.Context, rec *pb.OpRecord, i int, op executo
 // retriesNotReady reports whether runErr, the answer of step i of rec, is a
 // refusal the store runs the step again for: a definite not-performed that
 // says something the step depends on is not ready on the host yet
-// (executor.ErrHostNotReady), of a Delete whose failure now would be dirty
+// (executor.ErrHostNotReady) or that a host helper does not answer
+// (executor.ErrHelperUnavailable), of a Delete whose failure now would be dirty
 // (a Once or Irreversible step of it began: rec.Irrev), of a step that is
 // not Once (a Once step's witness exists: it is never run again). Any other
 // refusal ends the operation as before: a clean failure is retried by the
@@ -634,7 +645,8 @@ func (s *Store) runOnce(ctx context.Context, rec *pb.OpRecord, i int, op executo
 // have been honest. The Cloud Hypervisor Delete plan cannot reach this case:
 // its kill, an earlier irreversible step, has always begun.
 func (s *Store) retriesNotReady(rec *pb.OpRecord, i int, runErr error) bool {
-	if !errors.Is(runErr, executor.ErrNotPerformed) || !errors.Is(runErr, executor.ErrHostNotReady) {
+	if !errors.Is(runErr, executor.ErrNotPerformed) ||
+		(!errors.Is(runErr, executor.ErrHostNotReady) && !errors.Is(runErr, executor.ErrHelperUnavailable)) {
 		return false
 	}
 	if guard.Off(guard.StepRetryNotReadyDirtyDelete) {
@@ -644,16 +656,66 @@ func (s *Store) retriesNotReady(rec *pb.OpRecord, i int, runErr error) bool {
 		rec.GetIrrev() && !rec.GetSteps()[i].GetOnce()
 }
 
+// runsAgainForHelper reports whether runErr, the in-doubt answer of step i of
+// rec, says a host helper gave no answer (executor.ErrHelperUnavailable) for
+// a step that may run again: an idempotent one, but not a Create's storage
+// preparation (it cleans up after itself, and a run again could hide what it
+// could not remove). Other steps are decided by inspection.
+func runsAgainForHelper(rec *pb.OpRecord, i int, runErr error) bool {
+	st := rec.GetSteps()[i]
+	return errors.Is(runErr, executor.ErrHelperUnavailable) && !errors.Is(runErr, executor.ErrNotPerformed) &&
+		!st.GetOnce() && !st.GetIrreversible() && st.GetName() != executor.StepPrepareStorage
+}
+
+// awaitHelper is the wait of step st for a host helper that does not answer.
+// It is not bounded: nothing but the helper's return lets the step go on, a
+// new attempt or an operator's request included.
+func awaitHelper(st *pb.Step) error {
+	return &NotReadyWait{Step: st.GetName(), Runs: st.GetNotReadyRuns(), After: maxNotReadyBackoff}
+}
+
+// uninspectedStep is an in-doubt step whose inspection waits for a host
+// helper.
+type uninspectedStep struct {
+	step   int
+	reason string
+}
+
+// noteUninspected records that step i of ref, in doubt for reason, could not
+// be inspected. It is kept in memory: after a restart recovery decides.
+func (s *Store) noteUninspected(ref OpRef, i int, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.uninspected == nil {
+		s.uninspected = map[string]uninspectedStep{}
+	}
+	s.uninspected[runKey(ref)] = uninspectedStep{step: i, reason: reason}
+}
+
+// takeUninspected returns and forgets what noteUninspected recorded for step
+// i of ref.
+func (s *Store) takeUninspected(ref OpRef, i int) (reason string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.uninspected[runKey(ref)]
+	if !ok || u.step != i {
+		return "", false
+	}
+	delete(s.uninspected, runKey(ref))
+	return u.reason, true
+}
+
 // ErrAwaitingHost is returned (wrapped in a *NotReadyWait) by Execute when
-// a Delete step was refused not ready and is to run again later
-// (retriesNotReady): the refusal is committed and the run ends, holding no
-// runner, so that a re-enrolment, a freeze or an operator action is never
-// held up by the wait.
+// a step waits for the host: a Delete step refused not ready, which is to
+// run again later (retriesNotReady; the refusal is committed), or a step
+// that needs a host helper that does not answer (awaitHelper). The run ends,
+// holding no runner, so that a re-enrolment, a freeze or an operator action
+// is never held up by the wait.
 var ErrAwaitingHost = errors.New("a step waits for the host to be ready")
 
-// NotReadyWait is the error Execute returns when a Delete step was refused
-// not ready and runs again after After (the runner parks the operation for
-// that long, counting no failure, and calls Execute again).
+// NotReadyWait is the error Execute returns when a step waits for the host
+// (ErrAwaitingHost) and is driven again after After (the runner parks the
+// operation for that long, counting no failure, and calls Execute again).
 type NotReadyWait struct {
 	// Step is the step's name; Runs the refused runs so far.
 	Step string
@@ -664,7 +726,7 @@ type NotReadyWait struct {
 
 // Error implements error.
 func (w *NotReadyWait) Error() string {
-	return fmt.Sprintf("step %s refused not ready (%d runs); run again in %s", w.Step, w.Runs, w.After)
+	return fmt.Sprintf("step %s waits for the host (%d runs refused not ready); driven again in %s", w.Step, w.Runs, w.After)
 }
 
 // Unwrap returns ErrAwaitingHost.
@@ -690,10 +752,13 @@ func NotReadyAfter(err error) (time.Duration, bool) {
 // step in doubt by its goal. The count bounds the runs across runs of the
 // operation and restarts of the agent: at Options.NotReadyAttempts the
 // Delete is recorded OutcomeUnknown{step_not_ready} instead. Otherwise the
-// run ends with a *NotReadyWait.
-func (s *Store) refusedNotReady(ctx context.Context, rec *pb.OpRecord, i int) (bool, error) {
+// run ends with a *NotReadyWait. A refusal because a host helper does not
+// answer (helperDown) is not counted and has no bound (awaitHelper).
+func (s *Store) refusedNotReady(ctx context.Context, rec *pb.OpRecord, i int, helperDown bool) (bool, error) {
 	st := rec.GetSteps()[i]
-	st.NotReadyRuns++
+	if !helperDown {
+		st.NotReadyRuns++
+	}
 	attempts := s.opts.NotReadyAttempts
 	if attempts <= 0 {
 		attempts = DefaultNotReadyAttempts
@@ -701,7 +766,7 @@ func (s *Store) refusedNotReady(ctx context.Context, rec *pb.OpRecord, i int) (b
 	if !guard.Off(guard.StepRetryNotReadyDurable) {
 		st.Intent = false
 	}
-	if int(st.GetNotReadyRuns()) >= attempts {
+	if !helperDown && int(st.GetNotReadyRuns()) >= attempts {
 		// Still refused when the bound ran out. The step did nothing, but
 		// the Delete's earlier effects are on the host and a dirty failure
 		// would end the Delete for good (the manager sends no new Delete
@@ -715,6 +780,9 @@ func (s *Store) refusedNotReady(ctx context.Context, rec *pb.OpRecord, i int) (b
 	s.mu.Unlock()
 	if err != nil {
 		return false, err
+	}
+	if helperDown {
+		return false, awaitHelper(st)
 	}
 	return false, &NotReadyWait{Step: st.GetName(), Runs: st.GetNotReadyRuns(), After: s.notReadyWait(st.GetNotReadyRuns())}
 }
@@ -772,6 +840,11 @@ func (s *Store) resolveByInspection(ctx context.Context, rec *pb.OpRecord, i int
 	case perr != nil && ctx.Err() != nil:
 		// Shutting down: the step stays in doubt for recovery to decide.
 		return false, ctx.Err()
+	case errors.Is(perr, executor.ErrHelperUnavailable):
+		// Not evidence of anything: the step stays in doubt and is
+		// inspected again once the helper answers.
+		s.noteUninspected(refOf(rec), i, unknownReason)
+		return false, awaitHelper(st)
 	case perr != nil:
 		return true, s.outcomeUnknown(ctx, rec, ReasonProbeError)
 	case ev == executor.EvidencePresent:
@@ -1028,8 +1101,11 @@ const maxInspectBackoff = 5 * time.Second
 // bounded (Options.InspectAttempts, InspectBackoff, InspectBudget; with the
 // defaults the waits are 1, 2, 4, 5, 5 ... seconds and the budget of a minute
 // ends the retries); the waits end when ctx does. An answer that arrives
-// after the budget or ctx ended counts as an error. It returns nil, or the last attempt's error:
-// the caller then records OutcomeUnknown{probe_error} and never guesses.
+// after the budget or ctx ended counts as an error. A probe that says a host
+// helper does not answer (executor.ErrHelperUnavailable) is not repeated
+// here: the caller waits for the helper. It returns nil, or the last
+// attempt's error: for any other one the caller then records
+// OutcomeUnknown{probe_error} and never guesses.
 func (s *Store) probeWithRetry(ctx context.Context, probe func(ctx context.Context) error) error {
 	attempts, backoff, budget := s.opts.InspectAttempts, s.opts.InspectBackoff, s.opts.InspectBudget
 	if attempts <= 0 {
@@ -1052,7 +1128,7 @@ func (s *Store) probeWithRetry(ctx context.Context, probe func(ctx context.Conte
 			// It is an error, never evidence.
 			err = fmt.Errorf("inspection ended with its context: %w", budgetCtx.Err())
 		}
-		if err == nil || ctx.Err() != nil || attempt >= attempts {
+		if err == nil || ctx.Err() != nil || attempt >= attempts || errors.Is(err, executor.ErrHelperUnavailable) {
 			return err
 		}
 		timer := time.NewTimer(backoff)

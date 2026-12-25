@@ -752,7 +752,19 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 	case StepShutdown:
 		return e.powerButton(ctx, op.VMUID, true)
 	case StepKill:
-		return e.kill(ctx, op.VMUID)
+		// The helper is asked first: a kill lost with the helper would be in
+		// doubt, and is never run again.
+		if err := e.helperAnswers(ctx); err != nil {
+			return err
+		}
+		err := e.kill(ctx, op.VMUID)
+		if errors.Is(err, ErrKillNotSent) {
+			// The kill is the step's first effect, and the store never runs
+			// an irreversible step again unless it was not performed: no
+			// earlier run of it can have killed.
+			return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+		}
+		return err
 	case StepPowerOff:
 		return e.powerOff(ctx, op.VMUID)
 	case StepReboot:
@@ -765,6 +777,12 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 		if err != nil {
 			return err
 		}
+		// The delete kills the VM's leaf again after its intent is durable,
+		// and holds the binding when it cannot: it does not begin without
+		// the helper.
+		if err := e.helperAnswers(ctx); err != nil {
+			return err
+		}
 		ref, err := e.stepRef(ctx, j, op, step)
 		if err != nil {
 			return err
@@ -774,6 +792,21 @@ func (e *Executor) Run(ctx context.Context, op executor.Operation, step executor
 		return e.forget(ctx, op)
 	}
 	return fmt.Errorf("%w: unknown step %q", executor.ErrNotPerformed, step.Name)
+}
+
+// helperAnswers asks the vmm helper for a sign of life before the effect of a
+// step that must not be lost with it. Its error, only when the helper gives no
+// answer, says that the step was not performed: it must be called before the
+// step's first effect.
+func (e *Executor) helperAnswers(ctx context.Context) error {
+	v, err := e.vmmOnly()
+	if err != nil {
+		return err
+	}
+	if err := v.Probe(ctx); errors.Is(err, executor.ErrHelperUnavailable) {
+		return fmt.Errorf("%w: %w", executor.ErrNotPerformed, err)
+	}
+	return nil
 }
 
 // runPrepare claims the VM's uid, creates the VM's leaf and prepares its
@@ -1597,13 +1630,18 @@ func (e *Executor) powerOff(ctx context.Context, vm string) error {
 	if err != nil {
 		return err
 	}
-	if _, found, err := e.find(ctx, v, vm); err != nil || !found {
-		if err == nil {
-			if hd := e.takeHeld(vm); hd != nil {
-				hd.h.Abort()
-			}
-		}
+	if _, found, err := e.find(ctx, v, vm); err != nil {
 		return err
+	} else if !found {
+		// Stopped already (by the guest, or by an earlier run of this step):
+		// its NICs stop forwarding all the same.
+		if hd := e.takeHeld(vm); hd != nil {
+			hd.h.Abort()
+		}
+		if guard.Off(guard.CHNetStopOnInspection) {
+			return nil
+		}
+		return e.stopForwarding(ctx, vm)
 	}
 	if c, err := e.client(vm); err == nil {
 		_ = c.ShutdownVMM(ctx)
