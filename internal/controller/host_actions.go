@@ -19,6 +19,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -117,6 +118,10 @@ func (h *HostAnswers) deliverAdmin(ctx context.Context, provider *infravirtrigau
 		EnrolmentID: bytes.Clone(a.EnrolmentID), Epoch: contracts.OperationEpoch{Counter: a.Epoch.Counter, Holder: bytes.Clone(a.Epoch.Holder)},
 		EALSeq: a.EALSeq, Action: a.Action, RequestUID: a.RequestUID, SpecDigest: bytes.Clone(a.SpecDigest), StoreID: bytes.Clone(a.StoreID),
 		AuthorityRecord: bytes.Clone(a.Record), Operation: adminOperation(a.Operation)})
+	if errors.Is(err, contracts.ErrRecordSignerChanged) {
+		// Nothing was sent, and no later delivery of this record can work.
+		return false, true, fencing.ReasonRecordSignerChanged
+	}
 	if ar.Answer == nil {
 		if contracts.IsNotSupported(err) && !mutationOff(guardHostActionAgentUnsupported) {
 			// An agent built before administrative grants answers
@@ -186,6 +191,9 @@ func judgeOperationAnswer(action string, op []byte, a *providerv1.AuthorityAnswe
 		st == providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN:
 		msg := fmt.Sprintf("the host kept the hold (%s): %s", why, operationEvidence[why])
 		return false, why != hostidentity.AuthorityReasonEvidenceUndecided, msg
+	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE && named && why == hostidentity.AuthorityReasonOperationRunnable:
+		return false, true, fmt.Sprintf("the operation is %s at the host and may still run under this manager's term, so the host did not "+
+			"end it (operation_runnable); nothing changed. If a later change of the manager stops it, file a new request", st)
 	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE && named:
 		return false, true, fmt.Sprintf("the operation is %s at the host, not held with its outcome unknown", st)
 	case out == providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:

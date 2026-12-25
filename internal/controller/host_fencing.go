@@ -769,6 +769,57 @@ func (h *HostAnswers) adoptionSent(provider *infravirtrigaudiov1beta1.Provider, 
 	})
 }
 
+// inheritedAt reports whether the host, under enrolment, listed opID (hex)
+// in the last complete activation run at the term's epoch as an operation it
+// had not adopted, and nothing re-sent it since: the host starts no step of
+// it. Otherwise why says why not, or why that is not known.
+func (h *HostAnswers) inheritedAt(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte, opID string) (bool, string) {
+	if !h.readyAtTerm(provider, hostID, enrolment) {
+		return false, "this manager's term has not completed its activation of the host, so it is not known whether the operation is stopped"
+	}
+	st := h.fencingOf(provider, hostID)
+	if st.sent[opID] {
+		return false, "the operation was sent to the host again, and whether the host took it over is not checked yet"
+	}
+	listed := st.adopt[opID]
+	for _, ops := range st.orphans {
+		listed = listed || slices.Contains(ops, opID)
+	}
+	if !listed {
+		return false, "it is not stopped: it may still run under this manager's term"
+	}
+	return true, ""
+}
+
+// inheritedResent records that opID, not an attempt of a VirtualMachine (a
+// placement delete's own Delete), is about to be sent to the host again,
+// which adopts it: it counts as inherited again only when an adoption check
+// (verifyAdoptions) still finds it listed.
+func (h *HostAnswers) inheritedResent(provider *infravirtrigaudiov1beta1.Provider, hostID, opID string) {
+	h.updateFencing(provider, hostID, func(st *hostFencingState) {
+		listed := st.adopt[opID]
+		delete(st.adopt, opID)
+		for vm, ops := range st.orphans {
+			if !slices.Contains(ops, opID) {
+				continue
+			}
+			listed = true
+			// A new slice: copies of the state share the old one.
+			kept := slices.DeleteFunc(slices.Clone(ops), func(o string) bool { return o == opID })
+			if st.orphans[vm] = kept; len(kept) == 0 {
+				delete(st.orphans, vm)
+			}
+		}
+		if !listed {
+			return
+		}
+		if st.sent == nil {
+			st.sent = map[string]bool{}
+		}
+		st.sent[opID] = true
+	})
+}
+
 // adoptionsToVerify reports whether the host has adoption requests re-sent
 // and not verified yet.
 func (h *HostAnswers) adoptionsToVerify(provider *infravirtrigaudiov1beta1.Provider, hostID string) bool {

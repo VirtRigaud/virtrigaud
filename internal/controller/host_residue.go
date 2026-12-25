@@ -141,7 +141,12 @@ func residueClassCounts(m *infravirtrigaudiov1beta1.HostAgentResidueStatus) map[
 // reason (Inconsistent, Unrecorded, TapListOverflow, Tombstoned) when the
 // host holds anything not owned or its TAPs overflowed; False/None
 // otherwise. The message carries counts only.
-func residueCondition(m *infravirtrigaudiov1beta1.HostAgentResidueStatus) (metav1.ConditionStatus, string, string) {
+//
+// leftovers are the operations of gone VirtualMachines that still hold a
+// placement (hostLeftovers): they make the condition True with the reason
+// LeftoverOperation when nothing more serious does, and are named in the
+// message either way.
+func residueCondition(m *infravirtrigaudiov1beta1.HostAgentResidueStatus, leftovers ...string) (metav1.ConditionStatus, string, string) {
 	if !m.Measured && !mutationOff(guardResidueNotMeasuredUnknown) {
 		return metav1.ConditionUnknown, infravirtrigaudiov1beta1.HostReasonResidueNotMeasured,
 			"the host's agent has no residue snapshot yet"
@@ -160,6 +165,8 @@ func residueCondition(m *infravirtrigaudiov1beta1.HostAgentResidueStatus) (metav
 		reason = infravirtrigaudiov1beta1.HostReasonResidueTapListOverflow
 	case n[infravirtrigaudiov1beta1.HostResidueTombstoned] > 0:
 		reason = infravirtrigaudiov1beta1.HostReasonResidueTombstoned
+	case len(leftovers) > 0:
+		return metav1.ConditionTrue, infravirtrigaudiov1beta1.HostReasonResidueLeftoverOperation, leftoverMessage(leftovers) + "; " + summary
 	default:
 		return metav1.ConditionFalse, infravirtrigaudiov1beta1.HostReasonResidueNone, "every item the host holds belongs to a VM its store records; " + summary
 	}
@@ -176,6 +183,9 @@ func residueCondition(m *infravirtrigaudiov1beta1.HostAgentResidueStatus) (metav
 	if m.TapListOverflow {
 		msg += "; the host has more TAPs than one list answer holds, so its TAPs are not counted"
 	}
+	if len(leftovers) > 0 {
+		msg = leftoverMessage(leftovers) + "; also: " + msg
+	}
 	return metav1.ConditionTrue, reason, msg
 }
 
@@ -189,8 +199,10 @@ func residueCondition(m *infravirtrigaudiov1beta1.HostAgentResidueStatus) (metav
 // older than the report); one from a host that did makes the condition
 // Unknown/NotReported and drops the mirror (an agent downgrade, or a
 // request that lost its residue version in transit: never "no residue").
-// providerKey labels the residue metric.
-func (r *HostReconciler) applyResidue(host *infravirtrigaudiov1beta1.Host, providerKey string, rep *providerv1.ResidueReport) {
+// providerKey labels the residue metric. leftovers are the operations of gone
+// VirtualMachines the report shows (hostLeftovers).
+func (r *HostReconciler) applyResidue(host *infravirtrigaudiov1beta1.Host, providerKey string, rep *providerv1.ResidueReport,
+	leftovers ...string) {
 	hostKey := host.Namespace + "/" + host.Name
 	if rep == nil {
 		metrics.ObserveHostResidue(hostKey, providerKey, nil)
@@ -244,7 +256,7 @@ func (r *HostReconciler) applyResidue(host *infravirtrigaudiov1beta1.Host, provi
 	if c := meta.FindStatusCondition(host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue); c != nil {
 		prevStatus = c.Status
 	}
-	status, reason, msg := residueCondition(next)
+	status, reason, msg := residueCondition(next, leftovers...)
 	setHostCondition(host, infravirtrigaudiov1beta1.HostConditionResidue, status, reason, msg)
 	if r.Recorder == nil || status == prevStatus || status == metav1.ConditionUnknown {
 		return

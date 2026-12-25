@@ -73,6 +73,29 @@ const (
 	// released operation only with its 16-byte op_id and the 32-byte digest
 	// of the host's signed answer that showed it released.
 	guardPlacementRecordReleased mutationGuard = "fencing-placement-record-released"
+	// guardStoppedOpNamed: a release of an operation its host has not
+	// finished names the op_id.
+	guardStoppedOpNamed mutationGuard = "fencing-stopped-op-named"
+	// guardStoppedAgentAPI: a stopped operation's release is consumed and
+	// delivered only for a host whose agent ends such an operation.
+	guardStoppedAgentAPI mutationGuard = "fencing-stopped-agent-api"
+	// guardStoppedInherited: a stopped operation's release is consumed and
+	// delivered only while the host lists the operation, at this term's
+	// epoch, as not adopted.
+	guardStoppedInherited mutationGuard = "fencing-stopped-inherited"
+	// guardStoppedRecordAttached: a stopped operation's release carries the
+	// host's record.
+	guardStoppedRecordAttached mutationGuard = "fencing-stopped-record-attached"
+	// guardStoppedVMGoneAtSend: the VirtualMachine is read gone again
+	// before every delivery of a stopped operation's release.
+	guardStoppedVMGoneAtSend mutationGuard = "fencing-stopped-vm-gone-at-send"
+	// guardStoppedNotAfterAtSend: a stopped operation's release is not
+	// delivered at or after the request's notAfter.
+	guardStoppedNotAfterAtSend mutationGuard = "fencing-stopped-not-after-at-send"
+	// guardPlacementStrandedEnds: a placement_delete whose Delete the host
+	// has not finished ends once its notAfter passed and a new manager term
+	// stopped the Delete.
+	guardPlacementStrandedEnds mutationGuard = "fencing-placement-stranded-ends"
 )
 
 // goneOpMutationGuards lists the guards declared in this file.
@@ -80,5 +103,6 @@ func goneOpMutationGuards() []mutationGuard {
 	return []mutationGuard{guardGoneOpVMGone, guardGoneOpVerified, guardGoneOpHost, guardGoneOpFresh, guardGoneOpResidueMeasured,
 		guardGoneOpProvider, guardGoneOpOwner, guardGoneOpBusy, guardGoneOpSameEnrolment, guardGoneOpSameStore, guardGoneOpIdentity,
 		guardGoneOpOutcomeUnknown, guardGoneOpRecordFromAnswers, guardPlacementReleasedProof, guardGoneOpRecordAnswers,
-		guardPlacementRecordReleased, guardPlacementSettlesDirty}
+		guardPlacementRecordReleased, guardPlacementSettlesDirty, guardStoppedOpNamed, guardStoppedAgentAPI, guardStoppedInherited,
+		guardStoppedRecordAttached, guardStoppedVMGoneAtSend, guardStoppedNotAfterAtSend, guardPlacementStrandedEnds}
 }

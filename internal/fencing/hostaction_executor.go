@@ -137,7 +137,8 @@ type HostActionAttempt struct {
 	// EALSeq is the log head's sequence number at or after the record.
 	EALSeq uint64
 	// Record is the stored SignedBlob of the host's record, for a jump
-	// approval (nil for a quarantine).
+	// approval and for the release of a stopped operation of a gone
+	// VirtualMachine (nil otherwise).
 	Record []byte
 	// Operation is, for an operation action, the operation the grant
 	// names; nil otherwise.
@@ -220,6 +221,10 @@ type hostActionRun struct {
 	// has no record yet, what the request names: the record is written from
 	// the host's signed answers at an evaluation (recordGoneOperation).
 	gone *goneOpTarget
+	// goneTarget is what an operation_release of a gone VirtualMachine
+	// names, for as long as the run lasts: the delivery of a stopped
+	// operation's release checks it again (stoppedReady). nil otherwise.
+	goneTarget *goneOpTarget
 }
 
 // hostActionHost is one host's progress.
@@ -234,6 +239,9 @@ type hostActionHost struct {
 	// windowOpened reports that the re-key window was requested for the
 	// record's enrolment.
 	windowOpened bool
+	// settle is, for a release of a gone VirtualMachine's operation, what
+	// kind of grant settles it.
+	settle settleKind
 }
 
 // clock is the wall clock.
@@ -545,6 +553,11 @@ func (p *hostActionPass) execute(ctx context.Context, digest string) RecoveryEva
 			x.recordGoneOperation(ctx, run, name)
 		}
 	}
+	if run.goneTarget != nil && x.clock().Before(run.notAfter) {
+		for name := range run.hosts {
+			x.refreshStopped(ctx, run, name)
+		}
+	}
 	return p.status(ctx, run)
 }
 
@@ -593,6 +606,11 @@ func (x *HostActionExecutor) runOf(ctx context.Context, fr *infrav1alpha1.Fencin
 			return nil, errors.New(why)
 		}
 		run.op, run.opWhy = op, why
+	}
+	if goneVMForm(fr) && fr.Spec.Action == infrav1alpha1.ActionOperationRelease {
+		if t, invalid := goneOpTargetOf(fr, hosts[0]); invalid == "" {
+			run.goneTarget = &t
+		}
 	}
 	for _, h := range hosts {
 		hh := &hostActionHost{step: infrav1alpha1.HostStepPending}
@@ -925,7 +943,10 @@ func (x *HostActionExecutor) fail(h *hostActionHost, reason string, final bool) 
 // now). The host's record is written first, from the answer v, when it has
 // none; the grant names what the record names (its enrolment and store),
 // so a host whose store changed since refuses it. A jump approval is issued
-// only under an epoch whose counter is the record's target counter.
+// only under an epoch whose counter is the record's target counter. The
+// release of a stopped operation of a gone VirtualMachine carries its record
+// and is issued only while every condition of it still holds (stoppedReady);
+// nothing is issued while it is not known which release it is.
 func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string, v HostActionView) (HostActionAttempt, bool) {
 	x.mu.Lock()
 	run, _ := x.hostOf(providerUID, host)
@@ -950,8 +971,11 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 		return HostActionAttempt{}, false
 	}
 	x.mu.Lock()
-	rec := *h.record
+	rec, settle := *h.record, h.settle
 	x.mu.Unlock()
+	if run.goneTarget != nil && settle == settleUnknown {
+		return HostActionAttempt{}, false
+	}
 	st := x.Authority.Evaluate(ctx, providerUID)
 	if st.Held || st.LogHead.Seq == 0 {
 		x.fail(h, fmt.Sprintf("the Provider is held (%s)", st.Reason), false)
@@ -989,6 +1013,20 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 			return HostActionAttempt{}, false
 		}
 		a.Record = blob
+	}
+	if settle == settleStopped {
+		if !mutationOff(guardStoppedRecordAttached) {
+			blob, err := x.Records.RecordBlob(ctx, providerUID, rec.Position)
+			if err != nil {
+				x.fail(h, fmt.Sprintf("read the host's host action record: %v", err), false)
+				return HostActionAttempt{}, false
+			}
+			a.Record = blob
+		}
+		if why, final := x.stoppedReady(ctx, run, rec); why != "" {
+			x.fail(h, why, final)
+			return HostActionAttempt{}, false
+		}
 	}
 	keep = true
 	return a, true

@@ -40,6 +40,17 @@ package fencing
 //     OUTCOME_UNKNOWN for the request's VM uid and binding, with its kind and
 //     attempt.
 //
+// An operation_release also passes for an operation the host records ACCEPTED
+// or EXECUTING when a new manager term has stopped it: nothing adopts the
+// operation of a VirtualMachine that is gone, so the host starts no step of
+// it. Such a request must name the op_id (approvers approve one known
+// operation, not whatever holds the placement when it runs), the host's
+// agent must end stopped operations (hostidentity.
+// StoppedReleaseAgentAPIVersion), and the operation must be one of those the
+// host listed, in its signed activation answers at this term's epoch, as
+// not adopted. The host itself decides, on the release's record, which it
+// verifies (hostaction_release_stopped.go).
+//
 // The identity so read (op_id, binding, VM uid, kind, attempt) is written
 // into the host's host_action record, under the enrolment and the store
 // that signed it, before anything is sent; the grant then names the record,
@@ -82,6 +93,7 @@ type HeldOperationQuery struct {
 // operation holding a gone VirtualMachine's placement (implemented by the
 // manager's host attestation driver).
 type HeldOperationProver interface {
+	StoppedOperationProver
 	// ResidueAnswer asks q.HostID, now, for a signed host answer with its
 	// residue report. An error (or an answer that is not Verified) is no
 	// evidence.
@@ -124,6 +136,9 @@ type goneOpTarget struct {
 	// request names (nil: the operation that holds the placement).
 	binding []byte
 	opID    []byte
+	// release is set for an operation_release: only it settles a stopped
+	// operation.
+	release bool
 }
 
 // goneVMForm reports whether fr is an operation action in the gone
@@ -148,7 +163,7 @@ func hex16(s string) []byte {
 func goneOpTargetOf(fr *infrav1alpha1.FencingRecoveryRequest, host string) (goneOpTarget, string) {
 	o := fr.Spec.Parameters.Operation
 	t := goneOpTarget{provider: ProviderRef{Namespace: fr.Namespace, Name: fr.Spec.ProviderRef.Name, UID: fr.Spec.ProviderUID},
-		host: host, vm: o.VM, binding: hex16(o.BindingID)}
+		host: host, vm: o.VM, binding: hex16(o.BindingID), release: fr.Spec.Action == infrav1alpha1.ActionOperationRelease}
 	switch {
 	case t.binding == nil:
 		return goneOpTarget{}, "parameters.operation.bindingID is a 32-hex-character binding id"
@@ -167,6 +182,9 @@ func goneOpTargetOf(fr *infrav1alpha1.FencingRecoveryRequest, host string) (gone
 type goneOpEvidence struct {
 	enrolment []byte
 	store     []byte
+	// stopped is set when the operation is accepted or executing, stopped
+	// by a new manager term, rather than held OUTCOME_UNKNOWN.
+	stopped bool
 }
 
 // name names the operation t acts on (see the top of this file) and the
@@ -211,11 +229,17 @@ func (g *GoneVMOperations) name(ctx context.Context, t goneOpTarget) (*HostActio
 	if why != "" {
 		return nil, goneOpEvidence{}, why, final
 	}
+	stopped := unfinishedState(a.State)
+	if stopped {
+		if why, final := g.stoppedReleasable(t, res.EnrolmentID, busy, a.State); why != "" {
+			return nil, goneOpEvidence{}, why, final
+		}
+	}
 	// The record names the exact signed statements the identity was read
 	// from.
 	op.ResidueAnswerDigest, op.ResidueVerifiedAt = bytes.Clone(res.AnswerDigest), res.VerifiedAt
 	op.OperationAnswerDigest, op.OperationVerifiedAt = bytes.Clone(a.AnswerDigest), a.VerifiedAt
-	return op, goneOpEvidence{enrolment: bytes.Clone(res.EnrolmentID), store: bytes.Clone(res.StoreID)}, "", false
+	return op, goneOpEvidence{enrolment: bytes.Clone(res.EnrolmentID), store: bytes.Clone(res.StoreID), stopped: stopped}, "", false
 }
 
 // fresh reports whether an answer verified at at answers a request made at
@@ -277,7 +301,8 @@ func judgeGoneOpResidue(res PlacementResidueAnswer, t goneOpTarget, readAt, now 
 // judgeGoneOpAnswer judges the host's signed answer a about op: verified,
 // from t's host, fresh, signed under the residue answer's enrolment and
 // store for an operation of that enrolment, about op, recording it held
-// OUTCOME_UNKNOWN for t's VM uid and binding with a kind and an attempt. It
+// OUTCOME_UNKNOWN (or, for a release, unfinished: name then asks whether it
+// is stopped) for t's VM uid and binding with a kind and an attempt. It
 // returns the operation, or why not and whether that is final.
 func judgeGoneOpAnswer(a PlacementOperationAnswer, res PlacementResidueAnswer, t goneOpTarget, op []byte,
 	readAt, now time.Time) (*HostActionOperation, string, bool) {
@@ -298,9 +323,12 @@ func judgeGoneOpAnswer(a PlacementOperationAnswer, res PlacementResidueAnswer, t
 		return nil, "the signed answer about the operation names no digest", false
 	case !bytes.Equal(a.OpID, op) && !mutationOff(guardGoneOpIdentity):
 		return nil, "the signed answer is about another operation", false
-	case a.State != providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN && !mutationOff(guardGoneOpOutcomeUnknown):
-		return nil, fmt.Sprintf("the host records the operation %s, not held with its outcome unknown",
-			strings.TrimPrefix(a.State.String(), "OPERATION_RECORD_STATE_")), true
+	case unfinishedState(a.State) && !t.release && !mutationOff(guardGoneOpOutcomeUnknown):
+		return nil, fmt.Sprintf("the host records the operation %s: operation_reinspect settles only one held with its outcome "+
+			"unknown. %s", stateName(a.State), stoppedAdvice(op)), true
+	case a.State != providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN && !unfinishedState(a.State) &&
+		!mutationOff(guardGoneOpOutcomeUnknown):
+		return nil, fmt.Sprintf("the host records the operation %s, not held with its outcome unknown", stateName(a.State)), true
 	case (a.VMUID != t.vm.UID || !bytes.Equal(a.BindingID, t.binding)) && !mutationOff(guardGoneOpIdentity):
 		return nil, "the host recorded the operation for another VM or binding than the request's placement", true
 	case a.Kind == providerv1.OperationKind_OPERATION_KIND_UNSPECIFIED || !kindKnown || a.Attempt == 0:
@@ -353,6 +381,10 @@ func (x *HostActionExecutor) recordGoneOperation(ctx context.Context, run *hostA
 	}
 	x.mu.Lock()
 	h.record = &rec
+	h.settle = settleHeld
+	if ev.stopped {
+		h.settle = settleStopped
+	}
 	h.reason = fmt.Sprintf("the host's signed answers name the operation %s (%s attempt %d)", hex.EncodeToString(op.OpID),
 		strings.TrimPrefix(op.Kind.String(), "OPERATION_KIND_"), op.Attempt)
 	x.mu.Unlock()

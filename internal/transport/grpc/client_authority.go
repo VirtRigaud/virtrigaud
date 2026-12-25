@@ -17,9 +17,12 @@ limitations under the License.
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
@@ -254,6 +257,11 @@ func (c *Client) Admin(ctx context.Context, o contracts.AdminOrder) (contracts.A
 	if err != nil {
 		return contracts.AuthorityRead{}, fmt.Errorf("admin: %w", err)
 	}
+	if o.Action == grantverify.AdminActionOperationRelease && record != nil {
+		if err := recordSignedBy(record, grant); err != nil {
+			return contracts.AuthorityRead{}, fmt.Errorf("admin: %w", err)
+		}
+	}
 	read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce}, GrantDigest: grantverify.GrantDigest(grant)}
 	ctx, cancel := context.WithTimeout(ctx, authorityCallTimeout)
 	defer cancel()
@@ -265,6 +273,31 @@ func (c *Client) Admin(ctx context.Context, o contracts.AdminOrder) (contracts.A
 	}
 	read.Answer = answerFromField(resp.GetHostAnswer())
 	return read, nil
+}
+
+// recordSignedBy checks that a host can verify record beside grant: the
+// record's signer is the issuer in the grant's chain, byte for byte, and the
+// record is of the grant's authority generation. It returns
+// contracts.ErrRecordSignerAhead for a record of a later generation and
+// contracts.ErrRecordSignerChanged for any other difference.
+func recordSignedBy(record *providerv1.SignedBlob, grant *providerv1.OperationGrant) error {
+	m, err := operation.DecodeAuthorityRecord(record.GetBody())
+	if err != nil {
+		return fmt.Errorf("the authority record: %w", err)
+	}
+	b := &providerv1.GrantBody{}
+	if err := proto.Unmarshal(grant.GetBody(), b); err != nil {
+		return fmt.Errorf("the grant's body: %w", err)
+	}
+	chain := grant.GetSignerCertChain()
+	switch {
+	case m.GetAuthorityGeneration() > b.GetAuthorityGeneration():
+		return contracts.ErrRecordSignerAhead
+	case m.GetAuthorityGeneration() < b.GetAuthorityGeneration(), len(chain) == 0,
+		!bytes.Equal(chain[len(chain)-1], record.GetSignerCertificate()):
+		return contracts.ErrRecordSignerChanged
+	}
+	return nil
 }
 
 // TimeSync implements contracts.HostTimeSyncer: it mints a time

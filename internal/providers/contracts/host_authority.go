@@ -18,6 +18,7 @@ package contracts
 
 import (
 	"context"
+	"errors"
 
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -271,8 +272,9 @@ type AdminOrder struct {
 	// grant's precondition).
 	StoreID []byte
 	// AuthorityRecord, when set, is the exact stored SignedBlob of the host
-	// action record that authorises the action (a jump approval): the
-	// grant names its body's digest and the request carries it.
+	// action record that authorises the action (a jump approval, a placement
+	// delete, the release of a stopped operation): the grant names its
+	// body's digest and the request carries it.
 	AuthorityRecord []byte
 	// Operation is, for an operation action and a placement delete, the
 	// operation it names; nil otherwise.
@@ -281,6 +283,17 @@ type AdminOrder struct {
 	// attestation session the grant names; nil otherwise.
 	AttestationID []byte
 }
+
+// ErrRecordSignerChanged is wrapped by Admin when it sent nothing because
+// the order's AuthorityRecord was not signed by the issuer of the grant, or
+// at an earlier authority generation than the grant's: a host refuses such a
+// record whenever it is sent.
+var ErrRecordSignerChanged = errors.New("the authority record was signed by an earlier authority signer or generation")
+
+// ErrRecordSignerAhead is wrapped by Admin when it sent nothing because the
+// order's AuthorityRecord is of a later authority generation than the grants
+// are now (the authority is moving to it): the order is made again later.
+var ErrRecordSignerAhead = errors.New("the authority record is of a later authority generation than the grants are")
 
 // HostAdministrator is an optional capability of a Provider client: the
 // administrative call of host-scoped fencing (development builds). A

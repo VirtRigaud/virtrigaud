@@ -223,6 +223,17 @@ const (
 	// guardPlacementDeliverSession: a placement delete names the host
 	// ledger's adopted attestation session.
 	guardPlacementDeliverSession mutationGuard = "placement-deliver-session"
+	// guardPlacementResentAdopts: a placement delete's own Delete that is
+	// sent to its host again no longer counts as stopped until an adoption
+	// check finds it still listed.
+	guardPlacementResentAdopts mutationGuard = "placement-resent-adopts"
+	// guardLeftoverStoppedOnly: an accepted or executing operation of a gone
+	// VirtualMachine is reported as left over only when a new manager term
+	// stopped it.
+	guardLeftoverStoppedOnly mutationGuard = "leftover-stopped-only"
+	// guardLeftoverSettledSnapshot: an operation is reported as left over
+	// only from a snapshot taken after its VirtualMachine was found gone.
+	guardLeftoverSettledSnapshot mutationGuard = "leftover-settled-snapshot"
 	// guardHostActionAgentUnsupported: an agent that does not serve
 	// administrative grants is reported as such, and retried.
 	guardHostActionAgentUnsupported mutationGuard = "host-action-agent-unsupported"
@@ -308,5 +319,6 @@ func mutationGuards() []mutationGuard {
 		guardNICFreshAfterWrite, guardNICExpiryOnDeletion, guardNICExpiryKeepsImmediate,
 		guardMultiNICAgentLabel, guardNICSegmentVerified, guardResidueUnchangedKeepsMirror, guardResidueStatusPlacements,
 		guardResidueNotMeasuredUnknown, guardResidueWithdrawnUnknown, guardResidueStaleUnknown, guardResidueSnapshotStale,
-		guardPlacementDeliverFencingMode, guardPlacementDeliverAPIVersion, guardPlacementDeliverActivated, guardPlacementDeliverSession}
+		guardPlacementDeliverFencingMode, guardPlacementDeliverAPIVersion, guardPlacementDeliverActivated, guardPlacementDeliverSession,
+		guardPlacementResentAdopts, guardLeftoverStoppedOnly, guardLeftoverSettledSnapshot}
 }

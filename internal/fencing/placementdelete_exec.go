@@ -247,6 +247,7 @@ type PlacementDeleteDelivery struct {
 // answer about the request's operation, and the delivery.
 type PlacementDeleteHost interface {
 	PlacementProver
+	StoppedOperationProver
 	// OperationAnswer asks q.HostID, now, about the operation q names. An
 	// error (or an answer that is not Verified) is no answer.
 	OperationAnswer(ctx context.Context, q PlacementOperationQuery) (PlacementOperationAnswer, error)
@@ -545,7 +546,7 @@ func (x *PlacementDeleteExecutor) follow(ctx context.Context, p *placementExecPa
 		if x.now().Before(fr.Spec.NotAfter.Time) && x.due(string(fr.UID), placementDeleteRedeliver) {
 			x.redeliver(ctx, p, digest, rec, blob, enrolment)
 		}
-		return x.pending(p, ReasonHostActionsPending, fmt.Sprintf("the host runs the Delete %s (%s)", opHex, stateName(oa.State)))
+		return x.unfinished(ctx, p, digest, enrolment, pd.OpID, oa.State)
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_COMPLETED:
 		return x.complete(ctx, p, digest, pd, enrolment)
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN:
@@ -764,6 +765,27 @@ func (x *PlacementDeleteExecutor) redeliver(ctx context.Context, p *placementExe
 // server, which takes time).
 func (x *PlacementDeleteExecutor) beforeNotAfter(fr *infrav1alpha1.FencingRecoveryRequest) bool {
 	return x.now().Before(fr.Spec.NotAfter.Time) || mutationOff(guardPlacementExecNotAfterAtSend)
+}
+
+// unfinished is the evaluation while the host has not finished the Delete
+// op. Until notAfter it is delivered again, so that a new manager term
+// adopts it. After notAfter nothing more is sent: the host still finishes a
+// Delete that runs, and the request follows it; one that a new manager term
+// stopped runs no further, and the request ends Failed, naming the way out,
+// instead of staying Executing for ever.
+func (x *PlacementDeleteExecutor) unfinished(ctx context.Context, p *placementExecPass, digest string, enrolment, op []byte,
+	state providerv1.OperationRecordState) RecoveryEvaluation {
+	msg := fmt.Sprintf("the host runs the Delete %s (%s)", hex.EncodeToString(op), stateName(state))
+	if x.now().Before(p.fr.Spec.NotAfter.Time) {
+		return x.pending(p, ReasonHostActionsPending, msg)
+	}
+	if stopped, _ := x.Host.OperationInherited(p.t.provider, p.t.host, enrolment, op); stopped && !mutationOff(guardPlacementStrandedEnds) {
+		return x.finish(ctx, p, digest, false, ReasonHostActionFailed, fmt.Sprintf("the Delete %s is %s at the host and runs no further: "+
+			"a restart or change of the manager stopped it, and the request's notAfter has passed, so it is not sent again. End it "+
+			"with an operation_release that names opID %s and bindingID, then file a new placement_delete", hex.EncodeToString(op),
+			stateName(state), hex.EncodeToString(op)))
+	}
+	return x.pending(p, ReasonHostActionsPending, msg+"; the request's notAfter has passed, so nothing more is sent")
 }
 
 // errString is err's text ("" for nil).

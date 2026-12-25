@@ -537,6 +537,24 @@ func (x *PlacementDeleteEvaluator) releasedBusy(ctx context.Context, t placement
 	return bytes.Clone(busy), bytes.Clone(o.AnswerDigest)
 }
 
+// placementBusyMessage says which operation holds a placement and how it is
+// settled, by the state its host records.
+func placementBusyMessage(busy []byte, state providerv1.OperationRecordState) string {
+	const again = "; the request is judged again then"
+	op := hex.EncodeToString(busy)
+	switch {
+	case len(busy) == 0:
+		return "the host reports the placement CREATING: its Create is not finished" + again
+	case unfinishedState(state):
+		return fmt.Sprintf("the operation %s still holds the placement (%s). %s%s", op, stateName(state), stoppedAdvice(busy), again)
+	case state == providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN:
+		return fmt.Sprintf("the operation %s still holds the placement, its outcome unknown: settle it first with an operation_reinspect "+
+			"or an operation_release that names opID %s and bindingID%s", op, op, again)
+	}
+	return fmt.Sprintf("the operation %s still holds the placement (%s) until the host's fresh signed answer about it says how it "+
+		"ended%s", op, stateName(state), again)
+}
+
 // presenceName is a presence without its prefix.
 func presenceName(p providerv1.VMPresence) string {
 	return strings.TrimPrefix(p.String(), "VM_PRESENCE_")
@@ -645,8 +663,7 @@ func judgePlacementResidue(res PlacementResidueAnswer, a ClaimPlacementAnswer, t
 		return pdReject(ReasonPlacementOwnerMismatch, "the host recorded the placement for another VirtualMachine than the "+
 			"request names"), nil
 	case ((len(busy) > 0 && !settled) || (creating && !settled)) && !mutationOff(guardPlacementNotBusy):
-		return pdWait(ReasonPlacementBusy, "an operation still holds the placement (the host reports it busy or CREATING); "+
-			"settle it first (operation_reinspect or operation_release), then the request is judged again"), nil
+		return pdWait(ReasonPlacementBusy, placementBusyMessage(busy, entry.GetBusyState())), nil
 	case entry.GetVmmRunning() && !t.stop && !mutationOff(guardPlacementWhenRunning):
 		return pdWait(ReasonPlacementVMRunning, "the host reports the placement's VMM running (vm_running) and the request "+
 			"says whenRunning: Refuse; file a request with whenRunning: Stop to have the host stop the VM"), nil

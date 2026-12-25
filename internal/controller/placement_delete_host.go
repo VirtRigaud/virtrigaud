@@ -19,9 +19,12 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
@@ -96,6 +99,33 @@ func (p *PlacementDeleteHost) HeldOperationAnswer(ctx context.Context, q fencing
 }
 
 var _ fencing.HeldOperationProver = (*PlacementDeleteHost)(nil)
+
+// providerOfRef is the Provider ref names, as the state of the host answers is
+// keyed (no read).
+func providerOfRef(ref fencing.ProviderRef) *infravirtrigaudiov1beta1.Provider {
+	return &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Namespace: ref.Namespace, Name: ref.Name, UID: types.UID(ref.UID)}}
+}
+
+// OperationInherited implements fencing.StoppedOperationProver.
+func (p *PlacementDeleteHost) OperationInherited(ref fencing.ProviderRef, host string, enrolment, op []byte) (bool, string) {
+	if p.Answers == nil {
+		return false, "this manager holds no answers of the host"
+	}
+	return p.Answers.inheritedAt(providerOfRef(ref), host, enrolment, hex.EncodeToString(op))
+}
+
+// AgentAPIVersion implements fencing.StoppedOperationProver.
+func (p *PlacementDeleteHost) AgentAPIVersion(ref fencing.ProviderRef, host string) uint32 {
+	if p.Answers == nil {
+		return 0
+	}
+	p.Answers.mu.Lock()
+	defer p.Answers.mu.Unlock()
+	if s := p.Answers.hosts[hostAnswerKey(providerOfRef(ref), host)]; s != nil {
+		return s.hostAPIVersion
+	}
+	return 0
+}
 
 // operationAnswer asks hostID about the operation opID of enrolment (nil:
 // the host's active enrolment, as its trust names it) and verifies the
@@ -199,6 +229,11 @@ func (p *PlacementDeleteHost) DeliverPlacementDelete(ctx context.Context, o fenc
 	if !ok {
 		return fencing.PlacementDeleteDelivery{}, fmt.Errorf("%w: the Provider client cannot deliver administrative grants",
 			fencing.ErrPlacementDeleteNotReady)
+	}
+	if !mutationOff(guardPlacementResentAdopts) {
+		// The host adopts its own unfinished Delete on this delivery, whether
+		// or not the answer arrives: it no longer counts as stopped.
+		h.inheritedResent(prov, o.HostID, hex.EncodeToString(o.OpID))
 	}
 	ar, err := adm.Admin(ctx, contracts.AdminOrder{HostID: o.HostID, ProviderUID: string(prov.UID), TargetNamespace: prov.Namespace,
 		EnrolmentID: bytes.Clone(o.EnrolmentID), Epoch: contracts.OperationEpoch{Counter: o.Epoch.Counter, Holder: bytes.Clone(o.Epoch.Holder)},
