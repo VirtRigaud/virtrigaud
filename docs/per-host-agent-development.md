@@ -878,12 +878,15 @@ carrying one host's part of an approved recovery request. Five actions exist:
 
 The grant verifier checks, beyond the common fields (an epoch holder that is not all
 zero): `target_namespace` (1 to 63 bytes), `request_uid` (1 to 253 bytes), `action` (one
-of the two), `spec_digest` (32 bytes), `single_use_nonce` (16 bytes), `precondition`
+of the five above), `spec_digest` (32 bytes), `single_use_nonce` (16 bytes), `precondition`
 naming exactly a 16-byte `store_id` (no other precondition field), and `eal_seq` of at
 least 1. No operation field (except the operation identity of an operation action or a
 placement delete, below), `reset_floor`, ledger field, `attestation_id` (except for a
-placement delete), `issued_floor` or `ledger_hw_acked` may be set. A quarantine names no
-`ceremony_record_digest` and carries no `authority_record`. A jump approval must name one
+placement delete), `issued_floor` or `ledger_hw_acked` may be set. A quarantine and an
+`operation_reinspect` name no `ceremony_record_digest` and carry no `authority_record`. An
+`operation_release` may name and carry one
+([Release of a stopped operation](#release-of-a-stopped-operation)), and a
+`placement_delete` must ([Placement deletes](#placement-deletes)). A jump approval must name one
 and carry the record it names: a host action record (`EAL_RECORD_KIND_HOST_ACTION`,
 action `jump_approval`) signed like a ceremony record by the very issuer in the grant's
 chain, holding the authority log role, for the grant's installation, Provider and
@@ -948,8 +951,9 @@ then:
 2. a request the store journalled already is answered `ALREADY_APPLIED` while the
    operation is in the action's state, and refused `REQUEST_CONSUMED` otherwise;
 3. an operation that is not `OutcomeUnknown` is answered `NOT_APPLICABLE` with its state
-   (except a stopped one, [below](#release-of-a-stopped-operation)); its VM record must name it as busy under its binding (`op_known` otherwise), and it
-   must have no runner (`store_busy`);
+   (except a stopped one, [below](#release-of-a-stopped-operation)); its VM record must
+   name it as busy under its binding (`op_known` otherwise), and it must have no runner
+   (`store_busy`);
 4. **`operation_reinspect`** probes every step and never runs one (the probes are those of
    restart recovery; a goal check may drop a kept boot handle of a VM whose VMM is gone, as
    recovery does): a step done in the journal is
@@ -988,14 +992,24 @@ does not hold `OUTCOME_UNKNOWN`, so the way out described in
 before the manager restarts.
 
 The grant must name, and the request carry, the host action record of the release
-(`ceremony_record_digest`, `authority_record`). The host verifies it as it verifies a placement
-delete's: signed by the issuer in the grant's chain, for the grant's installation, Provider,
+(`ceremony_record_digest`, `authority_record`). The host verifies that the record is signed by
+the issuer in the grant's chain, for the grant's installation, Provider,
 authority generation, host, enrolment, request, spec digest and store, with action
 `operation_release`. Its `operation` must be exactly the grant's, and must name the two signed
 host answers it was read from (`residue_answer_digest`, `operation_answer_digest` and their
 times), which a manager sets only after it read the VirtualMachine gone. Anything else is
 `grant_invalid`. A release without a record is as before: it acts on an `OutcomeUnknown`
 operation only, and any other is `NOT_APPLICABLE` with its state and no reason.
+
+What the record does **not** prove to the host:
+
+- **That the VirtualMachine is gone.** That is the manager's signed statement. The host cannot
+  check it: it only checks that the two answer digests and their times are present, not what
+  they say.
+- **That the release was approved.** Only the manager enforces the approvals of a release, in
+  every recovery profile. The record carries no approver, and the host verifies none. A
+  `placement_delete` differs: a host in the regulated profile verifies its approvers'
+  signatures.
 
 With the record, an `ACCEPTED` or `EXECUTING` operation is ended only when, under the store
 lock and again in the commit:

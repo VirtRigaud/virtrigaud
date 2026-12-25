@@ -367,6 +367,70 @@ func TestStoppedRelease_Race(t *testing.T) {
 	}
 }
 
+// A release never takes the operation's run marker, seen from inside its
+// commit: a run that wants to start meanwhile would be turned away for good.
+func TestStoppedRelease_NoRunMarker(t *testing.T) {
+	o := newStoppedOp(t, stopCases()[5])
+	// Reopen with a hook that reads the marker during a commit, which the
+	// store makes under its lock.
+	var watch, marked bool
+	commits := 0
+	base := o.h.opts
+	o.h.opts = func(opts *opstore.Options) {
+		base(opts)
+		opts.Journal.Hooks.Crash = func(journal.Point) bool {
+			if watch {
+				commits++
+				marked = marked || opstore.RunMarked(o.h.s, ref(o.r))
+			}
+			return false
+		}
+	}
+	o.reboot(t)
+	e2 := o.raise(t, 2)
+	watch = true
+	o.applied(t, o.release("req", e2))
+	watch = false
+	if commits == 0 || marked {
+		t.Fatalf("%d points of the commit seen, run marker held: %v", commits, marked)
+	}
+}
+
+// With the ledger gate, a release drops the request bytes the store holds for
+// the parked operation and returns their budget at once, before any run of it.
+func TestStoppedRelease_ReturnsRequestBudget(t *testing.T) {
+	h := newHarness(t)
+	h.opts = func(opts *opstore.Options) {
+		opts.Fencing, opts.LedgerGate, opts.ParkedRequestBudget = true, true, 10
+	}
+	h.boot()
+	if err := h.s.Enrol(t.Context(), opstore.Enrolment{HostID: "host-1", ID: h.enrol, ProviderUID: h.provider, InstallID: testInstall,
+		StartEpoch: h.start, FenceFloor: testFloor}); err != nil {
+		t.Fatal(err)
+	}
+	o := &stoppedOp{h: h, c: fencingAttest(t, h, nil)}
+	o.e1 = o.raise(t, 1)
+	o.r = withRequest(o.req(rid(), kCreate, 1, o.e1), make([]byte, 6))
+	h.mustAccept(o.r)
+	if _, err := h.s.Execute(t.Context(), ref(o.r), nil); !errors.Is(err, opstore.ErrAwaitingLedger) {
+		t.Fatalf("setup: %v, want ErrAwaitingLedger", err)
+	}
+	e2 := o.raise(t, 2)
+	next := o.req(rid(), kCreate, 1, e2)
+	next.VMUID, next.RequestBytes = "vm-2", make([]byte, 6)
+	if d := h.admit(next); !d.IsRefusal(opstore.RefusalLedgerBehind) {
+		t.Fatalf("over the budget: %+v", d)
+	}
+	if b := h.s.Backlog(); b.ParkedRequestBytes != 6 {
+		t.Fatalf("backlog before the release: %+v", b)
+	}
+	o.applied(t, o.release("req", e2))
+	if b := h.s.Backlog(); b.ParkedRequestBytes != 0 {
+		t.Fatalf("the request bytes stayed parked: %+v", b)
+	}
+	h.mustAccept(next)
+}
+
 // A step that still runs when the later epoch is activated: the release is
 // refused while it runs. Then its last step ends the operation, or the next
 // step does not start and the release goes through.
