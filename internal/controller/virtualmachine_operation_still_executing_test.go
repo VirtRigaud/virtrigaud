@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/hex"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,45 +83,6 @@ func setForce(t *testing.T, r *VirtualMachineReconciler) {
 	require.NoError(t, r.Update(context.Background(), vm))
 }
 
-// The bound of each kind, and the Host condition that shortens the wait for an
-// operation the Delete comes after. The bounds themselves are checked against
-// the agent's deadlines in internal/agent/daemon.
-func TestForceReleaseAt(t *testing.T) {
-	sent := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	componentsNot := func(at time.Duration, reason string) *infravirtrigaudiov1beta1.Host {
-		return &infravirtrigaudiov1beta1.Host{Status: infravirtrigaudiov1beta1.HostStatus{Conditions: []metav1.Condition{{
-			Type: infravirtrigaudiov1beta1.HostConditionComponentsReady, Status: metav1.ConditionFalse, Reason: reason,
-			LastTransitionTime: metav1.NewTime(sent.Add(at))}}}}
-	}
-	unhealthy := infravirtrigaudiov1beta1.HostReasonComponentsUnhealthy
-	kDelete, kCreate := infravirtrigaudiov1beta1.OperationAttemptKindDelete, infravirtrigaudiov1beta1.OperationAttemptKindCreate
-	kOff := infravirtrigaudiov1beta1.OperationAttemptKindPowerOff
-	healthy := &infravirtrigaudiov1beta1.Host{}
-	for _, tc := range []struct {
-		name string
-		kind infravirtrigaudiov1beta1.OperationAttemptKind
-		host *infravirtrigaudiov1beta1.Host
-		want time.Duration
-		down bool
-	}{
-		{"delete", kDelete, nil, ForceReleaseDeleteAfter, false},
-		{"delete, host down", kDelete, componentsNot(0, unhealthy), ForceReleaseDeleteAfter, false},
-		{"create, host unknown", kCreate, nil, ForceReleaseCap, false},
-		{"create, healthy host", kCreate, healthy, ForceReleaseCap, false},
-		{"create, another component reason", kCreate,
-			componentsNot(0, infravirtrigaudiov1beta1.HostReasonComponentsDigestNotAllowListed), ForceReleaseCap, false},
-		{"create, down before the delivery", kCreate, componentsNot(-time.Hour, unhealthy), ForceReleaseHostDownAfter, true},
-		{"create, down later", kCreate, componentsNot(time.Hour, unhealthy), time.Hour + ForceReleaseHostDownAfter, true},
-		{"create, down just before the cap", kCreate, componentsNot(ForceReleaseCap-time.Minute, unhealthy), ForceReleaseCap, true},
-		{"power-off, healthy host", kOff, healthy, sentAttemptDeadline, false},
-		{"power-off, down", kOff, componentsNot(0, unhealthy), ForceReleaseHostDownAfter, true},
-	} {
-		at, down := forceReleaseAt(&infravirtrigaudiov1beta1.OperationAttempt{Kind: tc.kind, LastTransitionTime: metav1.NewTime(sent)}, tc.host)
-		assert.Equal(t, sent.Add(tc.want), at.UTC(), tc.name)
-		assert.Equal(t, tc.down, down, tc.name)
-	}
-}
-
 // A Delete its host keeps signing EXECUTING (it waits for a helper that never
 // returns): the VM says since when and why its host is not Ready, without a
 // status write per reconcile; force-delete says when it is honoured, is not
@@ -172,7 +134,9 @@ func TestIdentityDelete_ForceReleasesAStillExecutingDelete(t *testing.T) {
 	secrets := intentSecrets(t, r)
 	require.Len(t, secrets, 1, "the running Delete's intent is kept")
 	assert.Equal(t, intentSecretName(d.OpID), secrets[0].Name)
-	assert.Equal(t, 1, countPrefixed(eventsOf(rec.Events), "Warning "+eventReasonVMLeftOnHypervisor))
+	events := eventsOf(rec.Events)
+	assert.Equal(t, 1, countPrefixed(events, "Warning "+eventReasonVMLeftOnHypervisor))
+	assert.Contains(t, strings.Join(events, "\n"), vmLeftOperationExecuting)
 }
 
 // A force-delete set before the delete is reported at once, not after the
@@ -222,6 +186,7 @@ func TestIdentityDelete_ForceWaitsForAHealthyLongCreate(t *testing.T) {
 func TestIdentityDelete_ForceReleasesBehindAStuckOperation(t *testing.T) {
 	const downAfter = 15 * time.Minute
 	check := func(t *testing.T, r *VirtualMachineReconciler, req ctrl.Request, stub *identityStub) {
+		reconcileN(t, r, req, 1)
 		since := time.Now().Add(downAfter).Truncate(time.Second)
 		setHostConditions(t, r, func(h *infravirtrigaudiov1beta1.Host) {
 			hostCond(h, k8s.ConditionReady, metav1.ConditionFalse, reasonAgentInventoryNotReady)
@@ -233,7 +198,7 @@ func TestIdentityDelete_ForceReleasesBehindAStuckOperation(t *testing.T) {
 		reconcileN(t, r, req, 2)
 		require.False(t, vmGone(t, r), "not before the bound")
 		assert.Contains(t, readyMsg(idVM(t, r)),
-			"it is honoured at "+since.Add(ForceReleaseHostDownAfter).UTC().Format(time.RFC3339)+", if")
+			"it is honoured at "+since.Add(ForceReleaseHostDownAfter).UTC().Format(time.RFC3339)+", unless")
 		setClock(r, downAfter+ForceReleaseHostDownAfter+time.Second)
 		reconcileN(t, r, req, 1)
 		assert.True(t, vmGone(t, r))
@@ -262,6 +227,7 @@ func TestIdentityDelete_ForceReleasesACreateAtTheCap(t *testing.T) {
 	r, req := identityFixture(t, runningStub(contracts.OperationKindCreate))
 	reconcileN(t, r, req, 1)
 	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+	reconcileN(t, r, req, 1)
 	setClock(r, ForceReleaseCap-time.Minute)
 	reconcileN(t, r, req, 1)
 	require.False(t, vmGone(t, r))

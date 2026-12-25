@@ -633,7 +633,10 @@ func TestIdentityDelete_AbsentNeverReleases(t *testing.T) {
 				vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 			})
 			reconcileN(t, r, req, 1)
-			assert.True(t, vmGone(t, r), "force-delete releases it")
+			require.False(t, vmGone(t, r), "the refusal is unsigned, and the Delete is sent again")
+			setClock(r, ForceReleaseDeleteAfter+time.Minute)
+			reconcileN(t, r, req, 1)
+			assert.True(t, vmGone(t, r), "force-delete releases it at its bound")
 		})
 	}
 	t.Run("signed DELETED releases", func(t *testing.T) {

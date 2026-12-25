@@ -582,7 +582,7 @@ func (r *VirtualMachineReconciler) powerOnNetworkGate(ctx context.Context, vm *i
 // current verified report of the host, g.hostReportPending) is none of
 // these: nothing is sent, and the attempt waits for the report
 // (waitForHostNetworkReport), a hold a Delete supersedes (a PowerOn or
-// Reboot) and force-delete releases. A PowerOn the spec no longer asks for
+// Reboot) and force-delete releases at its bound (forceHeld). A PowerOn the spec no longer asks for
 // is superseded instead (supersedeForPowerChange), as it would be after the
 // gate, but only when sent is false: sent is true when this reconcile
 // already delivered the attempt, and driveSigned then decides the gate
@@ -629,6 +629,11 @@ func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm
 	}
 	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != reason || c.Message != msg {
 		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
+	}
+	if reason != k8s.ReasonNetworkClaimStoreUnavailable {
+		// Nothing of the Create is at the host by its own signed word, and
+		// the manager does not deliver it again.
+		forceHoldOf(ctx).setDefinite()
 	}
 	return stepHeld, r.holdOperation(ctx, vm, reason, msg, operationHoldRecheckInterval), true, nil
 }
@@ -697,7 +702,7 @@ func (r *VirtualMachineReconciler) storedNetworkRefusal(ctx context.Context, vm 
 // capability again) is not a refusal of the stored authorisation: the
 // attempt is neither adopted nor delivered, and waits for the report
 // (waitForHostNetworkReport), a hold a Delete supersedes (a PowerOn or
-// Reboot) and force-delete releases, as for the hold above.
+// Reboot) and force-delete releases at its bound (forceHeld).
 func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt,
 	prepared contracts.PreparedOperation) (step attemptStep, res ctrl.Result, done bool, err error) {
@@ -718,6 +723,12 @@ func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *
 	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != k8s.ReasonOperationOutcomeUnknown ||
 		c.Message != msg {
 		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
+	}
+	if reason == k8s.ReasonNetworkClaimStoreUnavailable {
+		// The claims could not be read: the next read may authorise it.
+		forceHoldOf(ctx).setTransient()
+	} else {
+		forceHoldOf(ctx).setDefinite()
 	}
 	return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msg, operationHoldRecheckInterval), true, nil
 }
@@ -753,7 +764,7 @@ const hostReportWaitBound = sentAttemptDeadline
 // NetworkAuthorized (HostCannotEnforce); Ready is
 // False/WaitingForHostReport, a hold that never makes the VM Failed, that a
 // Delete supersedes (a PowerOn or Reboot, supersedableHoldReasons) and that
-// force-delete releases. After hostReportWaitBound the hold is
+// force-delete releases at its bound (forceHeld). After hostReportWaitBound the hold is
 // OperationOutcomeUnknown instead (the VM is Failed), still decided again
 // on every reconcile, so a host that reports again ends it.
 func (r *VirtualMachineReconciler) waitForHostNetworkReport(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
@@ -780,7 +791,8 @@ func (r *VirtualMachineReconciler) waitForHostNetworkReport(ctx context.Context,
 	}
 	log.FromContext(ctx).Info("Not delivering the attempt yet: its host has no current verified network report",
 		"kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)
-	msg := fmt.Sprintf(msgNetworkHostReportPending, a.Kind, a.Attempt, a.HostID, g.decision.Message)
+	msg := fmt.Sprintf(msgNetworkHostReportPending, a.Kind, a.Attempt, a.HostID, g.decision.Message) +
+		forceHoldOf(ctx).note(ctx, vm, k8s.ReasonWaitingForHostReport)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonWaitingForHostReport, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return stepHeld, ctrl.Result{RequeueAfter: networkHostRetryInterval}

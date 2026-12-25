@@ -24,6 +24,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -375,6 +376,8 @@ var _ = Describe("Network address claims of Cloud Hypervisor VMs (envtest, devel
 				p.Annotations = map[string]string{infravirtrigaudiov1beta1.ProviderAllowConsumerOrphanOnDeleteAnnotation: "true"}
 				return k8sClient.Update(ctx, p)
 			})).To(Succeed())
+			// The Delete could not be sent: a force-delete waits its bound.
+			e.clockSkew.Store(int64(ForceReleaseDeleteAfter + time.Minute))
 			e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 				vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 			})

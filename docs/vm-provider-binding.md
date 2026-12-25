@@ -280,6 +280,10 @@ a cross-namespace `Provider` the VM's namespace may not use
 (`ConsumerNotAllowed`)), or when the manager cannot reach the `Provider`
 (`ProviderUnavailable`, below).
 It is an escape hatch; to detach a VM on purpose, use `orphan-on-delete`.
+For a `Provider` that requires operation identity (development builds) it waits
+up to a bound while an answer of the host may still settle the VM, also when the
+manager cannot reach the `Provider`: see
+[operation-grants-manager.md](operation-grants-manager.md).
 Every force-delete release that did not (confirmably) delete the hypervisor VM
 records a `Warning` event **`VMLeftOnHypervisor`** on the `VirtualMachine`,
 naming it, its provider id, its `Provider` and why nothing was deleted (the
