@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/hex"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,7 +134,9 @@ func TestIdentityDelete_ForceReleasesAStillExecutingDelete(t *testing.T) {
 	secrets := intentSecrets(t, r)
 	require.Len(t, secrets, 1, "the running Delete's intent is kept")
 	assert.Equal(t, intentSecretName(d.OpID), secrets[0].Name)
-	assert.Equal(t, 1, countPrefixed(eventsOf(rec.Events), "Warning "+eventReasonVMLeftOnHypervisor))
+	events := eventsOf(rec.Events)
+	assert.Equal(t, 1, countPrefixed(events, "Warning "+eventReasonVMLeftOnHypervisor))
+	assert.Contains(t, strings.Join(events, "\n"), vmLeftOperationExecuting)
 }
 
 // A force-delete set before the delete is reported at once, not after the
