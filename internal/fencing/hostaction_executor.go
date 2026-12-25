@@ -236,6 +236,8 @@ type hostActionHost struct {
 	retryAt time.Time
 	backoff time.Duration
 	busy    bool
+	// taken is set while a grant Take returned is out, until Delivered.
+	taken bool
 	// windowOpened reports that the re-key window was requested for the
 	// record's enrolment.
 	windowOpened bool
@@ -800,13 +802,20 @@ func (x *HostActionExecutor) forget(uid string) {
 }
 
 // hostOf returns the pending host entry of the run that names host for
-// providerUID (nil when none). The caller holds x.mu.
+// providerUID (nil when none). A quarantine goes first: a request that waits
+// for the host must never hold it up. The caller holds x.mu.
 func (x *HostActionExecutor) hostOf(providerUID, host string) (*hostActionRun, *hostActionHost) {
 	uids := make([]string, 0, len(x.runs))
 	for u := range x.runs {
 		uids = append(uids, u)
 	}
-	sort.Strings(uids)
+	sort.Slice(uids, func(i, j int) bool {
+		qi, qj := x.runs[uids[i]].action == HostActionQuarantine, x.runs[uids[j]].action == HostActionQuarantine
+		if qi != qj {
+			return qi
+		}
+		return uids[i] < uids[j]
+	})
 	for _, u := range uids {
 		run := x.runs[u]
 		if run.provider.UID != providerUID {
@@ -872,7 +881,7 @@ func (x *HostActionExecutor) claim(providerUID, host string, paced bool) (*hostA
 // release ends a claim.
 func (x *HostActionExecutor) release(h *hostActionHost) {
 	x.mu.Lock()
-	h.busy = false
+	h.busy, h.taken = false, false
 	x.mu.Unlock()
 }
 
@@ -1029,6 +1038,9 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 		}
 	}
 	keep = true
+	x.mu.Lock()
+	h.taken = true
+	x.mu.Unlock()
 	return a, true
 }
 
@@ -1044,7 +1056,9 @@ func (x *HostActionExecutor) Delivered(providerUID, host string, applied, final 
 		if run.provider.UID != providerUID {
 			continue
 		}
-		if hh := run.hosts[host]; hh != nil && hh.busy {
+		// Another request of the host can be busy too (its operation is
+		// being asked about): only the one whose grant is out is meant.
+		if hh := run.hosts[host]; hh != nil && hh.taken {
 			h = hh
 			break
 		}

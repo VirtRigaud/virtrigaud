@@ -210,6 +210,23 @@ func TestStoppedOperation_BeforeEveryDelivery(t *testing.T) {
 	})
 }
 
+// A release that waits never holds up a quarantine of its host, and an answer
+// is counted for the request whose grant is out, also while the host is
+// asked about another request's operation.
+func TestStoppedOperation_QuarantineFirst(t *testing.T) {
+	uid := "provider"
+	rel := &hostActionRun{uid: "a", action: HostActionOperationRelease, provider: ProviderRef{UID: uid},
+		hosts: map[string]*hostActionHost{"h1": {step: infrav1alpha1.HostStepPending, busy: true}}}
+	q := &hostActionRun{uid: "b", action: HostActionQuarantine, provider: ProviderRef{UID: uid},
+		hosts: map[string]*hostActionHost{"h1": {step: infrav1alpha1.HostStepPending, busy: true, taken: true}}}
+	x := &HostActionExecutor{runs: map[string]*hostActionRun{"a": rel, "b": q}}
+	run, _ := x.hostOf(uid, "h1")
+	assert.Equal(t, q, run)
+	x.Delivered(uid, "h1", true, false, "quarantined")
+	assert.Equal(t, infrav1alpha1.HostStepApplied, q.hosts["h1"].step)
+	assert.Equal(t, infrav1alpha1.HostStepPending, rel.hosts["h1"].step)
+}
+
 // A release the host applied, whose answer was lost before the manager
 // changed: the operation is no longer listed as stopped, and the request
 // still completes on the host's ALREADY_APPLIED.

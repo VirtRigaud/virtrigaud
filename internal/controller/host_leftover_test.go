@@ -62,7 +62,9 @@ func TestHostResidue_Leftover(t *testing.T) {
 	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-b", Name: residueOwner, UID: uid}}
 	require.NoError(t, f.r.Create(ctx, vm))
 	term := operation.Epoch{Counter: 9, Holder: fid(0xE9)}
-	enrol := f.r.HostAnswers.Trust.(*staticTrust).hosts["host-alpha"].trust.Enrolment.EnrolmentID
+	trust, ok := f.r.HostAnswers.Trust.(*staticTrust)
+	require.True(t, ok)
+	enrol := trust.hosts["host-alpha"].trust.Enrolment.EnrolmentID
 	stop := func(orphans map[string][]string) {
 		f.r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(f.provider.UID): term}}
 		f.r.HostAnswers.updateFencing(f.provider, "host-alpha", func(st *hostFencingState) {
@@ -91,6 +93,12 @@ func TestHostResidue_Leftover(t *testing.T) {
 	at := c.LastTransitionTime
 	c = requireCond(t, next(), typ, metav1.ConditionTrue, infravirtrigaudiov1beta1.HostReasonResidueLeftoverOperation)
 	assert.Equal(t, at, c.LastTransitionTime, "an unchanged finding changes nothing")
+
+	// A restarted manager that has not activated the host yet keeps it.
+	f.r.leftoverGone.Delete(clusteredNS + "/host-alpha")
+	f.r.HostAnswers.updateFencing(f.provider, "host-alpha", func(st *hostFencingState) { *st = hostFencingState{} })
+	c = requireCond(t, next(), typ, metav1.ConditionTrue, infravirtrigaudiov1beta1.HostReasonResidueLeftoverOperation)
+	assert.Equal(t, at, c.LastTransitionTime)
 
 	// Not stopped: it may still run.
 	stop(nil)

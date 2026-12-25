@@ -25,6 +25,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -58,7 +59,10 @@ const leftoverRunbook = "docs/fencing-recovery-requests.md, Left-over operations
 // owner is not reported: whether its VirtualMachine exists is not known here.
 // A placement is reported only from a snapshot taken after its
 // VirtualMachine was found gone, so an ordinary Delete that finished after
-// the snapshot is not. The texts name the operation, the VM uid and the
+// the snapshot is not. A finding the Host's condition already names is kept
+// while a restarted manager does not know yet whether the operation is
+// stopped (its term has not completed its activation of the host), so a
+// restart does not clear it for a moment. The texts name the operation, the VM uid and the
 // binding only: the owner's name may be another namespace's.
 func (r *HostReconciler) hostLeftovers(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, host *infravirtrigaudiov1beta1.Host,
 	enrolment []byte, rep *providerv1.ResidueReport) []string {
@@ -67,6 +71,10 @@ func (r *HostReconciler) hostLeftovers(ctx context.Context, provider *infravirtr
 	was, _ := prev.(map[string]time.Time)
 	seen := map[string]time.Time{}
 	now := r.inventoryNow()
+	named := ""
+	if c := meta.FindStatusCondition(host.Status.Conditions, infravirtrigaudiov1beta1.HostConditionResidue); c != nil {
+		named = c.Message
+	}
 	snapshotAt := now.Add(-time.Duration(rep.GetSnapshotAgeSeconds()) * time.Second)
 	var out []string
 	for _, p := range rep.GetPlacements() {
@@ -77,6 +85,8 @@ func (r *HostReconciler) hostLeftovers(ctx context.Context, provider *infravirtr
 		}
 		id := p.GetVmUid() + "/" + hex.EncodeToString(p.GetBindingId())
 		since, known := was[id]
+		reported := strings.Contains(named, op)
+		known = known || reported // since is then the zero time: any snapshot is later
 		vm := &infravirtrigaudiov1beta1.VirtualMachine{}
 		err := r.Get(ctx, types.NamespacedName{Namespace: p.GetOwnerNamespace(), Name: p.GetOwnerName()}, vm)
 		switch {
@@ -100,7 +110,8 @@ func (r *HostReconciler) hostLeftovers(ctx context.Context, provider *infravirtr
 			if r.HostAnswers == nil {
 				continue
 			}
-			if stopped, _ := r.HostAnswers.inheritedAt(provider, host.Name, enrolment, op); !stopped {
+			if stopped, _ := r.HostAnswers.inheritedAt(provider, host.Name, enrolment, op); !stopped &&
+				(!reported || r.HostAnswers.readyAtTerm(provider, host.Name, enrolment)) {
 				continue
 			}
 		}

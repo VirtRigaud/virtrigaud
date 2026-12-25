@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `internal/fencing/placementdelete_exec.go`: a `placement_delete` whose Delete was stopped by a manager change after the request's `notAfter` ends `Failed` and says what to do. It stayed `Executing` for ever.
 - `internal/fencing/placementdelete.go`: the message of a busy placement names the operation and a way out that works for its state. It pointed to `operation_reinspect` and `operation_release` also for an operation both refused.
+- `internal/fencing/hostaction_executor.go`: a quarantine of a host is no longer held up by another recovery request that waits for the same host, and an answer is never counted for another request of the host.
 - `internal/transport/grpc/client_authority.go`, `internal/controller/host_actions.go`: a release whose record was signed by an earlier authority signer or generation is not sent. The request ends `Failed` and says that a new one is needed, because the host could never verify that record.
 
 ### Changed
