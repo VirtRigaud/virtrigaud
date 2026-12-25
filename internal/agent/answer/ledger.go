@@ -112,7 +112,8 @@ var fencingOutcomeReasons = []string{opstore.ReasonStaleEpoch, opstore.ReasonSta
 // operation), signed only by a host in fencing mode.
 var operationOutcomeReasons = []string{opstore.ReasonEvidenceAbsent, opstore.ReasonEvidenceUndecided, opstore.ReasonStepNotStarted,
 	opstore.ReasonOpNotFound, opstore.ReasonVMRunning, opstore.ReasonUnattested, opstore.ReasonVMBusy, opstore.ReasonVMBindingStale,
-	opstore.ReasonVMNotOwned, opstore.ReasonProviderMismatch, opstore.ReasonOpIDConflict, ReasonStoreFull, ReasonLedgerBehind}
+	opstore.ReasonVMNotOwned, opstore.ReasonProviderMismatch, opstore.ReasonOpIDConflict, ReasonStoreFull, ReasonLedgerBehind,
+	opstore.ReasonOperationRunnable}
 
 // The reasons of a placement delete the store refused for its size or its
 // ledger gate (opstore.RefusalStoreFull, opstore.RefusalLedgerBehind).

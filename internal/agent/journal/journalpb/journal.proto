@@ -383,6 +383,15 @@ message AuditEvent {
   OpState state = 7;
   // enrolment_id is the enrolment concerned, if any.
   bytes enrolment_id = 8;
+  // prior_state is the operation's state before the event: set, with fields
+  // 10 to 12, on the "admin" event of an applied operation action only.
+  OpState prior_state = 9;
+  // accepted_epoch and adopted_epoch are the operation's epochs, if any.
+  Epoch accepted_epoch = 10;
+  Epoch adopted_epoch = 11;
+  // step is the name of the first step that was not done before the event;
+  // empty when the operation has recorded no step, or every step was done.
+  string step = 12;
 }
 
 // StorageOpKind is the kind of a storage operation.

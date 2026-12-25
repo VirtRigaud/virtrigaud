@@ -33,6 +33,14 @@ import (
 // placement delete only to a host of this version or later.
 const PlacementDeleteAgentAPIVersion uint32 = 11
 
+// StoppedReleaseAgentAPIVersion is the agent API version from which an agent
+// in fencing mode accepts an operation_release that carries the host action
+// record of a gone VirtualMachine, and ends with it an accepted or executing
+// operation that was neither accepted nor adopted at the activated epoch
+// (development builds only). An older agent refuses a release that carries a
+// record.
+const StoppedReleaseAgentAPIVersion uint32 = 12
+
 // VerifyResidueFrom is VerifyResidue for the answer of an agent of API
 // version agentAPI: when the manager asked for the report (requested at
 // least 1), an agent of PlacementDeleteAgentAPIVersion or later must have

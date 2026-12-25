@@ -278,6 +278,14 @@ type AuditEvent struct {
 	Reason string
 	// State is the operation's state after the event.
 	State OpState
+	// PriorState, AcceptedEpoch, AdoptedEpoch and Step are set only on the
+	// "admin" event of an applied operation action: the operation's state
+	// before it, the epochs it was accepted and adopted at (nil: none), and
+	// its first step that was not done (empty when it recorded no step, or
+	// every step was done).
+	PriorState                  OpState
+	AcceptedEpoch, AdoptedEpoch *Epoch
+	Step                        string
 	// Replayed marks an event the store emits again at open because it may
 	// not have reached the sink before the agent stopped (it was committed
 	// after the last persisted audit cursor). The sink may have it already.
@@ -555,6 +563,14 @@ func (a *auditBuf) write(tx *journal.Tx, ev AuditEvent) error {
 		Actor:       ev.Actor,
 		Reason:      ev.Reason,
 		State:       ev.State,
+		PriorState:  ev.PriorState,
+		Step:        ev.Step,
+	}
+	if ev.AcceptedEpoch != nil {
+		rec.AcceptedEpoch = pbEpoch(*ev.AcceptedEpoch)
+	}
+	if ev.AdoptedEpoch != nil {
+		rec.AdoptedEpoch = pbEpoch(*ev.AdoptedEpoch)
 	}
 	if err := put(tx, bucketAudit, auditKey(tx.Seq(), a.n), rec); err != nil {
 		return err

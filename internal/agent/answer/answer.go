@@ -136,8 +136,11 @@ const (
 	// builds) admits the placement deletes of approved recovery requests
 	// (HostAuthority Admin, action placement_delete) and answers every
 	// GetHostInfo that asks for the residue report with one
-	// (hostidentity.PlacementDeleteAgentAPIVersion).
-	AgentAPIVersion uint32 = 11
+	// (hostidentity.PlacementDeleteAgentAPIVersion); version 12 (development
+	// builds) also ends, on an operation_release that carries the record of a
+	// gone VirtualMachine, an accepted or executing operation the epoch fence
+	// has stopped (hostidentity.StoppedReleaseAgentAPIVersion).
+	AgentAPIVersion uint32 = 12
 	// GrantVersion is the one operation grant version the agent implements:
 	// the host ledger protocol's.
 	GrantVersion = grantverify.LedgerGrantVersion

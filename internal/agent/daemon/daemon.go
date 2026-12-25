@@ -1872,9 +1872,24 @@ func (d *daemon) auditEvent(ev opstore.AuditEvent) {
 		slog.New(logr.ToSlogHandler(d.log)).Warn("operation events not logged", "reason", ev.Reason, "topActor", ev.Actor)
 		return
 	}
-	d.log.Info("operation event", "seq", ev.Seq, "event", ev.Event, "op_id", hex.EncodeToString(ev.Ref.OpID),
+	kv := []any{"seq", ev.Seq, "event", ev.Event, "op_id", hex.EncodeToString(ev.Ref.OpID),
 		"enrolment", hex.EncodeToString(ev.Ref.EnrolmentID), "vm", ev.VMUID, "kind", ev.Kind.String(),
-		"actor", ev.Actor, "reason", ev.Reason, "state", ev.State.String(), "replayed", ev.Replayed)
+		"actor", ev.Actor, "reason", ev.Reason, "state", ev.State.String(), "replayed", ev.Replayed}
+	if ev.PriorState != 0 {
+		// An applied operation action: what the operation was before it.
+		kv = append(kv, "priorState", ev.PriorState.String(), "step", ev.Step, "acceptedEpoch", epochCounter(ev.AcceptedEpoch),
+			"adoptedEpoch", epochCounter(ev.AdoptedEpoch))
+	}
+	d.log.Info("operation event", kv...)
+}
+
+// epochCounter is the counter of an optional epoch, 0 for none (a counter is
+// never 0).
+func epochCounter(e *opstore.Epoch) uint64 {
+	if e == nil {
+		return 0
+	}
+	return e.Counter
 }
 
 // stepEvent logs an executor step's start and end: the trace an operator

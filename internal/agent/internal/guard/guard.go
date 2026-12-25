@@ -606,6 +606,20 @@ const (
 	// AdminEpochFloor: an administrative grant whose epoch is below the
 	// activated one (a deposed manager term) is refused STALE_EPOCH.
 	AdminEpochFloor Name = "admin-epoch-floor"
+	// StoppedReleaseFenced: an operation_release ends an accepted or
+	// executing operation only when it was neither accepted nor adopted at
+	// the activated epoch.
+	StoppedReleaseFenced Name = "stopped-release-fenced"
+	// StoppedReleaseEpochEqual: an operation_release of an accepted or
+	// executing operation carries exactly the activated epoch.
+	StoppedReleaseEpochEqual Name = "stopped-release-epoch-equal"
+	// StoppedReleaseVMGone: an operation_release ends an accepted or
+	// executing operation only when its verified record says that the
+	// VirtualMachine is gone.
+	StoppedReleaseVMGone Name = "stopped-release-vm-gone"
+	// OperationAdminNoRunner: an operation action never changes an operation
+	// that has a runner.
+	OperationAdminNoRunner Name = "operation-admin-no-runner"
 	// AdminReplay: an administrative grant of a request the enrolment
 	// executed already is refused REQUEST_CONSUMED.
 	AdminReplay Name = "admin-replay"
@@ -2307,7 +2321,8 @@ func All() []Name {
 		StoragePutOpOwnerMatch,
 		FenceFloorBound, FenceFloorInit, FencingMinReader, MinGenerationCarried, MinGenerationSameInstall, FencingStateTrimmed, FencingEpochEqualsHW, ActivateJumpBound, HWDurableBeforeAck, MinGeneration,
 		GenerationJumpBound, CeremonyGenerationBound, CeremonyEpochBound, CeremonyReplay, CeremonyConsumed, CeremonyHostPosition, CeremonyPositionGeneration,
-		AdminPrecondition, AdminGeneration, AdminEpochFloor, AdminReplay, AdminConsumed, JumpApprovalAboveHW, JumpApprovalExact, JumpApprovalOnce,
+		AdminPrecondition, AdminGeneration, AdminEpochFloor, AdminReplay, AdminConsumed, StoppedReleaseFenced, StoppedReleaseEpochEqual,
+		StoppedReleaseVMGone, OperationAdminNoRunner, JumpApprovalAboveHW, JumpApprovalExact, JumpApprovalOnce,
 		CeremonyPositionUnjudged, CeremonyTailAfterSeq, AdminQuarantineIdempotent, SiteRestoreMode, SiteRestoreMarksOps, SiteRestoreRetireRefused, SiteRestoreRunnerExit,
 		GenerationEveryGrant, EALPosition, EALGrantKept, ActivateSession, IssuedFloor, HWAckedAtAttest, StepStartEpoch,
 		StepResumeEpoch, InheritedPageBytes, InheritedScanCap, ConsumedRequest, RequestJournalBound, OperationSessionCurrent, FencingModeGrantVersion, FencingStateOnlyWhenAsked,
