@@ -164,3 +164,27 @@ func TestFencingManager_HostActionsAgentUnsupported(t *testing.T) {
 	assert.False(t, final, "an upgraded agent completes the action")
 	assert.Equal(t, HostActionAgentUnsupported, reason)
 }
+
+// changedSignerAdmin is a Provider client that sent nothing: the order's
+// record was signed by an earlier authority signer (or a later one, ahead).
+type changedSignerAdmin struct {
+	contracts.HostAnswerReader
+	err error
+}
+
+func (c changedSignerAdmin) Admin(context.Context, contracts.AdminOrder) (contracts.AuthorityRead, error) {
+	return contracts.AuthorityRead{}, fmt.Errorf("admin: %w", c.err)
+}
+
+// A release whose record an earlier signer wrote ends at once, saying that a
+// new request is needed: the host would refuse the record for ever. A record
+// ahead of the grants' generation is delivered later.
+func TestFencingManager_HostActionsRecordSigner(t *testing.T) {
+	for err, final := range map[error]bool{contracts.ErrRecordSignerChanged: true, contracts.ErrRecordSignerAhead: false} {
+		applied, gotFinal, reason := (&HostAnswers{}).deliverAdmin(context.Background(), hostActionProvider(), changedSignerAdmin{err: err},
+			"h1", HostTrust{FencingMode: true}, fencing.HostActionAttempt{Action: fencing.HostActionOperationRelease, Record: []byte("r")})
+		assert.False(t, applied)
+		assert.Equal(t, final, gotFinal, reason)
+		assert.Equal(t, final, reason == fencing.ReasonRecordSignerChanged, reason)
+	}
+}

@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-25 23:00] - Release an operation left over by a deleted VM (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/fencing/hostaction_release_stopped.go`, `internal/fencing/hostaction_operation_gone.go`: an approved `operation_release` can now end an operation that was still `ACCEPTED` or `EXECUTING` when its VM was force-deleted or orphaned, once a restart or change of the manager has stopped it. The request must name the `opID`, and the host's agent must be of API version 12 or later; both are checked before anything is consumed. Before every delivery the manager checks again that the VM is gone, that the request has not expired and that the operation is still stopped. The placement is then removed with a `placement_delete` and its addresses freed with a `claim_release`, as before. Not run on a real host yet.
+- `internal/controller/host_leftover.go`, `api/infra.virtrigaud.io/v1beta1/host_types.go`: the Host condition `HostResidue` names an operation of a deleted VM that still holds its placement (reason `LeftoverOperation`) and the request that settles it, until the placement is gone. Before, only a manager log line showed it. No CRD schema change.
+
+### Fixed
+- `internal/fencing/placementdelete_exec.go`: a `placement_delete` whose Delete was stopped by a manager change after the request's `notAfter` ends `Failed` and says what to do. It stayed `Executing` for ever.
+- `internal/fencing/placementdelete.go`: the message of a busy placement names the operation and a way out that works for its state. It pointed to `operation_reinspect` and `operation_release` also for an operation both refused.
+- `internal/transport/grpc/client_authority.go`, `internal/controller/host_actions.go`: a release whose record was signed by an earlier authority signer or generation is not sent. The request ends `Failed` and says that a new one is needed, because the host could never verify that record.
+
+### Changed
+- `docs/fencing-recovery-requests.md`: runbook for left-over operations. `docs/clustered-observability.md`, `docs/operation-grants-manager.md`, `docs/per-host-agent-development.md`: the new condition reason and the manager's part.
+
+### Why
+A manager restart while a host still ran an operation of a deleted VM left the guest, its disks and its addresses with no supported way to remove them.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-25 18:00] - Agent: release of a stopped operation of a gone VM (development builds)
 **Author:** @wrkode (William Rizzo)
 

@@ -1120,7 +1120,7 @@ again when the host's record is written, it checks, in this order, failing close
 | The report records the placement for the request's Provider, and, when it names an owner, for the request's VirtualMachine (namespace and name) | `Rejected`; the recorded owner is never named |
 | An operation holds the placement, and it is the request's `opID` when the request names one | `Rejected` |
 | The host's signed answer about that operation under its **active** enrolment (`TaskStatus`), asked for after the reading too: verified, from the request's host, at most 2 minutes old, signed under the residue report's enrolment and store, about that `op_id` | waits |
-| The host records the operation `OUTCOME_UNKNOWN`, for the request's VM uid and binding, with a kind and an attempt number | `Rejected` |
+| The host records the operation `OUTCOME_UNKNOWN`, for the request's VM uid and binding, with a kind and an attempt number | `Rejected`; for an `operation_release` of one it records `ACCEPTED` or `EXECUTING`, see [below](#left-over-operations) |
 
 The identity so read (`op_id`, binding, VM UID, kind, attempt number) goes into the host's
 `host_action` record, under the enrolment and the store that signed it, before anything is
@@ -1166,7 +1166,7 @@ The same holds for an operation the host ended `FAILED_DIRTY` on its own, for an
 reason (for example a Create whose step failed after its launch, `effect_error`, or a
 `placement_delete`'s own Delete that failed dirty). Such an operation is terminal, so
 neither `operation_release` nor `operation_reinspect` applies to it (the host acts only on
-an operation it holds `OUTCOME_UNKNOWN`, and the manager refuses a request about an attempt
+an operation that has not ended, and the manager refuses a request about an attempt
 that ended `FailedDirty`). Nothing of it runs any more: the host admits a placement
 delete of its VM (and still refuses every ordinary operation of it `VM_BUSY`), and the
 manager counts the placement settled on the host's signed `FAILED_DIRTY` answer as above.
@@ -1177,6 +1177,70 @@ a `placement_delete` are unchanged. For a VirtualMachine that still exists, dele
 placement left `CREATING` by a released launch is deleted like any other. The usual
 sequence for a launch held `OUTCOME_UNKNOWN` whose VirtualMachine was force-deleted is
 therefore `operation_release` (gone-VM form), then `placement_delete`, then `claim_release`.
+
+### Left-over operations
+
+> Development builds only. This sequence is tested against the agent's real operation store
+> and a test API server. It has **not** been run on a real host yet.
+
+An operation can also be left over **without** having ended: it was still `ACCEPTED` or
+`EXECUTING` when its VirtualMachine went away (`orphan-on-delete`, a `force-delete` honoured
+while it ran, or a `placement_delete` whose own Delete was not finished by its `notAfter`),
+and the manager then restarted or another replica took over. The host starts the next step of
+an operation only after the new manager term takes it over, and nothing takes over the
+operation of a VirtualMachine that is gone. The operation stays where it is, its guest may
+keep running, and its placement stays busy.
+
+**How it shows.** The Host's `HostResidue` condition is `True`, reason `LeftoverOperation`
+(a more serious residue reason goes first; the message then names the operation too). The
+message names the operation's `opID`, its state, the VM uid and the binding, and which
+request to file next. It names no VirtualMachine: the owner may be another tenant's. The
+Host stays `Ready`. It covers every operation of a gone VirtualMachine that holds a
+placement and that nothing settles by itself: stopped, `OUTCOME_UNKNOWN`, or ended
+`FAILED_DIRTY`. It clears once the placement is gone. A guest left by `orphan-on-delete`
+with **no** operation on it is not reported.
+
+```bash
+kubectl get host <host> -n <namespace> \
+  -o jsonpath='{.status.conditions[?(@.type=="HostResidue")].message}'
+```
+
+**What to do.**
+
+1. Repair the host if a component of it is down: step 4 needs its helpers.
+2. Decide whether the guest may be stopped. After an etcd restore, check first that the
+   VirtualMachine is really unwanted: a restore can lose the object of a VM that is in use.
+3. File an `operation_release` in the gone-VM form above, **with `opID`**, and have it
+   approved. It ends the operation as `FAILED_DIRTY`. No step of it runs any more; a running
+   guest, its disks and its addresses are not touched.
+4. File a `placement_delete` for the placement, with `whenRunning: Stop` if the guest still
+   runs. The host stops the guest and removes its disks and records.
+5. File a `claim_release` for the VM's `Orphaned` address claims.
+
+Each step needs its own request and approvals.
+
+**What is checked for such a release,** in addition to the table above:
+
+| Check | When it fails |
+|---|---|
+| The request names `opID`, so that approvers approve one known operation | `Rejected`; the message names the operation; file a new request |
+| The host's agent ends such an operation (agent API version 12 or later) | waits, nothing consumed: upgrade the Provider, then the agent |
+| The host completed its activation at this manager term, and listed the operation, signed, as not taken over; nothing sent it again since | waits, nothing consumed: it may still run |
+
+The last two, the `notAfter`, and that the VirtualMachine is still gone (read uncached) are
+checked **again immediately before every delivery**. A VirtualMachine that is back, or a passed
+`notAfter`, ends the request `Failed`; the others wait. The grant carries the request's
+`host_action` record. The host verifies who signed the record and which operation it names,
+and decides again under its own lock: an operation that may still run is not ended
+(`operation_runnable`), and the request is `Failed`. The approvals are enforced by the manager
+only; the host verifies none.
+
+**When the authority signer or generation changes** after the request was recorded, its host can
+no longer verify the record. Nothing is sent, and the request ends `Failed` with that reason: file
+a new one. It needs new approvals.
+
+An operation of a gone VirtualMachine that is **not** stopped cannot be released: it goes on
+by itself once the host can run it.
 
 ## Orphaned network address claims
 
@@ -1210,7 +1274,7 @@ completes the Delete. How the VirtualMachine was removed decides whether that ev
 |---|---|---|
 | Plain delete, or `virtrigaud.io/force-delete` while the host is reachable | released by the VirtualMachine controller | yes: the manager sends a signed Delete, the host completes it, and the claims are released on its `DELETED` answer; they never become `Orphaned` |
 | `virtrigaud.io/orphan-on-delete` | `Orphaned` | no: nothing is sent to the host, which keeps the VM running and signs `PRESENT`, so `claim_release` is refused (`ClaimProofMissing`) for as long as the VM exists there |
-| `virtrigaud.io/force-delete` honoured while the host still runs an operation of the VM ([when](operation-grants-manager.md)) | `Orphaned` | once the host finishes that operation, if it is a Delete; a new manager term before then stops it |
+| `virtrigaud.io/force-delete` honoured while the host still runs an operation of the VM ([when](operation-grants-manager.md)) | `Orphaned` | once the host finishes that operation, if it is a Delete; a new manager term before then stops it ([Left-over operations](#left-over-operations)) |
 | `virtrigaud.io/force-delete` while the manager cannot reach the host | `Orphaned` | only if the host completed a Delete of the placement anyway (one it had accepted before the manager lost its link to it); otherwise it signs `PRESENT` |
 
 So without an operator action, the one case `claim_release` resolves is a Delete the host
@@ -1392,7 +1456,7 @@ checks, in this order, failing closed:
 | The host's residue report, in a verified host answer signed under the same enrolment, fresh, **measured**, from a snapshot at most 3 minutes old, and listing the placement | waits (`PlacementResidueUnreported`): a host whose agent sends no measured report is never acted on |
 | The report records the placement for the request's Provider | `Rejected` (`ProviderMismatch`): a record of another Provider, or of none, is never touched through this one |
 | When the report names the placement's owner, it is the request's VirtualMachine (namespace and name) | `Rejected` (`PlacementOwnerMismatch`); the recorded owner is never named |
-| No operation holds the placement: the report names no busy operation, and neither the report nor the answer says `CREATING`, unless the busy operation is one the host signs terminal `FAILED_DIRTY` (of any reason: `operation_release`, or a dirty failure of its own such as `effect_error`; asked about under its active enrolment, fresh, same enrolment and store) | waits (`PlacementBusy`): settle the operation first (`operation_reinspect` or `operation_release`, in the [gone-VM form](#when-the-virtualmachine-is-gone), for one held `OUTCOME_UNKNOWN`); a busy placement never reads `PlacementDeletePending` |
+| No operation holds the placement: the report names no busy operation, and neither the report nor the answer says `CREATING`, unless the busy operation is one the host signs terminal `FAILED_DIRTY` (of any reason: `operation_release`, or a dirty failure of its own such as `effect_error`; asked about under its active enrolment, fresh, same enrolment and store) | waits (`PlacementBusy`): settle the operation first (`operation_reinspect` or `operation_release`, in the [gone-VM form](#when-the-virtualmachine-is-gone), for one held `OUTCOME_UNKNOWN`; for one that has not finished, wait, or see [Left-over operations](#left-over-operations)); a busy placement never reads `PlacementDeletePending` |
 | The report shows the VMM running only if the request says `whenRunning: Stop` | waits (`PlacementVMRunning`) |
 
 All of them hold: the request is consumed (see below). A refusal never consumes the
@@ -1446,6 +1510,7 @@ before the status says `Failed`, and nothing is sent for the request afterwards:
 |---|---|
 | A check fails again after consumption with a final verdict (the VirtualMachine re-appeared, the host now signs `DELETED`, `NO_RECORD` or `OTHER_BINDING`, another owner or Provider), or the evidence is now signed under another enrolment or store than the record's | `Failed` (`PreconditionFailed`); nothing is sent |
 | A check that waits (stale or missing evidence, a held Provider, a busy placement) | stays `Executing`, nothing sent; `Failed` at `notAfter` |
+| The host has not finished the Delete at `notAfter` | nothing more is sent. The request follows a Delete that still runs. If a restart or change of the manager stopped it, the request ends `Failed` (`HostActionFailed`) and names the Delete: end it with an `operation_release` ([Left-over operations](#left-over-operations)), then file a new `placement_delete` |
 | The host refuses `vm_running` (`whenRunning: Refuse`) | `Failed` (`HostActionFailed`); the host changed nothing and keeps the refusal in its own audit; file a request with `whenRunning: Stop` |
 | `VM_NOT_OWNED`, `VM_BINDING_STALE`, `PROVIDER_MISMATCH`, `VM_BUSY` (settle that operation first), another store (`PRECONDITION_FAILED`), a full request index, `grant_invalid`, a quarantined store | `Failed` (`HostActionFailed`) |
 | An agent that answers the call Unimplemented although it advertises agent API 11 (a release build) | `Failed` (`HostActionFailed`): upgrade the agent to a development build, then file a new request |
@@ -1661,8 +1726,9 @@ for development and functional qualification:
   list; revocation is enforced by the manager, at every evaluation up to the consumption.
 - **Host-side coverage.** Approvals are verified by the host for `placement_delete` only.
   Approvals of an `operation_release` are **manager-enforced, host-unverified**. An agent of
-  API version 12 or later can verify a host action record that a release carries (the
-  manager sends none yet), but that record names no approver, so it proves no approval.
+  API version 12 or later verifies the host action record that the release of a
+  [left-over operation](#left-over-operations) carries, but that record names no approver, so
+  it proves no approval.
   Host-verified `operation_release` approvals do not exist yet, need another agent API
   version bump, and are a **release blocker for any regulated qualification claim**.
   Generation-advancing actions are verified by the manager and the ceremony principal; for

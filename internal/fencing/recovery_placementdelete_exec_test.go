@@ -199,6 +199,11 @@ type storeHost struct {
 	// answers about an operation of the active enrolment.
 	createOp  []byte
 	heldAsked int
+	// apiVersion is the agent API version the manager holds for the host
+	// (0: the current one). resent makes an operation count as sent again
+	// and not checked yet.
+	apiVersion uint32
+	resent     bool
 	// issued maps every answer digest the host gave (hex) to what it was
 	// about ("vm", "residue", "op").
 	issued map[string]string
@@ -227,6 +232,11 @@ const (
 	// FAILED_DIRTY{effect_error} on its own and the placement stays busy
 	// with it.
 	createFailsDirty
+	// createAccepted: the Create is accepted and never run.
+	createAccepted
+	// createExecuting: no host helper answers the Create's step or its
+	// inspection, so the store keeps the Create EXECUTING.
+	createExecuting
 )
 
 // newStoreHostWith is newStoreHost, the Create ending as end says.
@@ -270,6 +280,18 @@ func newStoreHostWith(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName
 	require.NoError(t, err)
 	require.Equal(t, opstore.OutcomeAccepted, d.Outcome, "%v", d.Refusal)
 	h.createOp = bytes.Clone(create.OpID)
+	switch end {
+	case createAccepted:
+		return h
+	case createExecuting:
+		gone := fmt.Errorf("vmm helper: %w", executor.ErrHelperUnavailable)
+		h.exec.failCreate, h.exec.probe = gone, gone
+		v, err := s.Execute(ctx, opstore.OpRef{EnrolmentID: h.enrol, OpID: create.OpID}, []byte("create"))
+		require.ErrorIs(t, err, opstore.ErrAwaitingHost)
+		require.Equal(t, opstore.StateExecuting, v.State)
+		h.exec.failCreate, h.exec.probe = nil, nil // the helper is back
+		return h
+	}
 	if held {
 		h.exec.failCreate, h.exec.probe = errors.New("connection reset"), errors.New("probe failed")
 	}
@@ -287,6 +309,46 @@ func newStoreHostWith(t *testing.T, providerUID, name, vmUID, ownerNS, ownerName
 	require.Equal(t, opstore.StateCompleted, v.State)
 	h.exec.vmm = true
 	return h
+}
+
+// raiseTerm activates the next epoch at the host (a new manager term).
+func (h *storeHost) raiseTerm() {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.epoch = opstore.Epoch{Counter: h.epoch.Counter + 1, Holder: bytes.Repeat([]byte{byte(h.epoch.Counter)}, 16)}
+	res, err := h.s.Activate(context.Background(), opstore.ActivateRequest{Session: h.session, Grant: opstore.AuthorityGrant{
+		EnrolmentID: h.enrol, Epoch: h.epoch, Generation: 1, EALSeq: h.epoch.Counter, Grant: []byte("activate")}})
+	require.NoError(h.t, err)
+	require.Equal(h.t, opstore.ActivateApplied, res.Outcome)
+}
+
+// OperationInherited implements StoppedOperationProver from the store's own
+// list of the operations its activated epoch has not adopted.
+func (h *storeHost) OperationInherited(_ ProviderRef, _ string, enrolment, op []byte) (bool, string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.resent {
+		return false, "the operation was sent to the host again"
+	}
+	ops, _, err := h.s.Inherited(context.Background(), nil)
+	require.NoError(h.t, err)
+	for _, o := range ops {
+		if bytes.Equal(o.View.Ref.OpID, op) && bytes.Equal(o.View.Ref.EnrolmentID, enrolment) {
+			return true, ""
+		}
+	}
+	return false, "it is not stopped: it may still run"
+}
+
+// AgentAPIVersion implements StoppedOperationProver.
+func (h *storeHost) AgentAPIVersion(ProviderRef, string) uint32 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.apiVersion != 0 {
+		return h.apiVersion
+	}
+	return answer.AgentAPIVersion
 }
 
 // rid16 is a random 16-byte id.

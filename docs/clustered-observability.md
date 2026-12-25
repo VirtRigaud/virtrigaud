@@ -67,6 +67,7 @@ binding only: never the VirtualMachine's namespace or name) and sets the Host co
 | `True` | `Unrecorded` | An item of a placement of which the store holds neither a record nor a tombstone (a lost or replaced store). |
 | `True` | `TapListOverflow` | The host has more TAPs than one list answer of its net helper holds, so its TAPs are not counted. |
 | `True` | `Tombstoned` | Only items of placements whose Delete completed on the host (a crash after the Delete's last step). The agent collects these itself within a few minutes; one that stays was left for a reason (a storage binding, or a condition of the collection rule that does not hold), see [Tombstoned residue collection](per-host-agent-development.md#tombstoned-residue-collection-development-builds). |
+| `True` | `LeftoverOperation` | An operation of a VirtualMachine that is gone still holds its placement, and nothing settles it by itself. The message names the operation and the recovery request to file ([Left-over operations](fencing-recovery-requests.md#left-over-operations)). A more serious reason goes first; the message then names the operation too. |
 | `Unknown` | `NotMeasured` | The agent has no snapshot yet. |
 | `Unknown` | `NotReported` | The verified answer carries no report although an earlier one did. |
 | `Unknown` | `Stale` | The last heartbeat got no verified answer, or the agent's snapshot is older than three minutes (its collection keeps failing). |

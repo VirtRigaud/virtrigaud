@@ -34,6 +34,7 @@ import (
 	infrav1alpha1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1alpha1"
 	infrav1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -48,6 +49,32 @@ import (
 // to name a gone VM's operation.
 type goneOpFixture struct {
 	*pdExecFixture
+	// taken are the grants the driver took; loseAnswer reports the next
+	// answer as lost, after the host applied the grant.
+	taken      []HostActionAttempt
+	loseAnswer bool
+}
+
+// verifyRelease is what the host's verifier concludes from the record a
+// carries: the operation's VirtualMachine is gone. A record must name the
+// grant's request, operation and the signed answers it was read from.
+func (g *goneOpFixture) verifyRelease(a HostActionAttempt) bool {
+	g.t.Helper()
+	if a.Record == nil {
+		return false
+	}
+	sb, _, err := operation.CeremonyRecordOf(a.Record)
+	require.NoError(g.t, err)
+	m := &providerv1.EALRecord{}
+	require.NoError(g.t, proto.Unmarshal(sb.GetBody(), m))
+	require.Equal(g.t, a.RequestUID, m.GetRequestUid())
+	require.Equal(g.t, a.Action, m.GetHostAction().GetAction())
+	o := m.GetHostAction().GetOperation()
+	require.Equal(g.t, a.Operation.OpID, o.GetOpId())
+	require.Equal(g.t, a.Operation.VMUID, o.GetVmUid())
+	require.Len(g.t, o.GetResidueAnswerDigest(), 32)
+	require.Len(g.t, o.GetOperationAnswerDigest(), 32)
+	return a.Action == HostActionOperationRelease
 }
 
 // newGoneOpFixture builds the fixture.
@@ -121,15 +148,23 @@ func (g *goneOpFixture) deliverOp() (bool, opstore.OperationAdminResult) {
 	}
 	require.NotNil(g.t, a.Operation)
 	o := a.Operation
+	g.taken = append(g.taken, a)
+	gone := g.verifyRelease(a)
 	res, err := g.host.s.OperationAdmin(ctx, opstore.OperationAdminRequest{Admin: opstore.AdminRequest{EnrolmentID: bytes.Clone(a.EnrolmentID),
 		Epoch: g.host.epoch, Generation: 1, Action: a.Action, RequestUID: a.RequestUID, StoreID: bytes.Clone(a.StoreID)},
-		OpID: bytes.Clone(o.OpID), BindingID: bytes.Clone(o.BindingID), VMUID: o.VMUID, Kind: o.Kind, Attempt: o.Attempt})
+		OpID: bytes.Clone(o.OpID), BindingID: bytes.Clone(o.BindingID), VMUID: o.VMUID, Kind: o.Kind, Attempt: o.Attempt,
+		VMGone: gone})
 	if err != nil {
 		reason := opstore.FencingReason(err)
 		if reason == "" {
 			reason = err.Error()
 		}
 		g.x.Delivered(uid, "h1", false, true, reason)
+		return true, res
+	}
+	if g.loseAnswer {
+		g.loseAnswer = false
+		g.x.Delivered(uid, "h1", false, false, "no signed answer")
 		return true, res
 	}
 	want := opstore.StateCompleted

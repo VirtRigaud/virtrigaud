@@ -986,10 +986,8 @@ once a later epoch is activated the host starts no step of it until a re-deliver
 and the manager re-delivers only operations of a VirtualMachine that exists. From agent API
 version 12, the host can end such an operation on an `operation_release`.
 
-**No manager asks for it yet.** The manager still rejects a request for an operation the host
-does not hold `OUTCOME_UNKNOWN`, so the way out described in
-[operation-grants-manager.md](operation-grants-manager.md) is unchanged: repair the host
-before the manager restarts.
+The manager's side, and the sequence for an operator, are in
+[Left-over operations](fencing-recovery-requests.md#left-over-operations).
 
 The grant must name, and the request carry, the host action record of the release
 (`ceremony_record_digest`, `authority_record`). The host verifies that the record is signed by
