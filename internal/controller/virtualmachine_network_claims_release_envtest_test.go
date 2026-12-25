@@ -197,7 +197,11 @@ var _ = Describe("Network address claims: release, redelivery and power (envtest
 			e.startManager(ctx, nil)
 			Expect(e.target.SetHostReachable("host-a", false)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, vm)).To(Succeed())
-			// The Delete cannot be sent: a force-delete waits its bound.
+			// The unreachable host gives no answer about the Delete: a
+			// force-delete waits its bound, counted from the attempt.
+			Eventually(func(g Gomega) {
+				g.Expect(findAttempt(getIdentityVM(ctx, g, key), contracts.OperationKindDelete)).NotTo(BeNil())
+			}, "30s", "100ms").Should(Succeed())
 			e.clockSkew.Store(int64(ForceReleaseDeleteAfter + time.Minute))
 			e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 				vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
