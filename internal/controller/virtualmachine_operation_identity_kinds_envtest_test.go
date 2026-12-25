@@ -22,6 +22,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -407,6 +408,8 @@ var _ = Describe("Operation identity: power, Reconfigure and serialisation again
 		}, "2s", "100ms").Should(Succeed(), "the finalizer is kept")
 		Expect(e.target.AcceptedOperations(providerv1.OperationKind_OPERATION_KIND_DELETE)).To(BeZero())
 
+		// The refusal is unsigned: a force-delete waits its bound.
+		e.clockSkew.Store(int64(ForceReleaseDeleteAfter + time.Minute))
 		e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 			vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 		})

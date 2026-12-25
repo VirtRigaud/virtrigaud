@@ -111,6 +111,8 @@ type identityEnv struct {
 	providerDown atomic.Bool
 	// vmReconciler is the latest manager's VirtualMachine reconciler.
 	vmReconciler *VirtualMachineReconciler
+	// clockSkew is how far (ns) the VM reconciler's clock runs ahead.
+	clockSkew atomic.Int64
 }
 
 // allEvents lists the events drained so far (a failure message).
@@ -423,6 +425,7 @@ func (e *identityEnv) startManager(ctx context.Context, hook func(context.Contex
 		HostAnswers: e.hostAnswers(ctx, e.trust), OperationIntentAuth: e.auth, operationCrashHook: hook,
 		NetworkClaims: e.claimStore(mgr), NetworkClaimPolicy: e.claims,
 		networkStatus: networkStatusPacer{interval: e.netStatusInterval},
+		clock:         func() time.Time { return time.Now().Add(time.Duration(e.clockSkew.Load())) },
 	}
 	Expect(e.vmReconciler.SetupWithManager(mgr)).To(Succeed())
 	done := make(chan struct{})
