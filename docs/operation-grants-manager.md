@@ -746,11 +746,12 @@ manager moves a time only if it would come within the 5 minutes below.
   answer about the operation. The condition leaves `True` about two minutes after the last
   verified answer, so a host that died is given up about 22 minutes after it last answered.
   A change between `False` and `Unknown` starts the 20 minutes again. The message says since
-  when no answer verifies. A Host that is being deleted counts as silent: the manager drops
-  its enrolment first, so none of its answers verifies any more (and a Delete that was not
-  sent yet never can be, which releases the VM at once). When the host has no Host object any
-  more, the 20 minutes count from the last signed answer about the operation, or from the
-  times above.
+  when no answer verifies.
+- **A Host that is being deleted, or has no Host object any more,** counts as silent from its
+  deletion, or from the last signed answer about the operation. The manager also removes its
+  enrolment, so no answer of it ever verifies again and no Delete can be signed for it. Once
+  that is done and the Provider is reachable, a force-delete releases the VM at once. Delete
+  its VMs before the Host.
 - **A Delete that could not be sent yet** (the host is not attested, or its last verified
   answer is too old) is waited for until 20 minutes after the VM's deletion, or after the last
   other operation the Delete had to wait for. The same holds for a Delete the host did not
