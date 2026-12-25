@@ -48,9 +48,9 @@ type stopCase struct {
 	state opstore.OpState
 }
 
-// notPerformedHelper is a refusal before a step's first effect because no
+// errNotPerformedHelper is a refusal before a step's first effect because no
 // helper answers.
-var notPerformedHelper = fmt.Errorf("%w: %w", executor.ErrNotPerformed, errHelperGone)
+var errNotPerformedHelper = fmt.Errorf("%w: %w", executor.ErrNotPerformed, errHelperGone)
 
 // stopCases are the positions an operation can be stopped in: every kind
 // accepted, a resumable step, a once-only step in doubt, and a Delete
@@ -67,7 +67,7 @@ func stopCases() []stopCase {
 		stopCase{"resumable step of a Create", kCreate, "prepare", errHelperGone, "prepare", ex},
 		stopCase{"once step of a Create in doubt", kCreate, "start", errors.New("the answer was lost"), "start", ex},
 		stopCase{"once step of a power on in doubt", kPowerOn, "power", errors.New("the answer was lost"), "power", ex},
-		stopCase{"Delete before its first step", kDelete, "stop", notPerformedHelper, "stop", ex},
+		stopCase{"Delete before its first step", kDelete, "stop", errNotPerformedHelper, "stop", ex},
 		stopCase{"once and irreversible step of a Delete in doubt", kDelete, "remove", errors.New("the answer was lost"), "remove", ex})
 }
 
