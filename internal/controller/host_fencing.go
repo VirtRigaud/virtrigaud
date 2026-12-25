@@ -614,36 +614,56 @@ func (h *HostAnswers) classifyInherited(ctx context.Context, provider *infravirt
 	return nil
 }
 
-// openMarkers maps, for the VirtualMachines of provider's namespace (read
-// uncached), each VM uid to its attempt markers that are not closed, by
-// op_id. Without a reader it is an error: nothing can be adopted.
+// openMarkers maps, for the VirtualMachines of provider in every namespace
+// (read uncached, page by page), each VM uid to its attempt markers that are
+// not closed, by op_id. A Provider may serve the VMs of other namespaces
+// (spec.consumerNamespaceSelector), so a VM counts by the Provider it names
+// or is bound to (vmOfProvider), never by its namespace. The current grant of
+// its namespace is not asked: a marker says that the host was sent the
+// operation while the grant held, and withdrawing the grant does not make the
+// operation an orphan (whether the attempt may be re-sent is the VM
+// controller's decision, which asks for the grant first). Without a reader,
+// or when a page cannot be read, it is an error: nothing can be adopted.
 func (h *HostAnswers) openMarkers(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider) (map[string]map[string]openMarker, error) {
 	out := map[string]map[string]openMarker{}
 	if h.VMs == nil {
 		return out, errors.New("no VirtualMachine reader")
 	}
-	var list infravirtrigaudiov1beta1.VirtualMachineList
-	if err := h.VMs.List(ctx, &list, client.InNamespace(provider.Namespace)); err != nil {
-		return out, err
-	}
-	for i := range list.Items {
-		vm := &list.Items[i]
-		for _, a := range vm.Status.OperationAttempts {
-			if a.Phase == infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal {
-				continue
+	cont := ""
+	for {
+		var list infravirtrigaudiov1beta1.VirtualMachineList
+		if err := h.VMs.List(ctx, &list, client.Limit(liveVMListPage), client.Continue(cont)); err != nil {
+			return out, fmt.Errorf("list VirtualMachines for Provider %s/%s: %w", provider.Namespace, provider.Name, err)
+		}
+		for i := range list.Items {
+			if vm := &list.Items[i]; vmOfProvider(vm, provider.Namespace, provider.Name) {
+				addOpenMarkers(out, vm)
 			}
-			if out[string(vm.UID)] == nil {
-				out[string(vm.UID)] = map[string]openMarker{}
-			}
-			out[string(vm.UID)][a.OpID] = openMarker{kind: wireKinds[contracts.OperationKind(a.Kind)],
-				attempt: uint64(a.Attempt), binding: a.BindingID} // #nosec G115 -- CRD minimum 1
+		}
+		if cont = list.Continue; cont == "" {
+			return out, nil
 		}
 	}
-	return out, nil
 }
 
-// markerCache reads the open attempt markers of a Provider's namespace once
-// for one activation drive, whatever number of pages it reads.
+// addOpenMarkers adds vm's attempt markers that are not closed to out, by VM
+// uid and op_id.
+func addOpenMarkers(out map[string]map[string]openMarker, vm *infravirtrigaudiov1beta1.VirtualMachine) {
+	uid := string(vm.UID)
+	for _, a := range vm.Status.OperationAttempts {
+		if a.Phase == infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal {
+			continue
+		}
+		if out[uid] == nil {
+			out[uid] = map[string]openMarker{}
+		}
+		out[uid][a.OpID] = openMarker{kind: wireKinds[contracts.OperationKind(a.Kind)],
+			attempt: uint64(a.Attempt), binding: a.BindingID} // #nosec G115 -- CRD minimum 1
+	}
+}
+
+// markerCache reads the open attempt markers of a Provider's VMs once for one
+// activation drive, whatever number of pages it reads.
 type markerCache struct {
 	loaded  bool
 	markers map[string]map[string]openMarker

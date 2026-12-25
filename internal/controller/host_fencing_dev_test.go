@@ -143,6 +143,7 @@ func newActivationFixture(t *testing.T) *activationFixture {
 		provider: &infravirtrigaudiov1beta1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "ch", Namespace: "ns", UID: trusttest.ProviderUID}},
 		rec:      &HostLedgerRecord{AttestationID: [16]byte{5}, StoreID: [16]byte{1}}, opOpen: bytes.Repeat([]byte{0x0a}, 16)}
 	vm := &infravirtrigaudiov1beta1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: "vm-uid"},
+		Spec: infravirtrigaudiov1beta1.VirtualMachineSpec{ProviderRef: infravirtrigaudiov1beta1.ObjectRef{Name: "ch"}},
 		Status: infravirtrigaudiov1beta1.VirtualMachineStatus{OperationAttempts: []infravirtrigaudiov1beta1.OperationAttempt{
 			{OpID: hex.EncodeToString(f.opOpen), Kind: infravirtrigaudiov1beta1.OperationAttemptKindCreate, Attempt: 1,
 				BindingID: hex.EncodeToString(bytes.Repeat([]byte{2}, 16)), Phase: infravirtrigaudiov1beta1.OperationAttemptPhaseAccepted}}}}
@@ -206,6 +207,25 @@ func TestFencingManager_ActivationPages(t *testing.T) {
 	g.h.Fencing, act.orders = &fakeFencingAuthority{}, nil
 	require.Error(t, g.activate(act))
 	assert.Empty(t, act.orders)
+}
+
+// TestFencingManager_ActivationConsumerNamespace: the activation of a new
+// term adopts the operation of a VM in another namespace that uses the shared
+// Provider, instead of holding the VM for an operator.
+func TestFencingManager_ActivationConsumerNamespace(t *testing.T) {
+	f := newActivationFixture(t)
+	const vmUID = "consumer-uid"
+	opID := bytes.Repeat([]byte{0x0d}, 16)
+	c, ok := f.h.VMs.(client.Client)
+	require.True(t, ok)
+	require.NoError(t, c.Create(context.Background(), markerVM("team-a", "vm", vmUID,
+		infravirtrigaudiov1beta1.ObjectRef{Namespace: f.provider.Namespace, Name: f.provider.Name}, opID)))
+	act := f.activator(t, []opstore.InheritedOp{inheritedOp(f.p, f.opOpen, "vm-uid"), inheritedOp(f.p, opID, vmUID)})
+	require.NoError(t, f.activate(act))
+	require.True(t, f.ready())
+	assert.True(t, f.h.adoptionPending(f.provider, trusttest.HostName, hex.EncodeToString(opID)), "the consumer VM's operation")
+	assert.Empty(t, f.h.orphanHold(f.provider, trusttest.HostName, vmUID))
+	assert.True(t, f.h.adoptionPending(f.provider, trusttest.HostName, hex.EncodeToString(f.opOpen)), "the VM of the Provider's namespace")
 }
 
 // TestFencingManager_ActivationEmptyTruncatedPage: an empty page that says

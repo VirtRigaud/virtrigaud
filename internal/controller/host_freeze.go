@@ -76,9 +76,10 @@ const (
 	freezeRecheckMax = 10 * time.Minute
 )
 
-// freezeListPage bounds one page of the live VirtualMachine list that
-// confirms no attempt blocks a predecessor.
-const freezeListPage = 500
+// liveVMListPage bounds one page of an uncached VirtualMachine list of every
+// namespace: the one that confirms no attempt blocks a predecessor, and the
+// one that finds the attempts of the operations a host hands over.
+const liveVMListPage = 500
 
 // Event reasons of freeze confirmation.
 const (
@@ -200,14 +201,14 @@ func (r *HostEnrolmentReconciler) cachedBlockers(ctx context.Context, host *infr
 }
 
 // liveBlockers reads every VirtualMachine from the API server, page by page
-// (freezeListPage), so that an attempt written a moment ago is seen.
+// (liveVMListPage), so that an attempt written a moment ago is seen.
 func (r *HostEnrolmentReconciler) liveBlockers(ctx context.Context, host *infravirtrigaudiov1beta1.Host,
 	learnt map[string]string) (freezeBlockers, error) {
 	b := freezeBlockers{blocked: map[string]bool{}}
 	cont := ""
 	for {
 		var list infravirtrigaudiov1beta1.VirtualMachineList
-		if err := r.liveReader().List(ctx, &list, client.Limit(freezeListPage), client.Continue(cont)); err != nil {
+		if err := r.liveReader().List(ctx, &list, client.Limit(liveVMListPage), client.Continue(cont)); err != nil {
 			return b, fmt.Errorf("list VirtualMachines for Host %s/%s: %w", host.Namespace, host.Name, err)
 		}
 		r.addVMs(ctx, &b, host, list.Items, learnt)

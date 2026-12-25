@@ -150,8 +150,11 @@ complete only once a page says nothing more follows:
 - Activation pages and adoption checks draw from a token bucket of their own (20 per
   second, burst 40), apart from attestations.
 
-The markers are read uncached, once per drive; when they cannot be read, the page is not
-classified and the run is retried. The manager decides on each operation:
+The markers are read uncached, page by page, once per drive; when a page cannot be read,
+nothing is classified and the run is retried. They are the markers of the VMs that name, or
+are bound to, the Provider, in every namespace: a Provider may serve the VMs of other
+namespaces (see [cross-namespace-references.md](cross-namespace-references.md)). The
+manager decides on each operation:
 
 - **Adopt**: an attempt marker on the operation's VM that is not closed names its op_id
   with the same kind, attempt and binding. The VM controller re-sends the attempt, same
@@ -165,6 +168,9 @@ classified and the run is retried. The manager decides on each operation:
   host activated; it never changes the host's activated epoch. A re-send the host or the
   Provider refuses waits before the next (2 seconds, doubling up to 5 minutes); after 5
   refusals (`adoptionMaxRefusals`) the request becomes an orphan hold of its VM.
+  For a VM whose namespace may no longer use the Provider, the request is kept but not
+  sent: the VM controller makes no provider call for it (`ConsumerNotAllowed`). The
+  operation stays where it is on the host, and is adopted once the access is restored.
 - **Hold**: no matching open attempt marker names it (a deleted marker, an etcd
   regression, a deposed term's send the new term never recorded, or a marker of another
   attempt). Nothing new is sent for that VM: its operations are held with the
