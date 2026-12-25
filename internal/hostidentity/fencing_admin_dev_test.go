@@ -97,6 +97,8 @@ func TestFencingAdmin_OperationAnswers(t *testing.T) {
 		ad(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, op, unknown, hostidentity.AuthorityReasonEvidenceAbsent),
 		ad(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, op, unknown, hostidentity.AuthorityReasonStepNotStarted),
 		ad(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED, nil, 0, hostidentity.AuthorityReasonOpNotFound),
+		ad(providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, op, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING,
+			hostidentity.AuthorityReasonOperationRunnable),
 	} {
 		require.NoError(t, verify(a), a.GetOutcome().String()+" "+a.GetOutcomeReason())
 	}

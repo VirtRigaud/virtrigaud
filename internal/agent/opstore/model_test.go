@@ -52,6 +52,17 @@ import (
 //   - at most one operation holds a VM;
 //   - the irrev flag survives compaction and re-enrolment.
 //
+// Every second seed runs under host-scoped fencing instead of re-enrolling:
+// deliveries at the activated or an older epoch, activations of later epochs
+// (with their inherited lists), adoptions by re-delivery, and approved
+// releases, of gone and of existing VirtualMachines, at stale, current and
+// not yet activated epochs, repeated ones included. There it also checks
+// that:
+//
+//   - an operation starts no step while its epoch is not the activated one;
+//   - a release ends an accepted or executing operation only then, and no
+//     step of a released operation runs afterwards.
+//
 // Runs: VIRTRIGAUD_MODEL_RUNS (default 15000, 3000 with -short, so that a
 // normal go test stays short). make test-agent-model runs 100000 seeds and
 // make test-agent-model-long 10 million. One seed: VIRTRIGAUD_MODEL_SEED.
@@ -161,6 +172,11 @@ type mOp struct {
 	runs     map[int]int
 	present  map[int]bool
 	gone     bool // discarded by a confirmed freeze
+	// epoch is the epoch counter the operation was last accepted or adopted
+	// at (fenced runs).
+	epoch uint64
+	// releasedRuns are the runs of its steps when it was released, -1 before.
+	releasedRuns int
 }
 
 type mVM struct {
@@ -190,7 +206,24 @@ type model struct {
 	crash    *journaltest.Crasher // the model's own counter, armed like the store's
 	crashed  bool
 	ids      uint64
+	// fenced runs under host-scoped fencing: hw is the activated epoch's
+	// counter, session the attestation session, eal the last authority log
+	// position, and used the release requests applied, by uid.
+	fenced  bool
+	hw, eal uint64
+	session []byte
+	used    map[string]*mOp
+	// waited reports that the last run stopped at the epoch fence.
+	waited bool
 }
+
+// epochAt is the epoch with the given counter; the holder is always the same.
+func (m *model) epochAt(counter uint64) opstore.Epoch {
+	return opstore.Epoch{Counter: counter, Holder: m.h.holder}
+}
+
+// stopped reports whether the epoch fence has stopped op.
+func (m *model) stopped(op *mOp) bool { return m.fenced && op.epoch != m.hw }
 
 func (m *model) fail(format string, args ...any) {
 	panic(&modelFailure{msg: fmt.Sprintf(format, args...)})
@@ -229,7 +262,21 @@ func runModel(seed uint64) (err error) {
 			panic(r)
 		}
 	}()
-	h.fresh()
+	m.fenced, m.used = seed%2 == 1, map[string]*mOp{}
+	if m.fenced {
+		identity := h.opts
+		h.opts = func(o *opstore.Options) { identity(o); o.Fencing = true }
+		h.boot()
+		if err := h.s.Enrol(context.Background(), opstore.Enrolment{HostID: "host-1", ID: h.enrol, ProviderUID: h.provider,
+			InstallID: testInstall, StartEpoch: h.start, FenceFloor: testFloor}); err != nil {
+			t.Fatalf("enrol: %v", err)
+		}
+		m.hw = testFloor
+		m.attest()
+		m.activate()
+	} else {
+		h.fresh()
+	}
 	m.active, m.start, m.lastStart = h.enrol, h.start, h.start
 	for i := 0; i < modelEvents; i++ {
 		m.step()
@@ -296,12 +343,169 @@ func (m *model) settle() {
 		return
 	}
 	m.crashed = false
+	if m.fenced {
+		m.restartFenced()
+		return
+	}
 	m.h.restart()
 	m.recoverAll()
 }
 
+// restartFenced restarts the store: recovery, the runs of what it returns
+// (a stopped operation waits), and the attestation at the activated epoch.
+func (m *model) restartFenced() {
+	ctx := context.Background()
+	_ = m.h.s.Close()
+	m.h.mem.Crash()
+	m.h.crash = nil
+	s := m.h.open()
+	if err := s.EstablishContinuity(ctx); err != nil {
+		m.fail("continuity: %v", err)
+	}
+	refs, err := s.Recover(ctx)
+	if err != nil {
+		m.fail("recover: %v", err)
+	}
+	for _, r := range refs {
+		if _, err := s.Execute(ctx, r, nil); err != nil && !errors.Is(err, opstore.ErrAwaitingEpoch) {
+			m.fail("resume %s: %v", r, err)
+		}
+	}
+	m.recoverAll()
+	m.attest()
+}
+
+// attest attests the store at its activated epoch, in a new session.
+func (m *model) attest() {
+	ctx := context.Background()
+	st, ok, err := m.h.s.Fencing(ctx)
+	if err != nil || !ok || st.HW.Counter != m.hw {
+		m.fail("fencing state %+v (%v, %v), model epoch %d", st, ok, err, m.hw)
+	}
+	c := m.newID()
+	m.session, m.eal = c, m.eal+1
+	_, reattest := m.h.s.Attestation()
+	res, err := m.h.s.Attest(ctx, opstore.AttestRequest{Session: c, Ledger: m.h.s.Position(), Reattest: reattest,
+		Fencing: &opstore.AttestFencing{Grant: grant(m.h, st.HW.Counter, st.HW.Holder, 1, m.eal), IssuedFloor: st.HW.Counter, HWAcked: st.HW}})
+	if err != nil || res.Quarantined != "" {
+		m.fail("attest: %+v %v", res, err)
+	}
+}
+
+// activate raises the activated epoch and compares the inherited list: the
+// open operations the new epoch has not adopted, and those held unknown.
+func (m *model) activate() {
+	next := m.hw + 1 + m.rnd.Uint64N(2)
+	m.eal++
+	m.arm(0.2)
+	res, err := m.h.s.Activate(context.Background(), opstore.ActivateRequest{Session: m.session,
+		Grant: grant(m.h, next, m.h.holder, 1, m.eal)})
+	m.commit(func() { m.hw = next })
+	if m.crashed != (err != nil) {
+		m.fail("activate: model crashed %v, store err %v", m.crashed, err)
+	}
+	if err == nil {
+		want := 0
+		for _, op := range m.ops {
+			if op.recorded && !terminal(op.state) && m.stopped(op) {
+				want++
+			}
+		}
+		if len(res.Inherited) != want || res.Truncated {
+			m.fail("inherited %d operations, model %d", len(res.Inherited), want)
+		}
+		stat("activated")
+	}
+	m.settle()
+}
+
+// release applies an approved release of a random operation and compares
+// the answer.
+func (m *model) release() {
+	var known []*mOp
+	for _, k := range m.order {
+		if m.ops[k].recorded {
+			known = append(known, m.ops[k])
+		}
+	}
+	if len(known) == 0 {
+		m.deliver()
+		return
+	}
+	op := known[m.rnd.IntN(len(known))]
+	if open := m.openOps(); len(open) > 0 && m.rnd.IntN(100) < 70 {
+		op = open[m.rnd.IntN(len(open))]
+	}
+	uid := fmt.Sprintf("req-%d", m.rnd.IntN(12))
+	counter := m.hw + m.rnd.Uint64N(8)/6 - m.rnd.Uint64N(8)/6 // mostly the activated epoch, or one off
+	id := m.h.s.Position().StoreID
+	r := opstore.OperationAdminRequest{Admin: opstore.AdminRequest{EnrolmentID: m.h.enrol, Epoch: m.epochAt(counter), Generation: 1,
+		Action: opstore.AdminActionOperationRelease, RequestUID: uid, StoreID: id[:]}, OpID: op.r.OpID, BindingID: op.r.BindingID,
+		VMUID: op.r.VMUID, Kind: op.r.Kind, Attempt: op.r.Attempt, VMGone: m.rnd.IntN(100) < 85}
+
+	out, reason, refusal := opstore.OperationAdminNotApplicable, "", ""
+	open := op.state == opstore.StateAccepted || op.state == opstore.StateExecuting
+	switch {
+	case m.used[uid] != nil && op.state == opstore.StateFailedDirty && op.reason == opstore.ReasonOperationRelease:
+		out, reason = opstore.OperationAdminAlreadyApplied, opstore.ReasonOperationRelease
+	case m.used[uid] != nil:
+		refusal = opstore.ReasonRequestConsumed
+	case counter < m.hw:
+		refusal = opstore.ReasonStaleEpoch
+	case op.state == opstore.StateOutcomeUnknown:
+		out, reason = opstore.OperationAdminApplied, opstore.ReasonOperationRelease
+	case !open || !r.VMGone:
+	case counter > m.hw:
+		refusal = opstore.ReasonEpochNotActivated
+	case !m.stopped(op):
+		reason = opstore.ReasonOperationRunnable
+	default:
+		out, reason = opstore.OperationAdminApplied, opstore.ReasonOperationRelease
+	}
+	state := op.state
+	m.arm(0.3)
+	res, err := m.h.s.OperationAdmin(context.Background(), r)
+	if refusal == "" && out == opstore.OperationAdminApplied {
+		m.commit(func() {
+			m.finish(op, opstore.StateFailedDirty, opstore.ReasonOperationRelease)
+			m.used[uid], op.releasedRuns = op, op.total()
+		})
+		state = opstore.StateFailedDirty
+	}
+	switch {
+	case m.crashed:
+		if err == nil {
+			m.fail("release: the model crashed, the store answered %+v", res)
+		}
+	case refusal != "":
+		if got := opstore.FencingReason(err); got != refusal {
+			m.fail("release: store %+v %v, model refusal %s", res, err, refusal)
+		}
+		stat("release:" + refusal)
+	case err != nil || res.Outcome != out || res.State != state || res.Reason != reason:
+		m.fail("release at %d (activated %d) of %v at %d: store %+v %v, model %v %v{%s}", counter, m.hw, op.r.Kind, op.epoch, res, err, out,
+			state, reason)
+	default:
+		stat(fmt.Sprintf("release:%d/%s", out, reason))
+	}
+	m.settle()
+}
+
+// total is the number of runs of op's steps.
+func (op *mOp) total() int {
+	n := 0
+	for _, c := range op.runs {
+		n += c
+	}
+	return n
+}
+
 func (m *model) step() {
 	switch x := m.rnd.IntN(100); {
+	case m.fenced && x < 15:
+		m.activate()
+	case m.fenced && x < 35:
+		m.release()
 	case x < 45:
 		m.deliver()
 	case x < 85:
@@ -310,6 +514,8 @@ func (m *model) step() {
 		}
 	case x < 92:
 		m.compact()
+	case m.fenced:
+		m.activate()
 	case x < 97:
 		// Leave several operations open, so that the freeze takes chunks.
 		for i, n := 0, m.rnd.IntN(6); i < n; i++ {
@@ -383,6 +589,9 @@ func sameRequest(a, b opstore.Request) bool {
 
 // expect is the model's admission table.
 func (m *model) expect(r opstore.Request) (opstore.Outcome, opstore.Refusal, *mOp) {
+	if m.fenced && r.FencingEpoch.Counter < m.hw {
+		return opstore.OutcomeRefused, opstore.RefusalStaleEpoch, nil
+	}
 	// A known op_id is answered from its record, whatever its enrolment.
 	if op := m.ops[key(r.EnrolmentID, r.OpID)]; op != nil && op.recorded && !op.gone {
 		if !sameRequest(op.r, r) {
@@ -402,7 +611,7 @@ func (m *model) expect(r opstore.Request) (opstore.Outcome, opstore.Refusal, *mO
 		return opstore.OutcomeRefused, opstore.RefusalGrantMismatch, nil
 	}
 	vm := m.vms[r.VMUID]
-	if vm != nil && vm.busy != "" {
+	if vm != nil && vm.busy != "" && (r.Kind != kDelete || m.ops[vm.busy].reason != opstore.ReasonOperationRelease) {
 		return opstore.OutcomeRefused, opstore.RefusalVMBusy, nil
 	}
 	if r.Kind == kCreate {
@@ -427,7 +636,7 @@ func (m *model) track(r opstore.Request) *mOp {
 	k := key(r.EnrolmentID, r.OpID)
 	op := m.ops[k]
 	if op == nil {
-		op = &mOp{r: r, runs: map[int]int{}, present: map[int]bool{}}
+		op = &mOp{r: r, runs: map[int]int{}, present: map[int]bool{}, releasedRuns: -1}
 		m.ops[k] = op
 		m.order = append(m.order, k)
 	}
@@ -436,6 +645,13 @@ func (m *model) track(r opstore.Request) *mOp {
 
 func (m *model) deliver() {
 	r := m.request()
+	if m.fenced {
+		e := m.epochAt(m.hw)
+		if m.rnd.IntN(100) < 10 {
+			e.Counter--
+		}
+		r.FencingEpoch, r.Session, r.FencingGeneration = &e, m.session, 1
+	}
 	outcome, refusal, known := m.expect(r)
 	m.arm(0.3)
 	d, err := m.h.s.Admit(context.Background(), r)
@@ -444,6 +660,9 @@ func (m *model) deliver() {
 		m.commit(func() { m.accept(r) })
 	} else if outcome == opstore.OutcomeAccepted {
 		_ = m.track(r) // crashed before recording: tracked as unrecorded
+	} else if outcome == opstore.OutcomeKnown && !terminal(known.state) && known.state != opstore.StateOutcomeUnknown && m.stopped(known) {
+		m.commit(func() { known.epoch = m.hw })
+		stat("adopted")
 	}
 	if m.crashed {
 		if err == nil {
@@ -476,7 +695,7 @@ func (m *model) deliver() {
 // accept is the accept transaction.
 func (m *model) accept(r opstore.Request) {
 	op := m.track(r)
-	op.r, op.recorded, op.state, op.reason = r, true, opstore.StateAccepted, ""
+	op.r, op.recorded, op.state, op.reason, op.epoch = r, true, opstore.StateAccepted, "", m.hw
 	op.steps = nil
 	for _, st := range testPlans[r.Kind] {
 		op.steps = append(op.steps, mStep{once: st.Once, irr: st.Irreversible})
@@ -551,6 +770,13 @@ func (m *model) execute() bool {
 	m.arm(0.35)
 	_, err := m.h.s.Execute(context.Background(), ref(op.r), nil)
 	m.run(op, failAt)
+	if m.waited != errors.Is(err, opstore.ErrAwaitingEpoch) {
+		m.fail("execute: the model waits for the epoch %v, store err %v", m.waited, err)
+	}
+	if m.waited {
+		stat("stopped")
+		err = nil
+	}
 	if m.crashed != (err != nil && errors.Is(err, journal.ErrCrashed)) {
 		m.fail("execute: model crashed %v, store err %v", m.crashed, err)
 	}
@@ -563,6 +789,7 @@ func (m *model) execute() bool {
 
 // run is the model's walk of Execute.
 func (m *model) run(op *mOp, failAt int) {
+	m.waited = false
 	if op.state != opstore.StateAccepted && op.state != opstore.StateExecuting {
 		return
 	}
@@ -579,6 +806,11 @@ func (m *model) run(op *mOp, failAt int) {
 				return
 			}
 			continue
+		}
+		if m.stopped(op) {
+			// Neither a new step nor a resumed one starts.
+			m.waited = true
+			return
 		}
 		if !st.intent {
 			if m.commit(func() {
@@ -833,7 +1065,9 @@ func (m *model) check() {
 				m.fail("op %x %v: store %v{%s} irrev=%v tomb=%v, model %v{%s} irrev=%v tomb=%v", op.r.OpID, op.r.Kind,
 					v.State, v.Reason, v.Irrev, v.Tombstoned, op.state, op.reason, op.irrev, op.compact)
 			}
-			if holds(v.State, v.Reason) {
+			// A released operation gives way to a Delete of its VM.
+			vm := m.vms[op.r.VMUID]
+			if holds(v.State, v.Reason) && (v.Reason != opstore.ReasonOperationRelease || vm != nil && vm.busy == k) {
 				holders[op.r.VMUID]++
 			}
 		}
@@ -848,6 +1082,9 @@ func (m *model) check() {
 			if op.state == opstore.StateRetired && got > 0 {
 				m.fail("retired op %x had an effect", op.r.OpID)
 			}
+		}
+		if op.releasedRuns >= 0 && op.total() != op.releasedRuns {
+			m.fail("released op %x ran afterwards: %d runs, %d at the release", op.r.OpID, op.total(), op.releasedRuns)
 		}
 		if op.state == opstore.StateRetired {
 			for _, st := range op.steps {

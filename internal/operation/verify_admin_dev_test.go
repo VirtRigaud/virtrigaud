@@ -271,6 +271,10 @@ func operationBody(action string) func(*providerv1.GrantBody) {
 func TestAdminGrant_OperationActions(t *testing.T) {
 	pki := ceremonyPKI(t)
 	v := ceremonyVerifier(t, pki)
+	// A reinspection names no record at all; a release that names one must
+	// carry it (verify_release_dev_test.go).
+	recordRule := map[string]Rule{grantverify.AdminActionOperationReinspect: RuleFieldNotForKind,
+		grantverify.AdminActionOperationRelease: grantverify.RuleAdminRecord}
 	for _, action := range []string{grantverify.AdminActionOperationReinspect, grantverify.AdminActionOperationRelease} {
 		got, err := v.VerifyAuthority(adminMethod, adminCall(t, pki, nil, operationBody(action)), nil)
 		require.NoError(t, err, action)
@@ -282,6 +286,8 @@ func TestAdminGrant_OperationActions(t *testing.T) {
 		assert.Equal(t, "vm-uid-1", op.VMUID)
 		assert.Equal(t, providerv1.OperationKind_OPERATION_KIND_POWER_ON, op.Kind)
 		assert.Equal(t, uint64(3), op.Attempt)
+		assert.False(t, got.Admin.VMGone, "without a record the VirtualMachine is not known gone")
+		assert.Nil(t, got.Admin.RecordDigest)
 
 		for name, tc := range map[string]struct {
 			edit func(*providerv1.GrantBody)
@@ -296,7 +302,7 @@ func TestAdminGrant_OperationActions(t *testing.T) {
 			"intent digest":    {func(b *providerv1.GrantBody) { b.IntentDigest = bytesOf(1, 32) }, RuleFieldNotForKind},
 			"salt":             {func(b *providerv1.GrantBody) { b.DigestSalt = bytesOf(1, 16) }, RuleFieldNotForKind},
 			"expect_known":     {func(b *providerv1.GrantBody) { b.ExpectKnown = true }, RuleFieldNotForKind},
-			"a record digest":  {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, RuleFieldNotForKind},
+			"a record digest":  {func(b *providerv1.GrantBody) { b.CeremonyRecordDigest = bytesOf(1, 32) }, recordRule[action]},
 			"a quarantine too": {func(b *providerv1.GrantBody) { b.Action = grantverify.AdminActionQuarantine }, RuleFieldNotForKind},
 		} {
 			edit := func(b *providerv1.GrantBody) {

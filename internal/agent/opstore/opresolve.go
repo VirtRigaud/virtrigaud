@@ -243,8 +243,8 @@ func targetState(action string) (OpState, string) {
 //     VirtualMachine names (VMGone): the grant's epoch must be the activated
 //     one (EPOCH_NOT_ACTIVATED), and the operation neither accepted nor
 //     adopted at it (OperationAdminNotApplicable with
-//     ReasonOperationRunnable); a VM record that does not hold the operation under
-//     its binding is ErrOperationIdentity;
+//     ReasonOperationRunnable); a VM record that does not hold the operation
+//     under its binding is ErrOperationIdentity;
 //  4. a reinspection that does not prove every step is
 //     OperationAdminNotApplicable with the first missing evidence reason;
 //  5. the commit: the record in the action's state, its tombstone and the
