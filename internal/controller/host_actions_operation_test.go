@@ -66,6 +66,7 @@ func TestJudgeOperationAnswer(t *testing.T) {
 		"running":                    {action: reinspect, out: notAppl, opID: op, state: executing, final: true},
 		"released":                   {action: release, out: applied, opID: op, state: dirty, applied: true},
 		"release of a completed one": {action: release, out: notAppl, opID: op, state: completed, final: true},
+		"still runnable":             {action: release, out: notAppl, opID: op, state: executing, reason: hostidentity.AuthorityReasonOperationRunnable, final: true},
 		"identity refused":           {action: release, out: refused, reason: hostidentity.AuthorityReasonOpKnown, final: true},
 		"op not found":               {action: reinspect, out: refused, reason: hostidentity.AuthorityReasonOpNotFound, final: true},
 		"another store":              {action: release, out: refused, reason: "PRECONDITION_FAILED", final: true},
@@ -75,7 +76,7 @@ func TestJudgeOperationAnswer(t *testing.T) {
 		gotApplied, gotFinal, why := judgeOperationAnswer(tc.action, op, a)
 		assert.Equal(t, tc.applied, gotApplied, "%s: applied (%s)", name, why)
 		assert.Equal(t, tc.final, gotFinal, "%s: final (%s)", name, why)
-		if tc.reason != "" && tc.state == unknown {
+		if tc.reason != "" && tc.state != 0 {
 			assert.Contains(t, why, tc.reason, name)
 		}
 	}

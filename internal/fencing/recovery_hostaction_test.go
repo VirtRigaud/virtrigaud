@@ -111,6 +111,21 @@ func (f *hostActionFixture) fileApproved(name string, action infrav1alpha1.Fenci
 	return req
 }
 
+// answer reports the host's answer to the one grant that is out for it.
+func (f *hostActionFixture) answer(host string, applied, final bool, reason string) {
+	f.t.Helper()
+	var out []HostActionAttempt
+	f.x.mu.Lock()
+	for uid, run := range f.x.runs {
+		if h := run.hosts[host]; h != nil && h.attempt != 0 {
+			out = append(out, HostActionAttempt{RequestUID: uid, Attempt: h.attempt})
+		}
+	}
+	f.x.mu.Unlock()
+	require.Len(f.t, out, 1, "one grant is out")
+	f.x.Delivered(string(f.provider.UID), host, out[0], applied, final, reason)
+}
+
 // settle moves the settle clock past the settle interval.
 func (f *hostActionFixture) settle() { f.mono = f.mono.Add(APIServiceSettleInterval + time.Second) }
 
@@ -188,7 +203,7 @@ func TestHostAction_QuarantineEndToEnd(t *testing.T) {
 	require.Contains(t, recs, "h1")
 	assert.Equal(t, hex.EncodeToString(haStore), recs["h1"].HostAction.StoreID)
 	assert.LessOrEqual(t, recs["h1"].Position.Seq, a.EALSeq, "the grant is issued at or after the record")
-	f.x.Delivered(uid, "h1", false, false, "no signed answer")
+	f.answer("h1", false, false, "no signed answer")
 
 	// A restart: the run is read again from the log; the record stays the
 	// one written first, whatever a later answer shows.
@@ -202,7 +217,7 @@ func TestHostAction_QuarantineEndToEnd(t *testing.T) {
 	recs, err = f.auth.HostActionRecords(ctx, uid, string(req.UID))
 	require.NoError(t, err)
 	assert.Len(t, recs, 1)
-	f.x.Delivered(uid, "h1", true, false, "the host quarantined its store")
+	f.answer("h1", true, false, "the host quarantined its store")
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
 	assert.Equal(t, infrav1alpha1.HostStepApplied, hostStep(req, "h1"))
@@ -223,7 +238,7 @@ func TestHostAction_RefusalAndDeadline(t *testing.T) {
 	require.Equal(t, infrav1alpha1.PhaseExecuting, req.Status.Phase, execCond(t, req).Message)
 	_, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	require.True(t, ok)
-	f.x.Delivered(uid, "h1", false, true, "the host refused (PRECONDITION_FAILED)")
+	f.answer("h1", false, true, "the host refused (PRECONDITION_FAILED)")
 	_, ok = f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	assert.False(t, ok, "a host that failed for good gets nothing more")
 	req = f.reconcile(req)
@@ -251,7 +266,7 @@ func TestHostAction_RetryBackoff(t *testing.T) {
 	require.True(t, ok)
 	_, ok = f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	require.False(t, ok, "one attempt at a time")
-	f.x.Delivered(uid, "h1", false, false, "no signed answer")
+	f.answer("h1", false, false, "no signed answer")
 	_, ok = f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	require.False(t, ok, "within the back-off")
 	f.mono = f.mono.Add(hostActionRetryMin + time.Second)
@@ -474,7 +489,7 @@ func TestHostAction_JumpApproval(t *testing.T) {
 	assert.Equal(t, te.Counter, m.GetHostAction().GetTargetCounter())
 	assert.Equal(t, haStore, m.GetHostAction().GetStoreId())
 	assert.Equal(t, a.SpecDigest, m.GetSpecDigest())
-	f.x.Delivered(uid, "h1", false, false, "no signed answer")
+	f.answer("h1", false, false, "no signed answer")
 
 	// The term moves past the target counter: the approval can never be
 	// used, the host fails for good.
@@ -609,7 +624,7 @@ func TestHostAction_QuarantineAfterReenrolAcrossCheckpoint(t *testing.T) {
 	f.reconcile(req)
 	_, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	require.True(t, ok)
-	f.x.Delivered(uid, "h1", false, false, "no signed answer")
+	f.answer("h1", false, false, "no signed answer")
 	checkpointNow(t, f)
 	// A second checkpoint carries the record from the first.
 	other := hex.EncodeToString(make([]byte, 32))
@@ -643,7 +658,7 @@ func TestHostAction_FinishedRecordedAndPruned(t *testing.T) {
 	f.reconcile(req)
 	_, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	require.True(t, ok)
-	f.x.Delivered(uid, "h1", true, false, "quarantined")
+	f.answer("h1", true, false, "quarantined")
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase)
 	completed, finished, err := f.auth.HostActionFinished(ctx, uid, string(req.UID))
@@ -692,14 +707,14 @@ func TestHostAction_JumpResentAfterRestart(t *testing.T) {
 	f.reconcile(req)
 	first, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	require.True(t, ok)
-	f.x.Delivered(uid, "h1", false, false, "no signed answer")
+	f.answer("h1", false, false, "no signed answer")
 	f.restart()
 	f.mono = f.mono.Add(hostActionRetryMax)
 	f.reconcile(req)
 	again, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	require.True(t, ok)
 	assert.Equal(t, first.Record, again.Record, "the same record is sent again")
-	f.x.Delivered(uid, "h1", true, false, "the host used the jump approval")
+	f.answer("h1", true, false, "the host used the jump approval")
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
 }

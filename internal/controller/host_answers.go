@@ -632,6 +632,10 @@ type HostAnswers struct {
 	// executor), sees every verified answer of a host in fencing mode and
 	// has the administrative grants of approved host actions delivered.
 	HostActions HostActionDriver
+	// PlacementDeletes, when set, says which unfinished Deletes a
+	// placement_delete still delivers (fencing.PlacementDeleteExecutor): they
+	// are not left over.
+	PlacementDeletes interface{ Delivers(op []byte) bool }
 	// TimeProvers, when set (development builds with clock-floor resets),
 	// are the authenticated time sources a time synchronisation of a host
 	// in clock probation carries proofs from; the host leaves probation on

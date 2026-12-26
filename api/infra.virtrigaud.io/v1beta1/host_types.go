@@ -209,6 +209,13 @@ const (
 	// HostReasonResidueTombstoned: the host holds items only of placements
 	// whose Delete completed on it (True).
 	HostReasonResidueTombstoned = "Tombstoned"
+	// HostReasonResidueLeftoverOperation: an operation of a VirtualMachine
+	// that is gone still holds its placement on the host (it was stopped by
+	// a new manager term, is held with its outcome unknown, or ended dirty),
+	// and nothing settles it by itself. The message names the operation and
+	// the recovery request that does. A more serious reason above goes
+	// first; the message then names the operation too (True).
+	HostReasonResidueLeftoverOperation = "LeftoverOperation"
 	// HostReasonResidueNotMeasured: the agent has no residue snapshot yet
 	// (Unknown).
 	HostReasonResidueNotMeasured = "NotMeasured"

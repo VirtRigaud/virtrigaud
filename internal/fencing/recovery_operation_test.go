@@ -120,7 +120,7 @@ func TestHostAction_OperationRelease(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, recs, "h1")
 	assert.Equal(t, HostActionOperationRelease, recs["h1"].HostAction.Action)
-	f.x.Delivered(uid, "h1", true, false, "the host recorded the operation OPERATION_RECORD_STATE_FAILED_DIRTY")
+	f.answer("h1", true, false, "the host recorded the operation OPERATION_RECORD_STATE_FAILED_DIRTY")
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
 }
@@ -141,7 +141,7 @@ func TestHostAction_OperationReinspectKeepsHold(t *testing.T) {
 	a, ok := f.x.Take(ctx, uid, "h1", haView(haEnrolment, haStore))
 	require.True(t, ok)
 	require.NotNil(t, a.Operation)
-	f.x.Delivered(uid, "h1", false, true, "the host kept the hold (evidence_absent): a step's effect is positively absent")
+	f.answer("h1", false, true, "the host kept the hold (evidence_absent): a step's effect is positively absent")
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseFailed, req.Status.Phase)
 	assert.Equal(t, ReasonHostActionFailed, execCond(t, req).Reason)
@@ -316,7 +316,7 @@ func TestHostAction_OperationRestartAfterApply(t *testing.T) {
 	require.True(t, ok, "the operation is named from the record")
 	assert.Equal(t, *first.Operation, *again.Operation)
 	assert.Equal(t, haStore, again.StoreID, "the grant names the record's store")
-	f.x.Delivered(uid, "h1", true, false, "the host recorded the operation OPERATION_RECORD_STATE_FAILED_DIRTY")
+	f.answer("h1", true, false, "the host recorded the operation OPERATION_RECORD_STATE_FAILED_DIRTY")
 	req = f.reconcile(req)
 	require.Equal(t, infrav1alpha1.PhaseCompleted, req.Status.Phase, execCond(t, req).Message)
 }

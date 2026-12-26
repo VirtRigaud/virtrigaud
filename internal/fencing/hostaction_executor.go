@@ -137,11 +137,15 @@ type HostActionAttempt struct {
 	// EALSeq is the log head's sequence number at or after the record.
 	EALSeq uint64
 	// Record is the stored SignedBlob of the host's record, for a jump
-	// approval (nil for a quarantine).
+	// approval and for the release of a stopped operation of a gone
+	// VirtualMachine (nil otherwise).
 	Record []byte
 	// Operation is, for an operation action, the operation the grant
 	// names; nil otherwise.
 	Operation *HostActionOperation
+	// Attempt identifies this delivery, never 0 and never used again by the
+	// executor: Delivered reports the answer to exactly it.
+	Attempt uint64
 }
 
 // Host action execution reasons (the Execution condition).
@@ -195,6 +199,8 @@ type HostActionExecutor struct {
 	seen apiServiceSeen
 	mu   sync.Mutex
 	runs map[string]*hostActionRun
+	// attempts is the number of grants Take has returned.
+	attempts uint64
 }
 
 // hostActionRun is the execution of one consumed request.
@@ -220,6 +226,10 @@ type hostActionRun struct {
 	// has no record yet, what the request names: the record is written from
 	// the host's signed answers at an evaluation (recordGoneOperation).
 	gone *goneOpTarget
+	// goneTarget is what an operation_release of a gone VirtualMachine
+	// names, for as long as the run lasts: the delivery of a stopped
+	// operation's release checks it again (stoppedReady). nil otherwise.
+	goneTarget *goneOpTarget
 }
 
 // hostActionHost is one host's progress.
@@ -231,9 +241,15 @@ type hostActionHost struct {
 	retryAt time.Time
 	backoff time.Duration
 	busy    bool
+	// attempt is the grant Take returned (HostActionAttempt.Attempt) while
+	// it is out, until Delivered; 0 while none is.
+	attempt uint64
 	// windowOpened reports that the re-key window was requested for the
 	// record's enrolment.
 	windowOpened bool
+	// settle is, for a release of a gone VirtualMachine's operation, what
+	// kind of grant settles it.
+	settle settleKind
 }
 
 // clock is the wall clock.
@@ -545,6 +561,11 @@ func (p *hostActionPass) execute(ctx context.Context, digest string) RecoveryEva
 			x.recordGoneOperation(ctx, run, name)
 		}
 	}
+	if run.goneTarget != nil && x.clock().Before(run.notAfter) {
+		for name := range run.hosts {
+			x.refreshStopped(ctx, run, name)
+		}
+	}
 	return p.status(ctx, run)
 }
 
@@ -593,6 +614,11 @@ func (x *HostActionExecutor) runOf(ctx context.Context, fr *infrav1alpha1.Fencin
 			return nil, errors.New(why)
 		}
 		run.op, run.opWhy = op, why
+	}
+	if goneVMForm(fr) && fr.Spec.Action == infrav1alpha1.ActionOperationRelease {
+		if t, invalid := goneOpTargetOf(fr, hosts[0]); invalid == "" {
+			run.goneTarget = &t
+		}
 	}
 	for _, h := range hosts {
 		hh := &hostActionHost{step: infrav1alpha1.HostStepPending}
@@ -781,42 +807,87 @@ func (x *HostActionExecutor) forget(uid string) {
 	delete(x.runs, uid)
 }
 
-// hostOf returns the pending host entry of the run that names host for
-// providerUID (nil when none). The caller holds x.mu.
-func (x *HostActionExecutor) hostOf(providerUID, host string) (*hostActionRun, *hostActionHost) {
-	uids := make([]string, 0, len(x.runs))
-	for u := range x.runs {
-		uids = append(uids, u)
+// pendingHost is one request that waits on a host.
+type pendingHost struct {
+	run *hostActionRun
+	h   *hostActionHost
+}
+
+// hostActionRank orders the requests that wait on one host. A quarantine
+// goes first: nothing may hold it up. A jump approval goes next: the host
+// may need it to activate the term, which other requests wait for. The order
+// never makes one request wait for another: a request that cannot go now is
+// passed over.
+func hostActionRank(action string) int {
+	switch action {
+	case HostActionQuarantine:
+		return 0
+	case HostActionJumpApproval:
+		return 1
+	case HostActionReenrol:
+		return 2
+	case HostActionFence:
+		return 3
 	}
-	sort.Strings(uids)
-	for _, u := range uids {
-		run := x.runs[u]
+	return 4
+}
+
+// waitingOn returns every request that waits on host for providerUID, by
+// rank and then by uid. The caller holds x.mu.
+func (x *HostActionExecutor) waitingOn(providerUID, host string) []pendingHost {
+	var out []pendingHost
+	for _, run := range x.runs {
 		if run.provider.UID != providerUID {
 			continue
 		}
 		if h := run.hosts[host]; h != nil && h.step != infrav1alpha1.HostStepApplied && !h.final {
-			return run, h
+			out = append(out, pendingHost{run, h})
 		}
 	}
-	return nil, nil
+	sort.Slice(out, func(i, j int) bool {
+		if a, b := hostActionRank(out[i].run.action), hostActionRank(out[j].run.action); a != b {
+			return a < b
+		}
+		return out[i].run.uid < out[j].run.uid
+	})
+	return out
 }
 
 // Pending reports whether a host action waits on the host.
 func (x *HostActionExecutor) Pending(providerUID, host string) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	_, h := x.hostOf(providerUID, host)
-	return h != nil
+	return len(x.waitingOn(providerUID, host)) != 0
 }
 
-// Observe applies a verified answer of the host to the run that waits on
-// it: it writes the host's record first when there is none (from the
+// Observe applies a verified answer of the host to the requests that wait
+// on it: it writes a request's record first when it has none (from the
 // answer's enrolment and store), then, for a fence, marks the host applied
 // when it activated an epoch at or above the fence's counter floor. A
-// record that cannot be written now is retried at a later answer.
+// record that cannot be written now is retried at a later answer. Fences and
+// re-enrolments send nothing to the host, so each goes on whatever else
+// waits. Of the requests that send a grant only the first is prepared here:
+// Take writes the record of any other when it comes to it.
 func (x *HostActionExecutor) Observe(ctx context.Context, providerUID, host string, v HostActionView) {
-	run, h := x.claim(providerUID, host, false)
-	if h == nil {
+	x.mu.Lock()
+	waiting := x.waitingOn(providerUID, host)
+	x.mu.Unlock()
+	prepared := false
+	for _, p := range waiting {
+		if hostActionNeedsStore(p.run.action) {
+			if prepared {
+				continue
+			}
+			prepared = true
+		}
+		x.observe(ctx, p, host, v)
+	}
+}
+
+// observe is Observe for one request.
+func (x *HostActionExecutor) observe(ctx context.Context, p pendingHost, host string, v HostActionView) {
+	run, h := p.run, p.h
+	if !x.claim(h, false) {
 		return
 	}
 	defer x.release(h)
@@ -837,18 +908,17 @@ func (x *HostActionExecutor) Observe(ctx context.Context, providerUID, host stri
 	}
 }
 
-// claim returns the run and host entry waiting on host, marked busy (nil
-// while another call works on it, or, with paced set, before its retry
-// time).
-func (x *HostActionExecutor) claim(providerUID, host string, paced bool) (*hostActionRun, *hostActionHost) {
+// claim marks h busy and reports whether it did: not while another call
+// works on it or its grant is out, not once it is settled, and, with paced
+// set, not before its retry time.
+func (x *HostActionExecutor) claim(h *hostActionHost, paced bool) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	run, h := x.hostOf(providerUID, host)
-	if h == nil || h.busy || (paced && x.monotonic().Before(h.retryAt)) {
-		return nil, nil
+	if h.busy || h.final || h.step == infrav1alpha1.HostStepApplied || (paced && x.monotonic().Before(h.retryAt)) {
+		return false
 	}
 	h.busy = true
-	return run, h
+	return true
 }
 
 // release ends a claim.
@@ -920,29 +990,92 @@ func (x *HostActionExecutor) fail(h *hostActionHost, reason string, final bool) 
 	h.retryAt = x.monotonic().Add(h.backoff)
 }
 
-// Take returns the administrative grant the host is to receive now (a
-// quarantine or a jump approval whose host is pending; false: none, or not
-// now). The host's record is written first, from the answer v, when it has
-// none; the grant names what the record names (its enrolment and store),
-// so a host whose store changed since refuses it. A jump approval is issued
-// only under an epoch whose counter is the record's target counter.
+// Take returns the administrative grant the host is to receive now (false:
+// none, or not now): that of the first request that waits on the host, by
+// rank (hostActionRank), and can go now. A request that is backing off, or
+// whose conditions do not hold now, is passed over, so that it never holds
+// up another one. At most one grant is out per host, except that a
+// quarantine never waits for another request's answer.
+//
+// The host's record is written first, from the answer v, when it has none;
+// the grant names what the record names (its enrolment and store), so a host
+// whose store changed since refuses it. A jump approval is issued only under
+// an epoch whose counter is the record's target counter. The release of a
+// stopped operation of a gone VirtualMachine carries its record and is
+// issued only while every condition of it still holds (stoppedReady);
+// nothing is issued while it is not known which release it is. The caller
+// reports the answer with Delivered, naming the attempt.
 func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string, v HostActionView) (HostActionAttempt, bool) {
 	x.mu.Lock()
-	run, _ := x.hostOf(providerUID, host)
+	waiting := x.waitingOn(providerUID, host)
 	x.mu.Unlock()
-	if run == nil || !hostActionNeedsStore(run.action) {
-		return HostActionAttempt{}, false
+	for _, p := range waiting {
+		if !hostActionNeedsStore(p.run.action) || x.otherOut(p, providerUID, host) || !x.claim(p.h, true) {
+			continue
+		}
+		if a, ok := x.takeClaimed(ctx, p, providerUID, host, v); ok {
+			return a, true
+		}
 	}
-	run, h := x.claim(providerUID, host, true)
-	if h == nil {
-		return HostActionAttempt{}, false
-	}
-	keep := false
+	return HostActionAttempt{}, false
+}
+
+// takeClaimed is Take for the claimed request p. The claim ends unless a
+// grant goes out, also when a panic passes through (it is not recovered
+// here).
+func (x *HostActionExecutor) takeClaimed(ctx context.Context, p pendingHost, providerUID, host string,
+	v HostActionView) (a HostActionAttempt, out bool) {
 	defer func() {
-		if !keep {
-			x.release(h)
+		if !out {
+			x.release(p.h)
 		}
 	}()
+	a, ready := x.prepare(ctx, p, providerUID, host, v)
+	out = ready && x.issue(p, providerUID, host, &a)
+	return a, out
+}
+
+// otherOut reports whether p has to wait because the grant of a request is
+// out at the host: nothing is prepared for it then. A quarantine never
+// waits.
+func (x *HostActionExecutor) otherOut(p pendingHost, providerUID, host string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.otherOutLocked(p, providerUID, host)
+}
+
+// otherOutLocked is otherOut; the caller holds x.mu.
+func (x *HostActionExecutor) otherOutLocked(p pendingHost, providerUID, host string) bool {
+	if p.run.action == HostActionQuarantine {
+		return false
+	}
+	for _, o := range x.waitingOn(providerUID, host) {
+		if o.h.attempt != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// issue counts the claimed request p's grant a as out, unless p has to wait
+// (otherOut) or ended at the host, or altogether, while the grant was
+// prepared (its notAfter passed). The checks and the mark are one step, so
+// two calls never both issue one.
+func (x *HostActionExecutor) issue(p pendingHost, providerUID, host string, a *HostActionAttempt) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.otherOutLocked(p, providerUID, host) || p.h.final || p.h.step == infrav1alpha1.HostStepApplied || x.runs[p.run.uid] != p.run {
+		return false
+	}
+	x.attempts++
+	a.Attempt, p.h.attempt = x.attempts, x.attempts
+	return true
+}
+
+// prepare builds the grant of the claimed request p, or records why it
+// cannot go now. The caller ends the claim when it returns false.
+func (x *HostActionExecutor) prepare(ctx context.Context, p pendingHost, providerUID, host string, v HostActionView) (HostActionAttempt, bool) {
+	run, h := p.run, p.h
 	if err := x.ensureRecord(ctx, run, host, h, v); err != nil {
 		if !errors.Is(err, errGoneRecordPending) {
 			x.fail(h, err.Error(), isFinalHostError(err))
@@ -950,8 +1083,11 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 		return HostActionAttempt{}, false
 	}
 	x.mu.Lock()
-	rec := *h.record
+	rec, settle := *h.record, h.settle
 	x.mu.Unlock()
+	if run.goneTarget != nil && settle == settleUnknown {
+		return HostActionAttempt{}, false
+	}
 	st := x.Authority.Evaluate(ctx, providerUID)
 	if st.Held || st.LogHead.Seq == 0 {
 		x.fail(h, fmt.Sprintf("the Provider is held (%s)", st.Reason), false)
@@ -990,39 +1126,52 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 		}
 		a.Record = blob
 	}
-	keep = true
+	if settle == settleStopped {
+		if !mutationOff(guardStoppedRecordAttached) {
+			blob, err := x.Records.RecordBlob(ctx, providerUID, rec.Position)
+			if err != nil {
+				x.fail(h, fmt.Sprintf("read the host's host action record: %v", err), false)
+				return HostActionAttempt{}, false
+			}
+			a.Record = blob
+		}
+		if why, final := x.stoppedReady(ctx, run, rec); why != "" {
+			x.fail(h, why, final)
+			return HostActionAttempt{}, false
+		}
+	}
 	return a, true
 }
 
-// Delivered reports the verified answer to the grant Take returned (the
-// claim ends): applied (a quarantine answered QUARANTINED, a jump approval
-// APPLIED or ALREADY_APPLIED), refused for good (final: the host will not
-// accept it, such as another store or an approval already used), or not
-// completed (reason; retried after the host's back-off).
-func (x *HostActionExecutor) Delivered(providerUID, host string, applied, final bool, reason string) {
+// Delivered reports the verified answer to the grant a that Take returned
+// (the claim ends): applied (a quarantine answered QUARANTINED, a jump
+// approval APPLIED or ALREADY_APPLIED), refused for good (final: the host
+// will not accept it, such as another store or an approval already used), or
+// not completed (reason; retried after the host's back-off). It counts for
+// exactly that delivery of that request: an answer to a grant that is not
+// out (another request, an earlier delivery, one reported already) does
+// nothing.
+func (x *HostActionExecutor) Delivered(providerUID, host string, a HostActionAttempt, applied, final bool, reason string) {
 	x.mu.Lock()
-	var h *hostActionHost
-	for _, run := range x.runs {
-		if run.provider.UID != providerUID {
-			continue
-		}
-		if hh := run.hosts[host]; hh != nil && hh.busy {
-			h = hh
-			break
-		}
-	}
-	x.mu.Unlock()
-	if h == nil {
-		return
-	}
-	defer x.release(h)
-	if applied {
-		x.mu.Lock()
-		h.step, h.reason, h.backoff = infrav1alpha1.HostStepApplied, reason, 0
+	run := x.runs[a.RequestUID]
+	if run == nil || run.provider.UID != providerUID || a.Attempt == 0 {
 		x.mu.Unlock()
 		return
 	}
-	x.fail(h, reason, final)
+	h := run.hosts[host]
+	if h == nil || h.attempt != a.Attempt {
+		x.mu.Unlock()
+		return
+	}
+	h.attempt = 0 // answered: no second report counts
+	if applied {
+		h.step, h.reason, h.backoff = infrav1alpha1.HostStepApplied, reason, 0
+	}
+	x.mu.Unlock()
+	if !applied {
+		x.fail(h, reason, final)
+	}
+	x.release(h)
 }
 
 // finalHostError is an ensureRecord error that no later answer changes: the

@@ -164,6 +164,12 @@ type HostReconciler struct {
 	// to use.
 	ledgerUnconfirmed sync.Map
 
+	// leftoverGone is when each placement held by an operation was first
+	// found to be of a VirtualMachine that is gone, per Host
+	// (namespace/name to map[string]time.Time; hostLeftovers). It is kept in
+	// memory only. The zero value is ready to use.
+	leftoverGone sync.Map
+
 	// publishedProvider maps a Host (namespace/name) to the Provider label its
 	// committed-capacity gauges were last published under, so a changed
 	// spec.providerRef, or the Host's deletion, drops the stale series. The
@@ -203,6 +209,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resul
 			r.forgetCommitted(req.NamespacedName)
 			r.forgetHostInventory(req.NamespacedName)
 			metrics.ForgetHostResidue(req.String())
+			r.leftoverGone.Delete(req.String())
 			metrics.DeleteHostAgentStore(req.Namespace, req.Name)
 			return ctrl.Result{}, nil
 		}

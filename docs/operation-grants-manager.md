@@ -141,11 +141,17 @@ from the host's signed answers, through `controller.PlacementDeleteHost`:
   (`PlacementDeleteHost.HeldOperationAnswer`) and signed under the same enrolment and
   store, must record it `OUTCOME_UNKNOWN` for the request's VM UID and binding, with its
   kind and attempt number. Both answers are at most 2 minutes old;
+- a release also passes for an operation the host records `ACCEPTED` or `EXECUTING` when this
+  manager's term knows it stopped (`HostAnswers.inheritedAt`), the request names it, and the
+  host's agent is of API version 12 or later
+  (`internal/fencing/hostaction_release_stopped.go`). Its grant carries the record, and the
+  conditions are checked again before every delivery. See
+  [Left-over operations](fencing-recovery-requests.md#left-over-operations);
 - the identity so read is written in the request's `host_action` record under that
   enrolment and store before any grant, with the SHA-256 of both signed answers and the
   times they verified (`HostActionOperation` fields 6 to 9, set only on such a record); every grant then names the record, never a
-  status, exactly as for an existing VM. The grant's shape, its verification at the host
-  and the agent's admission are unchanged.
+  status, exactly as for an existing VM. Except for a stopped operation, the grant's shape, its
+  verification at the host and the agent's admission are unchanged.
 
 A `placement_delete` judges a placement busy unless its busy operation is the request's
 own Delete or one the host signs released: the executor asks the host about the busy
@@ -740,11 +746,13 @@ holds the operation:
 - **A new manager term begins first** (host-scoped fencing: the manager restarts or another
   replica leads). The host runs the operation's next step only after the manager adopts it,
   and the manager adopts only operations of a VM that still exists. So the operation stops
-  where it is, the guest may keep running, and the placement stays busy. No recovery request
-  applies while the host holds it `EXECUTING` (`operation_reinspect` and `operation_release`
-  need `OUTCOME_UNKNOWN`, and a `placement_delete` waits `PlacementBusy`). Repair the host
-  before releasing such a VM where you can, and do not restart the manager before the host
-  has finished the operation.
+  where it is, the guest may keep running, and the placement stays busy. The Host's
+  `HostResidue` condition then names the operation. End it with an approved
+  `operation_release` that names its `opID`, then remove the placement with a
+  `placement_delete`: see
+  [Left-over operations](fencing-recovery-requests.md#left-over-operations). It is less work
+  to repair the host before releasing such a VM, and not to restart the manager before the
+  host has finished the operation.
 
 ### Delete: an absent VM never releases the finalizer
 

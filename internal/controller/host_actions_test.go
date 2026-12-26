@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,6 +42,8 @@ type fakeHostActions struct {
 	observed []fencing.HostActionView
 	take     *fencing.HostActionAttempt
 	reported []string
+	// applied and final are the last report's.
+	applied, final bool
 }
 
 func (f *fakeHostActions) Pending(string, string) bool { return f.pending }
@@ -55,10 +59,9 @@ func (f *fakeHostActions) Take(context.Context, string, string, fencing.HostActi
 	return *f.take, true
 }
 
-func (f *fakeHostActions) Delivered(_, _ string, applied, final bool, reason string) {
+func (f *fakeHostActions) Delivered(_, _ string, _ fencing.HostActionAttempt, applied, final bool, reason string) {
 	f.reported = append(f.reported, reason)
-	_ = applied
-	_ = final
+	f.applied, f.final = applied, final
 }
 
 // hostActionProvider is the Provider of the host action tests.
@@ -163,4 +166,76 @@ func TestFencingManager_HostActionsAgentUnsupported(t *testing.T) {
 	assert.False(t, applied)
 	assert.False(t, final, "an upgraded agent completes the action")
 	assert.Equal(t, HostActionAgentUnsupported, reason)
+}
+
+// changedSignerAdmin is a Provider client that sent nothing: the order's
+// record was signed by an earlier authority signer (or a later one, ahead).
+type changedSignerAdmin struct {
+	contracts.HostAnswerReader
+	err error
+}
+
+func (c changedSignerAdmin) Admin(context.Context, contracts.AdminOrder) (contracts.AuthorityRead, error) {
+	return contracts.AuthorityRead{}, fmt.Errorf("admin: %w", c.err)
+}
+
+// A release whose record an earlier signer wrote ends at once, saying that a
+// new request is needed: the host would refuse the record for ever. A record
+// ahead of the grants' generation is delivered later.
+func TestFencingManager_HostActionsRecordSigner(t *testing.T) {
+	for err, final := range map[error]bool{contracts.ErrRecordSignerChanged: true, contracts.ErrRecordSignerAhead: false} {
+		applied, gotFinal, reason := (&HostAnswers{}).deliverAdmin(context.Background(), hostActionProvider(), changedSignerAdmin{err: err},
+			"h1", HostTrust{FencingMode: true}, fencing.HostActionAttempt{Action: fencing.HostActionOperationRelease, Record: []byte("r")})
+		assert.False(t, applied)
+		assert.Equal(t, final, gotFinal, reason)
+		assert.Equal(t, final, reason == fencing.ReasonRecordSignerChanged, reason)
+	}
+}
+
+// recordingAdmin keeps the order it is given and answers nothing.
+type recordingAdmin struct {
+	contracts.HostAnswerReader
+	order contracts.AdminOrder
+}
+
+func (r *recordingAdmin) Admin(_ context.Context, o contracts.AdminOrder) (contracts.AuthorityRead, error) {
+	r.order = o
+	return contracts.AuthorityRead{}, errors.New("no answer")
+}
+
+// The order names everything the attempt does: the host's record and the
+// operation included.
+func TestFencingManager_HostActionsOrder(t *testing.T) {
+	a := fencing.HostActionAttempt{Action: fencing.HostActionOperationRelease, RequestUID: "req", SpecDigest: []byte{1}, TargetNamespace: "ns",
+		EnrolmentID: []byte{2}, StoreID: []byte{3}, Epoch: operation.Epoch{Counter: 4, Holder: []byte{5}}, EALSeq: 6, Record: []byte("record"),
+		Operation: &fencing.HostActionOperation{OpID: []byte{7}, BindingID: []byte{8}, VMUID: "vm", Attempt: 9}}
+	c := &recordingAdmin{}
+	applied, final, _ := (&HostAnswers{}).deliverAdmin(context.Background(), hostActionProvider(), c, "h1", HostTrust{FencingMode: true}, a)
+	assert.False(t, applied)
+	assert.False(t, final)
+	assert.Equal(t, contracts.AdminOrder{HostID: "h1", ProviderUID: "p-uid", TargetNamespace: "ns", EnrolmentID: []byte{2},
+		Epoch: contracts.OperationEpoch{Counter: 4, Holder: []byte{5}}, EALSeq: 6, Action: fencing.HostActionOperationRelease, RequestUID: "req",
+		SpecDigest: []byte{1}, StoreID: []byte{3}, AuthorityRecord: []byte("record"),
+		Operation: &contracts.AdminOperation{OpID: []byte{7}, BindingID: []byte{8}, VMUID: "vm", Attempt: 9}}, c.order)
+}
+
+// panicAdmin panics while a grant is delivered.
+type panicAdmin struct{ contracts.HostAnswerReader }
+
+func (panicAdmin) Admin(context.Context, contracts.AdminOrder) (contracts.AuthorityRead, error) {
+	panic("admin")
+}
+
+// A panic while a grant is delivered goes on to the caller, and the delivery
+// is reported as not completed, so that it holds up nothing at the host.
+func TestFencingManager_HostActionsPanic(t *testing.T) {
+	d := &fakeHostActions{pending: true, take: &fencing.HostActionAttempt{Action: fencing.HostActionQuarantine, RequestUID: "req", Attempt: 1}}
+	h := &HostAnswers{HostActions: d}
+	v := hostidentity.VerifiedAnswer{Context: &providerv1.AnswerContext{EnrolmentId: []byte{2}}}
+	assert.PanicsWithValue(t, "admin", func() {
+		h.driveHostAction(context.Background(), hostActionProvider(), panicAdmin{}, "h1", HostTrust{FencingMode: true}, v)
+	})
+	require.Len(t, d.reported, 1)
+	assert.False(t, d.applied)
+	assert.False(t, d.final)
 }

@@ -254,6 +254,11 @@ type hostFencingState struct {
 	// operations, signed by the host) clears each one the host no longer
 	// lists, and turns each one it still lists back into a request.
 	sent map[string]bool
+	// sentMark is, for each op_id in sent, the value of sentMarks when it was
+	// last sent. A check decides only about what was sent before its listing
+	// began.
+	sentMark  map[string]uint64
+	sentMarks uint64
 	// incompleteSince is when the activation run at activated started,
 	// while it is incomplete (zero once complete), and incompleteLoggedAt
 	// when that was last logged.
@@ -298,6 +303,7 @@ func (h *HostAnswers) fencingOf(provider *infravirtrigaudiov1beta1.Provider, hos
 	}
 	return hostFencingState{enrolment: bytes.Clone(st.enrolment), activated: st.activated, complete: st.complete,
 		cursor: bytes.Clone(st.cursor), orphans: maps.Clone(st.orphans), adopt: maps.Clone(st.adopt), sent: maps.Clone(st.sent),
+		sentMark: maps.Clone(st.sentMark), sentMarks: st.sentMarks,
 		incompleteSince: st.incompleteSince, incompleteLoggedAt: st.incompleteLoggedAt, retryAt: st.retryAt, backoff: st.backoff,
 		providerUID: st.providerUID, refusals: maps.Clone(st.refusals), adoptRetryAt: maps.Clone(st.adoptRetryAt),
 		positionQuarantined: st.positionQuarantined, nextTimeSync: st.nextTimeSync, timeSyncWait: st.timeSyncWait, corroboratedAt: st.corroboratedAt,
@@ -511,7 +517,7 @@ func (h *HostAnswers) activationAnswer(ctx context.Context, provider *infravirtr
 	case !a.GetInheritedTruncated():
 		h.updateFencing(provider, hostID, func(st *hostFencingState) {
 			st.complete, st.cursor = true, nil
-			st.orphans, st.adopt, st.sent = st.runOrphans, st.runAdopt, nil
+			st.orphans, st.adopt, st.sent, st.sentMark = st.runOrphans, st.runAdopt, nil, nil
 			st.refusals, st.adoptRetryAt = nil, nil
 			st.runOrphans, st.runAdopt = nil, nil
 			st.incompleteSince, st.retryAt, st.backoff = time.Time{}, time.Time{}, 0
@@ -762,10 +768,68 @@ func (h *HostAnswers) adoptionSent(provider *infravirtrigaudiov1beta1.Provider, 
 			// The mutant takes the send as the adoption.
 			return
 		}
-		if st.sent == nil {
-			st.sent = map[string]bool{}
+		st.markSent(opID)
+	})
+}
+
+// markSent records that opID was sent to the host now.
+func (st *hostFencingState) markSent(opID string) {
+	if st.sent == nil {
+		st.sent = map[string]bool{}
+	}
+	if st.sentMark == nil {
+		st.sentMark = map[string]uint64{}
+	}
+	st.sentMarks++
+	st.sent[opID], st.sentMark[opID] = true, st.sentMarks
+}
+
+// inheritedAt reports whether the host, under enrolment, listed opID (hex)
+// in the last complete activation run at the term's epoch as an operation it
+// had not adopted, and nothing re-sent it since: the host starts no step of
+// it. Otherwise why says why not, or why that is not known.
+func (h *HostAnswers) inheritedAt(provider *infravirtrigaudiov1beta1.Provider, hostID string, enrolment []byte, opID string) (bool, string) {
+	if !h.readyAtTerm(provider, hostID, enrolment) {
+		return false, "this manager's term has not completed its activation of the host, so it is not known whether the operation is stopped"
+	}
+	st := h.fencingOf(provider, hostID)
+	if st.sent[opID] {
+		return false, "the operation was sent to the host again, and whether the host took it over is not checked yet"
+	}
+	listed := st.adopt[opID]
+	for _, ops := range st.orphans {
+		listed = listed || slices.Contains(ops, opID)
+	}
+	if !listed {
+		return false, "it is not stopped: it may still run under this manager's term"
+	}
+	return true, ""
+}
+
+// inheritedResent records that opID, not an attempt of a VirtualMachine (a
+// placement delete's own Delete), is sent to the host again, which adopts
+// it: it counts as inherited again only when an adoption check
+// (verifyAdoptions) that began later still finds it listed. It is called
+// before the send and again after it: a check that listed the host while the
+// send was on its way decides nothing.
+func (h *HostAnswers) inheritedResent(provider *infravirtrigaudiov1beta1.Provider, hostID, opID string) {
+	h.updateFencing(provider, hostID, func(st *hostFencingState) {
+		listed := st.adopt[opID] || st.sent[opID]
+		delete(st.adopt, opID)
+		for vm, ops := range st.orphans {
+			if !slices.Contains(ops, opID) {
+				continue
+			}
+			listed = true
+			// A new slice: copies of the state share the old one.
+			kept := slices.DeleteFunc(slices.Clone(ops), func(o string) bool { return o == opID })
+			if st.orphans[vm] = kept; len(kept) == 0 {
+				delete(st.orphans, vm)
+			}
 		}
-		st.sent[opID] = true
+		if listed {
+			st.markSent(opID)
+		}
 	})
 }
 
@@ -778,7 +842,8 @@ func (h *HostAnswers) adoptionsToVerify(provider *infravirtrigaudiov1beta1.Provi
 // verifyAdoptions checks the adoption requests the host was re-sent: it lists
 // the operations the activated epoch has not adopted (an activation at the
 // same epoch, which changes nothing at the host, paged to its end; the
-// answers are signed by the host and verified). An operation no longer listed
+// answers are signed by the host and verified). It decides only about what
+// was sent before the listing began. An operation no longer listed
 // was adopted, and its request is cleared; one still listed was not, and is
 // re-sent. An incomplete listing changes nothing (checked again later).
 func (h *HostAnswers) verifyAdoptions(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider, auth contracts.HostAuthorityCaller,
@@ -800,6 +865,7 @@ func (h *HostAnswers) verifyAdoptions(ctx context.Context, provider *infravirtri
 		Epoch   operation.Epoch
 		LogHead fencing.LogPosition
 	}{e, head}
+	began := fs.sentMarks
 	listed := map[string]bool{}
 	var cursor []byte
 	for range maxActivationPages {
@@ -823,14 +889,18 @@ func (h *HostAnswers) verifyAdoptions(ctx context.Context, provider *infravirtri
 		case !a.GetInheritedTruncated():
 			h.updateFencing(provider, hostID, func(fs *hostFencingState) {
 				for opID := range fs.sent {
+					if fs.sentMark[opID] > began && !mutationOff(guardAdoptionCheckSentBefore) {
+						continue // sent since: the next check decides
+					}
 					if listed[opID] {
 						if fs.adopt == nil {
 							fs.adopt = map[string]bool{}
 						}
 						fs.adopt[opID] = true
 					}
+					delete(fs.sent, opID)
+					delete(fs.sentMark, opID)
 				}
-				fs.sent = nil
 			})
 			return nil
 		case len(ops) == 0:
