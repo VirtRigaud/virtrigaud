@@ -42,6 +42,8 @@ type fakeHostActions struct {
 	observed []fencing.HostActionView
 	take     *fencing.HostActionAttempt
 	reported []string
+	// applied and final are the last report's.
+	applied, final bool
 }
 
 func (f *fakeHostActions) Pending(string, string) bool { return f.pending }
@@ -59,8 +61,7 @@ func (f *fakeHostActions) Take(context.Context, string, string, fencing.HostActi
 
 func (f *fakeHostActions) Delivered(_, _ string, _ fencing.HostActionAttempt, applied, final bool, reason string) {
 	f.reported = append(f.reported, reason)
-	_ = applied
-	_ = final
+	f.applied, f.final = applied, final
 }
 
 // hostActionProvider is the Provider of the host action tests.
@@ -216,4 +217,25 @@ func TestFencingManager_HostActionsOrder(t *testing.T) {
 		Epoch: contracts.OperationEpoch{Counter: 4, Holder: []byte{5}}, EALSeq: 6, Action: fencing.HostActionOperationRelease, RequestUID: "req",
 		SpecDigest: []byte{1}, StoreID: []byte{3}, AuthorityRecord: []byte("record"),
 		Operation: &contracts.AdminOperation{OpID: []byte{7}, BindingID: []byte{8}, VMUID: "vm", Attempt: 9}}, c.order)
+}
+
+// panicAdmin panics while a grant is delivered.
+type panicAdmin struct{ contracts.HostAnswerReader }
+
+func (panicAdmin) Admin(context.Context, contracts.AdminOrder) (contracts.AuthorityRead, error) {
+	panic("admin")
+}
+
+// A panic while a grant is delivered goes on to the caller, and the delivery
+// is reported as not completed, so that it holds up nothing at the host.
+func TestFencingManager_HostActionsPanic(t *testing.T) {
+	d := &fakeHostActions{pending: true, take: &fencing.HostActionAttempt{Action: fencing.HostActionQuarantine, RequestUID: "req", Attempt: 1}}
+	h := &HostAnswers{HostActions: d}
+	v := hostidentity.VerifiedAnswer{Context: &providerv1.AnswerContext{EnrolmentId: []byte{2}}}
+	assert.PanicsWithValue(t, "admin", func() {
+		h.driveHostAction(context.Background(), hostActionProvider(), panicAdmin{}, "h1", HostTrust{FencingMode: true}, v)
+	})
+	require.Len(t, d.reported, 1)
+	assert.False(t, d.applied)
+	assert.False(t, d.final)
 }

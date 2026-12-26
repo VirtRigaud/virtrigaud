@@ -1013,16 +1013,26 @@ func (x *HostActionExecutor) Take(ctx context.Context, providerUID, host string,
 		if !hostActionNeedsStore(p.run.action) || x.otherOut(p, providerUID, host) || !x.claim(p.h, true) {
 			continue
 		}
-		a, ok := x.prepare(ctx, p, providerUID, host, v)
-		if ok {
-			ok = x.issue(p, providerUID, host, &a)
-		}
-		if ok {
+		if a, ok := x.takeClaimed(ctx, p, providerUID, host, v); ok {
 			return a, true
 		}
-		x.release(p.h)
 	}
 	return HostActionAttempt{}, false
+}
+
+// takeClaimed is Take for the claimed request p. The claim ends unless a
+// grant goes out, also when a panic passes through (it is not recovered
+// here).
+func (x *HostActionExecutor) takeClaimed(ctx context.Context, p pendingHost, providerUID, host string,
+	v HostActionView) (a HostActionAttempt, out bool) {
+	defer func() {
+		if !out {
+			x.release(p.h)
+		}
+	}()
+	a, ready := x.prepare(ctx, p, providerUID, host, v)
+	out = ready && x.issue(p, providerUID, host, &a)
+	return a, out
 }
 
 // otherOut reports whether p has to wait because the grant of a request is
@@ -1048,12 +1058,13 @@ func (x *HostActionExecutor) otherOutLocked(p pendingHost, providerUID, host str
 }
 
 // issue counts the claimed request p's grant a as out, unless p has to wait
-// (otherOut). The check and the mark are one step, so two calls never both
-// issue one.
+// (otherOut) or ended at the host, or altogether, while the grant was
+// prepared (its notAfter passed). The checks and the mark are one step, so
+// two calls never both issue one.
 func (x *HostActionExecutor) issue(p pendingHost, providerUID, host string, a *HostActionAttempt) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if x.otherOutLocked(p, providerUID, host) {
+	if x.otherOutLocked(p, providerUID, host) || p.h.final || p.h.step == infrav1alpha1.HostStepApplied || x.runs[p.run.uid] != p.run {
 		return false
 	}
 	x.attempts++
@@ -1062,7 +1073,7 @@ func (x *HostActionExecutor) issue(p pendingHost, providerUID, host string, a *H
 }
 
 // prepare builds the grant of the claimed request p, or records why it
-// cannot go now. The caller releases the claim when it returns false.
+// cannot go now. The caller ends the claim when it returns false.
 func (x *HostActionExecutor) prepare(ctx context.Context, p pendingHost, providerUID, host string, v HostActionView) (HostActionAttempt, bool) {
 	run, h := p.run, p.h
 	if err := x.ensureRecord(ctx, run, host, h, v); err != nil {

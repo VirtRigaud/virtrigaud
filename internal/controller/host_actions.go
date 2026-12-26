@@ -97,8 +97,13 @@ func (h *HostAnswers) driveHostAction(ctx context.Context, provider *infravirtri
 	if !ok {
 		return
 	}
-	applied, final, reason := h.deliverAdmin(ctx, provider, reader, hostID, t, a)
-	h.HostActions.Delivered(string(provider.UID), hostID, a, applied, final, reason)
+	applied, final, reason := false, false, "the delivery ended without an answer"
+	func() {
+		// Reported also when a panic passes through (it is not recovered
+		// here): a grant that stayed out would hold up the host's others.
+		defer func() { h.HostActions.Delivered(string(provider.UID), hostID, a, applied, final, reason) }()
+		applied, final, reason = h.deliverAdmin(ctx, provider, reader, hostID, t, a)
+	}()
 	if !applied {
 		log.FromContext(ctx).Info("A host action was not applied at the host", "host", hostID, "action", a.Action, "reason", reason,
 			"final", final)

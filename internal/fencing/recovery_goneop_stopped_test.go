@@ -393,6 +393,70 @@ func TestHostAction_WaitingRequestIsPassedOver(t *testing.T) {
 	}
 }
 
+// recordReads runs onRead, once, before a record is read.
+type recordReads struct {
+	HostActionRecordReader
+	onRead func()
+}
+
+func (r *recordReads) RecordBlob(ctx context.Context, providerUID string, p LogPosition) ([]byte, error) {
+	if f := r.onRead; f != nil {
+		r.onRead = nil
+		f()
+	}
+	return r.HostActionRecordReader.RecordBlob(ctx, providerUID, p)
+}
+
+// A panic while a grant is prepared goes on to the caller, and the request
+// can be taken again.
+func TestHostAction_PanicWhilePreparing(t *testing.T) {
+	g := newGoneOpFixtureEnd(t, createExecuting)
+	g.host.raiseTerm()
+	rel := g.run(g.releaseStopped("rel"))
+	g.executing(rel)
+	take := func() bool {
+		_, ok := g.x.Take(context.Background(), string(g.provider.UID), "h1", g.view())
+		return ok
+	}
+	g.x.Records = &recordReads{HostActionRecordReader: g.x.Records, onRead: func() { panic("record read") }}
+	assert.PanicsWithValue(t, "record read", func() { take() })
+	assert.True(t, take())
+}
+
+// No grant goes out for a request that ended while it was prepared.
+func TestHostAction_EndedWhilePreparing(t *testing.T) {
+	g := newGoneOpFixtureEnd(t, createExecuting)
+	te, _, ok := g.auth.TermEpoch(string(g.provider.UID))
+	require.True(t, ok)
+	jump := g.run(g.fileApproved("jump", infrav1alpha1.ActionJumpApproval, nil, func(r *infrav1alpha1.FencingRecoveryRequest) {
+		r.Spec.Parameters = &infrav1alpha1.RecoveryParameters{JumpApproval: &infrav1alpha1.JumpApprovalParameters{Host: "h1",
+			TargetCounter: int64(te.Counter)}}
+	}))
+	requirePD(t, jump, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	g.x.Records = &recordReads{HostActionRecordReader: g.x.Records, onRead: func() {
+		g.now = jump.Spec.NotAfter.Add(time.Second)
+		requirePD(t, g.reconcile(jump), infrav1alpha1.PhaseFailed, ReasonHostActionFailed)
+	}}
+	_, ok = g.x.Take(context.Background(), string(g.provider.UID), "h1", g.view())
+	assert.False(t, ok)
+
+	// Each of the ends, at the last step.
+	for name, end := range map[string]func(*HostActionExecutor, *hostActionHost){
+		"none":      func(*HostActionExecutor, *hostActionHost) {},
+		"final":     func(_ *HostActionExecutor, h *hostActionHost) { h.final = true },
+		"applied":   func(_ *HostActionExecutor, h *hostActionHost) { h.step = infrav1alpha1.HostStepApplied },
+		"forgotten": func(x *HostActionExecutor, _ *hostActionHost) { delete(x.runs, "r") },
+	} {
+		h := &hostActionHost{step: infrav1alpha1.HostStepPending, busy: true}
+		run := &hostActionRun{uid: "r", action: HostActionQuarantine, provider: ProviderRef{UID: "p"}, hosts: map[string]*hostActionHost{"h1": h}}
+		x := &HostActionExecutor{runs: map[string]*hostActionRun{"r": run}}
+		end(x, h)
+		a := HostActionAttempt{}
+		assert.Equal(t, name == "none", x.issue(pendingHost{run, h}, "p", "h1", &a), name)
+		assert.Equal(t, name == "none", h.attempt != 0, name)
+	}
+}
+
 // The order in which waiting requests are tried.
 func TestHostAction_Rank(t *testing.T) {
 	pending := func(a string) *hostActionRun {

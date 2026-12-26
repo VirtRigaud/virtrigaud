@@ -1251,7 +1251,9 @@ a new one. It needs new approvals.
 With the **development signer** every manager restart makes a new signer. A release that was
 recorded but not yet delivered is then lost with its approvals. File it again after the restart.
 While the authority's certificate is only being renewed within one generation, the request waits
-for the grants to catch up, at the latest until its `notAfter`.
+for the grants to catch up, at the latest until its `notAfter`. If the new certificate carries an
+earlier start time than the one before (clock skew), the request may end `Failed` instead and must be
+filed again; nothing wrong is sent.
 
 An operation of a gone VirtualMachine that is **not** stopped cannot be released. It goes on by
 itself once the host can run it, with one exception: a Create that is still `ACCEPTED` and whose

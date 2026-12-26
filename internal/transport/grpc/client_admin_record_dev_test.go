@@ -53,18 +53,18 @@ func recordOf(t *testing.T, s *operation.DevSigner, gen uint64) *providerv1.Sign
 	return &providerv1.SignedBlob{BodyType: operation.BodyTypeEALRecord, Body: body, Signature: sig, SignerCertificate: cert}
 }
 
-// signersAt are two signers of one anchor, the second made d later: its
-// issuer certificate is another one.
+// signersAt are two signers of one anchor, the second made d later (0: at
+// the same time): its issuer certificate is another one.
 func signersAt(t *testing.T, d time.Duration) (earlier, later *operation.DevSigner) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	id, err := operation.NewRandomID()
 	require.NoError(t, err)
-	now := time.Now().Add(-d)
-	earlier, err = operation.NewDevSigner(key, id, func() time.Time { return now })
+	now := time.Now()
+	earlier, err = operation.NewDevSigner(key, id, func() time.Time { return now.Add(-d) })
 	require.NoError(t, err)
-	later, err = operation.NewDevSigner(key, id, nil)
+	later, err = operation.NewDevSigner(key, id, func() time.Time { return now })
 	require.NoError(t, err)
 	return earlier, later
 }
@@ -89,15 +89,20 @@ func TestAdmin_RecordSignedByGrantIssuer(t *testing.T) {
 	ctx := context.Background()
 	earlier, later := signersAt(t, time.Minute)
 	gen := later.AuthorityGeneration()
+	first, second := signersAt(t, 0)
+	require.NotEqual(t, recordOf(t, first, gen).GetSignerCertificate(), recordOf(t, second, gen).GetSignerCertificate())
 	for name, tc := range map[string]struct {
 		signer *operation.DevSigner
 		record *providerv1.SignedBlob
 		want   error
 	}{
-		"an earlier issuer":       {later, recordOf(t, earlier, gen), contracts.ErrRecordSignerChanged},
-		"a renewed issuer":        {earlier, recordOf(t, later, gen), contracts.ErrRecordSignerAhead},
-		"a later generation":      {later, recordOf(t, later, gen+1), contracts.ErrRecordSignerAhead},
-		"the issuer of the grant": {later, recordOf(t, later, gen), nil},
+		"an earlier issuer": {later, recordOf(t, earlier, gen), contracts.ErrRecordSignerChanged},
+		"a renewed issuer":  {earlier, recordOf(t, later, gen), contracts.ErrRecordSignerAhead},
+		// Which of the two came first is not known: it waits.
+		"an issuer of the same time":          {second, recordOf(t, first, gen), contracts.ErrRecordSignerAhead},
+		"an issuer of the same time, swapped": {first, recordOf(t, second, gen), contracts.ErrRecordSignerAhead},
+		"a later generation":                  {later, recordOf(t, later, gen+1), contracts.ErrRecordSignerAhead},
+		"the issuer of the grant":             {later, recordOf(t, later, gen), nil},
 	} {
 		cli := identityClient(t, &opRecorderServer{}, tc.signer)
 		read, err := cli.Admin(ctx, releaseOrder(t, tc.record))
@@ -111,7 +116,7 @@ func TestAdmin_RecordSignedByGrantIssuer(t *testing.T) {
 		require.NotErrorIs(t, err, contracts.ErrRecordSignerAhead, name)
 		require.NotEmpty(t, read.Nonce, "%s: sent", name)
 	}
-	// An earlier generation, and issuers issued at the same time.
+	// An earlier generation.
 	body, err := proto.Marshal(&providerv1.GrantBody{AuthorityGeneration: gen + 1})
 	require.NoError(t, err)
 	require.ErrorIs(t, recordSignedBy(recordOf(t, later, gen), &providerv1.OperationGrant{Body: body,
