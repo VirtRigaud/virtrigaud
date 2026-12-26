@@ -219,6 +219,8 @@ func TestFencingManager_InheritedAt(t *testing.T) {
 	assert.True(t, stopped(f.enrol), "listed while its VirtualMachine still existed")
 	f.h.adoptionSent(f.prov, "h1", op)
 	assert.False(t, stopped(f.enrol), "sent again, not checked yet")
+	_, why := f.p.OperationInherited(ref, "h1", f.enrol, leftoverOp)
+	assert.Contains(t, why, "was sent to the host again")
 
 	assert.Equal(t, f.h.hosts[hostAnswerKey(f.prov, "h1")].hostAPIVersion, f.p.AgentAPIVersion(ref, "h1"))
 	assert.Zero(t, f.p.AgentAPIVersion(ref, "h2"))

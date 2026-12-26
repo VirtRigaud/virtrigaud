@@ -364,16 +364,32 @@ func TestHostAction_WaitingRequestIsPassedOver(t *testing.T) {
 		}
 		requirePD(t, g.reconcile(waits), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
 	}
-	// A second release (of a held operation) while the first waits.
-	for range 4 {
+	// Two releases, the one that is tried first cannot go: it backs off, or
+	// it is not known which grant settles it. One grant is out at a time.
+	for name, blocks := range map[string]func(*goneOpFixture, *hostActionHost){
+		"backing off": func(g *goneOpFixture, h *hostActionHost) { h.retryAt = g.mono.Add(1000 * time.Hour) },
+		"not known":   func(_ *goneOpFixture, h *hostActionHost) { h.settle = settleUnknown },
+	} {
 		g := newGoneOpFixture(t, true)
-		first := g.run(g.fileOp("first", infrav1alpha1.ActionOperationRelease, "", nil))
+		uid := string(g.provider.UID)
+		first := g.run(g.fileOp("a", infrav1alpha1.ActionOperationRelease, "", nil))
+		second := g.run(g.fileOp("b", infrav1alpha1.ActionOperationRelease, hex.EncodeToString(g.host.createOp), nil))
+		if first.UID > second.UID {
+			first, second = second, first
+		}
 		g.executing(first)
+		g.executing(second)
+		a, ok := g.x.Take(ctx, uid, "h1", g.view())
+		require.True(t, ok, name)
+		require.Equal(t, string(first.UID), a.RequestUID, "%s: by uid", name)
+		_, ok = g.x.Take(ctx, uid, "h1", g.view())
+		require.False(t, ok, "%s: one grant is out at a time", name)
+		g.x.Delivered(uid, "h1", a, false, false, "no signed answer")
+		g.waitOut()
 		g.x.mu.Lock()
-		h := g.x.runs[string(first.UID)].hosts["h1"]
-		h.settle, h.retryAt = settleStopped, g.mono.Add(1000*time.Hour) // backing off
+		blocks(g, g.x.runs[string(first.UID)].hosts["h1"])
 		g.x.mu.Unlock()
-		take(g, g.run(g.fileOp("second", infrav1alpha1.ActionOperationRelease, hex.EncodeToString(g.host.createOp), nil)))
+		take(g, second)
 	}
 }
 
@@ -532,6 +548,39 @@ func TestStoppedOperation_StrandedStillRunning(t *testing.T) {
 	require.NoError(t, <-done)
 	pd = g.reconcile(pd)
 	requirePD(t, pd, infrav1alpha1.PhaseCompleted, ReasonPlacementDeleted)
+}
+
+// Before notAfter the request never ends as stranded, however long its Delete
+// was found stopped: it may still be delivered again. After notAfter the wait
+// starts again whenever the Delete is not known to be stopped.
+func TestStoppedOperation_StrandedWait(t *testing.T) {
+	g := newGoneOpFixture(t, false)
+	g.host.set(func() { g.host.exec.vmm = false })
+	pd := g.run(g.filePD("pd", false))
+	requirePD(t, pd, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+	g.host.raiseTerm()
+	g.host.set(func() { g.host.notReady = true }) // no delivery arrives
+	pending := func() string {
+		t.Helper()
+		return requirePD(t, g.reconcile(pd), infrav1alpha1.PhaseExecuting, ReasonHostActionsPending).Message
+	}
+	pending()
+	g.now = g.now.Add(placementDeleteStranded + time.Second)
+	require.True(t, g.now.Before(pd.Spec.NotAfter.Time))
+	pending()
+
+	g.now = pd.Spec.NotAfter.Add(time.Second)
+	require.Contains(t, pending(), "The request ends")
+	g.now = g.now.Add(placementDeleteStranded - time.Second)
+	g.host.set(func() { g.host.resent = true })
+	require.NotContains(t, pending(), "The request ends")
+	g.host.set(func() { g.host.resent = false })
+	g.now = g.now.Add(time.Second)
+	require.Contains(t, pending(), "The request ends")
+	g.now = g.now.Add(placementDeleteStranded - time.Second)
+	pending()
+	g.now = g.now.Add(time.Second)
+	requirePD(t, g.reconcile(pd), infrav1alpha1.PhaseFailed, ReasonHostActionFailed)
 }
 
 // Before its notAfter a placement_delete delivers its stopped Delete again,
