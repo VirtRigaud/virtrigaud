@@ -60,6 +60,7 @@ type identityStub struct {
 
 	mu      sync.Mutex
 	caps    contracts.Capabilities
+	capsErr error // fails GetCapabilities
 	builds  []contracts.PreparedOperation
 	sends   []contracts.PreparedOperation
 	onSend  func(p contracts.PreparedOperation) (contracts.OperationAnswer, error)
@@ -67,7 +68,8 @@ type identityStub struct {
 	creates int // unsigned Creates (must stay 0)
 	// bigRequest makes BuildOperation return a request over the intent cap.
 	bigRequest bool
-	deletes    int // unsigned Deletes (must stay 0)
+	buildErr   error // fails BuildOperation
+	deletes    int   // unsigned Deletes (must stay 0)
 	// userData is the cloud-init user data a Create carries.
 	userData []byte
 	// signed is the host the stub's signed reads come from (set by
@@ -83,7 +85,7 @@ func newIdentityStub() *identityStub {
 }
 
 func (s *identityStub) GetCapabilities(context.Context) (contracts.Capabilities, error) {
-	return s.caps, nil
+	return s.caps, s.capsErr
 }
 
 func (s *identityStub) ListVMsForOwner(context.Context, contracts.OwnerFilter) (contracts.VMList, error) {
@@ -94,6 +96,9 @@ func (s *identityStub) BuildOperation(_ context.Context, id contracts.OperationA
 	req contracts.OperationRequest) (contracts.PreparedOperation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.buildErr != nil {
+		return contracts.PreparedOperation{}, s.buildErr
+	}
 	salt, err := operation.NewDigestSalt()
 	if err != nil {
 		return contracts.PreparedOperation{}, err
@@ -890,8 +895,8 @@ func TestIdentityDelete_NothingCreatedReleasesWithoutDelete(t *testing.T) {
 		setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 			vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 		})
-		reconcileN(t, r, req, 1)
-		assert.True(t, vmGone(t, r), "force-delete releases it")
+		waits(t, r, req)
+		waitsUntil(t, r, req, ForceReleaseDeleteAfter)
 	})
 	t.Run("edited to not performed: held", func(t *testing.T) {
 		stub := newIdentityStub()

@@ -633,7 +633,10 @@ func TestIdentityDelete_AbsentNeverReleases(t *testing.T) {
 				vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 			})
 			reconcileN(t, r, req, 1)
-			assert.True(t, vmGone(t, r), "force-delete releases it")
+			require.False(t, vmGone(t, r), "the refusal is unsigned, and the Delete is sent again")
+			setClock(r, ForceReleaseDeleteAfter+time.Minute)
+			reconcileN(t, r, req, 1)
+			assert.True(t, vmGone(t, r), "force-delete releases it at its bound")
 		})
 	}
 	t.Run("signed DELETED releases", func(t *testing.T) {
@@ -705,8 +708,8 @@ func TestIdentityDelete_ProviderGone(t *testing.T) {
 		setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 			vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 		})
-		reconcileN(t, r, req, 1)
-		assert.True(t, vmGone(t, r))
+		waits(t, r, req) // the Provider may be back
+		waitsUntil(t, r, req, ForceReleaseDeleteAfter)
 	})
 	t.Run("never created: released", func(t *testing.T) {
 		stub := newIdentityStub()

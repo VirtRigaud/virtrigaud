@@ -797,8 +797,11 @@ under the new term, which lets its next steps run), and before the request
 of an operation the host waits for after its agent restarted is delivered
 again: when it does not hold, the operation is not adopted and not closed
 (what it already did is unknown); it is held with `OperationOutcomeUnknown`
-naming the network reason, never delivered again, and a Delete supersedes a
-held power-on or restart.
+naming the network reason and never delivered again. On a host in fencing mode
+the host then refuses a Delete of the VM too, so a deletion waits until the
+authorisation holds again; `virtrigaud.io/orphan-on-delete=true` releases the
+VM without waiting. On any other host a Delete supersedes a held power-on or
+restart.
 
 **Waiting for the host's report.** A refusal that comes only from a host
 report that is not available yet is not a refusal of the operation's
@@ -815,9 +818,11 @@ The gate is decided again every 30 seconds, and at once when the Host's
 reported labels or its `AgentAnswerVerified` status change; once the host's
 verified report shows it can carry the authorisation, the operation goes
 ahead. During the wait a Delete of the VM supersedes a waiting power-on or
-restart (it is never delivered) and the signed Delete follows; a waiting
+restart that its host does not hold, or on a host that is not in fencing mode
+(it is never delivered), and the signed Delete follows; a waiting
 Create is not superseded (as for any Create in flight), and
-`virtrigaud.io/force-delete=true` releases the VM. A waiting power-on whose
+`virtrigaud.io/force-delete=true` releases the VM, with the bounds of
+[operation-grants-manager.md](operation-grants-manager.md). A waiting power-on whose
 host signed it holds no record of it is superseded once the spec no longer
 asks the VM to run. The wait is bounded: after one hour from
 when `NetworkAuthorized` became `HostCannotEnforce`, the operation is held

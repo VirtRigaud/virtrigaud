@@ -576,12 +576,11 @@ func (r *VirtualMachineReconciler) reconfiguredResources(vm *infravirtrigaudiov1
 // supersedableHoldReasons are the holds of an attempt in flight whose outcome
 // the controller cannot learn.
 var supersedableHoldReasons = map[string]bool{
-	k8s.ReasonOperationUnknownToAgent:   true,
-	k8s.ReasonOperationOutcomeUnknown:   true,
-	k8s.ReasonOperationIntentLost:       true,
-	k8s.ReasonOperationIntentTampered:   true,
-	k8s.ReasonOperationStateLost:        true,
-	k8s.ReasonOperationAnswerUnverified: true,
+	k8s.ReasonOperationUnknownToAgent: true,
+	k8s.ReasonOperationOutcomeUnknown: true,
+	k8s.ReasonOperationIntentLost:     true,
+	k8s.ReasonOperationIntentTampered: true,
+	k8s.ReasonOperationStateLost:      true,
 	// A PowerOn whose redelivery waits for its host to be Ready (its host
 	// signed it holds no record of it): a Delete removes the VM whatever it
 	// does, so the Delete is not held behind it. A Create held so is never
@@ -590,6 +589,17 @@ var supersedableHoldReasons = map[string]bool{
 	// A Create, PowerOn or Reboot whose adoption or redelivery waits for its
 	// host's network report (waitForHostNetworkReport): as above.
 	k8s.ReasonWaitingForHostReport: true,
+}
+
+// supersedeNow reports whether the VM's Delete may supersede its held attempt a
+// in this reconcile. On a host in fencing mode it may not while the manager's
+// term does not cover a, or while the host signs that it holds a accepted or
+// executing: the host refuses the Delete anyway, and should another term begin
+// before a ends, nobody would take a over and the host would refuse every
+// Delete of the VM for good.
+func (r *VirtualMachineReconciler) supersedeNow(ctx context.Context, ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	t := r.termOf(ctx, ia.providerCR, a)
+	return t.wait == "" && (!t.fencing || !forceHoldOf(ctx).running)
 }
 
 // supersedableByDelete reports whether the held attempt a in flight may be

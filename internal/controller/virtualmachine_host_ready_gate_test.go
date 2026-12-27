@@ -429,7 +429,9 @@ func TestHostReadyGate_DeleteSupersedesHeldPowerOn(t *testing.T) {
 	assert.Equal(t, 1, countKind(stub, contracts.OperationKindPowerOn), "the held PowerOn is never delivered again")
 }
 
-// Force-delete releases a VM whose PowerOn or Create redelivery is held.
+// Force-delete sends the Delete of a VM whose PowerOn redelivery is held, and
+// releases one whose Create redelivery is once its host signed for a while that
+// it holds nothing of it.
 func TestHostReadyGate_ForceDeleteReleasesHeldRedelivery(t *testing.T) {
 	t.Run("PowerOn", func(t *testing.T) {
 		r, stub, req := heldPowerOnRedelivery(t)
@@ -460,8 +462,8 @@ func TestHostReadyGate_ForceDeleteReleasesHeldRedelivery(t *testing.T) {
 		setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 			vm.Annotations[forceDeleteAnnotation] = "true"
 		})
-		reconcileN(t, r, req, 1)
-		assert.True(t, vmGone(t, r), "force-delete releases it")
+		waits(t, r, req)
+		waitsUntil(t, r, req, ForceReleaseDeleteAfter)
 		assert.Equal(t, creates, countKind(stub, contracts.OperationKindCreate))
 	})
 }

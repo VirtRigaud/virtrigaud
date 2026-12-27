@@ -21,8 +21,10 @@ package controller
 import (
 	"context"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +37,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // enterFencingMode gives h a fencing-mode record of the same enrolment, so its
@@ -99,10 +102,44 @@ func TestIdentityDelete_ForceWaitsForTheTermToTakeOver(t *testing.T) {
 	assert.True(t, vmGone(t, r), "taken over: the force-delete is honoured, its bound long past")
 }
 
+// Once the term has taken the Delete over, a poll without a usable answer
+// releases the VM no more than before: the wait ends at the Delete's bound,
+// counted from its delivery and not from the takeover.
+func TestIdentityDelete_MissedAnswerAfterTheTakeoverDoesNotRelease(t *testing.T) {
+	stub := runningStub(contracts.OperationKindDelete)
+	r, req := createdIdentityVM(t, stub)
+	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+	reconcileN(t, r, req, 1)
+	d := findAttempt(idVM(t, r), contracts.OperationKindDelete)
+	require.NotNil(t, d)
+	host := stub.signed.host
+	enterFencingMode(t, host)
+	providerCR := providerOf(t, r)
+	term := operation.Epoch{Counter: 7, Holder: fid(7)}
+	r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerCR.UID): term}}
+	r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) {
+		st.scopeTo(host.trust.Enrolment.EnrolmentID)
+		st.activated, st.complete = term, true
+	})
+	setClock(r, 217*time.Second)
+	reconcileN(t, r, req, 1)
+	answered := idVM(t, r)
+	require.Contains(t, readyMsg(answered), "honoured at "+d.LastTransitionTime.Add(ForceReleaseDeleteAfter).UTC().Format(time.RFC3339))
+
+	stub.signed.unsigned = true
+	reconcileN(t, r, req, 3)
+	require.False(t, vmGone(t, r))
+	assert.Equal(t, answered.ResourceVersion, idVM(t, r).ResourceVersion)
+	setClock(r, ForceReleaseDeleteAfter+time.Second)
+	reconcileN(t, r, req, 1)
+	assert.True(t, vmGone(t, r))
+}
+
 // A new manager term starts with a force-delete already set and an old
 // delivery, and cannot use the host's answers yet. While the Host reports
-// that its agent answers, the VM is kept, and says why; a host that does not
-// answer is released as ever, and so is orphan-on-delete.
+// that its agent answers, the VM is kept, and says why. A host that does not
+// answer never lets the term take over: the VM is released once that has
+// lasted ForceReleaseHostGoneAfter. Orphan-on-delete never waits.
 func TestIdentityDelete_ForceWaitsForTheTermWhileHeld(t *testing.T) {
 	world := func(t *testing.T, answers metav1.ConditionStatus) (*VirtualMachineReconciler, ctrl.Request) {
 		stub := runningStub(contracts.OperationKindDelete)
@@ -130,7 +167,173 @@ func TestIdentityDelete_ForceWaitsForTheTermWhileHeld(t *testing.T) {
 	})
 	t.Run("the host does not answer", func(t *testing.T) {
 		r, req := world(t, metav1.ConditionUnknown)
+		silent := time.Now().Add(2 * ForceReleaseDeleteAfter)
+		hostSilent(t, r, silent)
 		reconcileN(t, r, req, 1)
-		assert.True(t, vmGone(t, r))
+		require.False(t, vmGone(t, r), "however old the Delete is, the silence counts")
+		assert.Contains(t, readyMsg(idVM(t, r)), "No answer of its host verifies since "+silent.UTC().Format(time.RFC3339))
+		waitsUntil(t, r, req, 2*ForceReleaseDeleteAfter+ForceReleaseHostGoneAfter)
 	})
+}
+
+// A new manager term under host-scoped fencing finds a power operation its
+// host still runs, on a VM being deleted. Its first poll has no usable answer.
+// The operation is not superseded before the term adopts it (it would stay at
+// the host for good, which then refuses every Delete), with or without a
+// force-delete; once the term covers it, it is, and the Delete is sent.
+func TestIdentityDelete_PowerOperationIsNotSupersededBeforeTheTakeover(t *testing.T) {
+	for name, annotations := range map[string]map[string]string{"plain": nil, "force": {forceDeleteAnnotation: "true"}} {
+		t.Run(name, func(t *testing.T) {
+			stub := runningStub(contracts.OperationKindPowerOff)
+			r, req := createdIdentityVM(t, stub)
+			stub.describeResp.PowerState = "On"
+			reconcileN(t, r, req, 2)
+			a := findAttempt(idVM(t, r), contracts.OperationKindPowerOff)
+			require.NotNil(t, a)
+			require.True(t, attemptDelivered(a.Phase))
+			markDeleted(t, r, annotations)
+			hostAnswers(t, r)
+			host := stub.signed.host
+			enterFencingMode(t, host)
+			providerCR := providerOf(t, r)
+			term := operation.Epoch{Counter: 7, Holder: fid(7)}
+			r = newProcessOf(r)
+			r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerCR.UID): term}}
+			r.HostAnswers.VMs = r.Client
+			open := func(why string) {
+				t.Helper()
+				reconcileN(t, r, req, 1)
+				require.False(t, vmGone(t, r))
+				version := idVM(t, r).ResourceVersion
+				reconcileN(t, r, req, 1)
+				require.False(t, vmGone(t, r))
+				assert.Equal(t, version, idVM(t, r).ResourceVersion, "an unchanged wait writes nothing %s", why)
+				if r.termOf(context.Background(), providerCR, a).wait != "" {
+					// With and without a force-delete the VM says why it
+					// waits and what else releases it.
+					msg := readyMsg(idVM(t, r))
+					assert.Contains(t, msg, "this manager's term", why)
+					assert.NotContains(t, msg, "(or "+forceDeleteAnnotation, why)
+					assert.Contains(t, msg, infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation+"=true releases the VirtualMachine at once", why)
+				}
+				got := inFlightAttempt(idVM(t, r))
+				require.NotNil(t, got, "superseded %s", why)
+				require.Equal(t, a.OpID, got.OpID)
+				assert.Zero(t, countKind(stub, contracts.OperationKindDelete))
+			}
+			stub.signed.unsigned = true
+			open("before the activation")
+			// Long past every bound: its outcome counts as unknown.
+			setClock(r, 2*sentAttemptDeadline)
+			open("before the activation, by an unusable answer")
+			stub.signed.unsigned = false
+			open("before the activation, past its deadline")
+
+			// The host activates the term and lists the operation: the
+			// manager classifies it as one to adopt, not as an orphan.
+			opID, err := hex.DecodeString(a.OpID)
+			require.NoError(t, err)
+			bind, err := hex.DecodeString(a.BindingID)
+			require.NoError(t, err)
+			r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) {
+				st.scopeTo(host.trust.Enrolment.EnrolmentID)
+				st.activated = term
+			})
+			require.NoError(t, r.HostAnswers.classifyInherited(context.Background(), providerCR, host.hostID, []*providerv1.InheritedOperation{{
+				OpId: opID, VmUid: "uid-vm-id", Kind: int32(wireKinds[contracts.OperationKindPowerOff]), Attempt: uint64(a.Attempt), // #nosec G115 -- a test's attempt number
+				BindingId: bind}}, nil))
+			r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) {
+				assert.Empty(t, st.runOrphans)
+				assert.True(t, st.runAdopt[a.OpID])
+				st.complete, st.sent = true, st.runAdopt
+			})
+			stub.signed.unsigned = true
+			open("before its adoption is confirmed")
+
+			r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) { st.sent = nil })
+			// The host still runs it, and refuses the Delete meanwhile: it is
+			// not superseded for a missed answer, nor for the time it takes.
+			setClock(r, 10*time.Minute)
+			open("on a missed answer after the takeover")
+			if annotations == nil {
+				stub.signed.unsigned = false
+				setClock(r, 2*sentAttemptDeadline)
+				open("while the host runs it")
+				assert.Equal(t, k8s.ReasonOperationStillExecuting, readyReason(idVM(t, r)))
+			}
+			// The host ends it as unknown: only then the Delete goes first.
+			stub.signed.unsigned = false
+			stub.onTask = func(string) (contracts.TaskStatus, error) {
+				return contracts.TaskStatus{Outcome: contracts.TaskOutcomeUnknown, IsCompleted: true}, nil
+			}
+			reconcileN(t, r, req, 1)
+			got := findAttempt(idVM(t, r), contracts.OperationKindPowerOff)
+			require.NotNil(t, got)
+			assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded, got.Outcome, "the Delete goes first now")
+		})
+	}
+}
+
+// The same for a PowerOn whose host signs that it holds no record of it and is
+// not Ready, so it is not delivered: before the takeover the force-delete
+// waits, and does not release the VM without its Delete.
+func TestIdentityDelete_HeldPowerOnWaitsForTheTakeover(t *testing.T) {
+	stub := runningStub(contracts.OperationKindPowerOn)
+	r, req := createdIdentityVM(t, stub)
+	stub.describeResp.PowerState = "Off"
+	setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+		vm.Spec.PowerState = infravirtrigaudiov1beta1.PowerStateOn
+	})
+	reconcileN(t, r, req, 2)
+	a := findAttempt(idVM(t, r), contracts.OperationKindPowerOn)
+	require.NotNil(t, a)
+	hostAnswers(t, r)
+	setHostConditions(t, r, recovering)
+	forget(stub)
+	enterFencingMode(t, stub.signed.host)
+	term := operation.Epoch{Counter: 7, Holder: fid(7)}
+	r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerOf(t, r).UID): term}}
+	markDeleted(t, r, nil)
+	reconcileN(t, r, req, 1)
+	require.Equal(t, k8s.ReasonWaitingForHostReady, readyReason(idVM(t, r)))
+	assert.Contains(t, readyMsg(idVM(t, r)), "Its deletion waits: its host has not activated this manager's term yet")
+	setForce(t, r)
+	reconcileN(t, r, req, 2)
+	require.False(t, vmGone(t, r))
+	vm := idVM(t, r)
+	require.Equal(t, k8s.ReasonWaitingForHostReady, readyReason(vm))
+	assert.Contains(t, readyMsg(vm), "is not honoured yet: its host has not activated this manager's term yet")
+
+	r.HostAnswers.updateFencing(providerOf(t, r), stub.signed.host.hostID, func(st *hostFencingState) {
+		st.scopeTo(stub.signed.host.trust.Enrolment.EnrolmentID)
+		st.activated, st.complete = term, true
+	})
+	reconcileN(t, r, req, 1)
+	require.False(t, vmGone(t, r))
+	assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded,
+		findAttempt(idVM(t, r), contracts.OperationKindPowerOn).Outcome, "the Delete goes first now")
+}
+
+// A Create whose stored request is lost when a new term begins cannot be taken
+// over, so a force-delete is not honoured. The message names only the way out
+// that works; once the term is no reason to wait it names both.
+func TestIdentityDelete_LostRequestNamesOnlyOrphanWhileTheTermWaits(t *testing.T) {
+	r, stub, req := deletingWorld(t, contracts.OperationKindCreate)
+	for _, s := range intentSecrets(t, r) {
+		require.NoError(t, r.Delete(context.Background(), &s))
+	}
+	both := "set " + infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation + "=true (or " + forceDeleteAnnotation + "=true) and delete it"
+	only := "set " + infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation + "=true and delete it"
+	reconcileN(t, r, req, 1)
+	require.Equal(t, k8s.ReasonOperationIntentLost, readyReason(idVM(t, r)))
+	assert.Contains(t, readyMsg(idVM(t, r)), both)
+
+	enterFencingMode(t, stub.signed.host)
+	r.HostAnswers.Fencing = &fakeFencingAuthority{}
+	setClock(r, 2*ForceReleaseCap)
+	waits(t, r, req)
+	msg := readyMsg(idVM(t, r))
+	assert.Contains(t, msg, only)
+	assert.NotContains(t, msg, both)
+	assert.Contains(t, msg, "is not honoured yet: its host has not activated this manager's term yet")
 }

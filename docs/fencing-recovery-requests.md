@@ -1079,8 +1079,9 @@ would admit a Create of it, but the manager never sends one: a released Create i
 acknowledgement does not apply to a Create), and the VM's placement on the released host
 cannot be changed while its Create may have done something. A released power or
 Reconfigure attempt is `FailedDirty` and is not retried either. The earlier
-exits, orphan-on-delete and force-delete, still exist and leave whatever the operation
-began on the host; `operation_release` followed by deleting the VM removes it instead.
+exits, orphan-on-delete and force-delete of the VM while it is held `OutcomeUnknown`, still
+exist and leave whatever the operation began on the host; `operation_release` followed by
+deleting the VM removes it instead.
 
 **Audit.** The request and its approvals (the API server and its audit log), the
 `request_consumed`, `host_action` and finished records in the Provider's authority log, the
@@ -1293,7 +1294,7 @@ completes the Delete. How the VirtualMachine was removed decides whether that ev
 | Plain delete, or `virtrigaud.io/force-delete` while the host is reachable | released by the VirtualMachine controller | yes: the manager sends a signed Delete, the host completes it, and the claims are released on its `DELETED` answer; they never become `Orphaned` |
 | `virtrigaud.io/orphan-on-delete` | `Orphaned` | no: nothing is sent to the host, which keeps the VM running and signs `PRESENT`, so `claim_release` is refused (`ClaimProofMissing`) for as long as the VM exists there |
 | `virtrigaud.io/force-delete` honoured while the host still runs an operation of the VM ([when](operation-grants-manager.md)) | `Orphaned` | once the host finishes that operation, if it is a Delete; a new manager term before then stops it ([Left-over operations](#left-over-operations)) |
-| `virtrigaud.io/force-delete` while the manager cannot reach the host | `Orphaned` | only if the host completed a Delete of the placement anyway (one it had accepted before the manager lost its link to it); otherwise it signs `PRESENT` |
+| `virtrigaud.io/force-delete` while the manager cannot reach the host (honoured [after a bound](operation-grants-manager.md)) | `Orphaned` | only if the host completed a Delete of the placement anyway (one it had accepted before the manager lost its link to it); otherwise it signs `PRESENT` |
 
 So without an operator action, the one case `claim_release` resolves is a Delete the host
 completed while the manager could not reach it, followed by a force-delete of the
@@ -1406,7 +1407,8 @@ claims, proof kind, answer digest, enrolment).
 
 When a VirtualMachine leaves the API with no Delete completed on its host
 (`virtrigaud.io/orphan-on-delete`, `virtrigaud.io/force-delete` while the host could not
-be reached, or a force-delete after an operation was held with its outcome unknown), its
+be reached, or a force-delete that gave up an operation of the VM, because its outcome was
+unknown or it did not end in time), its
 **placement** (the VM uid and its binding) stays on the host: the operation store's record,
 the executor's records, the VM leaf, the runtime directory, the storage binding and the
 TAPs. The host keeps signing the placement `PRESENT`, so its network address claims stay

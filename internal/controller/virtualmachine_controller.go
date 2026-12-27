@@ -388,6 +388,15 @@ type VirtualMachineReconciler struct {
 	// clock returns the current time for the image-prepare backoff and stall
 	// bounds; nil uses time.Now. Tests set it.
 	clock func() time.Time
+	// deletionsWatchedSince is since when this process weighs deletions
+	// (deletionWatch).
+	deletionsWatchedSince atomic.Pointer[time.Time]
+	// attemptAnswers is what the hosts signed about the attempts of VMs being
+	// deleted, as this process saw it.
+	attemptAnswers attemptAnswers
+	// forcesSeen is when this process first saw each force-delete set after
+	// the deletion.
+	forcesSeen forcesSeen
 	// unsavedCreates holds, per VirtualMachine UID, the unsavedCreate of a
 	// single-host Create the provider confirmed whose record could not be
 	// written to the VM's status (recordCreatedVM). In-process state is
@@ -1338,6 +1347,11 @@ func (r *VirtualMachineReconciler) handleDeletion(ctx context.Context, vm *infra
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if len(vm.Status.OperationAttempts) != 0 {
+		// How long the VM's signed Delete had a chance (forceBound).
+		r.deletionWatch()
+		r.forcesSeen.see(string(vm.UID), force, r.now())
+	}
 
 	// A single-host VM with a requested Create but no recorded id may exist
 	// on the hypervisor: it is found and deleted, or held — never released as
@@ -1397,6 +1411,10 @@ func (r *VirtualMachineReconciler) handleDeletion(ctx context.Context, vm *infra
 		provider := &infravirtrigaudiov1beta1.Provider{}
 		if err := getForConsumer(ctx, r.Client, providerKey, provider, vm.Namespace); err != nil {
 			switch {
+			case force && len(vm.Status.OperationAttempts) != 0 && (isConsumerNotAllowed(err) || errors.IsNotFound(err) && identityDeleteUnconfirmed(vm)):
+				// A Provider that is not found, or not granted now, may be
+				// again.
+				return r.forceUnroutable(ctx, vm, err)
 			case isConsumerNotAllowed(err):
 				if res, retain := r.retainForUnroutableDelete(ctx, vm, force, err); retain {
 					return res, nil
@@ -1408,9 +1426,6 @@ func (r *VirtualMachineReconciler) handleDeletion(ctx context.Context, vm *infra
 				// Create was (or may have been) performed: with its Provider
 				// gone nothing can confirm its Delete, so the finalizer is
 				// kept (identityDeleteUnconfirmed).
-				if force {
-					return r.releaseLeavingHypervisorVM(ctx, vm, vmLeftOperationHeld)
-				}
 				return r.holdOperation(ctx, vm, k8s.ReasonOperationDeleteUnconfirmed, msgOperationDeleteUnconfirmed,
 					operationHoldRecheckInterval), nil
 			case errors.IsNotFound(err) && r.hasUnresolvedDeleteTask(vm):
@@ -1443,6 +1458,16 @@ func (r *VirtualMachineReconciler) handleDeletion(ctx context.Context, vm *infra
 			// without any provider call.
 			providerInstance, err := r.getProviderInstance(ctx, provider)
 			if err != nil {
+				if force && identityRequired(provider) {
+					// The host may still run an operation of the VM, and an
+					// unavailable Provider (a rollout, a dropped connection)
+					// says nothing about it: the release has its bound.
+					fctx := withForceHold(ctx, r.newForceHold(vm, provider, ref.HostID, force))
+					logger.Info("Cannot reach the Provider of a force-deleted VM", "error", err.Error())
+					res := r.holdOperation(fctx, vm, k8s.ReasonProviderUnavailable,
+						deleteBlockedMessages[k8s.ReasonProviderUnavailable], blockedRetryMin)
+					return r.forceHeld(fctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete, stepHeld, res, nil)
+				}
 				if res, retain := r.retainForUnavailableProvider(ctx, vm, ref.Routed(), force, err); retain {
 					return res, nil
 				}
@@ -1826,6 +1851,7 @@ func (r *VirtualMachineReconciler) removeFinalizerWith(ctx context.Context, vm *
 	r.forgetDeleteTask(vm)
 	r.diskLimitWarned.Delete(string(vm.UID))
 	r.redactions.Delete(client.ObjectKeyFromObject(vm).String())
+	r.forcesSeen.forget(string(vm.UID))
 
 	logger.Info("VirtualMachine deleted successfully")
 	return ctrl.Result{}, nil

@@ -21,6 +21,7 @@ package controller
 import (
 	"context"
 	"net"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -195,10 +196,20 @@ var _ = Describe("Network address claims: release, redelivery and power (envtest
 				Reader: fakeclient.NewClientBuilder().WithScheme(k8sClient.Scheme()).Build()}
 			e.startManager(ctx, nil)
 			Expect(e.target.SetHostReachable("host-a", false)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, vm)).To(Succeed())
+			// The unreachable host gives no answer about the Delete: a
+			// force-delete waits its bound, counted from the attempt.
+			Eventually(func(g Gomega) {
+				d := findAttempt(getIdentityVM(ctx, g, key), contracts.OperationKindDelete)
+				g.Expect(d).NotTo(BeNil())
+				// Its last transition before the clock is moved: the bound
+				// counts from it.
+				g.Expect(d.Phase).To(Equal(infravirtrigaudiov1beta1.OperationAttemptPhaseSent))
+			}, "30s", "100ms").Should(Succeed())
+			e.clockSkew.Store(int64(ForceReleaseDeleteAfter + time.Minute))
 			e.patchVM(ctx, key, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 				vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 			})
-			Expect(k8sClient.Delete(ctx, vm)).To(Succeed())
 			Eventually(func() error {
 				return k8sClient.Get(ctx, key, &infravirtrigaudiov1beta1.VirtualMachine{})
 			}, "30s", "100ms").Should(HaveOccurred(), "force-delete is not blocked by the claims")

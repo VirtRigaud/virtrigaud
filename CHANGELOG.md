@@ -31,6 +31,29 @@ A manager restart while a host still ran an operation of a deleted VM left the g
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-25 20:00] - A missed host answer no longer releases a force-deleted VM (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_force_decision.go`, `internal/controller/virtualmachine_force_hold.go`: `virtrigaud.io/force-delete=true` no longer releases a VM because one answer of its host could not be used, for example a poll that overlapped the host's heartbeat, a dropped connection or a restarted agent. It waits as if the host had answered that the operation still runs. One function decides every wait and release from explicit inputs. A VM is released at once only on named evidence: an answer the host signed just now that settles the operation, or a fact nothing can change. The Ready reason no longer decides: it is also set by timeouts, failed reads and unsigned answers.
+- `internal/controller/virtualmachine_operation_identity.go`, `internal/controller/virtualmachine_controller.go`: the same for a Delete that could not be sent yet or was not performed, a finished Create or Delete the host does not confirm now, a missing setting of the manager or Provider, and a Provider that is unavailable, not found or not granted. A Create that ended dirty is followed by the signed Delete under a force-delete too. A force-delete set later than the deletion gives a Delete that was never sent its whole wait.
+- `internal/controller/virtualmachine_operation_identity_kinds.go`: a plain or forced delete no longer supersedes a power operation or Reconfigure because of a missed answer. With host-scoped fencing it also does not before the new manager term has taken it over, nor while the host still runs it. The host then kept the operation for good and refused every Delete of the VM. A plain delete that waits for the takeover now says so and names the way out.
+- `internal/controller/virtualmachine_force_executing.go`: the Ready condition of a waiting force-delete keeps its reason, text and release time through missed answers.
+
+### Changed
+- A force-delete on a host that is gone is no longer immediate. It releases the VM once the Host's `AgentAnswerVerified` condition has not been `True` for 20 minutes. After a manager restart no wait ends before the new process has handled deletions for 5 minutes. `orphan-on-delete` stays immediate.
+- A power operation its host signs still running, on a host with an unhealthy component for 20 minutes, is still released by a force-delete without a Delete: the host would refuse it.
+- `docs/operation-grants-manager.md`, `docs/network-catalogue.md`, `docs/fencing-recovery-requests.md`, `docs/vm-provider-binding.md`: which holds release at once, which wait, for how long, and the price.
+
+### Why
+In a lab run a VM was released 11 minutes after its Delete was delivered instead of the announced 20. With a Create still running, the same race would have left a running guest nobody manages.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-25 18:00] - Agent: release of a stopped operation of a gone VM (development builds)
 **Author:** @wrkode (William Rizzo)
 
