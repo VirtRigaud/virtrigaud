@@ -332,6 +332,20 @@ func (f *forceHold) note(ctx context.Context, vm *infravirtrigaudiov1beta1.Virtu
 	return v.message(true)
 }
 
+// waitsForTerm reports whether no force-delete would be honoured now, because
+// the manager's term does not cover the attempt in flight.
+func (f *forceHold) waitsForTerm(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
+	if f == nil {
+		return false
+	}
+	in, _ := f.facts(ctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete)
+	return forceBound(in).never != ""
+}
+
+// orphanOnly takes the force-delete out of a hold message that names it beside
+// orphan-on-delete, for a hold in which it would not be honoured.
+var orphanOnly = strings.NewReplacer(" (or "+forceDeleteAnnotation+"=true)", "", ": either can remove", ": it can remove")
+
 // forceHeld acts on what decideForceDelete says about a deletion that cannot
 // go on now: step is how the reconcile's step of the attempt of kind ended (or
 // of the Delete that could not be sent), and res and err are what the

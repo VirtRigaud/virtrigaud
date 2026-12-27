@@ -213,6 +213,7 @@ func TestIdentityDelete_PowerOperationIsNotSupersededBeforeTheTakeover(t *testin
 					// waits and what else releases it.
 					msg := readyMsg(idVM(t, r))
 					assert.Contains(t, msg, "this manager's term", why)
+					assert.NotContains(t, msg, "(or "+forceDeleteAnnotation, why)
 					assert.Contains(t, msg, infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation+"=true releases the VirtualMachine at once", why)
 				}
 				got := inFlightAttempt(idVM(t, r))
@@ -311,4 +312,28 @@ func TestIdentityDelete_HeldPowerOnWaitsForTheTakeover(t *testing.T) {
 	require.False(t, vmGone(t, r))
 	assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded,
 		findAttempt(idVM(t, r), contracts.OperationKindPowerOn).Outcome, "the Delete goes first now")
+}
+
+// A Create whose stored request is lost when a new term begins cannot be taken
+// over, so a force-delete is not honoured. The message names only the way out
+// that works; once the term is no reason to wait it names both.
+func TestIdentityDelete_LostRequestNamesOnlyOrphanWhileTheTermWaits(t *testing.T) {
+	r, stub, req := deletingWorld(t, contracts.OperationKindCreate)
+	for _, s := range intentSecrets(t, r) {
+		require.NoError(t, r.Delete(context.Background(), &s))
+	}
+	both := "set " + infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation + "=true (or " + forceDeleteAnnotation + "=true) and delete it"
+	only := "set " + infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation + "=true and delete it"
+	reconcileN(t, r, req, 1)
+	require.Equal(t, k8s.ReasonOperationIntentLost, readyReason(idVM(t, r)))
+	assert.Contains(t, readyMsg(idVM(t, r)), both)
+
+	enterFencingMode(t, stub.signed.host)
+	r.HostAnswers.Fencing = &fakeFencingAuthority{}
+	setClock(r, 2*ForceReleaseCap)
+	waits(t, r, req)
+	msg := readyMsg(idVM(t, r))
+	assert.Contains(t, msg, only)
+	assert.NotContains(t, msg, both)
+	assert.Contains(t, msg, "is not honoured yet: its host has not activated this manager's term yet")
 }

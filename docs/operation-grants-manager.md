@@ -738,8 +738,10 @@ out:
   answers. A release before that would leave the operation stopped at the host (below). For
   the same reason no Delete, plain or forced, supersedes a power operation before the
   takeover: the host would then refuse every Delete of the VM. The message says so, with and
-  without a force-delete. This wait has no time limit. If the takeover cannot happen,
-  `orphan-on-delete` still releases the VM.
+  without a force-delete. This wait has no time limit, and only `orphan-on-delete` ends it when
+  the takeover cannot happen. That is so for a Create or Delete whose stored request (its
+  intent Secret) is lost or does not verify when the new term begins, and for a Create or
+  power-on whose networks are no longer authorised.
 
 **A missed answer releases nothing.** An answer the manager cannot use says nothing about the
 operation: a dropped connection, an agent that restarted and is not attested again yet, a
@@ -747,8 +749,11 @@ poll that overlaps the host's heartbeat, an answer that does not verify, a Provi
 rolled out. A force-delete then waits as if the host had answered that the operation still
 runs. The condition and the time it announces stay the same. The times are read from the
 delivery of the operation, the VM's deletion and the Host's conditions, so a restart of the
-manager moves a time only if it would come within the 5 minutes below. Only the time since
-when the host holds no record of a Create is not stored: a restart starts it again.
+manager moves a time only if it would come within the 5 minutes below. Two times
+are not stored. A restart starts again the time since when the host holds no record of a
+Create. It also forgets when a force-delete was set after the deletion, so the release that was
+announced can come earlier; a Delete that was not delivered still gets at least 5 minutes in
+the new process.
 
 - **A host that is gone** ends the wait sooner. The evidence is its Host's
   `AgentAnswerVerified` condition: once it has not been `True` for 20 minutes, a force-delete
@@ -790,7 +795,8 @@ not tell: `OperationOutcomeUnknown`, for example, is also reported after a timeo
 | Evidence | Why nothing can change it |
 |---|---|
 | The host signs now that the outcome is unknown, that it does not know the operation, or that its agent is quarantined (a Create or a Delete; a power operation is superseded instead) | it runs nothing of the operation any more |
-| The host signs now that a Create or Delete sent under an earlier enrolment is retired, or that the Create was not performed | nothing of it runs or will run |
+| The host signs now that a Create or Delete sent under an earlier enrolment is retired | it never runs again. The host may have lost the record of a step it had begun, so a guest may be left there: check the host |
+| The host signs now that the Create was not performed | nothing of it runs or will run |
 | The VM's Delete ended `FAILED_DIRTY` | the host takes no other Delete of the VM |
 | The store that held the operation was replaced | what it did cannot be learned |
 | The VM's status records a VM but no Create that made it | no Delete may be signed for it |

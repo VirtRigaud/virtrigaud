@@ -563,7 +563,11 @@ func (r *VirtualMachineReconciler) holdOperation(ctx context.Context, vm *infrav
 		fields = append(fields, logKeyOpID, a.OpID)
 	}
 	log.FromContext(ctx).Info("Operation-identity hold", fields...)
-	msg += forceHoldOf(ctx).note(ctx, vm)
+	f := forceHoldOf(ctx)
+	if f.waitsForTerm(ctx, vm) {
+		msg = orphanOnly.Replace(msg)
+	}
+	msg += f.note(ctx, vm)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return ctrl.Result{RequeueAfter: after}
