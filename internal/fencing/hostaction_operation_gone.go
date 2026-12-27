@@ -66,6 +66,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -117,6 +118,64 @@ type GoneVMOperations struct {
 	// ListPageSize is the page size of the cluster-wide VirtualMachine
 	// list (default 500).
 	ListPageSize int64
+
+	mu sync.Mutex
+	// gone is when this process first read the VirtualMachine of each
+	// request (by uid) gone.
+	gone map[string]goneSince
+}
+
+// goneSince is when a request's VirtualMachine was first read gone, kept
+// until the request's notAfter.
+type goneSince struct{ at, notAfter time.Time }
+
+// goneAt is when this process first read t's VirtualMachine gone for t's
+// request: readAt, at the first call. A restarted manager starts again, which
+// only makes a request wait longer.
+func (g *GoneVMOperations) goneAt(t goneOpTarget, readAt time.Time) time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s, ok := g.gone[t.request]; ok {
+		return s.at
+	}
+	for uid, s := range g.gone {
+		if !readAt.Before(s.notAfter) {
+			delete(g.gone, uid)
+		}
+	}
+	if g.gone == nil {
+		g.gone = map[string]goneSince{}
+	}
+	g.gone[t.request] = goneSince{at: readAt, notAfter: t.notAfter}
+	return readAt
+}
+
+// waitsForSnapshot follows a verdict that a newer residue snapshot can
+// change.
+const waitsForSnapshot = "; the host's residue snapshot may be older than the operation, so this is judged again on a newer one"
+
+// fromSnapshot is the verdict why, final or not, that rests on what the
+// residue report res says, asked for at askedAt. It is final only when the
+// report's content was read after since: when this process first read the
+// VirtualMachine gone for the request, so that the manager starts no operation
+// of it any more, which is also after the request was filed and approved. (An
+// operation sent before and still on its way to the host at since is not
+// covered: a request for it can end too early, nothing sent.) An older
+// snapshot may show the operation before the one that holds the placement now;
+// the request then waits for a newer one, nothing consumed and nothing sent.
+//
+// The report's content was read at the earliest PlacementResidueSnapshotTakeMax
+// before the snapshot's date, which is the signed age (whole seconds, rounded
+// down) before the answer, and the answer was made after askedAt. since and
+// askedAt are this process's clock, and the age is a duration the host
+// measured: no two clocks are compared, only their rates over minutes are
+// taken as equal.
+func fromSnapshot(res PlacementResidueAnswer, askedAt, since time.Time, why string, final bool) (string, bool) {
+	readFrom := askedAt.Add(-time.Duration(res.Report.GetSnapshotAgeSeconds())*time.Second - time.Second - PlacementResidueSnapshotTakeMax)
+	if !final || !readFrom.Before(since) || mutationOff(guardGoneOpSnapshotAfterGone) {
+		return why, final
+	}
+	return why + waitsForSnapshot, false
 }
 
 // now reads the clock.
@@ -129,6 +188,9 @@ func (g *GoneVMOperations) now() time.Time {
 
 // goneOpTarget is what an operation action on a gone VirtualMachine names.
 type goneOpTarget struct {
+	// request is the request's uid, and notAfter its deadline.
+	request  string
+	notAfter time.Time
 	provider ProviderRef
 	host     string
 	vm       infrav1alpha1.RecoveryVMRef
@@ -162,7 +224,7 @@ func hex16(s string) []byte {
 // VirtualMachine form on host ("" or why the request is invalid).
 func goneOpTargetOf(fr *infrav1alpha1.FencingRecoveryRequest, host string) (goneOpTarget, string) {
 	o := fr.Spec.Parameters.Operation
-	t := goneOpTarget{provider: ProviderRef{Namespace: fr.Namespace, Name: fr.Spec.ProviderRef.Name, UID: fr.Spec.ProviderUID},
+	t := goneOpTarget{request: string(fr.UID), notAfter: fr.Spec.NotAfter.Time, provider: ProviderRef{Namespace: fr.Namespace, Name: fr.Spec.ProviderRef.Name, UID: fr.Spec.ProviderUID},
 		host: host, vm: o.VM, binding: hex16(o.BindingID), release: fr.Spec.Action == infrav1alpha1.ActionOperationRelease}
 	switch {
 	case t.binding == nil:
@@ -213,12 +275,14 @@ func (g *GoneVMOperations) name(ctx context.Context, t goneOpTarget) (*HostActio
 	// The VirtualMachine was read gone just now: the answers must come from
 	// requests made after that reading.
 	readAt := g.now()
+	since := g.goneAt(t, readAt)
 	res, err := g.Prover.ResidueAnswer(ctx, PlacementResidueQuery{Provider: t.provider, HostID: t.host})
 	if err != nil {
 		return nil, goneOpEvidence{}, "no signed residue report of the host: " + err.Error(), false
 	}
 	busy, why, final := judgeGoneOpResidue(res, t, readAt, g.now())
 	if why != "" {
+		why, final = fromSnapshot(res, readAt, since, why, final)
 		return nil, goneOpEvidence{}, why, final
 	}
 	a, err := g.Prover.HeldOperationAnswer(ctx, HeldOperationQuery{Provider: t.provider, HostID: t.host, OpID: bytes.Clone(busy)})
@@ -227,6 +291,12 @@ func (g *GoneVMOperations) name(ctx context.Context, t goneOpTarget) (*HostActio
 	}
 	op, why, final := judgeGoneOpAnswer(a, res, t, busy, readAt, g.now())
 	if why != "" {
+		if t.opID == nil {
+			// The snapshot named the operation: it may have ended since, and
+			// another one hold the placement. The answer about an operation
+			// the request names is about now.
+			why, final = fromSnapshot(res, readAt, since, why, final)
+		}
 		return nil, goneOpEvidence{}, why, final
 	}
 	stopped := unfinishedState(a.State)
@@ -253,7 +323,7 @@ func fresh(at, readAt, now time.Time) bool {
 // placement as a record of t's Provider and (when it names an owner) of t's
 // VirtualMachine, held by an operation, which is t's op_id when t names
 // one. It returns that operation's op_id, or why not and whether that is
-// final.
+// final once the snapshot is not older than the operation (fromSnapshot).
 func judgeGoneOpResidue(res PlacementResidueAnswer, t goneOpTarget, readAt, now time.Time) ([]byte, string, bool) {
 	r := res.Report
 	switch {
