@@ -240,13 +240,18 @@ its own user. The enabled service merges the image at every boot, and systemd
 then loads the image's units and starts what the drop-in for multi-user.target
 names. See "After installing" for the check after a reboot. While any
 extension is merged, all of /usr is read-only by default, also for the host's
-package manager. So these must be in the host's own /usr before the merge
-(systemd-sysext unmerge takes the image away for a while):
+package manager. So these must be in the host's own /usr before the merge:
 
   - the two upstream files, for a without-upstream image. An image-based host,
     whose /usr you cannot write, needs the with-upstream form;
   - the trust configuration, /usr/share/virtrigaud/trust/. Or give the agent
     another directory with its --dev-trust-dir flag.
+
+To put them there later, "systemd-sysext unmerge" takes the image away for a
+while, and "systemd-sysext merge" brings it back. Do this only when no VMs are
+on the host. vrtg-vm-shutdown.service and the program it runs to stop the VMs
+(/usr/lib/virtrigaud/vrtg-agent) are both in the image: if the host shuts down
+while the image is unmerged, nothing stops the VMs cleanly.
 
 Everything else the host needs goes in /etc, as with a tarball: helper.json, the
 drop-ins of the units and the links that enable them.
@@ -361,8 +366,8 @@ manager's readiness check in a directory. The rest of this section is about the
 tarball.
 
 In a first run, on one nested virtual machine (Ubuntu 24.04, Linux 6.8, systemd
-255), with a tarball of the with-upstream form, the allow-list this bundle's verifier
-prints and the manager's read-only origins:
+255), with a tarball of the with-upstream form, the allow-list this bundle's
+verifier prints and the manager's read-only origins:
 
   - the host became Ready with exactly the files of the bundle;
   - the lifecycle of a VM: create, power off, power on, delete;

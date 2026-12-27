@@ -7604,7 +7604,7 @@ printed allow-list and `--host-inventory-accepted-origins=read-only`:
   Ready after the agent and the helpers were restarted.
 
 In a later run, on nested virtual machines of the same kind with a later
-bundle:
+tarball:
 
 - A delete issued while the `vmm` helper was stopped waited, and completed by
   itself once the helper was back.
