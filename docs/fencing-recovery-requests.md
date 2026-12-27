@@ -1118,10 +1118,16 @@ again when the host's record is written, it checks, in this order, failing close
 |---|---|
 | The VirtualMachine is gone, read uncached: by the request's namespace and name, and in a paged, cluster-wide list by uid (the checks of a `placement_delete`) | an object with the uid: `Rejected` (use the form without `bindingID`); being deleted: waits. One message whether it was found by name or by uid; another namespace's object is never named |
 | The host's residue report, asked for after that reading: verified, from the request's host, at most 2 minutes old, **measured** from a snapshot at most 3 minutes old that lists every placement, and listing the placement | waits |
-| The report records the placement for the request's Provider, and, when it names an owner, for the request's VirtualMachine (namespace and name) | `Rejected`; the recorded owner is never named |
-| An operation holds the placement, and it is the request's `opID` when the request names one | `Rejected` |
+| The report records the placement for the request's Provider, and, when it names an owner, for the request's VirtualMachine (namespace and name) | `Rejected` (\*); the recorded owner is never named |
+| An operation holds the placement, and it is the request's `opID` when the request names one | `Rejected` (\*) |
 | The host's signed answer about that operation under its **active** enrolment (`TaskStatus`), asked for after the reading too: verified, from the request's host, at most 2 minutes old, signed under the residue report's enrolment and store, about that `op_id` | waits |
-| The host records the operation `OUTCOME_UNKNOWN`, for the request's VM uid and binding, with a kind and an attempt number | `Rejected`; for an `operation_release` of one it records `ACCEPTED` or `EXECUTING`, see [below](#left-over-operations) |
+| The host records the operation `OUTCOME_UNKNOWN`, for the request's VM uid and binding, with a kind and an attempt number | `Rejected` (\* without `opID`); for an `operation_release` of one it records `ACCEPTED` or `EXECUTING`, see [below](#left-over-operations) |
+
+(\*) Only on a snapshot read after the manager first found the VirtualMachine gone for this
+request. An older one may show the operation before the one that holds the placement now, so
+the request waits, not consumed, for a newer one: usually one to two minutes, and again after
+a manager restart. The manager compares its own clock with the snapshot's signed age, less the
+30 seconds a snapshot may take; the host's clock time is not used.
 
 The identity so read (`op_id`, binding, VM UID, kind, attempt number) goes into the host's
 `host_action` record, under the enrolment and the store that signed it, before anything is

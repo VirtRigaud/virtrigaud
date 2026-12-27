@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -492,6 +493,9 @@ func TestGoneVMOperation_Refusals(t *testing.T) {
 				op = tc.opID(g)
 			}
 			req := g.run(g.fileOp("rel", infrav1alpha1.ActionOperationRelease, op, nil))
+			g.requireWaiting(req, "judged again on a newer one")
+			g.now = g.now.Add(newerSnapshot)
+			req = g.reconcile(req)
 			g.requireRejected(req, tc.msg)
 			if tc.hidden != "" {
 				for _, c := range req.Status.Conditions {
@@ -503,6 +507,93 @@ func TestGoneVMOperation_Refusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newerSnapshot is how long after a request's first evaluation the fixture's
+// host reports a snapshot (5 seconds old) that was read after it.
+const newerSnapshot = PlacementResidueSnapshotTakeMax + 6*time.Second
+
+// The race of a request filed right after its operation began: the host's
+// residue snapshot is older than the operation, and shows the one before it,
+// or none, or the placement as it was recorded before. Nothing is consumed or
+// sent, and the request passes once a newer snapshot shows the operation, also
+// after a restart; when the newer one says the same, it is Rejected (guard
+// fencing-gone-op-snapshot-after-gone).
+func TestGoneVMOperation_SnapshotOlderThanTheOperation(t *testing.T) {
+	before := bytes.Repeat([]byte{0x0e}, 16)
+	stale := map[string]func(p *providerv1.ResiduePlacement){
+		"the operation before": func(p *providerv1.ResiduePlacement) { p.BusyOpId = before },
+		"no operation":         func(p *providerv1.ResiduePlacement) { p.BusyOpId = nil },
+		"no Provider":          func(p *providerv1.ResiduePlacement) { p.ProviderUid = "" },
+		"another owner":        func(p *providerv1.ResiduePlacement) { p.OwnerName = "other" },
+	}
+	for name, edit := range stale {
+		for _, named := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/named=%v", name, named), func(t *testing.T) {
+				g := newGoneOpFixture(t, true)
+				show := func(age time.Duration, edit func(*providerv1.ResiduePlacement)) {
+					g.host.set(func() {
+						g.host.editRes = func(a *PlacementResidueAnswer) {
+							a.Report.SnapshotAgeSeconds = uint32(age / time.Second)
+							if edit != nil {
+								edit(a.Report.Placements[0])
+							}
+						}
+					})
+				}
+				waits := func(req *infrav1alpha1.FencingRecoveryRequest) *infrav1alpha1.FencingRecoveryRequest {
+					t.Helper()
+					req = g.reconcile(req)
+					g.requireWaiting(req, "judged again on a newer one")
+					taken, _ := g.deliverOp()
+					require.False(t, taken)
+					return req
+				}
+				op := ""
+				if named {
+					op = hex.EncodeToString(g.host.createOp)
+				}
+				show(time.Minute, edit)
+				req := waits(g.run(g.fileOp("rel", infrav1alpha1.ActionOperationRelease, op, nil)))
+
+				// Dated after the first reading, but maybe read before it.
+				g.now = g.now.Add(time.Minute)
+				show(time.Minute-PlacementResidueSnapshotTakeMax, edit)
+				req = waits(req)
+
+				g.goneRestart()
+				g.settle()
+				req = waits(req)
+				g.now = g.now.Add(newerSnapshot)
+				show(5*time.Second, nil)
+				req = g.run(req)
+				requirePD(t, req, infrav1alpha1.PhaseExecuting, ReasonHostActionsPending)
+				taken, res := g.deliverOp()
+				require.True(t, taken)
+				assert.Equal(t, opstore.OperationAdminApplied, res.Outcome)
+			})
+		}
+	}
+	t.Run("the newer snapshot says the same", func(t *testing.T) {
+		g := newGoneOpFixture(t, true)
+		req := g.run(g.fileOp("rel", infrav1alpha1.ActionOperationRelease, hex.EncodeToString(before), nil))
+		g.requireWaiting(req, "judged again on a newer one")
+		g.now = g.now.Add(newerSnapshot)
+		req = g.reconcile(req)
+		g.requireRejected(req, "does not hold the placement on the host")
+		assert.NotContains(t, execCond(t, req).Message, "newer one")
+	})
+	// What the host answers now about an operation the request names is final
+	// whatever the snapshot's age.
+	t.Run("the named operation ended", func(t *testing.T) {
+		g := newGoneOpFixture(t, true)
+		g.host.set(func() {
+			g.host.editOp = func(a *PlacementOperationAnswer) {
+				a.State = providerv1.OperationRecordState_OPERATION_RECORD_STATE_COMPLETED
+			}
+		})
+		g.requireRejected(g.run(g.fileOp("rel", infrav1alpha1.ActionOperationRelease, hex.EncodeToString(g.host.createOp), nil)), "COMPLETED")
+	})
 }
 
 // The gone-VM form is refused while a VirtualMachine with the request's uid

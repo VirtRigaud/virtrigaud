@@ -47,6 +47,10 @@ const (
 	guardGoneOpSameEnrolment mutationGuard = "fencing-gone-op-same-enrolment"
 	// guardGoneOpSameStore: the answers name one operation store.
 	guardGoneOpSameStore mutationGuard = "fencing-gone-op-same-store"
+	// guardGoneOpSnapshotAfterGone: what a residue snapshot says ends a
+	// request only when it was read after the manager found the request's
+	// VirtualMachine gone.
+	guardGoneOpSnapshotAfterGone mutationGuard = "fencing-gone-op-snapshot-after-gone"
 	// guardGoneOpIdentity: the answer is about the op_id asked, recorded
 	// for the request's VM uid and binding.
 	guardGoneOpIdentity mutationGuard = "fencing-gone-op-identity"
@@ -104,7 +108,7 @@ const (
 // goneOpMutationGuards lists the guards declared in this file.
 func goneOpMutationGuards() []mutationGuard {
 	return []mutationGuard{guardGoneOpVMGone, guardGoneOpVerified, guardGoneOpHost, guardGoneOpFresh, guardGoneOpResidueMeasured,
-		guardGoneOpProvider, guardGoneOpOwner, guardGoneOpBusy, guardGoneOpSameEnrolment, guardGoneOpSameStore, guardGoneOpIdentity,
+		guardGoneOpProvider, guardGoneOpOwner, guardGoneOpBusy, guardGoneOpSameEnrolment, guardGoneOpSameStore, guardGoneOpSnapshotAfterGone, guardGoneOpIdentity,
 		guardGoneOpOutcomeUnknown, guardGoneOpRecordFromAnswers, guardPlacementReleasedProof, guardGoneOpRecordAnswers,
 		guardPlacementRecordReleased, guardPlacementSettlesDirty, guardStoppedOpNamed, guardStoppedAgentAPI, guardStoppedInherited,
 		guardStoppedRecordAttached, guardStoppedVMGoneAtSend, guardStoppedNotAfterAtSend, guardPlacementStrandedEnds,

@@ -26,6 +26,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/controller"
+	"github.com/projectbeskar/virtrigaud/internal/fencing"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -46,4 +47,10 @@ func TestForceDeleteBoundsCoverTheStepDeadlines(t *testing.T) {
 	assert.GreaterOrEqual(t, controller.ForceReleaseCap, 2*create, "a Create with the default image cap (%s)", create)
 	assert.GreaterOrEqual(t, controller.ForceReleaseCap, deadlines(2_000_000_000_000)[providerv1.OperationKind_OPERATION_KIND_CREATE],
 		"a Create with an image cap of 2 TB")
+}
+
+// The manager takes a residue snapshot's content to be at most this much older
+// than the snapshot's date.
+func TestResidueSnapshotTakeMax(t *testing.T) {
+	assert.GreaterOrEqual(t, fencing.PlacementResidueSnapshotTakeMax, residueTimeout)
 }

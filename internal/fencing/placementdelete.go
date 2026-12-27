@@ -118,6 +118,10 @@ const (
 	// residue report was made from (the Host's HostResidue condition goes
 	// stale at the same age).
 	PlacementResidueSnapshotMaxAge = 3 * time.Minute
+	// PlacementResidueSnapshotTakeMax bounds how long the per-host agent
+	// takes for one residue snapshot, which it dates when it is done: what
+	// the snapshot says was read at most this long before its date.
+	PlacementResidueSnapshotTakeMax = 30 * time.Second
 	// placementDeleteRequeue is how soon an approved placement_delete is
 	// judged again.
 	placementDeleteRequeue = 30 * time.Second

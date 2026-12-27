@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-27 22:00] - Recovery requests: no final verdict on an old snapshot, and two corrected messages (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/fencing/hostaction_operation_gone.go`: an approved `operation_release` or `operation_reinspect` of a deleted VM's operation is no longer `Rejected` for good because the host's residue snapshot was older than the operation. Until a snapshot read after the manager found the VM gone says the same, the request waits; nothing is consumed or sent.
+- `internal/fencing/claimrelease_executor.go`: a waiting `claim_release` said that nothing removes the placement from its host. It now names `placement_delete` when the host still holds the placement, and says when there is nothing to delete.
+- `internal/controller/virtualmachine_force_executing.go`: the `OperationStillExecuting` message said that an attempt "was delivered" when it was only sent. It now says whether the host's receipt is recorded. When a VM is released does not change.
+
+### Changed
+- `docs/fencing-recovery-requests.md`, `docs/network-address-claims.md`, `docs/operation-grants-manager.md`: the same.
+
+### Why
+A request filed seconds after its operation began lost its approvals although it was valid, and two messages told operators something that was not so.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-27 21:00] - Lab scripts for a bundle host; what a nested run showed
 **Author:** @wrkode (William Rizzo)
 
