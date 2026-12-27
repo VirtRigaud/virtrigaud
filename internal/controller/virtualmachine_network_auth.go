@@ -630,11 +630,6 @@ func (r *VirtualMachineReconciler) redeliveryNetworkGate(ctx context.Context, vm
 	if c := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReady); c == nil || c.Reason != reason || c.Message != msg {
 		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
 	}
-	if reason != k8s.ReasonNetworkClaimStoreUnavailable {
-		// Nothing of the Create is at the host by its own signed word, and
-		// the manager does not deliver it again.
-		forceHoldOf(ctx).setDefinite()
-	}
 	return stepHeld, r.holdOperation(ctx, vm, reason, msg, operationHoldRecheckInterval), true, nil
 }
 
@@ -660,6 +655,11 @@ func (r *VirtualMachineReconciler) storedNetworkRefusal(ctx context.Context, vm 
 		return networkGate{}, "", "", false, nil
 	}
 	networks, err := r.vmNetworkAttachments(ctx, vm)
+	if apierrors.IsNotFound(err) && !vm.DeletionTimestamp.IsZero() {
+		// Deleted with its VM, as usual: held with a message, not an error
+		// on every reconcile.
+		return networkGate{}, k8s.ReasonNetworkNotSupported, "a VMNetworkAttachment of the VM does not exist", true, nil
+	}
 	if err != nil {
 		return networkGate{}, "", "", false, err
 	}
@@ -724,12 +724,6 @@ func (r *VirtualMachineReconciler) adoptionNetworkGate(ctx context.Context, vm *
 		c.Message != msg {
 		r.recordEvent(vm, corev1.EventTypeWarning, reason, msg)
 	}
-	if reason == k8s.ReasonNetworkClaimStoreUnavailable {
-		// The claims could not be read: the next read may authorise it.
-		forceHoldOf(ctx).setTransient()
-	} else {
-		forceHoldOf(ctx).setDefinite()
-	}
 	return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msg, operationHoldRecheckInterval), true, nil
 }
 
@@ -792,7 +786,7 @@ func (r *VirtualMachineReconciler) waitForHostNetworkReport(ctx context.Context,
 	log.FromContext(ctx).Info("Not delivering the attempt yet: its host has no current verified network report",
 		"kind", a.Kind, "attempt", a.Attempt, "host", a.HostID)
 	msg := fmt.Sprintf(msgNetworkHostReportPending, a.Kind, a.Attempt, a.HostID, g.decision.Message) +
-		forceHoldOf(ctx).note(ctx, vm, k8s.ReasonWaitingForHostReport)
+		forceHoldOf(ctx).note(ctx, vm)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonWaitingForHostReport, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return stepHeld, ctrl.Result{RequeueAfter: networkHostRetryInterval}

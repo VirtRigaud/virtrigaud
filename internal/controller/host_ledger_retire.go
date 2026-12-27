@@ -356,12 +356,14 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 		return attemptDecision{step: stepWaiting, res: r.operationInProgress(ctx, vm, a, operationPollInterval)}
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:
 		h.holdQuarantined(ctx, ia.providerCR, a.HostID, va.Position.StoreID)
+		forceHoldOf(ctx).settle(evidenceSignedQuarantine)
 		return held(r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msgRetireQuarantined+operationHoldRecovery,
 			operationHoldRecheckInterval))
 	}
 	switch reason := au.GetOutcomeReason(); reason {
 	case hostidentity.AuthorityReasonOpTraceFound:
 		h.holdQuarantined(ctx, ia.providerCR, a.HostID, va.Position.StoreID)
+		forceHoldOf(ctx).settle(evidenceSignedQuarantine)
 		return held(r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msgRetireQuarantined+operationHoldRecovery,
 			operationHoldRecheckInterval))
 	case hostidentity.AuthorityReasonStaleAttestation:
@@ -491,6 +493,7 @@ func (r *VirtualMachineReconciler) storeLost(ctx context.Context, vm *infravirtr
 	if err != nil || !rec.Archived {
 		return attemptDecision{}, false
 	}
+	forceHoldOf(ctx).settle(evidenceStoreReplaced)
 	return held(r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(
 		"%s attempt %d was prepared under a store of host %s that a new store replaced (%s): what it did there can never be "+
 			"learned, so it is neither re-sent nor retired; %s", a.Kind, a.Attempt, a.HostID, outcomeStoreLost, operationHoldRecovery),

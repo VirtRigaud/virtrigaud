@@ -19,17 +19,21 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // What a reconcile of a force-deleted VM reports to decideForceDelete, end to
@@ -149,11 +153,11 @@ func TestForceDelete_CreateDeliveredAgainIsNotGivenUp(t *testing.T) {
 	assert.True(t, vmGone(t, r))
 }
 
-// The Create a deletion waits for ends dirty. Where its host takes a Delete of
-// the VM all the same, the signed Delete is sent, as for a plain delete;
-// otherwise the force-delete releases the VM at once.
+// The Create a deletion waits for ends dirty, for any reason: the signed Delete
+// is sent, as when the Create had ended before the deletion. The host decides
+// whether it takes it.
 func TestForceDelete_CreateEndsDirty(t *testing.T) {
-	for reason, deletes := range map[string]int{operationOutcomeNotPerformed: 1, "effect_error": 0} {
+	for _, reason := range []string{operationOutcomeNotPerformed, "effect_error"} {
 		t.Run(reason, func(t *testing.T) {
 			stub := runningStub(contracts.OperationKindCreate, contracts.OperationKindDelete)
 			r, req := identityFixture(t, stub)
@@ -166,11 +170,6 @@ func TestForceDelete_CreateEndsDirty(t *testing.T) {
 				return contracts.TaskStatus{Outcome: contracts.TaskOutcomeRunning}, nil
 			}
 			res := reconcileN(t, r, req, 1)
-			if deletes == 0 {
-				assert.True(t, vmGone(t, r))
-				assert.Zero(t, countKind(stub, contracts.OperationKindDelete))
-				return
-			}
 			require.False(t, vmGone(t, r))
 			assert.True(t, res.Requeue || res.RequeueAfter <= time.Second, "the Delete follows at once") //nolint:staticcheck // the controller returns Requeue
 			reconcileN(t, r, req, 1)
@@ -240,35 +239,363 @@ func TestForceDelete_UnreadableClaimsAreNoRefusal(t *testing.T) {
 		waitsUntil(t, r, req, time.Hour+ForceReleaseDeleteAfter)
 		assert.Equal(t, 1, countKind(stub, contracts.OperationKindCreate), "never delivered again")
 	})
-	t.Run("a refusal releases at once", func(t *testing.T) {
-		r, stub, req := adoptionCatalogueWorld(t)
-		stub.onSend = runningStub(contracts.OperationKindCreate).onSend
-		stub.onTask = runningStub().onTask
-		reconcileN(t, r, req, 2)
+	t.Run("an entry that changed", func(t *testing.T) {
+		r, stub, req := createHeldWorld(t)
 		forget(stub)
 		setAdoptionCatalogue(t, r, adoptionEntryDef(9000))
 		markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
-		reconcileN(t, r, req, 1)
-		assert.True(t, vmGone(t, r), "the host holds nothing of it, and it is not delivered again")
+		reconcileN(t, r, req, 2)
+		require.False(t, vmGone(t, r), "the entry may change back")
+		waitsUntil(t, r, req, ForceReleaseDeleteAfter)
 	})
 }
 
-// What the manager is not set up for does not change by waiting.
-func TestForceDelete_MissingSetupReleasesAtOnce(t *testing.T) {
-	for name, remove := range map[string]func(r *VirtualMachineReconciler){
-		"no enrolment of the host":  func(r *VirtualMachineReconciler) { r.HostAnswers.Trust = &staticTrust{} },
-		"no source of host answers": func(r *VirtualMachineReconciler) { r.HostAnswers = nil },
+// createHeldWorld is adoptionCatalogueWorld with the VM's Create running on its
+// host.
+func createHeldWorld(t *testing.T) (*VirtualMachineReconciler, *identityStub, ctrl.Request) {
+	t.Helper()
+	r, stub, req := adoptionCatalogueWorld(t)
+	stub.onSend = runningStub(contracts.OperationKindCreate).onSend
+	stub.onTask = runningStub().onTask
+	reconcileN(t, r, req, 2)
+	require.Equal(t, 1, countKind(stub, contracts.OperationKindCreate))
+	return r, stub, req
+}
+
+// waits checks that the VM is kept, that its condition says when the
+// force-delete is honoured, or why not yet, and that a second reconcile writes
+// nothing.
+func waits(t *testing.T, r *VirtualMachineReconciler, req ctrl.Request) {
+	t.Helper()
+	reconcileN(t, r, req, 1)
+	require.False(t, vmGone(t, r))
+	vm := idVM(t, r)
+	require.Contains(t, readyMsg(vm), forceDeleteAnnotation+"=true is set")
+	reconcileN(t, r, req, 1)
+	require.False(t, vmGone(t, r))
+	assert.Equal(t, vm.ResourceVersion, idVM(t, r).ResourceVersion, "an unchanged wait writes nothing: %s: %s", readyReason(vm), readyMsg(vm))
+}
+
+// A setting of the manager or the Provider may come back with the next rollout.
+func TestForceDelete_MissingSetupWaits(t *testing.T) {
+	for name, remove := range map[string]func(r *VirtualMachineReconciler, stub *identityStub) (restore func()){
+		"no enrolment of the host": func(r *VirtualMachineReconciler, _ *identityStub) func() {
+			was := r.HostAnswers.Trust
+			r.HostAnswers.Trust = &staticTrust{}
+			return func() { r.HostAnswers.Trust = was }
+		},
+		"no source of host answers": func(r *VirtualMachineReconciler, _ *identityStub) func() {
+			was := r.HostAnswers
+			r.HostAnswers = nil
+			return func() { r.HostAnswers = was }
+		},
+		"no signer": func(r *VirtualMachineReconciler, _ *identityStub) func() {
+			was := r.OperationIntentAuth
+			r.OperationIntentAuth = nil
+			return func() { r.OperationIntentAuth = was }
+		},
+		"capabilities without operation identity": func(_ *VirtualMachineReconciler, stub *identityStub) func() {
+			stub.caps.SupportsOperationIdentity = false
+			return func() { stub.caps.SupportsOperationIdentity = true }
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stub := newIdentityStub()
 			r, req := createdIdentityVM(t, stub)
 			hostAnswers(t, r)
-			remove(r)
+			restore := remove(r, stub)
 			markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
-			reconcileN(t, r, req, 1)
+			waits(t, r, req)
+			restore()
+			reconcileN(t, r, req, 2)
 			assert.True(t, vmGone(t, r))
+			assert.Equal(t, 1, countKind(stub, contracts.OperationKindDelete), "with its Delete")
 		})
 	}
+	t.Run("while a Create runs", func(t *testing.T) {
+		r, stub, req := deletingWorld(t, contracts.OperationKindCreate)
+		stub.caps.SupportsOperationIdentity = false
+		waits(t, r, req)
+		waitsUntil(t, r, req, ForceReleaseCap)
+	})
+}
+
+// The Provider refuses the first delivery of the Delete without a signature.
+func TestForceDelete_UnsignedRefusalWaits(t *testing.T) {
+	stub := newIdentityStub()
+	r, req := createdIdentityVM(t, stub)
+	hostAnswers(t, r)
+	stub.onSend = func(contracts.PreparedOperation) (contracts.OperationAnswer, error) {
+		return contracts.OperationAnswer{}, providerErr(codes.FailedPrecondition, contracts.ProviderMismatchReason)
+	}
+	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+	waits(t, r, req)
+	require.Equal(t, k8s.ReasonOperationProviderMismatch, readyReason(idVM(t, r)))
+	stub.onSend = nil
+	reconcileN(t, r, req, 2)
+	assert.True(t, vmGone(t, r), "deleted once the Provider takes it")
+}
+
+// The wait for the host's network report began before an outage of the manager
+// longer than its bound, so the new process holds the Create as outcome unknown
+// at once.
+func TestForceDelete_HostReportWaitAcrossAnOutage(t *testing.T) {
+	const outage = 70 * time.Minute
+	for _, mode := range []string{"adoption", "redelivery"} {
+		t.Run(mode, func(t *testing.T) {
+			r, stub, req := createAdoptionWorld(t)
+			if mode == "redelivery" {
+				forget(stub)
+				r.HostAnswers.Fencing = nil
+			}
+			setHostAgentAPI(t, r, 0, time.Time{})
+			reconcileN(t, r, req, 1)
+			markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+			setClock(r, outage)
+			fencing := r.HostAnswers.Fencing
+			r = newProcessOf(r)
+			if mode == "adoption" {
+				r.HostAnswers.Fencing = fencing
+				pendAdoption(t, r, stub, findAttempt(idVM(t, r), contracts.OperationKindCreate).OpID)
+			}
+			waits(t, r, req)
+			require.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(idVM(t, r)))
+			if mode == "redelivery" {
+				waitsUntil(t, r, req, outage+ForceReleaseDeleteAfter)
+			} else {
+				waitsUntil(t, r, req, ForceReleaseCap)
+			}
+			assert.Equal(t, 1, countKind(stub, contracts.OperationKindCreate), "never delivered again")
+		})
+	}
+}
+
+// One verified report of the host without the VM's entry, and the VM's network
+// attachment deleted with it: neither says anything about the Create the host
+// holds or lost.
+func TestForceDelete_NetworkRefusalWaits(t *testing.T) {
+	for name, refuse := range map[string]func(t *testing.T, r *VirtualMachineReconciler){
+		"entry missing in one report": func(t *testing.T, r *VirtualMachineReconciler) {
+			setHostConditions(t, r, func(h *infravirtrigaudiov1beta1.Host) { h.Status.ReportedLabels = nil })
+		},
+		"attachment deleted": func(t *testing.T, r *VirtualMachineReconciler) {
+			require.NoError(t, r.Delete(context.Background(), &infravirtrigaudiov1beta1.VMNetworkAttachment{
+				ObjectMeta: metav1.ObjectMeta{Name: "infra-net", Namespace: clusteredNS}}))
+		},
+	} {
+		t.Run(name+"/adoption", func(t *testing.T) {
+			r, stub, req := createAdoptionWorld(t)
+			markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+			refuse(t, r)
+			waits(t, r, req)
+			require.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(idVM(t, r)))
+			waitsUntil(t, r, req, ForceReleaseCap)
+			assert.Equal(t, 1, countKind(stub, contracts.OperationKindCreate), "never adopted")
+		})
+		t.Run(name+"/redelivery", func(t *testing.T) {
+			r, stub, req := createHeldWorld(t)
+			forget(stub)
+			markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+			refuse(t, r)
+			waits(t, r, req)
+			waitsUntil(t, r, req, ForceReleaseDeleteAfter)
+			assert.Equal(t, 1, countKind(stub, contracts.OperationKindCreate), "never delivered again")
+		})
+	}
+}
+
+// The host keeps asking for the request of a Delete it accepted: the manager
+// stops delivering it after about ten minutes, which says nothing about the
+// host. The Delete keeps its bound.
+func TestForceDelete_SpentRedeliveryKeepsTheBound(t *testing.T) {
+	r, stub, _ := deletingWorld(t, contracts.OperationKindDelete)
+	ctx := context.Background()
+	vm := idVM(t, r)
+	a, prov := findAttempt(vm, contracts.OperationKindDelete), providerOf(t, r)
+	prepared, _, err := r.loadIntent(ctx, vm, a.OpID, prov.Namespace)
+	require.NoError(t, err)
+	fctx := withForceHold(ctx, r.newForceHold(vm, prov, a.HostID, true))
+	ia := identityAttempt{providerCR: prov, sender: stub, reader: stub, result: &attemptResult{}, force: true}
+	poll := awaitingPoll(providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING, true)
+	for i := range 19 {
+		setClock(r, time.Duration(i)*time.Minute)
+		step, res, _, err := r.redeliverAwaiting(fctx, vm, ia, a, prepared, poll, false, false)
+		require.NoError(t, err)
+		_, err = r.forceHeld(fctx, vm, a.Kind, step, res, nil)
+		require.NoError(t, err)
+		require.False(t, vmGone(t, r), "after %d minutes", i)
+	}
+	require.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(idVM(t, r)), "the re-send cap is spent")
+	setClock(r, ForceReleaseDeleteAfter+time.Second)
+	_, err = r.forceHeld(fctx, idVM(t, r), a.Kind, stepHeld, ctrl.Result{}, nil)
+	require.NoError(t, err)
+	assert.True(t, vmGone(t, r))
+}
+
+// A Create recorded not performed, whose host does not confirm that now.
+func TestForceDelete_NotPerformedMissedPoll(t *testing.T) {
+	stub := runningStub(contracts.OperationKindCreate)
+	stub.onTask = func(string) (contracts.TaskStatus, error) {
+		return contracts.TaskStatus{Outcome: contracts.TaskOutcomeFailedClean, IsCompleted: true}, nil
+	}
+	world := func(t *testing.T) (*VirtualMachineReconciler, ctrl.Request) {
+		stub.signed = nil
+		r, req := identityFixture(t, stub)
+		reconcileN(t, r, req, 1)
+		hostAnswers(t, r)
+		markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+		stub.signed.unsigned = true
+		waits(t, r, req)
+		return r, req
+	}
+	t.Run("confirmed", func(t *testing.T) {
+		r, req := world(t)
+		rec := record.NewFakeRecorder(10)
+		r.Recorder = rec
+		stub.signed.unsigned = false
+		reconcileN(t, r, req, 1)
+		assert.True(t, vmGone(t, r))
+		assert.Zero(t, countPrefixed(eventsOf(rec.Events), "Warning "+eventReasonVMLeftOnHypervisor), "nothing is left")
+	})
+	t.Run("never confirmed", func(t *testing.T) {
+		r, req := world(t)
+		waitsUntil(t, r, req, ForceReleaseDeleteAfter)
+	})
+}
+
+// A Delete recorded Succeeded, whose host does not confirm it now.
+func TestForceDelete_SucceededDeleteNotConfirmed(t *testing.T) {
+	r, stub, req := deletingWorld(t, contracts.OperationKindDelete)
+	stub.onTask = nil
+	r.operationCrashHook = func(_ context.Context, p operationCrashPoint) bool { return p == crashAfterTerminal }
+	_, err := r.Reconcile(context.Background(), req)
+	require.ErrorIs(t, err, errOperationCrashed)
+	r.operationCrashHook = nil
+	stub.signed.unsigned = true
+	waits(t, r, req)
+	waitsUntil(t, r, req, ForceReleaseDeleteAfter)
+}
+
+// A force-delete set on an old plain deletion whose Delete was never sent: the
+// Delete gets its whole bound from then, unless the host is long silent.
+func TestForceDelete_LateForceGivesTheDeleteItsChance(t *testing.T) {
+	const late = time.Hour
+	world := func(t *testing.T) (*VirtualMachineReconciler, *identityStub, ctrl.Request) {
+		stub := newIdentityStub()
+		r, req := createdIdentityVM(t, stub)
+		hostAnswers(t, r)
+		r.HostAnswers.Now = func() time.Time { return time.Now().Add(late + time.Hour) } // no answer is recent enough
+		markDeleted(t, r, nil)
+		reconcileN(t, r, req, 1)
+		setClock(r, late)
+		reconcileN(t, r, req, 1)
+		setForce(t, r)
+		reconcileN(t, r, req, 1)
+		require.False(t, vmGone(t, r))
+		require.Zero(t, countKind(stub, contracts.OperationKindDelete))
+		return r, stub, req
+	}
+	t.Run("the Delete can be sent", func(t *testing.T) {
+		r, stub, req := world(t)
+		r.HostAnswers.Now, r.clock = nil, nil
+		reconcileN(t, r, req, 2)
+		assert.Equal(t, 1, countKind(stub, contracts.OperationKindDelete))
+		assert.True(t, vmGone(t, r))
+	})
+	t.Run("it never can", func(t *testing.T) {
+		r, _, req := world(t)
+		waitsUntil(t, r, req, late+ForceReleaseDeleteAfter)
+	})
+	t.Run("the host is long silent", func(t *testing.T) {
+		r, _, req := world(t)
+		hostSilent(t, r, time.Now().Add(-time.Hour))
+		waitsUntil(t, r, req, late+forceWatch)
+	})
+}
+
+// The Provider is gone, or no longer granted: that may pass.
+func TestForceDelete_ProviderGoneWaits(t *testing.T) {
+	r, _, req := deletingWorld(t, contracts.OperationKindCreate)
+	require.NoError(t, r.Delete(context.Background(), providerOf(t, r)))
+	waits(t, r, req)
+	waitsUntil(t, r, req, ForceReleaseCap)
+}
+
+// What makes a host silent for good, and what does not: only a Host that is
+// revoked, or being deleted with its enrolment gone, releases at once.
+func TestForceDelete_HostGoneForGood(t *testing.T) {
+	for name, tc := range map[string]struct {
+		revoked, deleting bool
+		trust             HostTrustSource
+		gone              bool
+	}{
+		"revoked":                              {revoked: true, trust: &staticTrust{}, gone: true},
+		"deleting, enrolment gone":             {deleting: true, trust: &staticTrust{}, gone: true},
+		"deleting, enrolment not readable":     {deleting: true, trust: unreadableTrust{}},
+		"not deleting, enrolment gone":         {trust: &staticTrust{}},
+		"not deleting, enrolment not readable": {trust: unreadableTrust{}},
+	} {
+		for _, sent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/delete sent %v", name, sent), func(t *testing.T) {
+				stub := runningStub(contracts.OperationKindDelete)
+				r, req := createdIdentityVM(t, stub)
+				hostAnswers(t, r)
+				if sent {
+					markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+					reconcileN(t, r, req, 1)
+				}
+				h := getGateHost(t, r)
+				h.Finalizers, h.Spec.Revoked = []string{infravirtrigaudiov1beta1.HostInUseFinalizer}, tc.revoked
+				require.NoError(t, r.Update(context.Background(), h))
+				if tc.deleting {
+					require.NoError(t, r.Delete(context.Background(), h))
+				}
+				r.HostAnswers.Trust = tc.trust
+				if !sent {
+					markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+				}
+				if tc.gone {
+					reconcileN(t, r, req, 1)
+					assert.True(t, vmGone(t, r))
+					return
+				}
+				waits(t, r, req)
+				waitsUntil(t, r, req, ForceReleaseDeleteAfter)
+			})
+		}
+	}
+}
+
+// Only a component reported unhealthy shortens the wait for a Create.
+func TestForceDelete_OtherComponentReasonsDoNotShorten(t *testing.T) {
+	r, _, req := deletingWorld(t, contracts.OperationKindCreate)
+	setHostConditions(t, r, func(h *infravirtrigaudiov1beta1.Host) {
+		hostCond(h, infravirtrigaudiov1beta1.HostConditionComponentsReady, metav1.ConditionFalse,
+			infravirtrigaudiov1beta1.HostReasonComponentsDigestNotAllowListed)
+	})
+	setClock(r, time.Hour)
+	reconcileN(t, r, req, 1)
+	require.False(t, vmGone(t, r))
+	waitsUntil(t, r, req, ForceReleaseCap)
+}
+
+// A host that answers NO_RECORD right after every delivery says nothing: each
+// delivery may still arrive.
+func TestForceDelete_NoRecordRightAfterADelivery(t *testing.T) {
+	r, stub, req := deletingWorld(t, contracts.OperationKindCreate)
+	accept := stub.onSend
+	stub.onSend = func(p contracts.PreparedOperation) (contracts.OperationAnswer, error) {
+		_, _ = accept(p)
+		return contracts.OperationAnswer{}, errors.New("lost")
+	}
+	forget(stub)
+	for i := range 40 {
+		setClock(r, time.Duration(i)*time.Minute)
+		reconcileN(t, r, req, 1)
+		require.False(t, vmGone(t, r), "after %d minutes", i)
+	}
+	a := findAttempt(idVM(t, r), contracts.OperationKindCreate)
+	assert.Zero(t, r.attemptAnswers.of(a.OpID).noRecordSince)
 }
 
 // The bound of a Delete that is not performed also ends its backoff.
@@ -330,8 +657,9 @@ func TestForceDelete_HostObjectGone(t *testing.T) {
 }
 
 // A Host being deleted is not asked any more, so its conditions stay True. It
-// counts as silent from its deletion. With an unavailable Provider and a host
-// in fencing mode, nothing else would ever end the wait.
+// counts as silent from its deletion, while it is not known that its enrolment
+// is gone. With an unavailable Provider and a host in fencing mode, nothing else
+// would ever end the wait. So does a Host that no longer exists.
 func TestForceDelete_HostBeingDeleted(t *testing.T) {
 	for _, gone := range []bool{false, true} {
 		r, stub, req := deletingWorld(t, contracts.OperationKindCreate)
@@ -341,7 +669,10 @@ func TestForceDelete_HostBeingDeleted(t *testing.T) {
 			require.NoError(t, r.Update(context.Background(), h))
 		}
 		r.HostAnswers.Fencing = &fakeFencingAuthority{}
-		r.HostAnswers.Trust = &staticTrust{} // its enrolment is removed
+		r.HostAnswers.Trust = unreadableTrust{}
+		if gone {
+			r.HostAnswers.Trust = &staticTrust{} // its enrolment is removed
+		}
 		stub.capsErr = errors.New("connection refused")
 		reconcileN(t, r, req, 1)
 		require.False(t, vmGone(t, r))

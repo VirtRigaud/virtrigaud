@@ -20,6 +20,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -175,63 +176,76 @@ func TestForceDelete_AnswerOutsideTheSessionDoesNotRelease(t *testing.T) {
 func TestDelete_NewTermAdoptsBeforeTheDelete(t *testing.T) {
 	for name, annotations := range map[string]map[string]string{"plain": nil, "force": {forceDeleteAnnotation: "true"}} {
 		for _, kind := range []contracts.OperationKind{contracts.OperationKindCreate, contracts.OperationKindPowerOn, contracts.OperationKindDelete} {
-			t.Run(name+"/"+string(kind), func(t *testing.T) {
-				e := newFencingRunEnv(t)
-				ctx := context.Background()
-				a := e.park(t, kind, annotations)
-				e.newTerm(t)
-				e.auth.dropMarks.Store(false)
-				// The agent runs to its end whatever it starts, now or later.
-				stop, stopped := make(chan struct{}), make(chan struct{})
-				go func() {
-					defer close(stopped)
-					for {
-						select {
-						case <-stop:
-							return
-						case <-time.After(50 * time.Millisecond):
-							_ = e.tg.FinishTasks()
+			for _, missed := range []bool{false, true} {
+				if missed && kind != contracts.OperationKindPowerOn {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/%s/missed answer before %v", name, kind, missed), func(t *testing.T) {
+					e := newFencingRunEnv(t)
+					ctx := context.Background()
+					a := e.park(t, kind, annotations)
+					if missed {
+						// The old manager missed an answer while the host held it:
+						// superseding it then would leave it to nobody.
+						e.r.HostAnswers.updateLedger(e.provider, agentHost, func(st *hostLedgerState) { st.ready = false })
+						_, err := e.r.Reconcile(ctx, e.req)
+						require.NoError(t, err)
+						require.NotNil(t, inFlightAttempt(e.vm(t)))
+					}
+					e.newTerm(t)
+					e.auth.dropMarks.Store(false)
+					// The agent runs to its end whatever it starts, now or later.
+					stop, stopped := make(chan struct{}), make(chan struct{})
+					go func() {
+						defer close(stopped)
+						for {
+							select {
+							case <-stop:
+								return
+							case <-time.After(50 * time.Millisecond):
+								_ = e.tg.FinishTasks()
+							}
 						}
-					}
-				}()
-				defer func() { close(stop); <-stopped }()
+					}()
+					defer func() { close(stop); <-stopped }()
 
-				deleted := ""
-				for i := 0; i < 150 && e.vm(t) != nil; i++ {
-					// The backoff of a Delete refused while the operation
-					// still runs passes; no force-delete bound does.
-					skew := time.Duration(i) * 5 * time.Second
-					e.r.clock = func() time.Time { return time.Now().Add(skew) }
-					uncovered := e.r.forceTermWait(ctx, e.provider, a)
-					_, err := e.r.Reconcile(ctx, e.req)
+					deleted := ""
+					for i := 0; i < 150 && e.vm(t) != nil; i++ {
+						// The backoff of a Delete refused while the operation
+						// still runs passes; no force-delete bound does.
+						skew := time.Duration(i) * 5 * time.Second
+						e.r.clock = func() time.Time { return time.Now().Add(skew) }
+						uncovered := e.r.termOf(ctx, e.provider, a).wait
+						_, err := e.r.Reconcile(ctx, e.req)
+						require.NoError(t, err)
+						vm := e.vm(t)
+						if vm == nil {
+							break
+						}
+						if got := findAttempt(vm, kind); uncovered != "" && got.OpID == a.OpID {
+							require.NotEqual(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded, got.Outcome, "before the takeover")
+						}
+						if d := findAttempt(vm, contracts.OperationKindDelete); d != nil {
+							deleted = d.OpID
+						}
+						e.r.HostAnswers.DriveHostLedger(ctx, e.provider, e.cli, agentHost)
+						// Slower than the Provider's limit of host answers.
+						time.Sleep(200 * time.Millisecond)
+					}
+					if vm := e.vm(t); vm != nil {
+						t.Fatalf("still held: %s; attempts %+v", readyMsg(vm), vm.Status.OperationAttempts)
+					}
+					require.NotEmpty(t, deleted, "a Delete was sent")
+					effects, err := e.host.Effects()
 					require.NoError(t, err)
-					vm := e.vm(t)
-					if vm == nil {
-						break
+					ran := map[string]bool{}
+					for _, ef := range effects {
+						ran[ef.OpID] = true
 					}
-					if got := findAttempt(vm, kind); uncovered != "" && got.OpID == a.OpID {
-						require.NotEqual(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeSuperseded, got.Outcome, "before the takeover")
-					}
-					if d := findAttempt(vm, contracts.OperationKindDelete); d != nil {
-						deleted = d.OpID
-					}
-					e.r.HostAnswers.DriveHostLedger(ctx, e.provider, e.cli, agentHost)
-					// Slower than the Provider's limit of host answers.
-					time.Sleep(200 * time.Millisecond)
-				}
-				if vm := e.vm(t); vm != nil {
-					t.Fatalf("still held: %s; attempts %+v", readyMsg(vm), vm.Status.OperationAttempts)
-				}
-				require.NotEmpty(t, deleted, "a Delete was sent")
-				effects, err := e.host.Effects()
-				require.NoError(t, err)
-				ran := map[string]bool{}
-				for _, ef := range effects {
-					ran[ef.OpID] = true
-				}
-				assert.True(t, ran[a.OpID], "the operation ran once adopted: %+v", effects)
-				assert.True(t, ran[deleted], "the Delete ran at the host: %+v", effects)
-			})
+					assert.True(t, ran[a.OpID], "the operation ran once adopted: %+v", effects)
+					assert.True(t, ran[deleted], "the Delete ran at the host: %+v", effects)
+				})
+			}
 		}
 	}
 }

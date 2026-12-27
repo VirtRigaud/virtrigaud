@@ -105,10 +105,6 @@ func (r *VirtualMachineReconciler) grantEnrolment(ctx context.Context, vm *infra
 			operationHoldRecheckInterval), false
 	case err != nil:
 		log.FromContext(ctx).Info("No operation-identity enrolment for the host; nothing is sent", "host", host, "error", err.Error())
-		if errors.Is(err, operation.ErrNoEnrolment) {
-			// The host has none; any other error may pass.
-			forceHoldOf(ctx).setDefinite()
-		}
 		return operation.Enrolment{}, stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationEnrolmentUnavailable,
 			fmt.Sprintf("no operation-identity enrolment is configured for host %s; nothing is sent", host), operationHoldRecheckInterval), false
 	}
@@ -307,6 +303,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 	ctxState := poll.v.Context.GetAgentState()
 	if !poll.v.Ready() {
 		if ctxState == providerv1.AgentState_AGENT_STATE_QUARANTINED {
+			forceHoldOf(ctx).settle(evidenceSignedQuarantine)
 			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(
 				"the host's agent is quarantined (%s): nothing it answers is definite; %s", poll.v.Context.GetStateReason(),
 				operationHoldRecovery), operationHoldRecheckInterval), nil
@@ -321,6 +318,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 	}
 	switch st := poll.state(); st {
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING:
+		forceHoldOf(ctx).setRunning()
 		if !pre && r.HostAnswers.adoptionPending(ia.providerCR, a.HostID, a.OpID) && networkRefusedCreate(ia, a) {
 			// Adopting it would resume a Create the VM's network
 			// attachments now refuse: it is not delivered again.
@@ -364,7 +362,10 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		if step, res, done, err := r.redeliverAwaiting(ctx, vm, ia, cur, prepared, poll, pre, sent); done || err != nil {
 			return step, res, err
 		}
-		if r.runningPastDeadline(cur) {
+		if r.runningPastDeadline(cur) && (vm.DeletionTimestamp.IsZero() || !r.termOf(ctx, ia.providerCR, cur).fencing) {
+			// On a host in fencing mode a running operation is never
+			// superseded by the VM's Delete (supersedeNow): it is reported as
+			// running.
 			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(
 				"%s attempt %d has been reported running for more than %s; its outcome is treated as unknown (it is still asked "+
 					"about, and a Delete of the VM supersedes it); %s", a.Kind, a.Attempt, sentAttemptDeadline, operationHoldRecovery),
@@ -373,11 +374,6 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		return stepWaiting, r.operationExecuting(ctx, vm, ia, cur), nil
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_COMPLETED:
 		if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate && a.ID == "" {
-			if !pre {
-				// The VM runs on its host, and its id may be learned by the
-				// next delivery.
-				forceHoldOf(ctx).setTransient()
-			}
 			return r.learnCreateID(ctx, vm, ia, a, prepared, sent || pre)
 		}
 		return r.closeSigned(ctx, vm, ia, a, poll, infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded)
@@ -387,6 +383,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		return r.closeSigned(ctx, vm, ia, a, poll, infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty)
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_RETIRED:
 		if pre {
+			forceHoldOf(ctx).settle(evidenceSignedRetired)
 			return r.holdPredecessor(ctx, vm, a, "RETIRED")
 		}
 		return r.closeSigned(ctx, vm, ia, a, poll, infravirtrigaudiov1beta1.OperationAttemptOutcomeRetired)
@@ -454,11 +451,6 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 			return stepWaiting, res, err
 		}
 		if step, res, done, err := r.holdRedeliveryUntilHostReady(ctx, vm, ia, a); done || err != nil {
-			if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate {
-				// The host signed that it holds nothing of it, and nothing is
-				// delivered. A PowerOn is superseded instead.
-				forceHoldOf(ctx).setDefinite()
-			}
 			return step, res, err
 		}
 		return r.sendAttempt(ctx, vm, ia, a, prepared, false)
@@ -468,12 +460,16 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 				return step, res, nil
 			}
 		}
+		forceHoldOf(ctx).settle(evidenceSignedUnknownToAgent)
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationUnknownToAgent, msgOperationUnknownToAgent, operationHoldRecheckInterval), nil
-	default: // OUTCOME_UNKNOWN
+	default: // OUTCOME_UNKNOWN, or a state this manager does not know
 		if isDelete {
 			if step, res, done := r.deleteByVMAnswer(ctx, vm, ia, a, ref); done {
 				return step, res, nil
 			}
+		}
+		if st == providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN {
+			forceHoldOf(ctx).settle(evidenceSignedOutcomeUnknown)
 		}
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown,
 			fmt.Sprintf(msgOperationOutcomeUnknownSigned, a.Kind, a.Attempt, poll.v.Operation.GetOutcomeReason()),
@@ -650,17 +646,17 @@ func (r *VirtualMachineReconciler) closeSigned(ctx context.Context, vm *infravir
 const eventReasonSignedOutcome = "OperationSignedOutcome"
 
 // noSignedAnswer leaves a as it is: nothing is concluded, and the host is
-// asked again. For a VM being deleted, a missed answer about its Create or
-// Delete is reported as the attempt not ended (reportUnended), like the
-// answer that says so, so the condition does not change with it. A power
-// attempt keeps the reason its Delete supersedes it for.
+// asked again. For a VM being deleted, a missed answer is reported as the
+// attempt not ended (reportUnended), like the answer that says so, so the
+// condition does not change with it. It is no reason to supersede a power
+// attempt: a host that still runs it refuses the VM's Delete, and a manager
+// restart meanwhile would leave it on its host for good.
 func (r *VirtualMachineReconciler) noSignedAnswer(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine, ia identityAttempt,
 	a *infravirtrigaudiov1beta1.OperationAttempt, why string) (attemptStep, ctrl.Result, error) {
-	if f := forceHoldOf(ctx); f != nil && attemptDelivered(a.Phase) && !repeatableKind(contracts.OperationKind(a.Kind)) &&
-		(ia.force || r.lateFor(a)) {
+	if f := forceHoldOf(ctx); f != nil && attemptDelivered(a.Phase) && r.sayUnended(ctx, ia, a) {
 		log.FromContext(ctx).Info("No answer about the attempt can be used now; nothing is concluded and the host is asked again",
 			append(r.opLogFields(ia.providerCR, a.OpID), "kind", a.Kind, "attempt", a.Attempt, "host", a.HostID, "why", why)...)
-		r.reportUnended(ctx, vm, ia, a, f)
+		r.reportUnended(ctx, vm, a, f)
 		return stepHeld, ctrl.Result{RequeueAfter: blockedRetryMin}, nil
 	}
 	msg := fmt.Sprintf("%s attempt %d: %s; nothing is concluded and the host is asked again", a.Kind, a.Attempt, why)

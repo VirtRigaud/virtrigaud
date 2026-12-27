@@ -279,8 +279,8 @@ func TestForceDelete_DeleteNotSentYet(t *testing.T) {
 }
 
 // A power operation in the way of the Delete never makes a force-delete
-// release the VM without its Delete: one that cannot be settled is superseded,
-// one that ended lets it go.
+// release the VM without its Delete: one whose outcome its host cannot tell is
+// superseded, one that ended lets it go.
 func TestForceDelete_PowerOperationLetsTheDeleteGo(t *testing.T) {
 	for name, end := range map[string]func(stub *identityStub){
 		"missed answer": func(stub *identityStub) { stub.signed.unsigned = true },
@@ -310,7 +310,12 @@ func TestForceDelete_PowerOperationLetsTheDeleteGo(t *testing.T) {
 			end(stub)
 			reconcileN(t, r, req, 1)
 			require.False(t, vmGone(t, r))
-			stub.signed.unsigned = false
+			if stub.signed.unsigned {
+				// Not superseded: its host may still run it, and refuses the
+				// Delete meanwhile.
+				require.NotNil(t, inFlightAttempt(idVM(t, r)))
+				stub.signed.unsigned, stub.onTask = false, nil
+			}
 			reconcileN(t, r, req, 2)
 			assert.Equal(t, 1, countKind(stub, contracts.OperationKindDelete), "the signed Delete is sent")
 			assert.True(t, vmGone(t, r))

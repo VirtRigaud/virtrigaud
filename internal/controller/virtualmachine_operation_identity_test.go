@@ -891,8 +891,8 @@ func TestIdentityDelete_NothingCreatedReleasesWithoutDelete(t *testing.T) {
 		setVMSpec(t, r, func(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 			vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 		})
-		reconcileN(t, r, req, 1)
-		assert.True(t, vmGone(t, r), "force-delete releases it")
+		waits(t, r, req)
+		waitsUntil(t, r, req, ForceReleaseDeleteAfter)
 	})
 	t.Run("edited to not performed: held", func(t *testing.T) {
 		stub := newIdentityStub()

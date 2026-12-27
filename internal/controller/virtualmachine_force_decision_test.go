@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
-	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 )
 
@@ -43,7 +42,7 @@ func TestDecideForceDelete(t *testing.T) {
 	at := func(d time.Duration) time.Time { return sent.Add(d) }
 	const never = time.Duration(-1)
 	flight := func(kind infravirtrigaudiov1beta1.OperationAttemptKind, edit func(f *forceFacts)) forceFacts {
-		f := forceFacts{kind: kind, inFlight: true, since: sent, watchedSince: at(-time.Hour)}
+		f := forceFacts{kind: kind, inFlight: true, delivered: true, since: sent, watchedSince: at(-time.Hour)}
 		if edit != nil {
 			edit(&f)
 		}
@@ -101,17 +100,35 @@ func TestDecideForceDelete(t *testing.T) {
 		{"create, silent, new process", flight(attemptCreate, func(f *forceFacts) { f.silentSince, f.watchedSince = at(0), at(40*time.Minute) }),
 			forceWait, 40*time.Minute + forceWatch, false},
 		// Holds.
-		{"create, definite", flight(attemptCreate, func(f *forceFacts) { f.hold = holdDefinite }), forceRelease, 0, false},
-		{"power-off, definite", flight(attemptPowerOff, func(f *forceFacts) { f.hold = holdDefinite }), forceRelease, 0, false},
-		{"create, outcome unknown", flight(attemptCreate, func(f *forceFacts) { f.hold = holdUnknown }), forceRelease, 0, false},
-		{"delete, outcome unknown", flight(attemptDelete, func(f *forceFacts) { f.hold = holdUnknown }), forceRelease, 0, false},
-		{"power-off, outcome unknown, term does not cover it", flight(attemptPowerOff, func(f *forceFacts) { f.hold, f.term = holdUnknown, "x" }),
+		{"create, signed", flight(attemptCreate, func(f *forceFacts) { f.hold, f.term = holdSigned, "x" }), forceRelease, 0, false},
+		{"delete, signed", flight(attemptDelete, func(f *forceFacts) { f.hold = holdSigned }), forceRelease, 0, false},
+		{"power-off, signed, term does not cover it", flight(attemptPowerOff, func(f *forceFacts) { f.hold, f.term = holdSigned, "x" }),
 			forceWait, never, false},
+		{"create, recorded", flight(attemptCreate, func(f *forceFacts) { f.hold = holdRecorded }), forceRelease, 0, false},
+		{"create, recorded, term does not cover it", flight(attemptCreate, func(f *forceFacts) { f.hold, f.term = holdRecorded, "x" }),
+			forceWait, never, false},
+		{"nothing in flight, recorded", forceFacts{kind: attemptDelete, hold: holdRecorded, since: sent, watchedSince: sent}, forceRelease, 0, false},
+		{"power-off, host gone, term does not cover it", flight(attemptPowerOff, func(f *forceFacts) { f.hold, f.term = holdHostGone, "x" }),
+			forceRelease, 0, false},
+		// A force-delete set later than the deletion.
+		{"delete not sent, late force", forceFacts{kind: attemptDelete, since: sent, watchedSince: sent, forceSince: at(2 * time.Hour)},
+			forceWait, 2*time.Hour + ForceReleaseDeleteAfter, false},
+		{"delete not sent, silent long before a late force",
+			forceFacts{kind: attemptDelete, since: sent, watchedSince: sent, forceSince: at(2 * time.Hour), silentSince: sent},
+			forceWait, 2*time.Hour + forceWatch, false},
+		{"delete not delivered, late force", flight(attemptDelete, func(f *forceFacts) { f.delivered, f.forceSince = false, at(2*time.Hour) }),
+			forceWait, 2*time.Hour + ForceReleaseDeleteAfter, false},
+		{"delete delivered, late force", flight(attemptDelete, func(f *forceFacts) { f.forceSince = at(10 * time.Minute) }),
+			forceWait, ForceReleaseDeleteAfter, false},
+		{"create, late force", flight(attemptCreate, func(f *forceFacts) { f.forceSince = at(30 * time.Hour) }),
+			forceWait, 30*time.Hour + forceWatch, true},
 		// Attempts that ended.
 		{"create not performed", forceFacts{kind: attemptCreate, notPerformed: true, since: sent, watchedSince: sent}, forceRelease, 0, false},
 		{"delete not performed", forceFacts{kind: attemptDelete, notPerformed: true, since: sent, watchedSince: sent}, forceWait, ForceReleaseDeleteAfter, false},
 		{"power-off not performed", forceFacts{kind: attemptPowerOff, notPerformed: true, since: sent, watchedSince: sent}, forceSendDelete, 0, false},
-		{"power-off dirty", forceFacts{kind: attemptPowerOff, hold: holdDefinite, since: sent, watchedSince: sent}, forceSendDelete, 0, false},
+		{"power-off dirty", forceFacts{kind: attemptPowerOff, since: sent, watchedSince: sent}, forceSendDelete, 0, false},
+		{"create dirty", forceFacts{kind: attemptCreate, since: sent, watchedSince: sent}, forceSendDelete, 0, false},
+		{"delete dirty", forceFacts{kind: attemptDelete, hold: holdSigned, since: sent, watchedSince: sent}, forceRelease, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := tc.facts
@@ -158,12 +175,16 @@ func TestDecideForceDelete_Invariants(t *testing.T) {
 		v := decideForceDelete(f)
 		power := repeatableKind(contracts.OperationKind(f.kind))
 		name := fmt.Sprintf("%+v: %+v", f, v)
-		if power && !f.inFlight {
+		if f.hold == holdHostGone || f.kind == attemptCreate && f.notPerformed {
+			require.Equal(t, forceRelease, v.action, name)
+			return
+		}
+		if !f.inFlight && f.kind != attemptDelete {
 			require.Equal(t, forceSendDelete, v.action, name)
 			return
 		}
 		require.NotEqual(t, forceSendDelete, v.action, name)
-		if f.hold == holdDefinite || f.hold == holdUnknown && !power || f.kind == attemptCreate && f.notPerformed {
+		if f.hold == holdSigned && !power || f.hold == holdRecorded && f.term == "" {
 			require.Equal(t, forceRelease, v.action, name)
 			return
 		}
@@ -173,6 +194,14 @@ func TestDecideForceDelete_Invariants(t *testing.T) {
 			released++
 			// (a) Never before this process could refresh the evidence.
 			require.GreaterOrEqual(t, now.Sub(f.watchedSince), forceWatch, name)
+			// (b) Never before the Delete, not delivered, had its chance since
+			// the force-delete was set.
+			if sent := f.inFlight && f.delivered && f.kind == attemptDelete; !sent && !f.forceSince.IsZero() {
+				require.GreaterOrEqual(t, now.Sub(f.forceSince), forceWatch, name)
+				if f.kind == attemptDelete && !(silent && for20(f.silentSince)) {
+					require.True(t, for20(f.forceSince), name)
+				}
+			}
 			// Never in the first 20 minutes of what is waited for.
 			require.True(t, for20(f.since), name)
 			// (b) An operation the Delete comes after is given up only on
@@ -205,22 +234,28 @@ func TestDecideForceDelete_Invariants(t *testing.T) {
 	for _, kind := range []infravirtrigaudiov1beta1.OperationAttemptKind{attemptCreate, attemptDelete, attemptPowerOff, attemptReconfig} {
 		for _, since := range ages[1:] {
 			for _, watched := range []time.Duration{time.Second, forceWatch - time.Second, forceWatch, 25 * time.Hour} {
-				for _, hold := range []holdClass{holdTransient, holdUnknown, holdDefinite} {
+				for _, hold := range []holdClass{holdTransient, holdSigned, holdRecorded, holdHostGone} {
 					for _, silent := range ages {
 						for _, unhealthy := range ages {
 							for _, missing := range bools {
 								f := forceFacts{now: now, kind: kind, since: ago(since), watchedSince: ago(watched), hold: hold,
 									silentSince: ago(silent), unhealthySince: ago(unhealthy), hostMissing: missing && silent != 0}
-								for _, np := range bools {
-									f.notPerformed = np
-									check(f)
-								}
-								f.notPerformed, f.inFlight = false, true
-								for _, running := range bools {
-									for _, noRecord := range ages {
-										for _, term := range []string{"", "x"} {
-											f.running, f.noRecordSince, f.term = running, ago(noRecord), term
-											check(f)
+								for _, force := range []time.Duration{0, time.Second, 6 * time.Minute, 21 * time.Minute} {
+									f.forceSince = ago(force)
+									f.inFlight, f.delivered, f.running, f.noRecordSince, f.term = false, false, false, time.Time{}, ""
+									for _, np := range bools {
+										f.notPerformed = np
+										check(f)
+									}
+									f.notPerformed, f.inFlight = false, true
+									for _, delivered := range bools {
+										for _, running := range bools {
+											for _, noRecord := range ages[:3] {
+												for _, term := range []string{"", "x"} {
+													f.delivered, f.running, f.noRecordSince, f.term = delivered, running, ago(noRecord), term
+													check(f)
+												}
+											}
 										}
 									}
 								}
@@ -235,20 +270,30 @@ func TestDecideForceDelete_Invariants(t *testing.T) {
 	require.Positive(t, released)
 }
 
-// Every Ready reason that does not wait is listed on purpose; one that is not,
-// a new one included, waits.
-func TestForceHold_UnclassifiedReasonsWait(t *testing.T) {
-	f := &forceHold{}
-	for _, reason := range []string{"", "SomethingNew", k8s.ReasonOperationAnswerUnverified, k8s.ReasonOperationHostAnswerUnavailable,
-		k8s.ReasonOperationEnrolmentUnavailable, k8s.ReasonOperationStillExecuting, k8s.ReasonOperationInProgress,
-		k8s.ReasonOperationRetryBackoff, k8s.ReasonWaitingForHostReady, k8s.ReasonWaitingForHostReport, k8s.ReasonProviderError,
-		k8s.ReasonProviderUnavailable, k8s.ReasonNetworkClaimStoreUnavailable} {
-		assert.Equal(t, holdTransient, f.class(reason), "%q", reason)
+// Every evidence has a class, and no other hold is definite.
+func TestHoldEvidenceClasses(t *testing.T) {
+	assert.Equal(t, holdTransient, holdEvidenceClasses[""])
+	for e, c := range holdEvidenceClasses {
+		assert.NotEqual(t, holdTransient, c, e)
 	}
-	assert.Equal(t, holdUnknown, f.class(k8s.ReasonOperationOutcomeUnknown))
-	assert.Equal(t, holdDefinite, f.class(k8s.ReasonOperationIntentLost))
-	assert.Equal(t, holdTransient, (&forceHold{transient: true}).class(k8s.ReasonOperationIntentLost))
-	assert.Equal(t, holdDefinite, (&forceHold{definite: true}).class("SomethingNew"))
+	var f *forceHold
+	f.settle(evidenceRecordLost) // a hold of a VM not being deleted
+}
+
+// The time a force-delete was first seen counts only for a VM seen being
+// deleted without one before.
+func TestForcesSeen(t *testing.T) {
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	var s forcesSeen
+	assert.Zero(t, s.see("there-from-the-start", true, t0))
+	assert.Zero(t, s.see("there-from-the-start", true, t0.Add(time.Hour)))
+	assert.Zero(t, s.see("late", false, t0))
+	assert.Equal(t, t0.Add(time.Minute), s.see("late", true, t0.Add(time.Minute)))
+	assert.Equal(t, t0.Add(time.Minute), s.see("late", true, t0.Add(time.Hour)))
+	assert.Zero(t, s.see("late", false, t0.Add(2*time.Hour)), "taken back")
+	assert.Equal(t, t0.Add(3*time.Hour), s.see("late", true, t0.Add(3*time.Hour)))
+	s.forget("late")
+	assert.Empty(t, s.byVM)
 }
 
 // A NO_RECORD counts from the first one after the last delivery.

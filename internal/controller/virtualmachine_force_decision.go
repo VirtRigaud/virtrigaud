@@ -29,36 +29,101 @@ import (
 // places that meet a hold only report what they learned (forceFacts). It
 // never releases a VM:
 //
-//   - on evidence that nobody may have refreshed since this process started
+//   - on evidence that nobody may have refreshed since this process started,
+//     or before the Delete had a chance since the force-delete was set
 //     (forceWatch);
-//   - before the VM's Delete had its chance, where the host could take it;
+//   - before the VM's Delete was tried, where the host could take it;
 //   - under host-scoped fencing, before the manager's term covers the
 //     operation, while the host answers.
 //
-// Only a definite hold is released at once. orphan-on-delete never gets here:
-// it is always immediate.
+// A hold is released at once only on definite evidence (holdEvidence). Every
+// other hold is transient, whatever its Ready reason says. orphan-on-delete
+// never gets here: it is always immediate.
 
-// forceWatch is how long a manager process must have weighed deletions before
-// a force-delete that waited is honoured. After an outage of the manager the
+// forceWatch is how long a manager process must have weighed deletions, and
+// seen a force-delete that was set later than the deletion, before a
+// force-delete that waited is honoured. After an outage of the manager the
 // Host's conditions are what they were before it, and the deletion and its
 // attempts grew old while nobody tried the Delete: this is the time the
-// process has to hear the host again and to send the Delete.
+// process has to hear the host again and to send the Delete. Definite
+// evidence does not wait for it: it is either signed by the host for a request
+// this reconcile made, or a fact that no later answer changes.
 const forceWatch = 5 * time.Minute
 
-// holdClass says what waiting can change about a hold.
+// holdEvidence names the evidence on which a hold of a VM being deleted is
+// definite: a force-delete then releases the VM at once. It is only:
+//
+//   - a verified answer the host signed for a request this reconcile made,
+//     which settles the operation: the host runs nothing of it any more; or
+//   - a fact the manager read or verified that no retry, later read, rollout
+//     or restart changes.
+//
+// A timeout, a spent retry counter, a missing report, a failed read (not found
+// included), a refusal the Provider did not sign and a missing setting are
+// never evidence. The Ready reason of a hold says nothing about it: the same
+// reason is used for both. The sites that report evidence are listed, and
+// checked, in definite_holds_test.go.
+type holdEvidence string
+
+const (
+	// evidenceSignedOutcomeUnknown: the host signed OUTCOME_UNKNOWN.
+	evidenceSignedOutcomeUnknown holdEvidence = "signed-outcome-unknown"
+	// evidenceSignedUnknownToAgent: the host signed that its store does not
+	// know the operation's enrolment.
+	evidenceSignedUnknownToAgent holdEvidence = "signed-unknown-to-agent"
+	// evidenceSignedQuarantine: the host signed that its agent is
+	// quarantined, or that it is because of the operation.
+	evidenceSignedQuarantine holdEvidence = "signed-quarantine"
+	// evidenceSignedRetired: the host signed the operation, sent under an
+	// earlier enrolment, retired.
+	evidenceSignedRetired holdEvidence = "signed-retired"
+	// evidenceDeleteDirty: the VM's Delete ended FAILED_DIRTY, signed by its
+	// host, which then takes no other Delete of the VM.
+	evidenceDeleteDirty holdEvidence = "delete-failed-dirty"
+	// evidenceStoreReplaced: the store that held the operation is archived in
+	// the host's ledger: a new store replaced it.
+	evidenceStoreReplaced holdEvidence = "store-replaced"
+	// evidenceRecordLost: the VM's own status records a VM and no Create that
+	// made it, so no Delete may ever be signed for it.
+	evidenceRecordLost holdEvidence = "record-lost"
+	// evidenceHostRevoked: the host is revoked, which cannot be undone.
+	evidenceHostRevoked holdEvidence = "host-revoked"
+	// evidenceHostDeleted: the Host is being deleted, which cannot be undone,
+	// and its enrolment is gone.
+	evidenceHostDeleted holdEvidence = "host-deleted"
+)
+
+// holdClass is what a force-delete may conclude from a hold.
 type holdClass int
 
 const (
 	// holdTransient: the next answer may move the VM on.
 	holdTransient holdClass = iota
-	// holdUnknown: the host signed that it cannot tell how the operation
-	// stands, or that it does not know it. It is definite, except for a power
-	// operation or a Reconfigure, which the VM's Delete supersedes as soon as
-	// it can.
-	holdUnknown
-	// holdDefinite: only an operator can change it.
-	holdDefinite
+	// holdSigned: the host signed that it runs nothing of the operation any
+	// more. A power operation or a Reconfigure is superseded by the VM's Delete
+	// instead, as soon as the manager's term covers it.
+	holdSigned
+	// holdRecorded: a permanent fact about the operation or the VM's record.
+	// The host may still run the operation, so the manager's term must cover
+	// it.
+	holdRecorded
+	// holdHostGone: a permanent fact about the host: nothing can be signed for
+	// it any more, and no term can take over its operations.
+	holdHostGone
 )
+
+// holdEvidenceClasses is the class of each evidence.
+var holdEvidenceClasses = map[holdEvidence]holdClass{
+	evidenceSignedOutcomeUnknown: holdSigned,
+	evidenceSignedUnknownToAgent: holdSigned,
+	evidenceSignedQuarantine:     holdSigned,
+	evidenceSignedRetired:        holdSigned,
+	evidenceDeleteDirty:          holdSigned,
+	evidenceStoreReplaced:        holdRecorded,
+	evidenceRecordLost:           holdRecorded,
+	evidenceHostRevoked:          holdHostGone,
+	evidenceHostDeleted:          holdHostGone,
+}
 
 // forceFacts are the inputs of decideForceDelete.
 type forceFacts struct {
@@ -70,6 +135,11 @@ type forceFacts struct {
 	kind infravirtrigaudiov1beta1.OperationAttemptKind
 	// inFlight: an attempt of kind is in flight.
 	inFlight bool
+	// delivered: the attempt in flight was accepted by the Provider.
+	delivered bool
+	// forceSince is when this process first saw the force-delete, of a VM it
+	// had seen being deleted without one; zero when it was there before.
+	forceSince time.Time
 	// notPerformed: the attempt of kind ended and was not performed.
 	notPerformed bool
 	// since is when the attempt in flight was delivered (or recorded, when it
@@ -134,9 +204,13 @@ func decideForceDelete(f forceFacts) forceVerdict {
 	power := repeatableKind(contracts.OperationKind(f.kind))
 	create := f.kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate
 	switch {
-	case power && !f.inFlight:
+	case f.hold == holdHostGone, create && f.notPerformed:
+		return forceVerdict{action: forceRelease, why: vmLeftOperationHeld}
+	case !f.inFlight && (power || create):
+		// It ended: the VM's Delete is sent, also after a dirty Create, whose
+		// host may take it.
 		return forceVerdict{action: forceSendDelete}
-	case f.hold == holdDefinite, f.hold == holdUnknown && !power, create && f.notPerformed:
+	case f.hold == holdSigned && !power, f.hold == holdRecorded && (!f.inFlight || f.term == ""):
 		return forceVerdict{action: forceRelease, why: vmLeftOperationHeld}
 	}
 	v := forceVerdict{forceTime: forceBound(f)}
@@ -152,8 +226,8 @@ func decideForceDelete(f forceFacts) forceVerdict {
 // forceBound is when an honoured force-delete no longer waits in a transient
 // hold, or behind an operation its host still runs:
 //
-//   - for the VM's Delete, in flight or not sent yet: ForceReleaseDeleteAfter
-//     after f.since;
+//   - for the VM's Delete: ForceReleaseDeleteAfter after its delivery, or, while
+//     it could not be sent, after f.since and after the force-delete was seen;
 //   - for a power operation or a Reconfigure in flight: sentAttemptDeadline
 //     after it (the Delete supersedes one whose outcome is not known);
 //   - for a Create in flight: ForceReleaseCap after it, or
@@ -165,10 +239,18 @@ func decideForceDelete(f forceFacts) forceVerdict {
 //     ForceReleaseHostGoneAfter, unless the host just answered.
 //
 // The last two count from f.since at the earliest. It is never while the host
-// answers and the manager's term does not cover the attempt, and never before
-// this process has weighed deletions for forceWatch.
+// answers and the manager's term does not cover the attempt, never before this
+// process has weighed deletions for forceWatch, and, unless the Delete was
+// delivered, never before it has seen the force-delete for as long.
 func forceBound(f forceFacts) forceTime {
+	watched, sent := f.watchedSince, f.inFlight && f.delivered && f.kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete
 	t := forceTime{at: f.since.Add(ForceReleaseDeleteAfter)}
+	if !sent && f.forceSince.After(f.since) {
+		t.at = f.forceSince.Add(ForceReleaseDeleteAfter)
+	}
+	if !sent && f.forceSince.After(watched) {
+		watched = f.forceSince
+	}
 	sooner := func(from time.Time, after time.Duration) {
 		if f.since.After(from) {
 			from = f.since
@@ -205,8 +287,8 @@ func forceBound(f forceFacts) forceTime {
 		t.silentSince, t.hostMissing = f.silentSince, f.hostMissing
 		sooner(f.silentSince, ForceReleaseHostGoneAfter)
 	}
-	if watched := f.watchedSince.Add(forceWatch); watched.After(t.at) {
-		t.at = watched
+	if end := watched.Add(forceWatch); end.After(t.at) {
+		t.at = end
 	}
 	return t
 }
@@ -228,6 +310,10 @@ func (t forceTime) message(force bool) string {
 	if t.never != "" && force {
 		return silent + fmt.Sprintf(". %s=true is set and is not honoured yet: %s. If that does not change, %s=true releases the "+
 			"VirtualMachine at once", forceDeleteAnnotation, t.never, orphan)
+	}
+	if t.never != "" {
+		return silent + fmt.Sprintf(". Its deletion waits: %s. If that does not change, %s=true releases the VirtualMachine at once "+
+			"and leaves the VM on its host", t.never, orphan)
 	}
 	when := "at " + t.at.UTC().Format(time.RFC3339)
 	if t.sooner {

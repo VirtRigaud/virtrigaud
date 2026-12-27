@@ -202,8 +202,19 @@ func TestIdentityDelete_PowerOperationIsNotSupersededBeforeTheTakeover(t *testin
 			r.HostAnswers.VMs = r.Client
 			open := func(why string) {
 				t.Helper()
-				reconcileN(t, r, req, 2)
+				reconcileN(t, r, req, 1)
 				require.False(t, vmGone(t, r))
+				version := idVM(t, r).ResourceVersion
+				reconcileN(t, r, req, 1)
+				require.False(t, vmGone(t, r))
+				assert.Equal(t, version, idVM(t, r).ResourceVersion, "an unchanged wait writes nothing %s", why)
+				if r.termOf(context.Background(), providerCR, a).wait != "" {
+					// With and without a force-delete the VM says why it
+					// waits and what else releases it.
+					msg := readyMsg(idVM(t, r))
+					assert.Contains(t, msg, "this manager's term", why)
+					assert.Contains(t, msg, infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation+"=true releases the VirtualMachine at once", why)
+				}
 				got := inFlightAttempt(idVM(t, r))
 				require.NotNil(t, got, "superseded %s", why)
 				require.Equal(t, a.OpID, got.OpID)
@@ -239,6 +250,21 @@ func TestIdentityDelete_PowerOperationIsNotSupersededBeforeTheTakeover(t *testin
 			open("before its adoption is confirmed")
 
 			r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) { st.sent = nil })
+			// The host still runs it, and refuses the Delete meanwhile: it is
+			// not superseded for a missed answer, nor for the time it takes.
+			setClock(r, 10*time.Minute)
+			open("on a missed answer after the takeover")
+			if annotations == nil {
+				stub.signed.unsigned = false
+				setClock(r, 2*sentAttemptDeadline)
+				open("while the host runs it")
+				assert.Equal(t, k8s.ReasonOperationStillExecuting, readyReason(idVM(t, r)))
+			}
+			// The host ends it as unknown: only then the Delete goes first.
+			stub.signed.unsigned = false
+			stub.onTask = func(string) (contracts.TaskStatus, error) {
+				return contracts.TaskStatus{Outcome: contracts.TaskOutcomeUnknown, IsCompleted: true}, nil
+			}
 			reconcileN(t, r, req, 1)
 			got := findAttempt(idVM(t, r), contracts.OperationKindPowerOff)
 			require.NotNil(t, got)

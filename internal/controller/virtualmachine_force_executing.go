@@ -83,16 +83,15 @@ const stillExecutingAfter = 2 * time.Minute
 
 // operationExecuting records that a, delivered, is still running by its
 // host's signed answer: OperationInProgress, and, for a VM being deleted,
-// OperationStillExecuting once it takes longer than usual or a force-delete
-// waits for it (reportUnended).
+// OperationStillExecuting (reportUnended) when there is more to say
+// (sayUnended).
 func (r *VirtualMachineReconciler) operationExecuting(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) ctrl.Result {
 	f := forceHoldOf(ctx)
-	f.setRunning()
-	if f == nil || (!r.lateFor(a) && !ia.force) {
+	if f == nil || !r.sayUnended(ctx, ia, a) {
 		return r.operationInProgress(ctx, vm, a, operationPollInterval)
 	}
-	r.reportUnended(ctx, vm, ia, a, f)
+	r.reportUnended(ctx, vm, a, f)
 	return ctrl.Result{RequeueAfter: operationPollInterval}
 }
 
@@ -102,59 +101,73 @@ func (r *VirtualMachineReconciler) lateFor(a *infravirtrigaudiov1beta1.Operation
 	return r.now().Sub(a.LastTransitionTime.Time) >= stillExecutingAfter
 }
 
+// sayUnended reports whether the Ready condition of a VM being deleted says
+// more about its attempt a, not ended, than that it is in flight: a takes
+// longer than usual, a force-delete waits for it, or the manager's term does.
+func (r *VirtualMachineReconciler) sayUnended(ctx context.Context, ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt) bool {
+	return ia.force || r.lateFor(a) || r.termOf(ctx, ia.providerCR, a).wait != ""
+}
+
 // reportUnended writes the Ready condition of a VM being deleted whose
 // attempt a has not ended: OperationStillExecuting, with when a force-delete
 // is honoured. The message is the same whether the host answered this
 // time or not, and changes only with its facts, so a missed answer neither
 // changes the time an operator reads nor writes a status.
 func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	ia identityAttempt, a *infravirtrigaudiov1beta1.OperationAttempt, f *forceHold) {
-	in, h := f.facts(ctx, vm, a.Kind, holdTransient)
+	a *infravirtrigaudiov1beta1.OperationAttempt, f *forceHold) {
+	in, h := f.facts(ctx, vm, a.Kind)
 	msg := fmt.Sprintf("%s attempt %d was delivered at %s and its host has not reported its end", a.Kind, a.Attempt,
 		a.LastTransitionTime.UTC().Format(time.RFC3339))
 	if a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete {
 		msg += "; the VM's Delete is sent once it ends"
 	}
-	if r.lateFor(a) && h != nil && agentHostGateApplies(ia.providerCR) {
+	if r.lateFor(a) && h != nil && agentHostGateApplies(f.provider) {
 		if cause := hostNotReadyCause(h); cause != "" {
 			msg += fmt.Sprintf(". Host %s is not Ready: %s", a.HostID, cause)
 		}
 	}
-	msg += forceBound(in).message(ia.force)
+	msg += forceBound(in).message(f.force)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationStillExecuting, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 }
 
-// forceTermWait is why a must neither be superseded nor given up by a
-// force-delete under host-scoped fencing: this manager's term has not taken it
-// over. The host runs a's next step, and takes another operation of the VM,
-// only after the term adopts a, and only an open attempt of a VM that exists
-// is adopted: closing a, or releasing its VM, before that would stop it on its
-// host for good, with every Delete of the VM refused. It is "" when the term
-// covers a, or without fencing.
-func (r *VirtualMachineReconciler) forceTermWait(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider,
-	a *infravirtrigaudiov1beta1.OperationAttempt) string {
+// termState is what the manager's fencing term means for an attempt.
+type termState struct {
+	// fencing: the attempt's host is in fencing mode, or that is not known.
+	fencing bool
+	// wait is why the term does not cover the attempt; empty when it does.
+	wait string
+}
+
+// termOf is what this manager's fencing term means for the attempt a. While it
+// does not cover a (wait), a must neither be superseded nor given up by a
+// force-delete: the host runs a's next step, and takes another operation of the
+// VM, only after the term adopts a, and only an open attempt of a VM that
+// exists is adopted. Closing a, or releasing its VM, before that would stop it
+// on its host for good, with every Delete of the VM refused.
+func (r *VirtualMachineReconciler) termOf(ctx context.Context, provider *infravirtrigaudiov1beta1.Provider,
+	a *infravirtrigaudiov1beta1.OperationAttempt) termState {
 	h := r.HostAnswers
-	if h == nil || h.Fencing == nil {
-		return ""
+	if h == nil || h.Fencing == nil || provider == nil {
+		return termState{}
 	}
 	t, err := h.Trust.HostTrust(ctx, provider, a.HostID)
 	switch {
 	case err != nil:
-		return "the enrolment of its host cannot be read"
+		return termState{true, "the enrolment of its host cannot be read"}
 	case !t.FencingMode:
-		return ""
+		return termState{}
 	case !h.readyAtTerm(provider, a.HostID, t.Enrolment.EnrolmentID):
-		return "its host has not activated this manager's term yet"
+		return termState{true, "its host has not activated this manager's term yet"}
 	}
 	st := h.fencingOf(provider, a.HostID)
 	if st.adopt[a.OpID] || st.sent[a.OpID] {
-		return "this manager's term has not taken over the operation at its host yet"
+		return termState{true, "this manager's term has not taken over the operation at its host yet"}
 	}
 	for _, ops := range st.orphans {
 		if slices.Contains(ops, a.OpID) {
-			return "its host refused to hand the operation over to this manager's term"
+			return termState{true, "its host refused to hand the operation over to this manager's term"}
 		}
 	}
-	return ""
+	return termState{fencing: true}
 }

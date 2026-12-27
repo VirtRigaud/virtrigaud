@@ -561,7 +561,7 @@ func (r *VirtualMachineReconciler) holdOperation(ctx context.Context, vm *infrav
 		fields = append(fields, logKeyOpID, a.OpID)
 	}
 	log.FromContext(ctx).Info("Operation-identity hold", fields...)
-	msg += forceHoldOf(ctx).note(ctx, vm, reason)
+	msg += forceHoldOf(ctx).note(ctx, vm)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return ctrl.Result{RequeueAfter: after}
@@ -570,7 +570,7 @@ func (r *VirtualMachineReconciler) holdOperation(ctx context.Context, vm *infrav
 // operationInProgress records that an operation of a is in flight.
 func (r *VirtualMachineReconciler) operationInProgress(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	a *infravirtrigaudiov1beta1.OperationAttempt, after time.Duration) ctrl.Result {
-	msg := fmt.Sprintf("%s attempt %d is in flight (%s)", a.Kind, a.Attempt, a.Phase)
+	msg := fmt.Sprintf("%s attempt %d is in flight (%s)", a.Kind, a.Attempt, a.Phase) + forceHoldOf(ctx).note(ctx, vm)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationInProgress, msg, vm.Generation)
 	if vm.DeletionTimestamp.IsZero() {
 		k8s.SetProvisioningCondition(&vm.Status.Conditions, metav1.ConditionTrue, k8s.ReasonOperationInProgress, msg, vm.Generation)
@@ -647,7 +647,7 @@ func (r *VirtualMachineReconciler) identityAttemptFor(ctx context.Context, vm *i
 		log.FromContext(ctx).Info("Cannot read the Provider's capabilities; nothing is sent until they are read", "error", err.Error())
 		k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonProviderError,
 			"Cannot read the provider's capabilities: "+providerFailureDetail(err)+
-				forceHoldOf(ctx).note(ctx, vm, k8s.ReasonProviderError), vm.Generation)
+				forceHoldOf(ctx).note(ctx, vm), vm.Generation)
 		r.updateStatus(ctx, vm)
 		return identityAttempt{}, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, false
 	}
@@ -658,7 +658,6 @@ func (r *VirtualMachineReconciler) identityAttemptFor(ctx context.Context, vm *i
 	}
 	reader, ok := instance.(contracts.HostAnswerReader)
 	if !ok || r.HostAnswers == nil {
-		forceHoldOf(ctx).setDefinite()
 		return identityAttempt{}, r.holdOperation(ctx, vm, k8s.ReasonOperationHostAnswerUnavailable, msgHostAnswersUnavailable,
 			operationHoldRecheckInterval), false
 	}
@@ -761,12 +760,15 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 				return stepWaiting, ctrl.Result{}, err
 			}
 			if !acked {
+				if opReq.Kind == contracts.OperationKindDelete {
+					forceHoldOf(ctx).settle(evidenceDeleteDirty)
+				}
 				return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, failedDirtyMessage(prev), operationHoldRecheckInterval), nil
 			}
 		case notPerformed(prev.Outcome):
 			if wait := attemptRetryWait(prev, r.now()); wait > 0 {
 				reason, msg := retryBackoffCondition(prev, wait)
-				msg += forceHoldOf(ctx).note(ctx, vm, reason)
+				msg += forceHoldOf(ctx).note(ctx, vm)
 				k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, msg, vm.Generation)
 				r.updateStatus(ctx, vm)
 				return stepWaiting, ctrl.Result{RequeueAfter: wait}, nil
@@ -849,7 +851,8 @@ func (r *VirtualMachineReconciler) startAttempt(ctx context.Context, vm *infravi
 	if err != nil {
 		logger.Error(err, "Cannot build the operation; nothing is sent", "kind", opReq.Kind)
 		k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonProviderError,
-			fmt.Sprintf("Cannot build the %s operation from the VM's specification; nothing is sent (see the manager log)", opReq.Kind),
+			fmt.Sprintf("Cannot build the %s operation from the VM's specification; nothing is sent (see the manager log)", opReq.Kind)+
+				forceHoldOf(ctx).note(ctx, vm),
 			vm.Generation)
 		r.updateStatus(ctx, vm)
 		return stepWaiting, ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
@@ -1468,11 +1471,14 @@ func (r *VirtualMachineReconciler) closeAttempt(ctx context.Context, vm *infravi
 		}
 		return stepSucceeded, ctrl.Result{}, nil
 	case infravirtrigaudiov1beta1.OperationAttemptOutcomeFailedDirty:
+		if a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete && !releasedDelete(&done, contracts.OperationKindDelete) {
+			forceHoldOf(ctx).settle(evidenceDeleteDirty)
+		}
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationFailedDirty, failedDirtyMessage(&done), operationHoldRecheckInterval), nil
 	}
 	wait := attemptRetryWait(&done, r.now())
 	reason, msg := retryBackoffCondition(&done, wait)
-	msg += forceHoldOf(ctx).note(ctx, vm, reason)
+	msg += forceHoldOf(ctx).note(ctx, vm)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, reason, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 	return stepNotPerformed, ctrl.Result{RequeueAfter: wait}, nil
@@ -1591,7 +1597,7 @@ func (r *VirtualMachineReconciler) afterCreateSucceeded(ctx context.Context, vm 
 // answer that could not be used), once its bound has passed (forceHeld).
 func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, instance contracts.Provider, ref contracts.VMRef, force bool) (ctrl.Result, error) {
-	ctx = withForceHold(ctx, r.newForceHold(providerCR, ref.HostID, force))
+	ctx = withForceHold(ctx, r.newForceHold(vm, providerCR, ref.HostID, force))
 	ia, res, ok := r.identityAttemptFor(ctx, vm, providerCR, instance)
 	if !ok {
 		return r.forceHeld(ctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete, stepHeld, res, nil)
@@ -1602,14 +1608,13 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 	// again for its Delete either.
 	ia.networkRefusal = r.networkRefusalOf(ctx, vm, providerCR)
 	if stateLost(vm) {
-		if force {
-			return r.releaseLeavingHypervisorVM(ctx, vm, vmLeftOperationHeld)
-		}
-		return r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgOperationStateLost, operationHoldRecheckInterval), nil
+		forceHoldOf(ctx).settle(evidenceRecordLost)
+		return r.forceHeld(ctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete, stepHeld,
+			r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgOperationStateLost, operationHoldRecheckInterval), nil)
 	}
 	if a := inFlightAttempt(vm); a != nil {
 		step, res, err := r.driveAttempt(ctx, vm, ia, a)
-		if err == nil && step == stepHeld && supersedableByDelete(vm, a) && r.forceTermWait(ctx, ia.providerCR, a) == "" {
+		if err == nil && step == stepHeld && supersedableByDelete(vm, a) && r.supersedeNow(ctx, ia, a) {
 			// Also under force-delete: a release here would leave the VM on
 			// its host without its Delete ever being sent. Never before the
 			// manager's term covers the attempt: it would never be adopted,
@@ -1626,16 +1631,14 @@ func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infra
 	}
 	r.cleanupTerminalIntents(ctx, vm, providerCR)
 	if d := findAttempt(vm, contracts.OperationKindDelete); d != nil && d.Outcome == infravirtrigaudiov1beta1.OperationAttemptOutcomeSucceeded {
-		return r.confirmDeleteRelease(ctx, vm, ia, d, force)
+		return r.confirmDeleteRelease(ctx, vm, ia, d)
 	}
 	if nothingCreated(vm) {
 		if c := findAttempt(vm, contracts.OperationKindCreate); c != nil && !r.signedNotPerformed(ctx, vm, ia, c) {
 			// The latest Create is recorded not performed, but the host does
 			// not sign that again: the stored outcome alone is not enough.
-			if force {
-				return r.releaseLeavingHypervisorVM(ctx, vm, vmLeftOperationHeld)
-			}
-			return r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgCreateNotPerformedUnconfirmed, operationHoldRecheckInterval), nil
+			return r.forceHeld(ctx, vm, infravirtrigaudiov1beta1.OperationAttemptKindDelete, stepHeld,
+				r.holdOperation(ctx, vm, k8s.ReasonOperationStateLost, msgCreateNotPerformedUnconfirmed, operationHoldRecheckInterval), nil)
 		}
 		log.FromContext(ctx).Info("No Create of this VM was ever performed; releasing it without a Delete")
 		// No Create was performed (signed) under the binding its claims
@@ -1665,14 +1668,11 @@ var msgDeleteNotConfirmed = "the VM's Delete is recorded Succeeded, but its stor
 // again with a fresh signed answer: the Delete's op_id COMPLETED, or the
 // VM's placement DELETED (signedDeleteConfirmed). A task status, a re-send
 // or a Describe that finds no VM never does. Otherwise the VM is held (or
-// released by force-delete).
+// released by force-delete, at its bound).
 func (r *VirtualMachineReconciler) confirmDeleteRelease(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
-	ia identityAttempt, d *infravirtrigaudiov1beta1.OperationAttempt, force bool) (ctrl.Result, error) {
+	ia identityAttempt, d *infravirtrigaudiov1beta1.OperationAttempt) (ctrl.Result, error) {
 	hold := func(res ctrl.Result) (ctrl.Result, error) {
-		if force {
-			return r.releaseLeavingHypervisorVM(ctx, vm, vmLeftOperationHeld)
-		}
-		return res, nil
+		return r.forceHeld(ctx, vm, d.Kind, stepHeld, res, nil)
 	}
 	prepared, found, err := r.loadIntent(ctx, vm, d.OpID, ia.providerCR.Namespace)
 	switch {
@@ -1682,7 +1682,7 @@ func (r *VirtualMachineReconciler) confirmDeleteRelease(ctx context.Context, vm 
 		return hold(r.holdIntentTampered(ctx, vm, ia.providerCR, d, err))
 	case err != nil:
 		log.FromContext(ctx).Info("Cannot read the Delete's operation-intent Secret; retrying", "error", err.Error())
-		return ctrl.Result{RequeueAfter: providerErrorRetryInterval}, nil
+		return hold(ctrl.Result{RequeueAfter: providerErrorRetryInterval})
 	}
 	cerr := r.checkIntent(ctx, vm, ia, d, prepared)
 	switch {

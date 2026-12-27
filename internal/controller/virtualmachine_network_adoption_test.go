@@ -426,8 +426,8 @@ func TestAdoptionNetworkGate_CreateWaitsThenAdopted(t *testing.T) {
 // TestAdoptionNetworkGate_ForceDeleteWaitsWithCreate: a force-delete waits
 // with a VM whose Create waits for its host's network report (the Create goes
 // on once the host reports, and would leave a guest nobody manages), says
-// until when, and releases it when the wait for the report has lasted its own
-// bound, without adopting or delivering the Create.
+// until when, and releases it at the bound of a Create, without adopting or
+// delivering the Create.
 func TestAdoptionNetworkGate_ForceDeleteWaitsWithCreate(t *testing.T) {
 	r, stub, req := createAdoptionWorld(t)
 	a := findAttempt(idVM(t, r), contracts.OperationKindCreate)
@@ -444,7 +444,8 @@ func TestAdoptionNetworkGate_ForceDeleteWaitsWithCreate(t *testing.T) {
 	assert.Equal(t, vm.ResourceVersion, idVM(t, r).ResourceVersion, "an unchanged wait writes nothing")
 	setClock(r, hostReportWaitBound+time.Minute)
 	reconcileN(t, r, req, 1)
-	assert.True(t, vmGone(t, r), "force-delete releases it")
+	require.False(t, vmGone(t, r), "a report that is missing for long says nothing about the Create")
+	waitsUntil(t, r, req, ForceReleaseCap)
 	assert.Equal(t, 1, countKind(stub, contracts.OperationKindCreate), "never adopted or delivered again")
 }
 
