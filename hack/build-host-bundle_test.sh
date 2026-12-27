@@ -19,10 +19,12 @@
 #   hack/build-host-bundle_test.sh
 #       The builder's refusals, which all happen before anything is
 #       downloaded or built, in a synthetic repository; and the verifier's
-#       refusals by entry, on synthetic trees packed with GNU tar. No program
-#       is built but the checking tool.
-#   hack/build-host-bundle_test.sh --bundle TARBALL
-#       Tamper with a real bundle, which must pass the verifier in this
+#       refusals by entry, on synthetic trees packed with GNU tar, and with
+#       mksquashfs where hack/host-sysext.sh finds one it knows (CI requires
+#       it with VRTG_MKSQUASHFS_REQUIRED=1). No program is built but the
+#       checking tool, and nothing is mounted.
+#   hack/build-host-bundle_test.sh --bundle FILE
+#       Tamper with a real bundle, tarball or system extension image, which must pass the verifier in this
 #       checkout first: every change must make it fail, for the right reason.
 #       For a bundle with the upstream files, also run the agent's collector
 #       and the manager's readiness check on its files, with the allow-list the
@@ -142,9 +144,71 @@ tamper() {
 	refused "enablement link" "an enablement link is refused"
 }
 
+# squash DIR IMAGE [MKSQUASHFS_OPTION...]: the image of DIR, made as the
+# builder makes it, or with the given options added.
+squash() {
+	local dir="$1" out="$2"
+	shift 2
+	rm -f "${out}"
+	if [[ $# -eq 0 ]]; then
+		"${here}/host-sysext.sh" "${dir}" 1700000000 "${out}"
+	else
+		mksquashfs "${dir}" "${out}" -comp gzip -no-fragments -no-duplicates -no-sparse -no-exports -no-hardlinks \
+			-root-mode 755 -mkfs-time 1700000000 -all-time 1700000000 -noappend -no-recovery -quiet -no-progress "$@" >&2
+	fi
+}
+
+# tamper_image BASE: as tamper, for a system extension image of BASE.
+tamper_image() {
+	local base="$1" t="${work}/t"
+	refused() {
+		local text="$1" desc="$2"
+		shift 2
+		squash "${t}" "${work}/t.raw" "$@" 2>"${work}/out" || bad "${desc}: no image"
+		check 1 "${text}" "image: ${desc}" verify "${work}/t.raw"
+		fresh
+	}
+	fresh() {
+		chmod -R u+rwX "${t}" 2>/dev/null || true
+		rm -rf "${t}"
+		cp -a "${base}" "${t}"
+	}
+	fresh
+	install -D -m 0711 /dev/null "${t}/${lib}/runtimes/qemu-img/10.1.0/qemu-img"
+	refused "qemu-img" "a planted qemu-img is refused"
+	chmod 0700 "${t}/${lib}/vrtg-helper"
+	refused "vrtg-helper has mode 0700, want 0755" "a wrong mode is refused"
+	chmod 0700 "${t}/usr/lib"
+	refused "usr/lib has mode 0700, want 0755" "a wrong mode of a host directory is refused"
+	touch "${t}/${lib}/extra"
+	refused "outside the allowlist: ${lib}/extra" "an extra path is refused"
+	mkdir "${t}/opt"
+	refused "outside the allowlist: opt" "a path outside /usr is refused"
+	chmod u+s "${t}/${lib}/vrtg-helper"
+	refused "setuid or setgid" "a setuid program is refused"
+	ln -s vrtg-agent "${t}/${lib}/current"
+	refused "is a symbolic link" "an extra symlink is refused"
+	ln -sf /etc/passwd "${t}/${units}/vrtg.slice"
+	refused "is a symbolic link" "a listed file replaced by a symlink is refused"
+	rm "${t}/${units}/vrtg.slice"
+	mkfifo "${t}/${units}/vrtg.slice"
+	refused "is a FIFO" "a FIFO is refused"
+	refused "is owned by" "the builder's own user as the owner is refused" -force-uid 1000 -force-gid 0
+	refused "options" "an image with an export table or fragments is refused" -all-root -always-use-fragments -exports
+	rm "${t}/usr/lib/extension-release.d/extension-release.virtrigaud-host-dev"
+	refused "is missing: usr/lib/extension-release.d/extension-release.virtrigaud-host-dev" "no extension-release file is refused"
+	mkdir -p "${t}/etc/virtrigaud" && touch "${t}/etc/virtrigaud/helper.json"
+	refused "configuration under /etc" "content under /etc is refused"
+	mkdir "${t}/${units}/multi-user.target.wants" && ln -s ../vrtg-agent.service "${t}/${units}/multi-user.target.wants/"
+	refused "enablement link" "an enablement link is refused"
+	squash "${t}" "${work}/t.raw"
+	head -c 4096 /dev/zero >>"${work}/t.raw"
+	check 1 "trailing data" "image: data after the file system is refused" verify "${work}/t.raw"
+}
+
 if [[ "${1:-}" == --bundle ]]; then
 	[[ $# -eq 2 && -f "$2" ]] || {
-		echo "usage: $0 [--bundle TARBALL]" >&2
+		echo "usage: $0 [--bundle FILE]" >&2
 		exit 2
 	}
 	check 0 "every check passed" "the real bundle passes" verify "$2"
@@ -158,9 +222,26 @@ if [[ "${1:-}" == --bundle ]]; then
 		(cd "${here}/.." && VRTG_HOST_BUNDLE="${bundle}" VRTG_HOST_BUNDLE_ALLOW_LIST="${allow}" \
 			go test -tags virtrigaud_dev -count=1 -v -run '^TestHostBundle_Real$' ./internal/controller)
 	}
-	[[ "${bundle}" == *-without-upstream.tar.gz ]] ||
+	[[ "${bundle}" == *-without-upstream.* ]] ||
 		check 0 "--- PASS: TestHostBundle_Real" "a host with exactly its files is Ready with that allow-list" ready
 	real="${work}/real"
+	if [[ "${bundle}" == *.raw ]]; then
+		# Read by another implementation than the verifier's.
+		unsquashfs -no-xattrs -no-progress -quiet -d "${real}" "$2" >/dev/null
+		tamper_image "${real}"
+		# Only the comparison with the image made again sees another
+		# compression of the same files, with the commit's time.
+		epoch="$(git -C "${here}/.." log -1 --format=%ct)"
+		mksquashfs "${real}" "${work}/other.raw" -comp gzip -Xcompression-level 1 -no-fragments -no-duplicates -no-sparse \
+			-no-exports -no-hardlinks -no-xattrs -all-root -root-mode 755 -mkfs-time "${epoch}" -all-time "${epoch}" \
+			-noappend -no-recovery -quiet -no-progress >&2
+		check 1 "differs from the one mksquashfs makes" "image: the same files compressed in another way are refused" allowlist "${work}/other.raw"
+		if [[ -s "${allow}" ]]; then bad "... but give an allow-list"; else ok "... and give no allow-list"; fi
+		printf 'x' >>"${real}/${lib}/vrtg-agent"
+		squash "${real}" "${work}/changed.raw"
+		check 1 "SHA256SUMS does not have the digest of \"${lib}/vrtg-agent\"" "image: a changed program is refused" verify "${work}/changed.raw"
+		finish
+	fi
 	mkdir "${real}"
 	# The verifier just accepted every entry: plain files and directories with
 	# relative names.
@@ -178,7 +259,7 @@ if [[ "${1:-}" == --bundle ]]; then
 	finish
 fi
 [[ $# -eq 0 ]] || {
-	echo "usage: $0 [--bundle TARBALL]" >&2
+	echo "usage: $0 [--bundle FILE]" >&2
 	exit 2
 }
 
@@ -192,11 +273,13 @@ check 1 "is not a file" "verify: a missing file" verify "${work}/missing"
 head -c 4096 /dev/zero >"${work}/zero"
 check 1 "malformed host bundle tarball" "verify: a file that is not a tarball" verify "${work}/zero"
 
-# synthetic DIR FORM: a tree with every entry of a bundle, its files dummies.
+# synthetic DIR FORM [-image]: a tree with every entry of a bundle, or of its
+# image, its files dummies.
 synthetic() {
 	local dir="$1" form="$2" type mode path
+	shift 2
 	mkdir -p "${dir}"
-	tool layout -form "${form}" >"${work}/layout"
+	tool layout -form "${form}" "$@" >"${work}/layout"
 	while read -r type mode path; do
 		case "${type}" in
 		d) install -d -m "${mode}" "${dir}/${path}" ;;
@@ -223,13 +306,36 @@ sed 's/^upstream-form: .*/upstream-form: without-upstream/' -i "${work}/with-ups
 pack "${work}/with-upstream" "${work}/mixed.tar.gz"
 check 1 "outside the allowlist" "the upstream files in a without-upstream bundle are refused" verify "${work}/mixed.tar.gz"
 
+# --- the verifier: entries of an image --------------------------------------
+check 2 "usage" "host-sysext: no argument" "${here}/host-sysext.sh"
+check 2 "usage" "host-sysext: a time that is not a number" "${here}/host-sysext.sh" "${work}" now "${work}/x.raw"
+mkdir "${work}/fakesquash"
+printf '#!/bin/sh\necho "mksquashfs version 4.4 (2019/08/29)"\n' >"${work}/fakesquash/mksquashfs"
+chmod +x "${work}/fakesquash/mksquashfs"
+check 1 "has version '4.4', want one of" "host-sysext: an unknown mksquashfs is refused" \
+	env PATH="${work}/fakesquash:${PATH}" "${here}/host-sysext.sh" --check
+if "${here}/host-sysext.sh" --check 2>"${work}/out"; then
+	for form in with-upstream without-upstream; do
+		synthetic "${work}/image-${form}" "${form}" -image
+		squash "${work}/image-${form}" "${work}/${form}.raw"
+		check 0 "exactly those of a ${form} system extension image" "the entries of a synthetic ${form} image are accepted" tool list "${work}/${form}.raw"
+		check 1 "exactly those of a ${form} system extension image" "a synthetic ${form} image is refused all the same" verify "${work}/${form}.raw"
+	done
+	check 1 "exists" "host-sysext: an existing file is not replaced" "${here}/host-sysext.sh" "${work}/image-with-upstream" 1 "${work}/with-upstream.raw"
+	tamper_image "${work}/image-with-upstream"
+elif [[ -n "${VRTG_MKSQUASHFS_REQUIRED:-}" ]]; then
+	bad "VRTG_MKSQUASHFS_REQUIRED is set, and there is no known mksquashfs"
+else
+	echo "skip the image's entries: $(cat "${work}/out")"
+fi
+
 # --- the builder: refusals ---------------------------------------------------
 # The script finds its repository from its own location, so the test copies it
 # into a throwaway repository. go is a stub that reports another version than
 # go.mod's, so nothing can be downloaded or built.
 repo="${work}/repo"
 mkdir -p "${repo}/hack" "${work}/stubbin"
-cp "${here}/build-host-bundle.sh" "${here}/build-dev-preview.sh" "${here}/tree-changes.sh" "${here}/commit-checkout.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
+cp "${here}/build-host-bundle.sh" "${here}/host-sysext.sh" "${here}/build-dev-preview.sh" "${here}/tree-changes.sh" "${here}/commit-checkout.sh" "${here}/release-tag.sh" "${here}/module-versions.sh" "${repo}/hack/"
 [[ ! -f "${here}/release-source-only.txt" ]] || cp "${here}/release-source-only.txt" "${repo}/hack/"
 printf 'module example.test/x\n\ngo 1.1.1\n' >"${repo}/go.mod"
 printf 'bin/\nignored.go\n' >"${repo}/.gitignore"
@@ -248,6 +354,8 @@ check 2 "usage" "build: the upstream form is required" build "${v}" "${work}/o"
 check 2 "usage" "build: another upstream form" build --upstream yes "${v}" "${work}/o"
 check 2 "usage" "build: an unknown option" build --allow-dirty --upstream omit "${v}" "${work}/o"
 check 2 "usage" "build: no output directory" build --upstream omit "${v}"
+check 1 "has version '4.4', want one of" "build: --sysext with an unknown mksquashfs is refused before anything is built" \
+	env PATH="${work}/fakesquash:${work}/stubbin:${PATH}" bash "${repo}/hack/build-host-bundle.sh" --upstream omit --sysext "${v}" "${work}/o"
 check 1 "prerelease version only" "build: a stable version is refused" build --upstream omit v0.4.3 "${work}/o"
 check 1 "is not a directory" "build: a missing preview directory is refused" build --upstream omit --preview "${work}/missing" "${v}" "${work}/o"
 mkdir "${work}/full" && touch "${work}/full/x"

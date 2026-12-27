@@ -442,7 +442,7 @@ func TestLauncherReleaseCheckOnRepositoryCopy(t *testing.T) {
 // scripts that build its artefacts, its tag list, its classifier, its image
 // namespace and its image Dockerfiles. No release path may name any of them.
 var devChannelNames = []string{"release-dev.yml", "release-dev-artefacts", "classify-dev", "build-dev-preview",
-	"build-dev-images", "build-host-bundle", "virtrigaud-dev", "packaging/dev-images"}
+	"build-dev-images", "build-host-bundle", "host-sysext", "virtrigaud-dev", "packaging/dev-images"}
 
 // ciDevTestJobs are the CI jobs that build and test development builds and
 // ship nothing: the only part of ci.yml that may name the development-
@@ -577,6 +577,9 @@ func TestDevChannelCheckCatchesRegressions(t *testing.T) {
 		},
 		"the host bundle in a ci.yml publishing job": func(t *testing.T, root string) {
 			insertAfterJobKey(t, root, ".github/workflows/ci.yml", "build-images", "    # hack/build-host-bundle.sh\n")
+		},
+		"the host image in release.yml": func(t *testing.T, root string) {
+			appendRel(t, root, ".github/workflows/release.yml", "# hack/host-sysext.sh\n")
 		},
 		"the dev images in a ci.yml publishing job": func(t *testing.T, root string) {
 			insertAfterJobKey(t, root, ".github/workflows/ci.yml", "build-images", "    # hack/build-dev-images.sh\n")

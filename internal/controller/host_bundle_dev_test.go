@@ -27,7 +27,9 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -64,9 +66,17 @@ const (
 // The agent's path on a host installed from a bundle.
 const bundleAgentPath = "/usr/lib/virtrigaud/vrtg-agent"
 
-// bundleHost is a host with the tarball's files.
+// bundleImagePath is where the README installs the system extension image.
+const bundleImagePath = devExtensionDir + "/" + hostbundle.ImageName
+
+// bundleHost is a host with the tarball's files, or with those of a merged
+// system extension image and the image itself.
 type bundleHost struct {
-	tgz     []byte
+	tgz []byte
+	// image is the system extension image, and tree a directory with its
+	// files; both empty for a tarball.
+	image   []byte
+	tree    string
 	allow   *hostinventory.AllowList
 	catalog []inventory.CatalogEntry
 	version string // the agent's
@@ -74,12 +84,30 @@ type bundleHost struct {
 	missing map[string][]byte
 }
 
-// install extracts the tarball into a new host tree, without the owners.
+// install extracts the tarball, or the tree of the image, into a new host
+// tree, without the owners.
 func (b bundleHost) install(t *testing.T) *devHost {
 	t.Helper()
 	h := emptyDevHost(t)
 	h.options = func(o *inventory.Options) {
 		o.Catalog, o.AgentVersion, o.Layout.AgentExecutable = b.catalog, b.version, bundleAgentPath
+	}
+	if b.image != nil {
+		require.NoError(t, filepath.WalkDir(b.tree, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(b.tree, p)
+			require.NoError(t, err)
+			data, err := os.ReadFile(p)
+			require.NoError(t, err)
+			st, err := d.Info()
+			require.NoError(t, err)
+			h.write(rel, string(data), st.Mode())
+			return nil
+		}))
+		h.write(bundleImagePath, string(b.image), 0o644)
+		return h
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(b.tgz))
 	require.NoError(t, err)
@@ -188,10 +216,11 @@ func (b bundleHost) run(t *testing.T) {
 		}
 	}
 	chFiles := []string{profile.CloudHypervisorPath, profile.CloudHypervisorFirmwarePath}
-	for name, tc := range map[string]struct {
+	type testCase struct {
 		changes []change
 		reason  string // empty: the host is Ready
-	}{
+	}
+	cases := map[string]testCase{
 		"as installed":                               {},
 		"the declarations written again":             {[]change{redeclare(compLauncher, inventory.LauncherPath), redeclare(compCH, chFiles...)}, ""},
 		"another copy of the hypervisor in /usr/bin": {[]change{func(_ *testing.T, h *devHost) { h.write(devOldHypPath, "x", 0o755) }}, ""},
@@ -232,7 +261,33 @@ func (b bundleHost) run(t *testing.T) {
 				return bytes.Replace(b, []byte(`"files"`), []byte(`"artifact": {"name": "virtrigaud-host-dev.raw"}, "files"`), 1)
 			})
 		}}, missing},
-	} {
+		// Both forms on a host, the image not merged.
+		"an image beside the tarball's files": {[]change{func(_ *testing.T, h *devHost) { h.write(bundleImagePath, "hsqs", 0o644) }},
+			infravirtrigaudiov1beta1.HostReasonComponentsUnexpectedExtension},
+	}
+	if b.image != nil {
+		delete(cases, "a manifest that names an extension")
+		delete(cases, "an image beside the tarball's files")
+		move := func(to string) change {
+			return func(t *testing.T, h *devHost) {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(h.root, to)), 0o750))
+				require.NoError(t, os.Rename(filepath.Join(h.root, bundleImagePath), filepath.Join(h.root, to)))
+			}
+		}
+		maps.Copy(cases, map[string]testCase{
+			"the image in another extension directory": {[]change{move("/etc/extensions/" + hostbundle.ImageName)}, ""},
+			"one byte of the image":                    {[]change{flip(bundleImagePath)}, infravirtrigaudiov1beta1.HostReasonComponentsDigestNotAllowListed},
+			"another image before it": {[]change{func(_ *testing.T, h *devHost) { h.write("/etc/extensions/"+hostbundle.ImageName, "hsqs", 0o644) }},
+				infravirtrigaudiov1beta1.HostReasonComponentsDigestNotAllowListed},
+			"no image":                     {[]change{remove(bundleImagePath)}, missing},
+			"the image under its version":  {[]change{move(devExtensionDir + "/virtrigaud-host-dev-v0.9.0-beta.1-x86-64.raw")}, infravirtrigaudiov1beta1.HostReasonComponentsUnexpectedExtension},
+			"the image without its suffix": {[]change{move(devExtensionDir + "/virtrigaud-host-dev")}, missing},
+			"a directory for the image":    {[]change{remove(bundleImagePath), func(_ *testing.T, h *devHost) { h.write(bundleImagePath+"/x", "", 0o644) }}, missing},
+			"a second extension": {[]change{func(_ *testing.T, h *devHost) { h.write(devExtensionDir+"/other.raw", "hsqs", 0o644) }},
+				infravirtrigaudiov1beta1.HostReasonComponentsUnexpectedExtension},
+		})
+	}
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := b.install(t)
 			if b.missing != nil {
@@ -305,6 +360,28 @@ func TestHostBundle_Ready(t *testing.T) {
 			b.allow, err = hostinventory.Parse(list)
 			require.NoError(t, err)
 			b.run(t)
+
+			t.Run("image", func(t *testing.T) {
+				img := bundleHost{catalog: b.catalog, version: b.version, missing: b.missing, tree: filepath.Join(t.TempDir(), "tree")}
+				require.NoError(t, verified.Stage(img.tree, src.Pins))
+				img.image = hostbundletest.SquashTree(t, img.tree, hostbundletest.Epoch)
+				fromImage, err := hostbundle.Verify(img.image, src)
+				require.NoError(t, err)
+				list, err := fromImage.AllowList()
+				require.NoError(t, err)
+				img.allow, err = hostinventory.Parse(list)
+				require.NoError(t, err)
+				img.run(t)
+
+				// The tarball's allow-list does not accept the image; the
+				// image's accepts the tarball.
+				img.allow, b.allow = b.allow, img.allow
+				if b.missing == nil {
+					got := img.condition(t, img.install(t))
+					assert.Equal(t, infravirtrigaudiov1beta1.HostReasonComponentsDigestNotAllowListed, got.Reason, "%s", got.Message)
+					assert.Equal(t, metav1.ConditionTrue, b.condition(t, b.install(t)).Status)
+				}
+			})
 		})
 	}
 }
@@ -322,6 +399,12 @@ func TestHostBundle_Real(t *testing.T) {
 	list, err := os.ReadFile(allow)
 	require.NoError(t, err)
 	b := bundleHost{tgz: tgz, catalog: inventory.DefaultCatalog()}
+	if strings.HasSuffix(name, ".raw") {
+		// unsquashfs is another implementation than the verifier's reader.
+		b.image, b.tree = tgz, filepath.Join(t.TempDir(), "tree")
+		out, err := exec.Command("unsquashfs", "-no-xattrs", "-no-progress", "-quiet", "-d", b.tree, name).CombinedOutput() // #nosec G204 -- the bundle the caller names
+		require.NoError(t, err, "%s", out)
+	}
 	b.allow, err = hostinventory.Parse(list)
 	require.NoError(t, err)
 	// The agent's own version is the one its manifest declares.

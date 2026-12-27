@@ -345,7 +345,7 @@ else
 fi
 has "${wf}" "if: \\$\\{\\{ needs.prepare.outputs.source_only == 'true' && !github.event.repository.fork \\}\\}" "release.yml: the source-only release runs only for a source-only tag"
 has "${wf}" 'gh release create "\$TAG" --repo "\$REPO" --verify-tag --prerelease --latest=false' "release.yml: the source-only release is a pre-release, never latest, of an existing tag"
-lacks "${wf}" 'classify-dev|release-dev|virtrigaud-dev|build-dev-images|build-host-bundle|packaging/dev-images' "release.yml: never reads the dev-artefact list or names the dev channel"
+lacks "${wf}" 'classify-dev|release-dev|virtrigaud-dev|build-dev-images|build-host-bundle|host-sysext|packaging/dev-images' "release.yml: never reads the dev-artefact list or names the dev channel"
 # Only the CI workflow's development-build test job (which ships nothing) runs
 # the preview build, to check that it is reproducible, and so may the
 # development-artefact workflow (it ships only -dev artefacts).

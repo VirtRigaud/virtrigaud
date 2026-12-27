@@ -117,6 +117,16 @@ jobs:
       - name: Download dependencies
         run: ./hack/retry.sh go mod download
 
+      # mksquashfs makes the system extension image of the host bundle below,
+      # and unsquashfs reads it again. Pinned: another version may write other
+      # bytes (hack/host-sysext.sh refuses one it does not know).
+      - name: Install squashfs-tools (pinned)
+        run: |
+          set -euo pipefail
+          ./hack/retry.sh sudo apt-get update
+          ./hack/retry.sh sudo apt-get install -y --no-install-recommends squashfs-tools=1:4.5-3build1
+          ./hack/host-sysext.sh --check
+
       # The development-build programs of a preview are reproducible: build
       # them twice from the same clean commit, in two directories, and compare
       # every digest. Run before the tests, which may leave files in the tree
@@ -152,6 +162,7 @@ jobs:
       - name: Vet and test (development build, every package but the controller's)
         env:
           TEST_DEV_SCOPE: rest
+          VRTG_MKSQUASHFS_REQUIRED: "1"
         run: make test-dev
 
       # The host helper is built and tested without cgo, as it ships: the
@@ -226,7 +237,8 @@ jobs:
       # builds of the same commit in two clones (each with its own launcher
       # toolchain, the second with a fresh Go build cache), which must be the
       # same file and pass the verifier; then every tampered copy must fail
-      # it. The clones hold no qemu-img, which the builder refuses. Nothing is
+      # it. The same for the system extension image each build makes of the
+      # same files, with nothing mounted. The clones hold no qemu-img, which the builder refuses. Nothing is
       # uploaded: whether the upstream files in the bundle may be
       # redistributed is not decided, and workflow artefacts of this public
       # repository are public. The step runs after the pinned sources are
@@ -234,6 +246,7 @@ jobs:
       - name: Build the host bundle twice, compare, verify and tamper with it
         env:
           REPRO_VERSION: v0.5.0-beta.1
+          VRTG_MKSQUASHFS_REQUIRED: "1"
           PINNED_SOURCES_DIR: ${{ github.workspace }}/bin/pinned-sources
         run: |
           set -euo pipefail
@@ -243,13 +256,17 @@ jobs:
             git clone --quiet --no-hardlinks "${GITHUB_WORKSPACE}" "${d}"
             git -C "${d}" checkout --quiet "$(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD)"
           done
-          (cd bundle-a && bash hack/build-host-bundle.sh --upstream include --preview ../repro-out-a "${REPRO_VERSION}" ../bundle-out-a)
-          (cd bundle-b/another/path && GOCACHE="${RUNNER_TEMP}/bundle-gocache-b" bash hack/build-host-bundle.sh --upstream include --preview "${RUNNER_TEMP}/repro-out-b" "${REPRO_VERSION}" "${RUNNER_TEMP}/bundle-out-b")
+          (cd bundle-a && bash hack/build-host-bundle.sh --upstream include --sysext --preview ../repro-out-a "${REPRO_VERSION}" ../bundle-out-a)
+          (cd bundle-b/another/path && GOCACHE="${RUNNER_TEMP}/bundle-gocache-b" bash hack/build-host-bundle.sh --upstream include --sysext --preview "${RUNNER_TEMP}/repro-out-b" "${REPRO_VERSION}" "${RUNNER_TEMP}/bundle-out-b")
           name="virtrigaud-host-dev-${REPRO_VERSION}-linux-amd64"
           sha256sum "bundle-out-a/${name}.tar.gz" "bundle-out-b/${name}.tar.gz"
           cmp "bundle-out-a/${name}.tar.gz" "bundle-out-b/${name}.tar.gz"
+          image="virtrigaud-host-dev-${REPRO_VERSION}-x86-64.raw"
+          sha256sum "bundle-out-a/${image}" "bundle-out-b/${image}"
+          cmp "bundle-out-a/${image}" "bundle-out-b/${image}"
           (cd bundle-b/another/path && bash hack/build-host-bundle_test.sh --bundle "${RUNNER_TEMP}/bundle-out-a/${name}.tar.gz")
-          (cd bundle-a && bash hack/build-host-bundle.sh --upstream omit --preview ../repro-out-a "${REPRO_VERSION}" ../bundle-out-omit)
+          (cd bundle-b/another/path && bash hack/build-host-bundle_test.sh --bundle "${RUNNER_TEMP}/bundle-out-a/${image}")
+          (cd bundle-a && bash hack/build-host-bundle.sh --upstream omit --sysext --preview ../repro-out-a "${REPRO_VERSION}" ../bundle-out-omit)
           rm -rf bundle-a bundle-b bundle-gocache-b bundle-out-a bundle-out-b bundle-out-omit
 
   # The controller package (envtest, race detector) took about 27 of the 45
