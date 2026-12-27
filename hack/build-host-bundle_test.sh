@@ -229,13 +229,14 @@ if [[ "${1:-}" == --bundle ]]; then
 		# Read by another implementation than the verifier's.
 		unsquashfs -no-xattrs -no-progress -quiet -d "${real}" "$2" >/dev/null
 		tamper_image "${real}"
-		# Only the comparison with the image made again sees another
-		# compression of the same files, with the commit's time.
+		# Only the comparison with the image made again sees the content of
+		# the same files stored in another order, with the commit's time.
 		epoch="$(git -C "${here}/.." log -1 --format=%ct)"
-		mksquashfs "${real}" "${work}/other.raw" -comp gzip -Xcompression-level 1 -no-fragments -no-duplicates -no-sparse \
+		echo "${lib}/vrtg-launcher 100" >"${work}/order"
+		(cd "${real}" && mksquashfs . "${work}/other.raw" -sort "${work}/order" -comp gzip -no-fragments -no-duplicates -no-sparse \
 			-no-exports -no-hardlinks -no-xattrs -all-root -root-mode 755 -mkfs-time "${epoch}" -all-time "${epoch}" \
-			-noappend -no-recovery -quiet -no-progress >&2
-		check 1 "differs from the one mksquashfs makes" "image: the same files compressed in another way are refused" allowlist "${work}/other.raw"
+			-noappend -no-recovery -quiet -no-progress) >&2
+		check 1 "differs from the one mksquashfs makes" "image: the same files stored in another order are refused" allowlist "${work}/other.raw"
 		if [[ -s "${allow}" ]]; then bad "... but give an allow-list"; else ok "... and give no allow-list"; fi
 		printf 'x' >>"${real}/${lib}/vrtg-agent"
 		squash "${real}" "${work}/changed.raw"
