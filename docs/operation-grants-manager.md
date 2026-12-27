@@ -747,7 +747,8 @@ poll that overlaps the host's heartbeat, an answer that does not verify, a Provi
 rolled out. A force-delete then waits as if the host had answered that the operation still
 runs. The condition and the time it announces stay the same. The times are read from the
 delivery of the operation, the VM's deletion and the Host's conditions, so a restart of the
-manager moves a time only if it would come within the 5 minutes below.
+manager moves a time only if it would come within the 5 minutes below. Only the time since
+when the host holds no record of a Create is not stored: a restart starts it again.
 
 - **A host that is gone** ends the wait sooner. The evidence is its Host's
   `AgentAnswerVerified` condition: once it has not been `True` for 20 minutes, a force-delete
@@ -798,7 +799,8 @@ not tell: `OperationOutcomeUnknown`, for example, is also reported after a timeo
 
 A timeout, a spent number of deliveries, a missing report, a failed read (an object that is
 not found included), an unsigned refusal and a missing setting never release at once: they
-may pass. The first five rows, except a signed answer, also wait for the manager's term (above).
+may pass. A replaced store, and a status without the Create, also wait for the manager's term
+when an operation is in flight (above).
 
 The price is that a force-delete on a dead host is not immediate. A partitioned host may
 still run the VM and finish its Create, so the manager gives it time to come back. If you
