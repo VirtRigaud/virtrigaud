@@ -55,6 +55,11 @@
 # guest a distinct GUEST_ADDR. H names this host's agent instance.
 # LAB_KUBECONFIG names the kubeconfig (default the cluster node's own).
 #
+# BUNDLE=yes: the host was installed from a host bundle
+# (packaging/host-bundle/README). The packaged net helper units, helper and
+# agent are used as they are (../enrolment/host-names.sh); nothing is
+# installed over them.
+#
 # Run as root INSIDE A DISPOSABLE TEST VM only: it creates a bridge and an
 # address, changes helper.json and storage.json, and restarts units. It
 # never touches an interface it did not create other than reading it.
@@ -101,7 +106,14 @@ HOSTPOOL=${HOSTPOOL:-}
 K="kubectl --kubeconfig ${LAB_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 # shellcheck source=lab-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lab-lib.sh"
-STATE=/var/lib/vrtg-agent-$H/cloudhypervisor-executor
+BUNDLE=${BUNDLE:-no}
+# shellcheck source=../enrolment/host-names.sh
+. "$(cd "$(dirname "$0")/../enrolment" && pwd)/host-names.sh"
+# The workload step runs where the cluster is: it needs no host unit, and H may
+# then name no host (mh-ctl.sh vm).
+AG=
+[ "$what" = workload ] || host_names "$H"
+STATE=$AG/cloudhypervisor-executor
 mkdir -p "$OUT"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$OUT/network.log"; }
 fail() { log "FAIL: $*"; exit 1; }
@@ -235,10 +247,10 @@ EOF
   else
     json_set /etc/virtrigaud/storage.json 'c["cloudHypervisor"].pop("networkAuthorization", None)'
   fi
-  for f in vrtg-helper-net.socket vrtg-helper-net.service; do install -m 0644 "$PKG/$f" "/etc/systemd/system/$f"; done
+  [ "$BUNDLE" = yes ] || for f in vrtg-helper-net.socket vrtg-helper-net.service; do install -m 0644 "$PKG/$f" "/etc/systemd/system/$f"; done
   # Install only a helper that differs, and then re-run components.sh (it
   # declares the new digest and pins it again).
-  if ! cmp -s "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper; then
+  if [ "$BUNDLE" != yes ] && ! cmp -s "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper; then
     install -m 0755 -o root -g root "$LAB/bin/vrtg-helper" /usr/lib/virtrigaud/vrtg-helper
     log "helper installed; run components.sh $H again before the workload"
   fi
@@ -248,14 +260,14 @@ EOF
   systemctl restart vrtg-helper-scope.service vrtg-helper-vmm.service vrtg-helper-fs.service 2>/dev/null || true
   systemctl enable --now vrtg-helper-net.socket
   since="@$(date +%s)"
-  systemctl restart "vrtg-agent-$H.service"
+  systemctl restart "$AGENT_UNIT.service"
   # The agent attaches the network once its storage is up (about a minute
   # in a nested lab).
   for _ in $(seq 1 90); do
-    journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -q 'VM network attached' && break
+    journalctl -u "$AGENT_UNIT.service" --since "$since" -o cat --no-pager | grep -q 'VM network attached' && break
     sleep 2
   done
-  journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -E 'VM network' | tee "$OUT/setup-agent.txt" || true
+  journalctl -u "$AGENT_UNIT.service" --since "$since" -o cat --no-pager | grep -E 'VM network' | tee "$OUT/setup-agent.txt" || true
   grep -q 'VM network attached' "$OUT/setup-agent.txt" || fail "the agent did not attach the VM network"
   ip -d link show "$BR" > "$OUT/setup-bridge.txt"
   bridge link show >> "$OUT/setup-bridge.txt"
@@ -448,13 +460,13 @@ restart-agent)
   uid=$(vm_uid "$VM"); tap=$(tap_name "$uid")
   before=$(cat "/sys/class/net/$tap/ifindex")
   since="@$(date +%s)"
-  systemctl restart "vrtg-agent-$H.service"
+  systemctl restart "$AGENT_UNIT.service"
   # The reconcile runs once the agent is attested again (about 40 s here).
   for _ in $(seq 1 90); do
-    journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -q 'VM network reconciled' && break
+    journalctl -u "$AGENT_UNIT.service" --since "$since" -o cat --no-pager | grep -q 'VM network reconciled' && break
     sleep 2
   done
-  journalctl -u "vrtg-agent-$H.service" --since "$since" -o cat --no-pager | grep -E 'VM network' | tee "$OUT/restart-agent.txt"
+  journalctl -u "$AGENT_UNIT.service" --since "$since" -o cat --no-pager | grep -E 'VM network' | tee "$OUT/restart-agent.txt"
   grep -q '"adopted":1' "$OUT/restart-agent.txt" || grep -q 'adopted=1' "$OUT/restart-agent.txt" || fail "the TAP was not adopted"
   [ "$(cat "/sys/class/net/$tap/ifindex")" = "$before" ] || fail "the TAP was made again"
   if [ -n "$VLAN" ]; then
