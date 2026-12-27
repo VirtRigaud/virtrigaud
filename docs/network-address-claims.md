@@ -242,10 +242,14 @@ development manager with the fencing authority, an external authority log,
 per-host agent enrolment (an agent of API version 11 or later, development
 build, for `placement_delete`) and `--dev-network-claims`.
 
+A `claim_release` that waits for such an answer says which of the two it is: file a
+`placement_delete` (`PRESENT`, `CREATING`), or no placement to delete (`NO_RECORD`,
+`OTHER_BINDING`), see the limitations.
+
 ### Known limitations
 
 - An `Orphaned` claim whose host signs the placement `NO_RECORD` (its records
-  are gone), whose host's tombstone was pruned, or whose host is quarantined,
+  are gone) or `OTHER_BINDING`, whose host's tombstone was pruned, or whose host is quarantined,
   revoked, retired or cannot be reached stays `Orphaned`, its address taken:
   no `DELETED` answer can be had. An operation the host holds with its
   outcome unknown (a launch, or a `placement_delete`'s own Delete) keeps the

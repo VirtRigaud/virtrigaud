@@ -433,6 +433,20 @@ func (x *ClaimReleaseExecutor) hostOfProvider(ctx context.Context, fr *infrav1al
 	return "", false, nil
 }
 
+// claimProofWayOut says what gets a DELETED answer about a placement its host
+// signs p ("" when that is not known).
+func claimProofWayOut(p providerv1.VMPresence) string {
+	switch p {
+	case providerv1.VMPresence_VM_PRESENCE_PRESENT, providerv1.VMPresence_VM_PRESENCE_CREATING:
+		return ". File a placement_delete for it, once the VirtualMachine object is gone (docs/fencing-recovery-requests.md, " +
+			"Placements of a gone VirtualMachine): when it is Completed, the host signs DELETED"
+	case providerv1.VMPresence_VM_PRESENCE_NO_RECORD, providerv1.VMPresence_VM_PRESENCE_OTHER_BINDING:
+		return ", and it records no such placement that a placement_delete could delete, so these claims stay Orphaned " +
+			"(docs/network-address-claims.md, Known limitations)"
+	}
+	return ""
+}
+
 // judgeClaimProof says why a is not a proof for t's claims ("" when it is):
 // a verified answer signed by t's host, about t's VM uid and binding, that
 // the placement is DELETED, to a request made at or after readAt (when the
@@ -448,9 +462,8 @@ func judgeClaimProof(a ClaimPlacementAnswer, t claimTarget, readAt, now time.Tim
 		return "the signed answer is about another VM or binding than the claims'"
 	case a.Presence != providerv1.VMPresence_VM_PRESENCE_DELETED && !mutationOff(guardClaimProofDeleted):
 		return fmt.Sprintf("the claims' host signs the placement %s, not DELETED: the previous VM may still use the addresses; "+
-			"the host signs DELETED only for a placement it completed a Delete of, and once the VirtualMachine object is gone "+
-			"no operator action removes the placement from its host, so these claims stay Orphaned "+
-			"(docs/network-address-claims.md, known limitations)", strings.TrimPrefix(a.Presence.String(), "VM_PRESENCE_"))
+			"the host signs DELETED only for a placement it completed a Delete of", strings.TrimPrefix(a.Presence.String(),
+			"VM_PRESENCE_")) + claimProofWayOut(a.Presence)
 	case a.VerifiedAt.Before(readAt) && !mutationOff(guardClaimProofAfterRead):
 		return "the signed answer predates this reading of the claims"
 	case now.Sub(a.VerifiedAt) > ClaimProofMaxAge && !mutationOff(guardClaimProofFresh):

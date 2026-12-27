@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -426,19 +427,25 @@ func TestClaimRelease_RefusedWithoutProof(t *testing.T) {
 	}
 }
 
-// A placement the host still signs present is refused with a reason that
-// points to no step an operator cannot take: it says when a DELETED proof
-// exists and that nothing removes the placement once its VM object is gone.
-func TestJudgeClaimProof_PresentNamesTheLimitation(t *testing.T) {
+// A placement the host does not sign DELETED is refused with a reason that
+// says when a DELETED proof exists and names the step that gets one:
+// placement_delete for a placement the host holds, none for one it does not
+// (a placement_delete is refused there).
+func TestJudgeClaimProof_NamesTheWayOut(t *testing.T) {
 	binding := bytes.Repeat([]byte{0x02}, 16)
 	tgt := claimTarget{host: "h1", ownerUID: "uid-1", bindingID: binding}
 	now := time.Now()
-	why := judgeClaimProof(ClaimPlacementAnswer{Verified: true, HostID: "h1", VMUID: "uid-1", BindingID: binding,
-		Presence: providerv1.VMPresence_VM_PRESENCE_PRESENT, VerifiedAt: now}, tgt, now.Add(-time.Second), now)
-	assert.Contains(t, why, "signs the placement PRESENT, not DELETED")
-	assert.Contains(t, why, "only for a placement it completed a Delete of")
-	assert.Contains(t, why, "no operator action removes the placement from its host")
-	assert.NotContains(t, why, "delete it on its host first", "names a step that does not exist")
+	for p, held := range map[providerv1.VMPresence]bool{providerv1.VMPresence_VM_PRESENCE_PRESENT: true,
+		providerv1.VMPresence_VM_PRESENCE_CREATING: true, providerv1.VMPresence_VM_PRESENCE_NO_RECORD: false,
+		providerv1.VMPresence_VM_PRESENCE_OTHER_BINDING: false} {
+		why := judgeClaimProof(ClaimPlacementAnswer{Verified: true, HostID: "h1", VMUID: "uid-1", BindingID: binding,
+			Presence: p, VerifiedAt: now}, tgt, now.Add(-time.Second), now)
+		assert.Contains(t, why, "signs the placement "+presenceName(p)+", not DELETED")
+		assert.Contains(t, why, "only for a placement it completed a Delete of")
+		assert.NotContains(t, why, "no operator action", p)
+		assert.Equal(t, held, strings.Contains(why, "File a placement_delete for it"), "%s: %s", p, why)
+		assert.Equal(t, !held, strings.Contains(why, "stay Orphaned"), "%s: %s", p, why)
+	}
 }
 
 // Refused by the authorisation every recovery request gets: a request
