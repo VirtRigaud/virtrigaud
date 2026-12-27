@@ -118,7 +118,7 @@ func readImage(img []byte) ([]item, error) {
 		return nil, badImage("%d owner ids", u16(26))
 	}
 	used := u64(40)
-	if used < squashSuperSize || !within(0, used, len(img)) || uint64(len(img)) != (used+squashPadding-1)/squashPadding*squashPadding ||
+	if !within(0, used, len(img)) || uint64(len(img)) != (used+squashPadding-1)/squashPadding*squashPadding ||
 		len(bytes.Trim(img[used:], "\x00")) != 0 {
 		return nil, badImage("%d bytes used of %d: it is truncated or has trailing data", used, len(img))
 	}

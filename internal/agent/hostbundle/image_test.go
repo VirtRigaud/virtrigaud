@@ -475,6 +475,32 @@ func TestImageBlocks(t *testing.T) {
 	wantError(t, "over the bound of all files", err, ErrEntry, "in all")
 }
 
+// A table is read within the image, through full blocks only, and a reference
+// into it does not wrap around.
+func TestImageTables(t *testing.T) {
+	le := binary.LittleEndian
+	block := func(n int, size uint16) []byte {
+		return append(le.AppendUint16(nil, size|squashMetaRaw), make([]byte, n)...)
+	}
+	for name, tc := range map[string]struct {
+		img  []byte
+		text string
+	}{
+		"a block that ends outside the image": {block(4, 5), "a table block of 5 bytes"},
+		"a short block that goes on":          {append(block(4, 4), block(100, 100)...), "a table ends early"},
+	} {
+		r := &squashReader{img: tc.img, blocks: map[uint64]metaBlock{}}
+		_, err := r.meta(0, 0, 8)
+		wantError(t, name, err, ErrImage, tc.text)
+	}
+	r := &squashReader{img: append(block(squashMetaSize, squashMetaSize), block(4, 4)...), blocks: map[uint64]metaBlock{}}
+	if b, err := r.meta(0, squashMetaSize-4, 8); err != nil || len(b) != 8 {
+		t.Errorf("a full block that goes on: %d bytes, %v", len(b), err)
+	}
+	_, _, err := at(1<<64-1, 1<<16)
+	wantError(t, "a reference that wraps around", err, ErrImage, "a reference outside its table")
+}
+
 // The allow-list of an image has the tarball's alternative of every component
 // and the same files with the image's digest.
 func TestImageAllowList(t *testing.T) {
