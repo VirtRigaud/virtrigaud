@@ -55,6 +55,10 @@ type (
 // manifests, which Verify compared with the source tree: every component of a
 // bundle, each one required and with its complete set of files. A bundle that
 // lacks one gives none. The same bundle gives the same bytes.
+//
+// Every component has the alternative of a tarball, without an artifact. That
+// of a system extension image has a second one with the image's digest: the
+// agent reports that digest for each component the image delivers.
 func (b *Bundle) AllowList() ([]byte, error) {
 	l := allowList{Version: hostinventory.FormatVersion}
 	for _, c := range components {
@@ -69,8 +73,12 @@ func (b *Bundle) AllowList() ([]byte, error) {
 		for _, p := range c.paths {
 			alt.Files = append(alt.Files, allowFile{path.Base(p), m.Files[path.Base(p)]})
 		}
+		alts := []allowAlternative{alt}
+		if b.Image != "" {
+			alts = append(alts, allowAlternative{ArtifactDigest: digestPrefix + b.Image, Files: alt.Files})
+		}
 		l.Required = append(l.Required, c.name)
-		l.Components = append(l.Components, allowComponent{c.name, m.Version, []allowAlternative{alt}})
+		l.Components = append(l.Components, allowComponent{c.name, m.Version, alts})
 	}
 	out, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {

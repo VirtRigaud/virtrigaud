@@ -14,17 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package hostbundle writes and checks the host bundle: the tarball of the
-// per-host agent's host components (development builds only;
-// hack/build-host-bundle.sh and hack/verify-host-bundle.sh run it).
+// Package hostbundle writes and checks the host bundle: the per-host agent's
+// host components as a tarball, or as a system extension image of the same
+// files (development builds only; hack/build-host-bundle.sh and
+// hack/verify-host-bundle.sh run it).
 //
 // The bundle's contents are an exact list (List): every path, its type and
 // its mode, all owned by root. Pack writes exactly that list, in a fixed
 // order and with one time stamp, so the same inputs give the same bytes.
-// Verify treats a tarball as untrusted: it checks every header against the
+// Verify treats either file as untrusted: it checks every header against the
 // list before it looks at any content, then checks every file against what
 // the source tree says it must be, and refuses anything else. It works in
-// memory: at most 128 MiB of tarball, 256 MiB unpacked and 64 MiB per file,
+// memory: at most 128 MiB of input, 256 MiB unpacked and 64 MiB per file,
 // and a few copies of those. No parser it uses expands a file further
 // (readSections refuses the ELF files that could make one).
 package hostbundle
@@ -106,6 +107,8 @@ const (
 	// kindBuildInfo and kindSums are BUILD-INFO.txt and SHA256SUMS.
 	kindBuildInfo
 	kindSums
+	// kindExtension is the extension-release file, in an image only.
+	kindExtension
 )
 
 // entry is one path of the bundle.
@@ -212,11 +215,12 @@ func ownDir(d string) bool {
 	return false
 }
 
-// List renders a form's entries, one "<type> <mode> <path>" line each, with
-// type d for a directory and f for a file.
-func List(form Form) string {
+// List renders the entries of a form's tarball, or of its system extension
+// image, one "<type> <mode> <path>" line each, with type d for a directory and
+// f for a file.
+func List(form Form, image bool) string {
 	var b strings.Builder
-	for _, e := range layout(form) {
+	for _, e := range entries(form, image) {
 		t := "f"
 		if e.kind == kindDir {
 			t = "d"
