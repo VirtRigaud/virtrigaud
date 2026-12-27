@@ -1079,8 +1079,9 @@ would admit a Create of it, but the manager never sends one: a released Create i
 acknowledgement does not apply to a Create), and the VM's placement on the released host
 cannot be changed while its Create may have done something. A released power or
 Reconfigure attempt is `FailedDirty` and is not retried either. The earlier
-exits, orphan-on-delete and force-delete, still exist and leave whatever the operation
-began on the host; `operation_release` followed by deleting the VM removes it instead.
+exits, orphan-on-delete and force-delete of the VM while it is held `OutcomeUnknown`, still
+exist and leave whatever the operation began on the host; `operation_release` followed by
+deleting the VM removes it instead.
 
 **Audit.** The request and its approvals (the API server and its audit log), the
 `request_consumed`, `host_action` and finished records in the Provider's authority log, the
@@ -1406,7 +1407,8 @@ claims, proof kind, answer digest, enrolment).
 
 When a VirtualMachine leaves the API with no Delete completed on its host
 (`virtrigaud.io/orphan-on-delete`, `virtrigaud.io/force-delete` while the host could not
-be reached, or a force-delete after an operation was held with its outcome unknown), its
+be reached, or a force-delete that gave up an operation of the VM, because its outcome was
+unknown or it did not end in time), its
 **placement** (the VM uid and its binding) stays on the host: the operation store's record,
 the executor's records, the VM leaf, the runtime directory, the storage binding and the
 TAPs. The host keeps signing the placement `PRESENT`, so its network address claims stay

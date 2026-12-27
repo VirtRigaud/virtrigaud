@@ -1139,14 +1139,14 @@ which a `claim_release` completes on the host's `DELETED` (see
 not be proven, such as a NIC whose TAP could not be made and then not released) admits the
 VM's Delete and nothing else on its host. The VM is held `OperationFailedDirty` with the
 same plain-delete guidance: delete it without `orphan-on-delete` or `force-delete`, and the
-signed Delete removes what the Create left; `orphan-on-delete` and `force-delete` leave it
-on the host and the claims `Orphaned`, as above.
+signed Delete removes what the Create left. `orphan-on-delete` leaves it on the host and the
+claims `Orphaned`. `force-delete` sends the signed Delete too, with its bounds, as above.
 
 **Any other dirty Create or Delete.** An operation the host ended `FAILED_DIRTY` for any
 other reason (for example `effect_error`: a step failed after an irreversible one began and
 its effect is absent) holds the VM on its host: a plain delete is refused `VM_BUSY` and is
-retired, and neither `operation_release` nor `operation_reinspect` applies (they act only
-on an operation held `OUTCOME_UNKNOWN`; this one is terminal). Nothing of it runs any more,
+retired, and neither `operation_release` nor `operation_reinspect` applies (neither acts on
+an operation that ended). Nothing of it runs any more,
 so the way out is: check the host by hand, delete the VirtualMachine with
 `orphan-on-delete` (or `force-delete`), then file a `placement_delete` for its placement.
 The host admits that Delete for a placement whose busy operation is a terminal
