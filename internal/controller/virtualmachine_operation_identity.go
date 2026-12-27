@@ -305,16 +305,17 @@ const operationOutcomeHostCapacity = "host_capacity"
 const operationOutcomeNotPerformed = "not_performed"
 
 // msgCreateFailedDirtyNotPerformed is the hold message of a VM whose Create
-// failed dirty with operationOutcomeNotPerformed. orphan-on-delete and
-// force-delete never reach the host: they would leave the prepared storage,
-// the VM's uid, cgroup leaf, records and runtime directory there (a uid
-// binding counts against the host's VM cap) and the address claims
-// Orphaned, while a plain delete removes all of it through the host.
+// failed dirty with operationOutcomeNotPerformed. orphan-on-delete never
+// reaches the host: it would leave the prepared storage, the VM's uid, cgroup
+// leaf, records and runtime directory there (a uid binding counts against the
+// host's VM cap) and the address claims Orphaned, while a delete removes all
+// of it through the host; a force-delete gives that up at its bound.
 var msgCreateFailedDirtyNotPerformed = "the host reported that the Create failed on a step it did not perform, after earlier " +
 	"steps prepared the VM's storage and host resources; no new attempt is sent. Delete the VirtualMachine without " +
 	fmt.Sprintf("%s or %s: its host's Delete removes them and the VM's network address claims are released with the host's ",
 		infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation, forceDeleteAnnotation) +
-	"proof; orphan-on-delete and force-delete leave them on the host and the claims Orphaned (docs/operation-grants-manager.md)"
+	"proof; orphan-on-delete leaves them on the host and the claims Orphaned, and so does force-delete when that Delete does " +
+	"not end in time (docs/operation-grants-manager.md)"
 
 // createDirtyNotPerformed reports whether a is a Create attempt that ended
 // FailedDirty with the host's not_performed reason (guard
@@ -334,7 +335,8 @@ var msgCreateFailedDirtyReleased = "an approved operation_release ended the VM's
 	"and nothing else, and no new attempt is sent. Delete the VirtualMachine without " +
 	fmt.Sprintf("%s or %s: its host's Delete removes what the Create left there and the VM's network address claims are released "+
 		"with the host's ", infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation, forceDeleteAnnotation) +
-	"proof; orphan-on-delete and force-delete leave them on the host and the claims Orphaned (docs/operation-grants-manager.md)"
+	"proof; orphan-on-delete leaves them on the host and the claims Orphaned, and so does force-delete when that Delete does " +
+	"not end in time (docs/operation-grants-manager.md)"
 
 // createDirtyReleased reports whether a is a Create attempt that an
 // approved operation_release ended at its host (FailedDirty with
@@ -1591,10 +1593,9 @@ func (r *VirtualMachineReconciler) afterCreateSucceeded(ctx context.Context, vm 
 // (of any kind) is driven first; the finalizer is released only once a
 // Delete attempt is Terminal and Succeeded, or when nothing was ever created
 // (no Create attempt, or the latest one was not performed and no id is
-// recorded). Orphan-on-delete is decided before this is reached;
-// force-delete releases the VM wherever this would hold it for good, and,
-// where the next answer may still move it (an attempt its host still runs, an
-// answer that could not be used), once its bound has passed (forceHeld).
+// recorded). Orphan-on-delete is decided before this is reached. A
+// force-delete releases the VM at once only from a hold with definite evidence
+// (holdEvidence), and from every other once its bound has passed (forceHeld).
 func (r *VirtualMachineReconciler) identityDelete(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	providerCR *infravirtrigaudiov1beta1.Provider, instance contracts.Provider, ref contracts.VMRef, force bool) (ctrl.Result, error) {
 	ctx = withForceHold(ctx, r.newForceHold(vm, providerCR, ref.HostID, force))

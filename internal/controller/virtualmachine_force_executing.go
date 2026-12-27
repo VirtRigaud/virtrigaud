@@ -64,9 +64,9 @@ const (
 	// any case, for a Create its host still runs, so that nothing waits for
 	// ever: some waits at the host leave its components healthy. It is above
 	// the per-host agent's Create deadline for an image size cap of up to
-	// about 2 TB (about an hour for the default cap). A power operation or a
-	// Reconfigure is held as OperationOutcomeUnknown sooner
-	// (sentAttemptDeadline), and is then superseded by the VM's Delete.
+	// about 2 TB (about an hour for the default cap). For a power operation or
+	// a Reconfigure it is sentAttemptDeadline, at which the VM's Delete
+	// supersedes it on a host that is not in fencing mode.
 	ForceReleaseCap = 24 * time.Hour
 	// ForceReleaseHostGoneAfter is how long the Host must have reported that
 	// no answer of its agent verifies (AgentAnswerVerified not True) before a

@@ -693,8 +693,8 @@ func (r *VirtualMachineReconciler) storedNetworkRefusal(ctx context.Context, vm 
 // adopted and not closed: its outcome is unknown (it may have run part of
 // its steps), so it is held as OperationOutcomeUnknown with the gate's reason
 // in the message, never delivered again; a Delete supersedes it where the
-// rules for a held attempt allow (a PowerOn or Reboot), and force-delete
-// releases the VM. done is false when the adoption may go ahead.
+// rules for a held attempt allow (a PowerOn or Reboot, supersedeNow), and
+// force-delete releases the VM at its bound. done is false when the adoption may go ahead.
 //
 // A refusal that comes only from a host report not available now (no
 // current verified report of the host, g.hostReportPending: for example
