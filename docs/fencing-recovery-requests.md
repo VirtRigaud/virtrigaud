@@ -1182,7 +1182,10 @@ therefore `operation_release` (gone-VM form), then `placement_delete`, then `cla
 ### Left-over operations
 
 > Development builds only. This sequence is tested against the agent's real operation store
-> and a test API server. It has **not** been run on a real host yet.
+> and a test API server. It has also been run on one nested host (KVM inside a virtual machine,
+> the control plane on the same machine), for a VM with one NIC, after an interrupted Delete and
+> after an interrupted Create. It has **not** been run on physical hardware, with several hosts,
+> with the regulated profile, or across a change of the authority signer or generation.
 
 An operation can also be left over **without** having ended: it was still `ACCEPTED` or
 `EXECUTING` when its VirtualMachine went away (`orphan-on-delete`, a `force-delete` honoured

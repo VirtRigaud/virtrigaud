@@ -18,13 +18,19 @@
 # or a recovery replay the design allows (an interrupted step resumed after a
 # restart) is the reader's call, with the timestamps printed beside it.
 #
+# BUNDLE=yes reads the packaged vrtg-agent.service of a host installed from a
+# host bundle (../enrolment/host-names.sh); HOST is then only a label.
+#
 # Run as root INSIDE A DISPOSABLE TEST VM only.
 set -euo pipefail
 
 H=${1:?host}
+# shellcheck source=../enrolment/host-names.sh
+. "$(cd "$(dirname "$0")/../enrolment" && pwd)/host-names.sh"
+host_names "$H"
 since=()
 [ -z "${2:-}" ] || since=(--since "$2")
-journalctl -u "vrtg-agent-$H.service" "${since[@]}" -o cat --no-pager | python3 -I -c '
+journalctl -u "$AGENT_UNIT.service" "${since[@]}" -o cat --no-pager | python3 -I -c '
 import collections, json, sys
 ops = collections.OrderedDict()
 def op(i):

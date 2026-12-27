@@ -182,13 +182,13 @@ agent and every helper: a helper whose own file changed refuses to start a VM
 until it is restarted.
 
 Power-off and delete of a running VM go through the vmm helper, so they need it
-to be running. In the one run on a host installed from a bundle, a delete issued
-while the vmm helper was stopped did not complete; this is being fixed.
+to be running. A delete issued while it is stopped waits, and completes once it
+is back.
 
 What was tested
 ---------------
 
-Once, on one nested virtual machine (Ubuntu 24.04, Linux 6.8, systemd 255), with
+In a first run, on one nested virtual machine (Ubuntu 24.04, Linux 6.8, systemd 255), with
 a bundle of the with-upstream form, the allow-list this bundle's verifier prints
 and the manager's read-only origins:
 
@@ -199,13 +199,21 @@ and the manager's read-only origins:
     became Ready again when the file was restored; while it was not Ready,
     creates and power-ons were held;
   - stopping the vmm helper made the host not Ready and held creates, but a
-    power-off was not carried out and a delete did not complete (a defect, being
-    fixed);
+    power-off was not carried out and a delete did not complete (for a delete,
+    see the later run);
   - an upgrade over a running VM, to a bundle in which only the agent and the
     helper changed: the VM kept running, and the host was Ready after the agent
     and the helpers were restarted.
 
-Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking; the
+In a later run, on nested virtual machines of the same kind with a later bundle:
+
+  - a delete issued while the vmm helper was stopped completed by itself once the
+    helper was back;
+  - VMs with one NIC (untagged, strict anti-spoofing) were created, answered
+    pings from the host and were deleted with their TAPs.
+
+Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking
+beyond the above; the
 without-upstream form and a system extension; an upgrade that changes the
 launcher or Cloud Hypervisor; a reboot of the host; qcow2 images (this bundle
 supports raw only). This is a development build: nothing here is a claim of

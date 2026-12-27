@@ -4468,9 +4468,10 @@ fail when it is switched off
 on a physical network is on that physical network's one access VLAN), telling
 the guest its MTU through the virtio-net device, a drift monitor that repairs
 a TAP's VLANs between operations, multi-queue TAPs, an Open vSwitch backend, named TAPs for live migration, removal of
-orphaned TAPs through a fenced operation, and a lab-validated run (the
-nested lab script `test/agent-lab/ch-boot/network.sh` is written but has not
-been run).
+orphaned TAPs through a fenced operation, and a run on physical hardware
+(on one nested host, a VM with one NIC on an untagged `Strict` entry was
+created, answered pings and was deleted with its TAP; the checks of
+`test/agent-lab/ch-boot/network.sh` were not part of that run).
 
 #### Network hardening (development builds)
 
@@ -7534,8 +7535,9 @@ helper cannot be reached, such a power-off is not carried out and the first
 step of such a delete (`stop`) fails. In the
 first run on a host installed from a bundle, a delete issued with the helper's
 socket stopped ended `OutcomeUnknown` (`probe_error`) and did not complete
-while the run waited, and the helper's return did not finish it. That is a
-defect that is being fixed, not behaviour to rely on or to plan around.
+while the run waited, and the helper's return did not finish it. That was a
+defect: such a delete now waits, and in a later run it completed once the
+helper was back (see "A host helper that does not answer" above).
 
 Print the allow-list from the bundle, not from a host. A manager that gets it
 trusts whoever built the bundle, because the verifier cannot tell who did: for a
@@ -7571,7 +7573,7 @@ and the manager's readiness check on them, with the printed allow-list; a change
 byte in any of the files makes the host not ready. The host helper's answer is
 simulated there.
 
-**What was tested on a host.** Once, on one nested virtual machine (Ubuntu
+**What was tested on a host.** In a first run, on one nested virtual machine (Ubuntu
 24.04, Linux 6.8, systemd 255), with the tarball form that includes upstream, the
 printed allow-list and `--host-inventory-accepted-origins=read-only`:
 
@@ -7586,13 +7588,22 @@ printed allow-list and `--host-inventory-accepted-origins=read-only`:
   power-ons were held, as above.
 - Stopping the `vmm` helper's socket made the host not Ready and held creates.
   A power-off was then not carried out and a delete did not complete (see
-  [above](#host-bundle-development-builds)). This failed in that run and is
-  being fixed.
+  [above](#host-bundle-development-builds)). This failed in that run; for a
+  delete, see the later run below.
 - An upgrade with a VM running, to a bundle in which only the agent and the
   helper changed: the VM kept running (the same process), and the host was
   Ready after the agent and the helpers were restarted.
 
-Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking; the
+In a later run, on nested virtual machines of the same kind with a later
+bundle:
+
+- A delete issued while the `vmm` helper was stopped waited, and completed by
+  itself once the helper was back.
+- VMs with one NIC on an untagged `Strict` catalogue entry were created,
+  answered pings from the host and were deleted with their TAPs.
+
+Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking
+beyond the above; the
 without-upstream form and a system extension; an upgrade that changes the
 launcher or Cloud Hypervisor; a reboot of the host. The numbers are from one
 run and are not limits or promises. This is a development build and makes no
