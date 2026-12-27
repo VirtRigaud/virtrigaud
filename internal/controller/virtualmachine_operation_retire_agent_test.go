@@ -202,8 +202,10 @@ func TestAgentIdentity_RetireTraceQuarantinesAndHolds(t *testing.T) {
 	vm := e.vm(t)
 	a := findAttempt(vm, contracts.OperationKindCreate)
 	ia := identityAttempt{providerCR: e.provider, reader: e.cli}
-	d := e.r.retireAnswer(ctx, vm, ia, a, p, read, rec.AttestationID)
+	f := &forceHold{r: e.r, provider: e.provider}
+	d := e.r.retireAnswer(withForceHold(ctx, f), vm, ia, a, p, read, rec.AttestationID)
 	assert.Equal(t, stepHeld, d.step)
+	assert.Equal(t, evidenceSignedQuarantine, f.evidence, "a force-delete does not wait for a quarantined host")
 	assert.Equal(t, LedgerReasonAgentQuarantined, e.ledger.HeldReason(e.provider, agentHost), "the host is held")
 
 	// The attempt in flight: the agent's verified answer says its store is
@@ -237,6 +239,13 @@ func TestAgentIdentity_ArchivedStoreAttemptsOutcomeUnknown(t *testing.T) {
 	cur := findAttempt(vm, contracts.OperationKindCreate)
 	assert.Equal(t, a.OpID, cur.OpID, "no new attempt")
 	assert.NotEqual(t, infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal, cur.Phase)
+
+	vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
+	require.NoError(t, e.r.Update(ctx, vm))
+	e.markDeleted(t)
+	_, err = e.r.Reconcile(ctx, e.req)
+	require.NoError(t, err)
+	assert.Nil(t, e.vm(t), "nothing can tell what it did: a force-delete does not wait")
 }
 
 // A host the ledger drives: its signed answer that a placement is deleted

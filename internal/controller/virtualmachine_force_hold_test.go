@@ -131,7 +131,11 @@ func TestForceDelete_DeadHostReachesItsBound(t *testing.T) {
 			reconcileN(t, r, req, 1)
 			require.False(t, vmGone(t, r))
 			msg := readyMsg(idVM(t, r))
-			assert.Contains(t, msg, "No answer of its host verifies since "+sent.Add(silentAfter).UTC().Format(time.RFC3339))
+			since := sent.Add(silentAfter)
+			if last := r.attemptAnswers.of(findAttempt(idVM(t, r), kind).OpID).at; last.After(since) {
+				since = last // it answered a poll since
+			}
+			assert.Contains(t, msg, "No answer of its host verifies since "+since.UTC().Format(time.RFC3339))
 			assert.Contains(t, msg, "honoured at "+sent.Add(end).UTC().Format(time.RFC3339)+", unless")
 			setClock(r, end+2*time.Second)
 			reconcileN(t, r, req, 1)

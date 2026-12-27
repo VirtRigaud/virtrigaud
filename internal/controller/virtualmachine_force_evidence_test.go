@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	"github.com/projectbeskar/virtrigaud/internal/operation"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -468,12 +470,135 @@ func TestForceDelete_SucceededDeleteNotConfirmed(t *testing.T) {
 	r, stub, req := deletingWorld(t, contracts.OperationKindDelete)
 	stub.onTask = nil
 	r.operationCrashHook = func(_ context.Context, p operationCrashPoint) bool { return p == crashAfterTerminal }
+	setClock(r, 15*time.Minute)
 	_, err := r.Reconcile(context.Background(), req)
 	require.ErrorIs(t, err, errOperationCrashed)
 	r.operationCrashHook = nil
 	stub.signed.unsigned = true
 	waits(t, r, req)
+	// From its end, not from the deletion.
+	waitsUntil(t, r, req, 15*time.Minute+ForceReleaseDeleteAfter)
+}
+
+// Each answer of the host that settles the operation releases the VM in the
+// reconcile that gets it, however new the process and the force-delete are.
+func TestForceDelete_SignedEvidenceReleasesAtOnce(t *testing.T) {
+	states := map[string]func(a *providerv1.OperationAnswer){
+		"outcome unknown": func(a *providerv1.OperationAnswer) {
+			a.State = providerv1.OperationRecordState_OPERATION_RECORD_STATE_OUTCOME_UNKNOWN
+		},
+		"unknown to the agent": func(a *providerv1.OperationAnswer) {
+			*a = providerv1.OperationAnswer{Context: a.Context, OpId: a.OpId, OpEnrolmentId: a.OpEnrolmentId, //nolint:govet // a fresh answer of the stub
+				State: providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNKNOWN_TO_AGENT}
+		},
+		"quarantined agent": func(a *providerv1.OperationAnswer) {
+			a.Context.AgentState, a.Context.StateReason = providerv1.AgentState_AGENT_STATE_QUARANTINED, "rolled_back"
+		},
+	}
+	for name, edit := range states {
+		for _, kind := range bothKinds {
+			t.Run(name+"/"+string(kind), func(t *testing.T) {
+				r, stub, req := deletingWorld(t, kind)
+				r = newProcessOf(r)
+				stub.signed.editAnswer = edit
+				reconcileN(t, r, req, 1)
+				assert.True(t, vmGone(t, r))
+			})
+		}
+	}
+	t.Run("a Delete that ended dirty", func(t *testing.T) {
+		r, stub, req := deletingWorld(t, contracts.OperationKindDelete)
+		stub.onTask = func(string) (contracts.TaskStatus, error) {
+			return contracts.TaskStatus{Outcome: contracts.TaskOutcomeFailedDirty, IsCompleted: true}, nil
+		}
+		reconcileN(t, r, req, 1)
+		assert.True(t, vmGone(t, r))
+	})
+	t.Run("a Create retired under an earlier enrolment", func(t *testing.T) {
+		r, stub, req := deletingWorld(t, contracts.OperationKindCreate)
+		old := stub.signed.host
+		h := newTestHost(t, providerOf(t, r), gateHost, bytes.Repeat([]byte{0x44}, 16), old.trust.Enrolment.Epoch)
+		h.trust.Predecessors = [][]byte{old.trust.Enrolment.EnrolmentID}
+		r.HostAnswers.Trust = &staticTrust{hosts: map[string]*testHost{gateHost: h}}
+		stub.signed.host, stub.signed.predecessors = h, [][]byte{old.trust.Enrolment.EnrolmentID}
+		reconcileN(t, r, req, 1)
+		require.False(t, vmGone(t, r), "running")
+		stub.onTask = func(string) (contracts.TaskStatus, error) {
+			return contracts.TaskStatus{Outcome: contracts.TaskOutcomeRetired, IsCompleted: true}, nil
+		}
+		reconcileN(t, r, req, 1)
+		assert.True(t, vmGone(t, r))
+	})
+	t.Run("a status without the Create", func(t *testing.T) {
+		stub := newIdentityStub()
+		r, req := createdIdentityVM(t, stub)
+		vm := idVM(t, r)
+		vm.Status.OperationAttempts = nil
+		require.NoError(t, r.Status().Update(context.Background(), vm))
+		markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+		reconcileN(t, r, req, 1)
+		assert.True(t, vmGone(t, r))
+	})
+	t.Run("a state this manager does not know", func(t *testing.T) {
+		r, stub, req := deletingWorld(t, contracts.OperationKindCreate)
+		stub.signed.editAnswer = func(a *providerv1.OperationAnswer) { a.State = 99 }
+		waits(t, r, req)
+	})
+}
+
+// An error of a reconcile, too, leaves the time of the release in the
+// condition.
+func TestForceDelete_ErrorSaysWhenItIsHonoured(t *testing.T) {
+	stub := runningStub(contracts.OperationKindDelete)
+	r, req := createdIdentityVM(t, stub)
+	markDeleted(t, r, nil)
+	reconcileN(t, r, req, 1)
+	setForce(t, r)
+	stub.onTask = nil
+	r.operationCrashHook = func(_ context.Context, p operationCrashPoint) bool { return p == crashAfterReply }
+	_, err := r.Reconcile(context.Background(), req)
+	require.ErrorIs(t, err, errOperationCrashed)
+	assert.Contains(t, readyMsg(idVM(t, r)), "it is honoured at ")
+}
+
+// A Delete that cannot be built waits as one that cannot be sent.
+func TestForceDelete_DeleteNotBuilt(t *testing.T) {
+	stub := newIdentityStub()
+	r, req := createdIdentityVM(t, stub)
+	hostAnswers(t, r)
+	stub.buildErr = errors.New("no")
+	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+	waits(t, r, req)
 	waitsUntil(t, r, req, ForceReleaseDeleteAfter)
+}
+
+// A running operation is superseded only on a host that is not in fencing
+// mode, where no term could lose it.
+func TestSupersedeNow(t *testing.T) {
+	r, _, _ := deletingWorld(t, contracts.OperationKindDelete)
+	a := findAttempt(idVM(t, r), contracts.OperationKindDelete)
+	ia := identityAttempt{providerCR: providerOf(t, r)}
+	may := func(running bool) bool {
+		return r.supersedeNow(withForceHold(context.Background(), &forceHold{r: r, running: running}), ia, a)
+	}
+	assert.True(t, may(false))
+	assert.True(t, may(true))
+	fence := func(st func(*hostFencingState)) {
+		trust, ok := r.HostAnswers.Trust.(*staticTrust)
+		require.True(t, ok)
+		h := trust.hosts[gateHost]
+		h.trust.FencingMode = true
+		r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(ia.providerCR.UID): {Counter: 7, Holder: fid(7)}}}
+		r.HostAnswers.updateFencing(ia.providerCR, gateHost, func(s *hostFencingState) {
+			s.scopeTo(h.trust.Enrolment.EnrolmentID)
+			st(s)
+		})
+	}
+	fence(func(*hostFencingState) {})
+	assert.False(t, may(false), "the term is not activated")
+	fence(func(s *hostFencingState) { s.activated, s.complete = operation.Epoch{Counter: 7, Holder: fid(7)}, true })
+	assert.True(t, may(false))
+	assert.False(t, may(true), "the host still holds it")
 }
 
 // A force-delete set on an old plain deletion whose Delete was never sent: the
@@ -504,6 +629,21 @@ func TestForceDelete_LateForceGivesTheDeleteItsChance(t *testing.T) {
 	})
 	t.Run("it never can", func(t *testing.T) {
 		r, _, req := world(t)
+		waitsUntil(t, r, req, late+ForceReleaseDeleteAfter)
+	})
+	t.Run("the Provider was unavailable until then", func(t *testing.T) {
+		stub := newIdentityStub()
+		r, req := createdIdentityVM(t, stub)
+		hostAnswers(t, r)
+		r.HostAnswers.Now = func() time.Time { return time.Now().Add(late + time.Hour) }
+		back := r.RemoteResolver
+		r.RemoteResolver = &stubResolver{err: errors.New("connection refused")}
+		markDeleted(t, r, nil)
+		reconcileN(t, r, req, 1)
+		setClock(r, late)
+		r.RemoteResolver = back
+		setForce(t, r)
+		reconcileN(t, r, req, 1)
 		waitsUntil(t, r, req, late+ForceReleaseDeleteAfter)
 	})
 	t.Run("the host is long silent", func(t *testing.T) {

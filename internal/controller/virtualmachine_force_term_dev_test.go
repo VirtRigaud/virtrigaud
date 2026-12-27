@@ -292,7 +292,11 @@ func TestIdentityDelete_HeldPowerOnWaitsForTheTakeover(t *testing.T) {
 	enterFencingMode(t, stub.signed.host)
 	term := operation.Epoch{Counter: 7, Holder: fid(7)}
 	r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerOf(t, r).UID): term}}
-	markDeleted(t, r, map[string]string{forceDeleteAnnotation: "true"})
+	markDeleted(t, r, nil)
+	reconcileN(t, r, req, 1)
+	require.Equal(t, k8s.ReasonWaitingForHostReady, readyReason(idVM(t, r)))
+	assert.Contains(t, readyMsg(idVM(t, r)), "Its deletion waits: its host has not activated this manager's term yet")
+	setForce(t, r)
 	reconcileN(t, r, req, 2)
 	require.False(t, vmGone(t, r))
 	vm := idVM(t, r)
