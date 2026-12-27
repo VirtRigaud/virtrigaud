@@ -249,3 +249,50 @@ func TestDelete_NewTermAdoptsBeforeTheDelete(t *testing.T) {
 		}
 	}
 }
+
+// A real agent in fencing mode holds an operation of a force-deleted VM when a
+// new term begins, and the ledger says that its store was replaced. What the
+// operation did cannot be learned, but the host still holds it: the VM is kept
+// until the term covers the operation, however long that takes, and then
+// released at once.
+func TestForceDelete_ReplacedStoreWaitsForTheTakeover(t *testing.T) {
+	for _, kind := range bothKinds {
+		t.Run(string(kind), func(t *testing.T) {
+			e := newFencingRunEnv(t)
+			ctx := context.Background()
+			a := e.park(t, kind, map[string]string{forceDeleteAnnotation: "true"})
+			store := e.r.HostAnswers.ledgerOf(e.provider, agentHost).store
+			e.newTerm(t)
+			lh, err := e.ledger.resolve(ctx, e.provider, agentHost)
+			require.NoError(t, err)
+			_, err = e.ledger.archive(ctx, lh, store, [16]byte{0xff})
+			require.NoError(t, err)
+
+			for _, at := range []time.Duration{0, 2 * ForceReleaseCap} {
+				e.r.clock = func() time.Time { return time.Now().Add(at) }
+				_, err = e.r.Reconcile(ctx, e.req)
+				require.NoError(t, err)
+				vm := e.vm(t)
+				require.NotNil(t, vm, "released %s after the delivery, before the takeover", at)
+				assert.Contains(t, readyMsg(vm), outcomeStoreLost)
+				assert.Contains(t, readyMsg(vm), "is not honoured yet: its host has not activated this manager's term yet")
+				got := inFlightAttempt(vm)
+				require.NotNil(t, got)
+				assert.Equal(t, a.OpID, got.OpID)
+			}
+
+			// The term covers the operation. The test sets it, because the
+			// host does not activate a term from an archived ledger.
+			term := e.trust.trusts[agentHost].Enrolment.Epoch
+			e.r.HostAnswers.updateFencing(e.provider, agentHost, func(st *hostFencingState) {
+				st.scopeTo(e.enrol)
+				st.activated, st.complete = term, true
+			})
+			require.Empty(t, e.r.termOf(ctx, e.provider, a).wait)
+			e.r.clock = nil // before every bound
+			_, err = e.r.Reconcile(ctx, e.req)
+			require.NoError(t, err)
+			assert.Nil(t, e.vm(t))
+		})
+	}
+}

@@ -5,6 +5,22 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-27 16:20] - Tests for two release decisions of a force-delete (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/controller/virtualmachine_force_hold_agent_test.go`, `internal/controller/virtualmachine_force_term_dev_test.go`: with host-scoped fencing, a force-deleted VM whose operation's store was replaced, or whose status lost its Create, is kept until the new manager term covers the operation, and is then released.
+- `internal/controller/virtualmachine_force_evidence_test.go`: a Delete that an approved `operation_release` ended is followed by a new Delete under a force-delete, while one that ended dirty for another reason releases the VM. A finished Delete whose stored request cannot be read keeps its bound.
+
+### Why
+Changing these decisions in the code made no test fail.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-25 23:00] - Release an operation left over by a deleted VM (development builds)
 **Author:** @wrkode (William Rizzo)
 
