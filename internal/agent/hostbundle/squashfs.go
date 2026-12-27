@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-// ErrImage: not a squashfs image of the kind hack/host-sysext.sh writes.
+// ErrImage means the file is not a squashfs image of the kind hack/host-sysext.sh writes.
 var ErrImage = errors.New("a malformed system extension image")
 
 // The squashfs 4.0 format, as far as the image uses it: gzip compression, one
