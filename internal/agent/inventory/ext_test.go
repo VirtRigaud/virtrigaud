@@ -88,14 +88,90 @@ func TestSysextArtifact(t *testing.T) {
 		assert.Equal(t, stInvalid, c.GetState())
 		assert.Equal(t, ReasonInvalidName, c.GetStateReason())
 	})
-	t.Run("directory artifact has no digest", func(t *testing.T) {
+	t.Run("a directory extension has no digest", func(t *testing.T) {
 		tr := sysextTree(t, "")
+		tr.manifest(ReadOnlyManifestDir, "cloud-hypervisor.json", strings.Replace(
+			manifestJSON("cloud-hypervisor", "1.5.0", `"artifact":{"name":"cloud-hypervisor"}`), `"package"`, `"sysext"`, 1))
 		require.NoError(t, os.Remove(tr.path("/var/lib/extensions/cloud-hypervisor.raw")))
-		tr.mkdir("/var/lib/extensions/cloud-hypervisor.raw")
+		tr.mkdir("/var/lib/extensions/cloud-hypervisor")
 		c := component(t, collectInventory(t, tr, nil), "cloud-hypervisor")
 		assert.Equal(t, stReady, c.GetState())
 		assert.Empty(t, c.GetArtifactSha256())
 	})
+	// A manifest that names an image needs that image: without it the
+	// component would be ready with no artifact digest, as one installed
+	// without an extension is.
+	for name, change := range map[string]func(tr *tree, image string){
+		"renamed": func(tr *tree, image string) {
+			require.NoError(t, os.Rename(image, tr.path("/var/lib/extensions/ch-1.5.0.raw")))
+		},
+		"a directory": func(tr *tree, image string) { require.NoError(t, os.Mkdir(image, 0o750)) },
+		"a directory without the suffix": func(tr *tree, _ string) {
+			tr.mkdir("/var/lib/extensions/cloud-hypervisor")
+		},
+		"a dangling link": func(tr *tree, image string) { require.NoError(t, os.Symlink("/nonexistent", image)) },
+		"masked":          func(tr *tree, image string) { require.NoError(t, os.Symlink("/dev/null", image)) },
+	} {
+		t.Run("image replaced: "+name, func(t *testing.T) {
+			tr := sysextTree(t, "")
+			image := tr.path("/var/lib/extensions/cloud-hypervisor.raw")
+			if name != "renamed" {
+				require.NoError(t, os.Remove(image))
+			}
+			change(tr, image)
+			c := component(t, collectInventory(t, tr, nil), "cloud-hypervisor")
+			assert.Equal(t, stMissing, c.GetState())
+			assert.Equal(t, ReasonNotInstalled, c.GetStateReason())
+			assert.Empty(t, c.GetArtifactSha256())
+		})
+	}
+	t.Run("image removed during the collection", func(t *testing.T) {
+		tr := sysextTree(t, "")
+		c := component(t, collectInventory(t, tr, func(o *Options) {
+			o.FS = &imageFS{FS: o.FS, image: "/var/lib/extensions/cloud-hypervisor.raw", gone: true}
+		}), "cloud-hypervisor")
+		assert.Equal(t, stMissing, c.GetState())
+		assert.Equal(t, ReasonNotInstalled, c.GetStateReason())
+	})
+}
+
+// imageFS counts the times one image is opened; gone makes it absent then.
+type imageFS struct {
+	FS
+	image string
+	opens int
+	gone  bool
+}
+
+func (f *imageFS) Open(p string, follow bool) (File, error) {
+	if p == f.image {
+		f.opens++
+		if f.gone {
+			return nil, fs.ErrNotExist
+		}
+	}
+	return f.FS.Open(p, follow)
+}
+
+// One image that delivers several components is hashed once in a collection,
+// and again in the next one.
+func TestSharedImageHashedOnce(t *testing.T) {
+	const image = "/var/lib/extensions/cloud-hypervisor.raw"
+	tr := sysextTree(t, "")
+	tr.manifest(ReadOnlyManifestDir, "agent.json", manifestJSON("virtrigaud-agent", "0.1.0", `"artifact":{"name":"cloud-hypervisor.raw"}`))
+	counted := &imageFS{image: image}
+	c, _ := newCollector(t, tr, func(o *Options) { counted.FS, o.FS = o.FS, counted })
+	for i, content := range [][]byte{imageBytes, []byte("another image")} {
+		tr.write(image, content)
+		c.CollectNow(context.Background())
+		inv := c.Inventory(1)
+		for _, name := range []string{"cloud-hypervisor", "virtrigaud-agent"} {
+			got := component(t, inv, name)
+			assert.Equal(t, stReady, got.GetState(), name)
+			assert.Equal(t, rawDigest(content), got.GetArtifactSha256(), name)
+		}
+		assert.Equal(t, i+1, counted.opens, "opens of the image after %d collections", i+1)
+	}
 }
 
 func TestUnexpectedExtensions(t *testing.T) {

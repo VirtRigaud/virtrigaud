@@ -126,6 +126,14 @@ type hasher struct {
 	// runtime is the helper's answer about the runtime files; a file it does
 	// not name is unknown.
 	runtime map[RuntimeFile]RuntimeResult
+	// images are the extension images hashed in this collection, by path.
+	images map[string]imageSum
+}
+
+// imageSum is the outcome of hashing one extension image.
+type imageSum struct {
+	sum []byte
+	res hashResult
 }
 
 // hashResult is the outcome of hashing one file.
@@ -178,6 +186,23 @@ func (h *hasher) sum(ctx context.Context, p string, follow bool) ([]byte, hashRe
 	}
 	h.remaining -= n
 	return d.Sum(nil), hashOK, nil
+}
+
+// image hashes the extension image at p, once per collection however many
+// components name it, so that they all report the same bytes.
+func (h *hasher) image(ctx context.Context, p string) ([]byte, hashResult, error) {
+	if i, ok := h.images[p]; ok {
+		return i.sum, i.res, nil
+	}
+	sum, res, err := h.sum(ctx, p, true)
+	if err != nil {
+		return nil, res, err
+	}
+	if h.images == nil {
+		h.images = map[string]imageSum{}
+	}
+	h.images[p] = imageSum{sum, res}
+	return sum, res, nil
 }
 
 // collect makes one collection. It returns an *abort for a state that lists
@@ -608,7 +633,9 @@ func (e *env) declaredComponent(ctx context.Context, h *hasher, entry *CatalogEn
 	if decl.artifactName != "" {
 		key := extensionKey(decl.artifactName)
 		declared[key] = entry.Name
-		if x, ok := exts[key]; ok {
+		// A manifest that names an image ("x.raw") is not satisfied by another
+		// kind of entry with that extension name, which has no digest.
+		if x, ok := exts[key]; ok && (x.image || key == decl.artifactName) {
 			ext = &x
 		}
 	}
@@ -619,7 +646,7 @@ func (e *env) declaredComponent(ctx context.Context, h *hasher, entry *CatalogEn
 	var artifact []byte
 	artifactLimit := false
 	if ext != nil && ext.image {
-		sum, res, herr := h.sum(ctx, ext.path, true)
+		sum, res, herr := h.image(ctx, ext.path)
 		switch {
 		case herr != nil:
 			if ctx.Err() != nil {
@@ -628,7 +655,9 @@ func (e *env) declaredComponent(ctx context.Context, h *hasher, entry *CatalogEn
 			return nil, unreadable(ReasonIOError, herr)
 		case res == hashLimit:
 			artifactLimit = true
-		case res == hashOK:
+		case res == hashAbsent:
+			ext = nil // removed since the directory was read
+		default:
 			artifact = sum
 		}
 	}
