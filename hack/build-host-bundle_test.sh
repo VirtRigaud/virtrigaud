@@ -193,7 +193,7 @@ tamper_image() {
 	rm "${t}/${units}/vrtg.slice"
 	mkfifo "${t}/${units}/vrtg.slice"
 	refused "is a FIFO" "a FIFO is refused"
-	refused "is owned by" "the builder's own user as the owner is refused" -force-uid 1000 -force-gid 0
+	refused "is owned by" "the builder's own user as the owner is refused" -no-xattrs -force-uid 1000 -force-gid 0
 	refused "options" "an image with an export table or fragments is refused" -all-root -always-use-fragments -exports
 	rm "${t}/usr/lib/extension-release.d/extension-release.virtrigaud-host-dev"
 	refused "is missing: usr/lib/extension-release.d/extension-release.virtrigaud-host-dev" "no extension-release file is refused"
