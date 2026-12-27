@@ -133,7 +133,7 @@ func TestStageAndVerifyImage(t *testing.T) {
 					t.Errorf("%s: %+v, %v", c.name, m, err)
 				}
 			}
-			if got := string(b.files[extensionReleasePath]); got != "ID=_any\nARCHITECTURE=x86-64\nSYSEXT_VERSION_ID=v0.9.0-beta.1\n" {
+			if got := string(b.files[extensionReleasePath]); got != "ID=_any\nARCHITECTURE=x86-64\nEXTENSION_RELOAD_MANAGER=1\nSYSEXT_VERSION_ID=v0.9.0-beta.1\n" {
 				t.Errorf("extension-release: %q", got)
 			}
 		})
@@ -226,7 +226,8 @@ func TestImageListingRefusals(t *testing.T) {
 		"a character device":            {edit(unit, func(e *entryT) { e.Type = squashCharDevice }), ErrEntry, "is a character device"},
 		"a FIFO":                        {edit(unit, func(e *entryT) { e.Type = squashFIFO }), ErrEntry, "is a FIFO"},
 		"a socket":                      {edit(unit, func(e *entryT) { e.Type = squashSocket }), ErrEntry, "is a socket"},
-		"an extended inode":             {edit(unit, func(e *entryT) { e.Type = 9 }), ErrEntry, "inode type 9"},
+		"an extended file inode":        {edit(unit, func(e *entryT) { e.Type = 9 }), ErrEntry, "inode type 9"},
+		"an extended directory inode":   {edit(libDir, func(e *entryT) { e.Type, e.Listed = 8, hostbundletest.SquashDir }), ErrEntry, "inode type 8"},
 		"a file listed as a directory":  {edit(unit, func(e *entryT) { e.Listed = hostbundletest.SquashDir }), ErrImage, "two types"},
 		"a directory as a file":         {edit(shareDir+"/examples", func(e *entryT) { e.Type = hostbundletest.SquashFile }), ErrImage, "in a directory"},
 		"a hard link":                   {edit(unit, func(e *entryT) { e.Link = unitDir + "/vrtg-agent-signer.service" }), ErrEntry, "is a hard link"},
@@ -250,6 +251,11 @@ func TestImageListingRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			img := f.image(tc.mutate(t, f.squash(f.files)))
+			// No case relies on the superblock to say that there are
+			// extended attributes: an inode alone must be refused.
+			if got := binary.LittleEndian.Uint64(img[56:]); got != squashNone {
+				t.Fatalf("the superblock points to extended attributes at %d", got)
+			}
 			_, _, err := CheckListing(img)
 			wantError(t, "CheckListing", err, tc.want, tc.text)
 			_, err = Verify(img, f.src)
@@ -311,6 +317,10 @@ func TestImageContentRefusals(t *testing.T) {
 		}, ErrDigest, helperManifest},
 		"another architecture": {func(_ *testing.T, c contents) {
 			c[extensionReleasePath] = bytes.Replace(c[extensionReleasePath], []byte("x86-64"), []byte("arm64"), 1)
+			sums(c)
+		}, ErrContent, extensionReleasePath},
+		"no reload of the manager after the merge": {func(_ *testing.T, c contents) {
+			c[extensionReleasePath] = bytes.Replace(c[extensionReleasePath], []byte("EXTENSION_RELOAD_MANAGER=1\n"), nil, 1)
 			sums(c)
 		}, ErrContent, extensionReleasePath},
 		"qemu-img in the extension-release file": {func(_ *testing.T, c contents) { c[extensionReleasePath] = []byte("qemu-img version 1\n") }, ErrQemuImg, extensionReleasePath},

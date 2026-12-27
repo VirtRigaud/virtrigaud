@@ -7321,7 +7321,10 @@ Start at boot: on a host where the units are installed as files, the
 `[Install]` sections apply (`systemctl enable`). On a host where they arrive
 in a system extension merged during the boot, the extension's `.wants` links
 start nothing (the boot transaction was computed before the merge), but a
-unit that `multi-user.target` upholds is started even so. The drop-in
+unit that `multi-user.target` upholds is started even so, once the service
+manager has been reloaded after the merge. The extension must ask for that
+reload with `EXTENSION_RELOAD_MANAGER=1` in its extension-release file, which
+systemd 255 and later honour. The drop-in
 `multi-user.target.d/virtrigaud-agent.conf` sets
 `Upholds=vrtg-vm-shutdown.service vrtg-agent-boot-start.service`:
 
@@ -7717,17 +7720,32 @@ hack/build-host-bundle.sh --upstream include --sysext v0.6.0-beta.1 ./dist/host-
 hack/verify-host-bundle.sh --allow-list ./dist/host-bundle/virtrigaud-host-dev-v0.6.0-beta.1-x86-64.raw >allow-list.json
 ```
 
-**It has not been tested on a host.** Neither the merge by systemd nor a Ready
-host with an image has been shown. It is not signed and has no verity data, and
+**It has not been tested on a host.** Neither the merge by systemd, nor the
+start of its units at boot, nor a Ready host with an image has been shown. It is not signed and has no verity data, and
 no host checks where it comes from; a host whose system extension image policy
 asks for a signature or verity refuses it.
 
 It is a plain squashfs file system with the tarball's files, modes and owners
 (`0:0`), and three differences: the file
 `/usr/lib/extension-release.d/extension-release.virtrigaud-host-dev`
-(`ID=_any`, `ARCHITECTURE=x86-64` and the version as `SYSEXT_VERSION_ID`), the
-component manifests, and the `SHA256SUMS` that follows from both. `ID=_any`
-needs systemd 252 or newer.
+(`ID=_any`, `ARCHITECTURE=x86-64`, `EXTENSION_RELOAD_MANAGER=1` and the version
+as `SYSEXT_VERSION_ID`), the component manifests, and the `SHA256SUMS` that
+follows from both.
+
+**The image needs systemd 255 or newer** (the tarball: 249). At boot the service
+manager computes what to start before `systemd-sysext.service` merges the image,
+so it does not know the image's units or its `multi-user.target` drop-in until it
+is reloaded. From systemd 255 on, `EXTENSION_RELOAD_MANAGER=1` makes
+`systemd-sysext` do that after a merge, a refresh and an unmerge
+([systemd's NEWS](https://github.com/systemd/systemd/blob/main/NEWS), "CHANGES
+WITH 255"). systemd 252 to 254 merge the image too, because they accept
+`ID=_any`, but ignore the setting: after every boot `vrtg-vm-shutdown.service`
+and the agent stay stopped, and if only the agent is then started by hand, the
+next shutdown kills the VMs. Nothing refuses the image there, so these versions
+are ruled out rather than documented with a manual step after every boot. The
+boot of a host with the image has not been tested on any version: after a reboot,
+check that `vrtg-vm-shutdown.service` is active before VMs run. The `README` has
+the steps.
 
 **The installed name is `virtrigaud-host-dev.raw`, exactly.** Rename the
 versioned file. systemd compares the name with the extension-release file, and

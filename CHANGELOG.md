@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Added
-- `hack/build-host-bundle.sh`, `hack/host-sysext.sh`: `--sysext` also writes `virtrigaud-host-dev-<version>-x86-64.raw`, a squashfs system extension image with the files, owners and modes of the tarball, an extension-release file, and component manifests that name the image. The same commit gives the same bytes with squashfs-tools 4.5, 4.5.1 or 4.6.1; another version is refused. The image is not signed, and has not been tested on a host.
+- `hack/build-host-bundle.sh`, `hack/host-sysext.sh`: `--sysext` also writes `virtrigaud-host-dev-<version>-x86-64.raw`, a squashfs system extension image with the files, owners and modes of the tarball, an extension-release file that makes systemd load the image's units after a merge, and component manifests that name the image. It needs systemd 255 or newer. The same commit gives the same bytes with squashfs-tools 4.5, 4.5.1 or 4.6.1; another version is refused. The image is not signed, and has not been tested on a host.
 - `hack/verify-host-bundle.sh`, `internal/agent/hostbundle/squashfs.go`, `internal/agent/hostbundle/image.go`: the verifier takes the image too. It reads it without mounting it and without root, refuses anything but the exact list of files under `/usr`, and makes the image again to compare. `--allow-list` prints a second alternative for each component, with the image's digest.
 - `.github/workflows/ci.yml`: the development-build job installs squashfs-tools 4.5-3build1, makes the image in two clones, compares them and tampers with it. Nothing is uploaded.
 

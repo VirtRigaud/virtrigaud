@@ -47,8 +47,14 @@ const (
 // extensionRelease is the content of the extension-release file: any
 // distribution (the programs are static), x86-64 only. The version describes
 // the image, not a component.
+//
+// EXTENSION_RELOAD_MANAGER makes systemd-sysext reload the service manager
+// after it merges the image (systemd 255 and later; older versions ignore it).
+// At boot the manager computes its start transaction before the merge, so
+// without the reload it never reads the drop-in that starts the image's units,
+// and no VM would be stopped gracefully at the next shutdown.
 func extensionRelease(info Info) []byte {
-	return fmt.Appendf(nil, "ID=_any\nARCHITECTURE=x86-64\nSYSEXT_VERSION_ID=%s\n", info.Version)
+	return fmt.Appendf(nil, "ID=_any\nARCHITECTURE=x86-64\nEXTENSION_RELOAD_MANAGER=1\nSYSEXT_VERSION_ID=%s\n", info.Version)
 }
 
 // entries returns every entry of a form's tarball, or of its image, sorted by

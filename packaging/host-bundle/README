@@ -115,10 +115,20 @@ Requirements
 ------------
 
 x86-64, Linux 6.8 or newer (the agent refuses to start on an older kernel), and
-systemd 249 or newer. The image needs systemd 252 or newer, the first that
-accepts its extension-release file (ID=_any), and a kernel with squashfs (with
-zlib) and overlayfs. It has no partition table, signature or verity data, so a
-host whose image policy asks for one of those refuses it.
+systemd 249 or newer. The image needs systemd 255 or newer, and a kernel with
+squashfs (with zlib) and overlayfs.
+
+Do not use the image with systemd 252, 253 or 254. They merge it, and nothing
+refuses it, but they do not read the setting in its extension-release file that
+makes systemd load the image's units after the merge (EXTENSION_RELOAD_MANAGER).
+After every boot, vrtg-vm-shutdown.service and the agent would stay stopped, and
+once somebody started the agent alone, the next shutdown would kill the VMs
+instead of stopping them. Versions before 252 refuse the image. Check:
+
+  systemctl --version
+
+The image has no partition table, signature or verity data, so a host whose
+image policy asks for one of those refuses it.
 
 Verify before installing
 ------------------------
@@ -160,7 +170,8 @@ Before installing: users and directories
 ----------------------------------------
 
 The next boot after installing creates, permanently, four system users with
-fixed ids and their directories, even if you never enable the agent:
+fixed ids and their directories, even if you never enable the agent. With an
+image that can happen at once, when "systemd-sysext refresh" merges it:
 
   564 virtrigaud-agent           /var/lib/virtrigaud-agent
   565 virtrigaud-signer          /var/lib/virtrigaud-signer
@@ -178,7 +189,8 @@ names the ids, no longer matches. Assign free ids in
 and in helper.json instead.
 
 To install the files without creating anything at boot, mask the two fragments
-and the units the boot would start, before the next boot:
+and the units the boot would start, before the next boot (an image: before you
+merge it):
 
   mkdir -p /etc/sysusers.d /etc/tmpfiles.d
   ln -s /dev/null /etc/sysusers.d/virtrigaud-agent.conf
@@ -224,7 +236,9 @@ image under a hidden name, which systemd and the agent skip, and rename it:
       usr/share/doc/virtrigaud-host-dev/SHA256SUMS
 
 The file must stay readable by every user (0644), because the agent hashes it as
-its own user. The enabled service merges the image at every boot. While any
+its own user. The enabled service merges the image at every boot, and systemd
+then loads the image's units and starts what the drop-in for multi-user.target
+names. See "After installing" for the check after a reboot. While any
 extension is merged, all of /usr is read-only by default, also for the host's
 package manager. So these must be in the host's own /usr before the merge
 (systemd-sysext unmerge takes the image away for a while):
@@ -252,6 +266,15 @@ fails because the user virtrigaud-signer does not exist ("unknown user").
 The drop-in for multi-user.target makes it start vrtg-vm-shutdown.service and
 vrtg-agent-boot-start.service at the next boot. The second one starts the agent
 only while vrtg-agent.service is enabled, which it is not until you enable it.
+
+Image: this depends on the reload after the merge (see "Requirements"), and no
+boot of a host with this image has been tested. After every reboot, before VMs
+run on the host, check that this prints "active":
+
+  systemctl is-active vrtg-vm-shutdown.service
+
+If it does not, run "systemctl daemon-reload" and "systemctl start
+vrtg-vm-shutdown.service", check again, and only then start the agent.
 
 Then follow docs/per-host-agent-development.md of the same commit for the
 helper configuration, the trust configuration, enrolment and the units. The
@@ -315,7 +338,8 @@ Image:
   rm /var/lib/extensions/virtrigaud-host-dev.raw
   systemd-sysext refresh
 
-Then, for both, so that the removed drop-in no longer starts two of the units:
+Then, for both, so that the removed drop-in no longer starts two of the units
+(the refresh already reloads systemd, and doing it twice is harmless):
 
   systemctl daemon-reload
   systemctl stop 'vrtg-*'
@@ -330,10 +354,11 @@ Host. The removal steps have not been run on a host.
 What was tested
 ---------------
 
-The image has not been installed on any host: that systemd merges it and that a
-host becomes Ready with it are not shown yet. The build checks its files, and
-reads them with the agent's collector and the manager's readiness check in a
-directory. The rest of this section is about the tarball.
+The image has not been installed on any host: that systemd merges it, that its
+units start at boot, and that a host becomes Ready with it are not shown yet.
+The build checks its files, and reads them with the agent's collector and the
+manager's readiness check in a directory. The rest of this section is about the
+tarball.
 
 In a first run, on one nested virtual machine (Ubuntu 24.04, Linux 6.8, systemd
 255), with a tarball of the with-upstream form, the allow-list this bundle's verifier
