@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-27 21:00] - Lab scripts for a bundle host; what a nested run showed
+**Author:** @wrkode (William Rizzo)
+
+### Changed
+- `test/agent-lab/ch-boot/network.sh`, `test/agent-lab/ch-boot/op-audit.sh`: take `BUNDLE=yes` for a host installed from a host bundle. They then use the packaged agent and net helper units, and install nothing over them. Without it they behave as before.
+- `test/agent-lab/ch-boot/README.md`: says which lab scripts fit a bundle host and which have run on one.
+- `docs/fencing-recovery-requests.md`: the sequence for left-over operations has now run on one nested host with one NIC. It has not run on physical hardware or with several hosts.
+- `docs/per-host-agent-development.md`, `packaging/host-bundle/README`: a delete issued while the vmm helper is stopped completes once the helper is back, and VMs with one NIC ran on a host installed from a bundle, both on nested hosts.
+
+### Why
+Both scripts named the lab's own units, so they could neither set up a VM network nor audit the operations on a host installed from a bundle. The run made with them made some statements in the documentation untrue.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-27 16:20] - Tests for two release decisions of a force-delete (development builds)
 **Author:** @wrkode (William Rizzo)
 
@@ -14,16 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Why
 Changing these decisions in the code made no test fail.
-
-## [2026-12-27 15:30] - Lab scripts: networking and the operation audit on a bundle host
-**Author:** @wrkode (William Rizzo)
-
-### Changed
-- `test/agent-lab/ch-boot/network.sh`, `test/agent-lab/ch-boot/op-audit.sh`: take `BUNDLE=yes` for a host installed from a host bundle. They then use the packaged agent and net helper units, and install nothing over them. Without it they behave as before. `network.sh setup` and `op-audit.sh` have run on a host installed from a bundle, the other steps of `network.sh` have not.
-- `test/agent-lab/ch-boot/README.md`: says so.
-
-### Why
-Both scripts named the lab's own units, so they could neither set up a VM network nor audit the operations on a host installed from a bundle.
 
 ### Impact
 - [ ] Breaking change

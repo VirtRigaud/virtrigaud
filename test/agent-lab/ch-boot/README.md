@@ -152,7 +152,9 @@ they do not fit a bundle host: in `ch-boot`, `crash-matrix.sh` (except its
 cloud-init user data that writes `VRTG-CH-BOOT` marker lines to the serial
 console).
 
-## The first NIC (not run yet)
+## The first NIC
+
+On a bundle host only `setup` has run; the other steps have not.
 
 `network.sh` checks one virtio-net NIC end to end. It needs the run above up
 to `workload.sh` (the VMClass and the VMImage exist) and the build's
