@@ -19,7 +19,7 @@ Changing these decisions in the code made no test fail.
 **Author:** @wrkode (William Rizzo)
 
 ### Changed
-- `test/agent-lab/ch-boot/network.sh`, `test/agent-lab/ch-boot/op-audit.sh`: take `BUNDLE=yes` for a host installed from a host bundle. They then use the packaged agent and net helper units, and install nothing over them. Without it they behave as before. Checked with stand-in commands only, not run on a bundle host yet.
+- `test/agent-lab/ch-boot/network.sh`, `test/agent-lab/ch-boot/op-audit.sh`: take `BUNDLE=yes` for a host installed from a host bundle. They then use the packaged agent and net helper units, and install nothing over them. Without it they behave as before. `network.sh setup` and `op-audit.sh` have run on a host installed from a bundle, the other steps of `network.sh` have not.
 - `test/agent-lab/ch-boot/README.md`: says so.
 
 ### Why

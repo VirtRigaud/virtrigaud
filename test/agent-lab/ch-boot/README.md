@@ -135,12 +135,16 @@ second set of manifests in `/etc`, which a bundle host refuses
 
 These scripts are still written for the lab's own units and directories
 (`vrtg-agent-HOST`, `vrtg-agent-signer-HOST`, `/var/lib/vrtg-agent-HOST`), so
-they do not fit a bundle host: in `ch-boot`, `crash-matrix.sh`, `measure.sh`
-and `mh-host.sh`; `../antispoof/antispoof.sh`; and in `../enrolment`, `enrol-offline.sh`, `first-cert-stalled.sh`,
-`handshake-faults.sh`, `provider-cert-nouid.sh`, `rekey-expired.sh`,
-`renewal-slow-issuer.sh`, `revoke-latency.sh` and `watch-renewal.sh`.
-`network.sh` and `op-audit.sh` take `BUNDLE=yes`; neither has been run on a
-bundle host yet.
+they do not fit a bundle host: in `ch-boot`, `crash-matrix.sh` (except its
+`image` step), `measure.sh` and `mh-host.sh`; and in `../enrolment`,
+`enrol-offline.sh`, `first-cert-stalled.sh`, `handshake-faults.sh`,
+`provider-cert-nouid.sh`, `rekey-expired.sh`, `renewal-slow-issuer.sh`,
+`revoke-latency.sh` and `watch-renewal.sh`.
+
+`network.sh` and `op-audit.sh` take `BUNDLE=yes`, and
+`../antispoof/antispoof.sh` takes the packaged unit
+(`AGENT_UNIT=vrtg-agent.service`). Run on a bundle host so far: `op-audit.sh`,
+`network.sh setup`, and the `setup` and `catalogue` steps of `antispoof.sh`.
 
 `workload.sh` serves the image on `127.0.0.1` from a sandboxed
 `python3 http.server` (nothing is downloaded), and creates the VMClass (1 vCPU,
