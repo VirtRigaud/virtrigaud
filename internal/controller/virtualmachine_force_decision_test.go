@@ -198,7 +198,7 @@ func TestDecideForceDelete_Invariants(t *testing.T) {
 			// the force-delete was set.
 			if sent := f.inFlight && f.delivered && f.kind == attemptDelete; !sent && !f.forceSince.IsZero() {
 				require.GreaterOrEqual(t, now.Sub(f.forceSince), forceWatch, name)
-				if f.kind == attemptDelete && !(silent && for20(f.silentSince)) {
+				if f.kind == attemptDelete && (!silent || !for20(f.silentSince)) {
 					require.True(t, for20(f.forceSince), name)
 				}
 			}
