@@ -701,7 +701,9 @@ settle the VM (next).
 that waits for something only the host can restore, such as a vmm helper that does not
 answer ([details](per-host-agent-development.md)): the host keeps signing it `EXECUTING`.
 Two minutes after the delivery, a VM being deleted reports
-`Ready=False/OperationStillExecuting`. The message says since when, why the VM's Host is not
+`Ready=False/OperationStillExecuting`. The message says when the attempt was sent and whether
+its host's receipt is recorded (`Accepted`; a `Sent` attempt may never have reached the host),
+why the VM's Host is not
 Ready if it is not (condition reasons only), and when a force-delete is honoured. The ways
 out:
 

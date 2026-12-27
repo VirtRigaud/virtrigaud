@@ -116,8 +116,7 @@ func (r *VirtualMachineReconciler) sayUnended(ctx context.Context, ia identityAt
 func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	a *infravirtrigaudiov1beta1.OperationAttempt, f *forceHold) {
 	in, h := f.facts(ctx, vm, a.Kind)
-	msg := fmt.Sprintf("%s attempt %d was delivered at %s and its host has not reported its end", a.Kind, a.Attempt,
-		a.LastTransitionTime.UTC().Format(time.RFC3339))
+	msg := unendedMessage(a)
 	if a.Kind != infravirtrigaudiov1beta1.OperationAttemptKindDelete {
 		msg += "; the VM's Delete is sent once it ends"
 	}
@@ -129,6 +128,23 @@ func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infrav
 	msg += forceBound(in).message(f.force)
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationStillExecuting, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
+}
+
+// unendedMessage says what a's marker records of a, which has not ended: only
+// Accepted holds its host's receipt. A Sent attempt may never have reached the
+// host. The text rests on the marker alone, so it does not change when the
+// host answers one poll and not the next.
+func unendedMessage(a *infravirtrigaudiov1beta1.OperationAttempt) string {
+	at := a.LastTransitionTime.UTC().Format(time.RFC3339)
+	switch a.Phase {
+	case infravirtrigaudiov1beta1.OperationAttemptPhaseAccepted:
+		return fmt.Sprintf("%s attempt %d was sent at %s and accepted by its host, which has not reported its end", a.Kind, a.Attempt, at)
+	case infravirtrigaudiov1beta1.OperationAttemptPhaseSent:
+		return fmt.Sprintf("%s attempt %d was sent at %s; no receipt of its host is recorded, and its host has not reported its end",
+			a.Kind, a.Attempt, at)
+	}
+	return fmt.Sprintf("%s attempt %d was recorded at %s; whether it was sent is not recorded, and its host has not reported its end",
+		a.Kind, a.Attempt, at)
 }
 
 // termState is what the manager's fencing term means for an attempt.

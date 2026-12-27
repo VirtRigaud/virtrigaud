@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -110,6 +111,42 @@ func TestForceDelete_MissedAnswersDoNotRelease(t *testing.T) {
 			assert.True(t, vmGone(t, r))
 		})
 	}
+}
+
+// What the condition says of an attempt that has not ended is what its marker
+// records: only an Accepted one was accepted by its host. It does not change
+// with an answer of the host, or a missed one.
+func TestForceDelete_SaysWhetherTheHostAccepted(t *testing.T) {
+	const sent, accepted = infravirtrigaudiov1beta1.OperationAttemptPhaseSent, infravirtrigaudiov1beta1.OperationAttemptPhaseAccepted
+	for phase, want := range map[infravirtrigaudiov1beta1.OperationAttemptPhase]string{
+		sent:     "; no receipt of its host is recorded, and its host has not reported its end",
+		accepted: " and accepted by its host, which has not reported its end",
+	} {
+		t.Run(string(phase), func(t *testing.T) {
+			r, stub, req := deletingWorld(t, contracts.OperationKindDelete)
+			vm := idVM(t, r)
+			i := slices.IndexFunc(vm.Status.OperationAttempts, func(a infravirtrigaudiov1beta1.OperationAttempt) bool {
+				return a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete
+			})
+			require.GreaterOrEqual(t, i, 0)
+			vm.Status.OperationAttempts[i].Phase = phase
+			at := vm.Status.OperationAttempts[i].LastTransitionTime.UTC().Format(time.RFC3339)
+			require.NoError(t, r.Status().Update(context.Background(), vm))
+			setClock(r, 11*time.Minute)
+			stub.signed.unsigned = true
+			reconcileN(t, r, req, 1)
+			missed := idVM(t, r)
+			require.Equal(t, k8s.ReasonOperationStillExecuting, readyReason(missed))
+			assert.Contains(t, readyMsg(missed), "Delete attempt 1 was sent at "+at+want)
+			assert.NotContains(t, readyMsg(missed), "delivered")
+			stub.signed.unsigned = false
+			reconcileN(t, r, req, 1)
+			assert.Equal(t, missed.ResourceVersion, idVM(t, r).ResourceVersion)
+		})
+	}
+	a := &infravirtrigaudiov1beta1.OperationAttempt{Kind: infravirtrigaudiov1beta1.OperationAttemptKindDelete, Attempt: 1,
+		Phase: infravirtrigaudiov1beta1.OperationAttemptPhasePrepared}
+	assert.Contains(t, unendedMessage(a), "whether it was sent is not recorded")
 }
 
 // A host that is really gone: the Host has reported for
