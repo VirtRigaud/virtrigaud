@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"slices"
 	"testing"
 	"time"
 
@@ -336,4 +337,34 @@ func TestIdentityDelete_LostRequestNamesOnlyOrphanWhileTheTermWaits(t *testing.T
 	assert.Contains(t, msg, only)
 	assert.NotContains(t, msg, both)
 	assert.Contains(t, msg, "is not honoured yet: its host has not activated this manager's term yet")
+}
+
+// The VM's status lost its Create while its Delete runs, and a new term begins.
+// That record is no answer of the host: the VM is kept until the term covers
+// the Delete, however long that takes, and then released at once.
+func TestIdentityDelete_LostRecordWaitsForTheTakeover(t *testing.T) {
+	r, stub, req := deletingWorld(t, contracts.OperationKindDelete)
+	vm := idVM(t, r)
+	vm.Status.OperationAttempts = slices.DeleteFunc(vm.Status.OperationAttempts, func(a infravirtrigaudiov1beta1.OperationAttempt) bool {
+		return a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate
+	})
+	require.NoError(t, r.Status().Update(context.Background(), vm))
+	host := stub.signed.host
+	enterFencingMode(t, host)
+	providerCR := providerOf(t, r)
+	term := operation.Epoch{Counter: 7, Holder: fid(7)}
+	r.HostAnswers.Fencing = &fakeFencingAuthority{epochs: map[string]operation.Epoch{string(providerCR.UID): term}}
+	waits(t, r, req)
+	setClock(r, 2*ForceReleaseCap)
+	waits(t, r, req)
+	require.Equal(t, k8s.ReasonOperationStateLost, readyReason(idVM(t, r)))
+	assert.Contains(t, readyMsg(idVM(t, r)), "is not honoured yet: its host has not activated this manager's term yet")
+
+	r.clock = nil // before every bound
+	r.HostAnswers.updateFencing(providerCR, host.hostID, func(st *hostFencingState) {
+		st.scopeTo(host.trust.Enrolment.EnrolmentID)
+		st.activated, st.complete = term, true
+	})
+	reconcileN(t, r, req, 1)
+	assert.True(t, vmGone(t, r))
 }

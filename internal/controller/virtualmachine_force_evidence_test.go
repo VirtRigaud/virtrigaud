@@ -27,9 +27,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
@@ -478,6 +480,70 @@ func TestForceDelete_SucceededDeleteNotConfirmed(t *testing.T) {
 	waits(t, r, req)
 	// From its end, not from the deletion.
 	waitsUntil(t, r, req, 15*time.Minute+ForceReleaseDeleteAfter)
+}
+
+// secretsUnreadable is a client.Reader that cannot read Secrets.
+type secretsUnreadable struct{ client.Reader }
+
+func (s secretsUnreadable) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.Secret); ok {
+		return errors.New("the API server is unreachable")
+	}
+	return s.Reader.Get(ctx, key, obj, opts...)
+}
+
+// The stored request of a Delete recorded Succeeded cannot be read: the wait
+// for its confirmation keeps its bound.
+func TestForceDelete_SucceededDeleteRequestNotReadable(t *testing.T) {
+	r, stub, req := deletingWorld(t, contracts.OperationKindDelete)
+	stub.onTask = nil
+	r.operationCrashHook = func(_ context.Context, p operationCrashPoint) bool { return p == crashAfterTerminal }
+	_, err := r.Reconcile(context.Background(), req)
+	require.ErrorIs(t, err, errOperationCrashed)
+	r.operationCrashHook = nil
+	r.APIReader = secretsUnreadable{r.Client}
+	waitsUntil(t, r, req, ForceReleaseDeleteAfter)
+}
+
+// A Delete an approved operation_release ended at its host is followed by a
+// new one under a force-delete too: the host takes it, so the VM is not given
+// up. A Delete that ended dirty for any other reason releases the VM.
+func TestForceDelete_ReleasedDeleteIsSentAgain(t *testing.T) {
+	for reason, again := range map[string]bool{outcomeOperationRelease: true, "effect_error": false} {
+		t.Run(reason, func(t *testing.T) {
+			r, stub, req := deletingWorld(t, contracts.OperationKindDelete)
+			rec := record.NewFakeRecorder(20)
+			r.Recorder = rec
+			first := findAttempt(idVM(t, r), contracts.OperationKindDelete)
+			stub.onTask = func(string) (contracts.TaskStatus, error) {
+				return contracts.TaskStatus{Outcome: contracts.TaskOutcomeFailedDirty, IsCompleted: true, OutcomeReason: reason}, nil
+			}
+			reconcileN(t, r, req, 1)
+			if !again {
+				require.True(t, vmGone(t, r))
+				assert.Equal(t, 1, countPrefixed(eventsOf(rec.Events), "Warning "+eventReasonVMLeftOnHypervisor))
+				assert.Equal(t, 1, countKind(stub, contracts.OperationKindDelete))
+				return
+			}
+			require.False(t, vmGone(t, r))
+			// The hold is not one that releases at once, which would say no
+			// time.
+			assert.Contains(t, readyMsg(idVM(t, r)), "it is honoured at ")
+			stub.onTask = func(string) (contracts.TaskStatus, error) {
+				return contracts.TaskStatus{Outcome: contracts.TaskOutcomeRunning}, nil
+			}
+			reconcileN(t, r, req, 1)
+			require.Equal(t, 2, countKind(stub, contracts.OperationKindDelete), "a new Delete is sent")
+			second := inFlightAttempt(idVM(t, r))
+			require.NotNil(t, second)
+			assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptKindDelete, second.Kind)
+			assert.NotEqual(t, first.OpID, second.OpID)
+			stub.onTask = nil // it succeeds
+			reconcileN(t, r, req, 1)
+			assert.True(t, vmGone(t, r))
+			assert.Zero(t, countPrefixed(eventsOf(rec.Events), "Warning "+eventReasonVMLeftOnHypervisor), "released with its Delete")
+		})
+	}
 }
 
 // Each answer of the host that settles the operation releases the VM in the
