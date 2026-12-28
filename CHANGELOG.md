@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 10:48] - Write-fault tests for the per-host agent's operation store maintenance (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/opstore/maintenance_fault_test.go`: `TestMaintenanceWriteFaults` runs 14 maintenance operations of the store against 6 targets and 6 faults (ENOSPC, EIO and a short write on write, EIO on fsync, ENOSPC on create, EIO on removal) on an in-memory file system, as a fault that goes away and as a volume that stays full, restarting as after a power cut and as after a process restart, and compares the store with an oracle kept outside it (no acknowledged commit or operation lost, at most one unacknowledged commit present, no once step run twice, nothing that may have run answered as definitely not performed, the quarantine kept across restarts). The cells that cannot exist are listed with their reasons and the test fails when a cell neither runs nor is listed, or when a fault never fires.
+- `internal/agent/opstore/maintenance_fault_linux_test.go`: the same operations with real errnos: the descriptor of the store file or the anchor log replaced by `/dev/full`, and a child process that lowers `RLIMIT_FSIZE` (a cut-short append, refused appends, refused pages).
+- `internal/agent/journal/commit_linux_test.go`: `TestCommit_DevFullQuarantines`, a real ENOSPC behind the store file and behind the anchor log.
+- `internal/agent/journal/journaltest/memfs.go`: the in-memory file system can fail a call with a chosen error, cut a write short, stay full until healed, fail a removal, and count the calls; `fd_linux.go` points an open descriptor at a device file. `memfs_fault_test.go` tests them.
+- `docs/per-host-agent-development.md`: the matrix is described in the section on the long-history tests of the store.
+
+### Why
+The store's behaviour when a write fails during maintenance (a full or failing volume) was only argued from the code and checked at a few points; no test ran every maintenance operation against a failing file and compared the restarted store with an oracle.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 10:16] - Ageing test of the per-host agent's operation store, longer model histories (development builds)
 **Author:** @wrkode (William Rizzo)
 
