@@ -96,3 +96,62 @@ func TestLostView_Authority(t *testing.T) {
 	_, err = e.send(e.newOp(kCreate, "vm-1", randID(), 1, createReq("vm-1", nil)))
 	assert.Equal(t, opstore.ReasonQuarantined, reasonOf(err))
 }
+
+// authorityCall delivers a grant to one HostAuthority method.
+type authorityCall struct {
+	name string
+	send func() (*providerv1.AuthorityResponse, error)
+}
+
+// unsignedAfterLoss delivers each call before the loss, when it is answered
+// signed whatever is decided, and after it, when it is not: with the trust
+// state of a request that read READY just before, and with QUARANTINED.
+func (e *authEnv) unsignedAfterLoss(calls []authorityCall) {
+	e.t.Helper()
+	for _, c := range calls {
+		resp, err := c.send()
+		require.NoError(e.t, err, c.name)
+		require.NotNil(e.t, resp.GetHostAnswer(), "%s: no signed answer from a healthy store", c.name)
+	}
+	st, _ := e.store.Journal().State()
+	require.NotEqual(e.t, journal.StateLost, st, "a call quarantined the store")
+	e.loseStore()
+	for _, state := range []providerv1.AgentState{providerv1.AgentState_AGENT_STATE_READY, providerv1.AgentState_AGENT_STATE_QUARANTINED} {
+		reason := ""
+		if state == providerv1.AgentState_AGENT_STATE_QUARANTINED {
+			reason = string(journal.LostIOError)
+		}
+		e.agent.set(state, reason)
+		for _, c := range calls {
+			resp, err := c.send()
+			require.NoError(e.t, err, c.name)
+			assert.Nil(e.t, resp.GetHostAnswer(), "%s, agent state %s", c.name, state)
+		}
+	}
+	// The host itself is still answered for, signed.
+	info, err := e.client().GetHostInfo(ctx(e.t), &providerv1.GetHostInfoRequest{AnswerNonce: nonce(5)})
+	require.NoError(e.t, err)
+	require.NotNil(e.t, info.GetHostAnswer())
+}
+
+// TestLostView_AuthorityGrantsUnsigned: no authority grant of the host ledger
+// protocol is answered signed after the loss.
+func TestLostView_AuthorityGrantsUnsigned(t *testing.T) {
+	e := newAuthEnvWith(t, nil, func(o *server.Options) { o.AnswersPerSecond, o.AnswerBurst = 1000, 1000 })
+	c := e.attestAt(t)
+	pos := e.store.Position()
+	attest := e.attestGrant(t, c, pos, nil)
+	mark := e.ledgerMarkGrant(t, c, pos, nil)
+	retire := e.retireGrant(t, e.newOp(kCreate, "vm-1", randID(), 1, createReq("vm-1", nil)), c, nil)
+	e.unsignedAfterLoss([]authorityCall{
+		{"Attest", func() (*providerv1.AuthorityResponse, error) {
+			return e.ha.Attest(ctx(t), &providerv1.AttestRequest{TargetHostId: trusttest.HostName, AnswerNonce: nonce(0x32), Grant: attest})
+		}},
+		{"LedgerMark", func() (*providerv1.AuthorityResponse, error) {
+			return e.ha.LedgerMark(ctx(t), &providerv1.LedgerMarkRequest{TargetHostId: trusttest.HostName, AnswerNonce: nonce(0x33), Grant: mark})
+		}},
+		{"RetireIfUnknown", func() (*providerv1.AuthorityResponse, error) {
+			return e.ha.RetireIfUnknown(ctx(t), &providerv1.RetireIfUnknownRequest{TargetHostId: trusttest.HostName, AnswerNonce: nonce(0x36), Grant: retire})
+		}},
+	})
+}

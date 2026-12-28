@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
@@ -174,17 +175,22 @@ func TestLostStoreIsReportedByARunningAgent(t *testing.T) {
 	if code, reason := r.create(); code != codes.FailedPrecondition.String() || reason != opstore.ReasonQuarantined {
 		t.Fatalf("Create = %s %s", code, reason)
 	}
-	// Nothing is said about an operation or a VM: the store cannot be read.
+	// Nothing is said about an operation or a VM: the store cannot be read. A
+	// release build runs no operation and answers neither question at all.
+	unread := codes.Unimplemented
+	if config.DevBuild {
+		unread = codes.Unavailable
+	}
 	pc := providerv1.NewProviderClient(r.conn())
 	id := bytes.Repeat([]byte{3}, 16)
 	ts, err := pc.TaskStatus(callCtx(t), &providerv1.TaskStatusRequest{AnswerNonce: id, OpId: id, OpEnrolmentId: h.pki.Record.EnrolmentID,
 		TargetHostId: trusttest.HostName})
-	if c := status.Code(err); ts != nil || (c != codes.Unavailable && c != codes.Unimplemented) || len(status.Convert(err).Details()) != 0 {
+	if ts != nil || status.Code(err) != unread || len(status.Convert(err).Details()) != 0 {
 		t.Fatalf("TaskStatus = %v, %v", ts, err)
 	}
 	d, err := pc.Describe(callCtx(t), &providerv1.DescribeRequest{AnswerNonce: id, BindingId: id, TargetHostId: trusttest.HostName,
 		Owner: &providerv1.ObjectIdentity{Uid: "7d1e0000-0000-4000-8000-00000000000a"}})
-	if c := status.Code(err); d != nil || (c != codes.Unavailable && c != codes.Unimplemented) {
+	if d != nil || status.Code(err) != unread || len(status.Convert(err).Details()) != 0 {
 		t.Fatalf("Describe = %v, %v", d, err)
 	}
 
