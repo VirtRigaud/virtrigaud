@@ -84,7 +84,7 @@ gh release download "$TAG" -R VirtRigaud/virtrigaud \
 cosign verify-blob --bundle checksums-dev.txt.bundle \
   --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" checksums-dev.txt
 
-# 2. Each downloaded file matches the list (a file with no line fails).
+# 2. Each downloaded file that the list names matches it.
 sha256sum --check --strict --ignore-missing checksums-dev.txt
 
 # 3. The provenance names the file, and this workflow signed it.

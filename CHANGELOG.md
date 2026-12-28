@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/per-host-agent-development.md`, `docs/licensing.md`: replace "nothing publishes it" and "the pipeline does not exist yet" with what the workflow does and that it has never run.
 - `packaging/dev-images/manager.Dockerfile`, `packaging/dev-images/provider-cloudhypervisor.Dockerfile`: comments only; they said that nothing publishes the image.
 - `docs/README.md`: index entry for the guide.
+- `packaging/host-bundle/README`: points to the signed list of checksums for a downloaded bundle.
 
 ### Why
 Files made by the new workflow would have no instructions for the person who downloads them, and several documents still said that no such workflow existed.

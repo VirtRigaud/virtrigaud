@@ -142,10 +142,12 @@ It takes the tarball or the image, and checks that it holds exactly the files
 that source tree says it must. For an image it does not mount anything and
 needs no root; it makes the image again from the checked files and compares,
 which needs mksquashfs 4.5, 4.5.1 or 4.6.1. It cannot check the C compiler that
-BUILD-INFO.txt names, and it does not prove who built the bundle: a bundle is
-not signed, neither the tarball nor the image, and no host checks where an
-image comes from. To check that a bundle is what the source builds, build it
-yourself and compare the two files. With --allow-list before the name it also
+BUILD-INFO.txt names, and it does not prove who built the bundle: a bundle
+carries no signature, neither the tarball nor the image, and no host checks
+where an image comes from. If you downloaded it from a GitHub prerelease, first
+check the signed list of its checksums: docs/dev-preview-artefacts.md. To check
+that a bundle is what the source builds, build it yourself and compare the two
+files. With --allow-list before the name it also
 prints the manager's allow-list, once every check has passed.
 
 One form per host
