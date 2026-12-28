@@ -651,6 +651,7 @@ func (a *ageing) refused(l *ageLife, r opstore.Request, d opstore.Decision, held
 func (a *ageing) mark(acc *opstore.Acceptance) {
 	if acc == nil {
 		a.fatalf("no acceptance receipt under the ledger gate")
+		return
 	}
 	a.markAt(acc.Position)
 }
