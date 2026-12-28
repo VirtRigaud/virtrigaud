@@ -92,6 +92,7 @@ func TestCountsTowardBreaker_FaultDomains(t *testing.T) {
 		{"HOST_UNAVAILABLE", reason(codes.Unavailable, contracts.HostUnavailableReason), true, false},
 		{"HOST_UNAVAILABLE unanswered flag", reason(codes.Unavailable, contracts.HostUnavailableReason), false, false},
 		{"OUTCOME_UNKNOWN_RETRY", reason(codes.Unavailable, contracts.OutcomeUnknownRetryReason), true, false},
+		{"QUARANTINED (one host's operation store)", reason(codes.Unavailable, contracts.QuarantinedReason), true, false},
 		// 5. single VM backend failure, answered.
 		{"answered Unknown (plain handler error)", status.Error(codes.Unknown, "domain web: cannot acquire state change lock"), true, false},
 		{"answered Internal (sdk NewInternal)", status.Convert(sdkerrors.NewInternal("failed to describe VM", errors.New("api 500"))).Err(), true, false},

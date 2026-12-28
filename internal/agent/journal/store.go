@@ -265,6 +265,9 @@ type Store struct {
 	faultPending atomic.Bool
 	// lossDetail is what Open found, for the quarantine event.
 	lossDetail string
+	// lossUnnamed is set during Open while lost stands in for a reason that
+	// was never recorded (applyUnnamedQuarantine).
+	lossUnnamed bool
 
 	storeID [16]byte
 	seq     uint64
@@ -436,7 +439,8 @@ func (s *Store) recordOpenLoss() {
 	if guard.Off(guard.QuarantineRewrite) && s.had.any() {
 		return
 	}
-	reason := s.lost
+	reason, unnamed := s.lost, s.lossUnnamed
+	s.lossUnnamed = false
 	var errs []error
 	persist := !guard.Off(guard.QuarantinePersist)
 	if persist && !s.had.file {
@@ -449,7 +453,7 @@ func (s *Store) recordOpenLoss() {
 			errs = append(errs, err)
 		}
 	}
-	if persist && !s.had.store && s.db != nil && !s.readOnly && storeWriteSafe(reason) {
+	if persist && !s.had.store && s.db != nil && !s.readOnly && storeWriteSafe(reason) && !unnamed {
 		if err := s.writeStoreQuarantine(reason, "recorded when the store was opened"); err != nil {
 			errs = append(errs, err)
 		}
@@ -582,10 +586,7 @@ func (s *Store) open(ctx context.Context) error {
 		}
 		nextExists = false
 	}
-	if q, ok := s.readQuarantineFile(); ok {
-		s.setLost(q)
-		s.had.file = true
-	}
+	unnamed := s.applyQuarantineFile()
 	if anchorExists {
 		raw, _, err := s.readAnchor()
 		if err != nil && diskError(err) {
@@ -599,6 +600,7 @@ func (s *Store) open(ctx context.Context) error {
 			s.had.anchor = true
 		}
 	}
+	s.applyUnnamedQuarantine(unnamed)
 
 	if !dbExists {
 		if anchorExists || markerExists || nextExists || s.state == StateLost {
@@ -738,16 +740,14 @@ func (s *Store) open(ctx context.Context) error {
 // the store may be sound.
 func (s *Store) openUnreadable(cause error) error {
 	_ = s.closeFiles()
-	if q, ok := s.readQuarantineFile(); ok {
-		s.setLost(q)
-		s.had.file = true
-	}
+	unnamed := s.applyQuarantineFile()
 	if raw, _, err := s.readAnchor(); err == nil {
 		if q, ok := s.scanAnchorQuarantine(raw); ok {
 			s.setLost(q)
 			s.had.anchor = true
 		}
 	}
+	s.applyUnnamedQuarantine(unnamed)
 	if s.state != StateLost {
 		return fmt.Errorf("open journal: %w", cause)
 	}
@@ -1362,7 +1362,40 @@ func (s *Store) readMeta() (meta *journalpb.StoreMeta, pos Position, q *journalp
 	return meta, pos, q, hasState, err
 }
 
-// readQuarantineFile returns the reason of the quarantine marker file.
+// applyQuarantineFile applies the quarantine marker file to the state. It
+// reports whether the file is there without a reason (readQuarantineFile): the
+// caller then looks at the anchor log for one and calls applyUnnamedQuarantine.
+// Such a file counts as missing (had.file), so that it is written again.
+func (s *Store) applyQuarantineFile() (unnamed bool) {
+	q, ok := s.readQuarantineFile()
+	if !ok {
+		return false
+	}
+	if q == "" {
+		return true
+	}
+	s.setLost(q)
+	s.had.file = true
+	return false
+}
+
+// applyUnnamedQuarantine keeps a store lost whose marker file names no reason
+// (unnamed) when the anchor log named none either. The write of the file did
+// not complete, which is an io_error, but the loss that was to be recorded may
+// have been another: a reason that the rest of the open finds replaces this
+// one, and nothing is written into the store for it (recordOpenLoss).
+func (s *Store) applyUnnamedQuarantine(unnamed bool) {
+	if unnamed && s.state != StateLost {
+		s.setLost(LostIOError)
+		s.lossUnnamed = true
+		s.lossDetail = "the quarantine file is empty: its write did not complete"
+	}
+}
+
+// readQuarantineFile returns the reason of the quarantine marker file. The
+// reason is empty when the file is: a full disk lets the file be created and
+// then fails its write, and a power loss can leave the same. The store is
+// quarantined all the same, only the reason is not in this file.
 func (s *Store) readQuarantineFile() (LostReason, bool) {
 	ok, err := s.fsys.Exists(s.path(QuarantineFile))
 	if err != nil {
@@ -1375,13 +1408,18 @@ func (s *Store) readQuarantineFile() (LostReason, bool) {
 	if err != nil {
 		return LostIOError, true
 	}
-	return parseReason(strings.TrimSpace(string(b))), true
+	text := strings.TrimSpace(string(b))
+	if text == "" {
+		return "", true
+	}
+	return parseReason(text), true
 }
 
-// setLost moves the store to StateLost. The first reason wins.
+// setLost moves the store to StateLost. The first reason wins, except over the
+// stand-in for one that was never recorded (applyUnnamedQuarantine).
 func (s *Store) setLost(r LostReason) {
-	if s.state != StateLost {
-		s.state, s.lost = StateLost, r
+	if s.state != StateLost || s.lossUnnamed {
+		s.state, s.lost, s.lossUnnamed = StateLost, r, false
 	}
 }
 

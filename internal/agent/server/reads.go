@@ -188,8 +188,7 @@ func (p *providerService) TaskStatus(ctx context.Context, req *providerv1.TaskSt
 		_ = read()
 	}
 	if readErr != nil {
-		s.logNoAnswer(readErr, "the operation store cannot be read")
-		return nil, status.Error(codes.Unavailable, "the host's operation store cannot be read")
+		return nil, s.storeUnread(readErr)
 	}
 	if !view.Found {
 		return nil, unknownToAgent(blob)
@@ -197,6 +196,22 @@ func (p *providerService) TaskStatus(ctx context.Context, req *providerv1.TaskSt
 	resp := taskStatusOf(view.Op)
 	resp.HostAnswer = blob
 	return resp, nil
+}
+
+// storeUnread logs err, a failed read of the operation store, and returns the
+// answer to a question about an operation or a VM that needed it: always
+// Unavailable, never an outcome. While the store is quarantined the answer
+// carries QUARANTINED, which says nothing about the operation or the VM. It
+// tells the Provider and the manager that the agent works, so that their
+// breakers do not count the host as unreachable, and the host's signed answer
+// about itself keeps reaching the manager.
+func (s *Server) storeUnread(err error) error {
+	s.logNoAnswer(err, "the operation store cannot be read")
+	const msg = "the host's operation store cannot be read"
+	if state, _ := s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_QUARANTINED {
+		return refusal(codes.Unavailable, opstore.ReasonQuarantined, msg+": it is quarantined")
+	}
+	return status.Error(codes.Unavailable, msg)
 }
 
 // checkDescribe applies the request rules of Describe: an owner UID, this
@@ -280,8 +295,7 @@ func (p *providerService) Describe(ctx context.Context, req *providerv1.Describe
 		_ = read()
 	}
 	if readErr != nil {
-		s.logNoAnswer(readErr, "the operation store cannot be read")
-		return nil, status.Error(codes.Unavailable, "the host's operation store cannot be read")
+		return nil, s.storeUnread(readErr)
 	}
 	resp := &providerv1.DescribeResponse{HostAnswer: blob}
 	switch view.Presence {

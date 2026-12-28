@@ -212,9 +212,13 @@ store must not be used on a host that still runs VMs: see
 [Recovering a quarantined host](#recovering-a-quarantined-host). Do not remove the `quarantine` file: the anchor log
 normally holds the reason too, and the next start writes the file again.
 
-A quarantine whose record could not be written (a full disk, for example) does
-not survive a restart: the store's checks then decide again, and a store that
-passes them is used.
+On a full disk the `quarantine` file is usually created and stays empty, because only
+its content needs space. An empty file is enough: the store stays quarantined after a
+restart. The reason is then taken from the anchor log or from the store's own record,
+or is what the start-up checks find, and otherwise `io_error`; the file is written again
+once there is space. Only a quarantine of which nothing at all could be recorded (the
+file could not even be created, and the anchor log took no record) does not survive a
+restart: the store's checks then decide again, and a store that passes them is used.
 
 **After a failed write in a running agent** (`io_error`) the store is closed, and
 nothing is read from it until the agent is restarted. Until then:
@@ -229,7 +233,9 @@ nothing is read from it until the agent is restarted. Until then:
   at least the last 4,096, as far as the store still held them when the agent
   started), it gives no signed answer.
 - A question about an operation or a VM, and an authority grant, gets no signed
-  answer. For the manager, an operation in flight on the host has no answer, not
+  answer. The question is refused `Unavailable` with the reason `QUARANTINED`, which
+  says nothing about the operation or the VM; it only keeps the circuit breakers of
+  the Provider and the manager from taking the host for one that cannot be reached. For the manager, an operation in flight on the host has no answer, not
   an outcome. After a restart, the agent answers these from the quarantined
   store when it can be read. Until then a force-delete of a VM with an operation in
   flight waits longer than on a host that is down
@@ -1939,10 +1945,10 @@ host. Do not back up the host key.
 1. **Remove the cause, then check whether the store is really quarantined.** For a
    full disk, free some space, but never delete anything in the state directory.
    Restart the agent (`systemctl restart vrtg-agent`) and look at
-   `systemctl status vrtg-agent`. A quarantine whose record could not be written
-   (a full disk, for example) may be gone after the restart. The store has then
-   passed every check and is sound: **if the agent becomes `READY`, stop here,
-   nothing else is needed.** If it shows `AGENT_STATE_QUARANTINED`, go on. Never
+   `systemctl status vrtg-agent`. In most cases the quarantine is still there, also
+   after a full disk. It is gone only if nothing of it could be recorded. The store
+   has then passed every check and is sound: **if the agent becomes `READY`, stop
+   here, nothing else is needed.** If it shows `AGENT_STATE_QUARANTINED`, go on. Never
    remove the `quarantine` file by hand. If the agent does not start and logs
    `StoreUnreadable`, the disk fails to read the store: see
    [Damaged pages](#damaged-pages) first.
