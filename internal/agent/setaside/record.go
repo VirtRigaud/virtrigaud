@@ -106,11 +106,6 @@ const (
 	phaseMoved = "moved"
 )
 
-// copyName is the name in ArchiveRoot of the copy of the record that set the
-// archive aside. Nothing reads it: it is there for an operator whose record
-// is damaged.
-func copyName(archive string) string { return archive + ".json" }
-
 // Record is the content of RecordFile.
 type Record struct {
 	Version int    `json:"version"`

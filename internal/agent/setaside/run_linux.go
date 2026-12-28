@@ -368,6 +368,11 @@ func (o Options) begin(dir int, rec Record, resume bool) (int, error) {
 	return archive, nil
 }
 
+// copyName is the name in ArchiveRoot of the copy of the record that set the
+// archive aside. Nothing reads it: it is there for an operator whose record
+// is damaged.
+func copyName(archive string) string { return archive + ".json" }
+
 // writeCopy writes the record beside its archive too.
 func (o Options) writeCopy(dir int, rec Record) error {
 	root, err := openDir(dir, ArchiveRoot)

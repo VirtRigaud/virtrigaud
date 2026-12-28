@@ -1985,7 +1985,7 @@ host. Do not back up the host key.
     - Every pool this host ever used is adopted (step 9) without skipped bindings.
     - Their trash is empty. The agent empties it once an hour. For each pool, this must
       print nothing:
-      `find <pool>/vms <pool>/staging <pool>/trash -mindepth 1 -print -quit`
+      `find <pool>/vms <pool>/staging <pool>/trash <pool>/snaps -mindepth 1 -print -quit`
     - No VM was placed on the host since step 3, and none runs:
       `cat /sys/fs/cgroup/vrtg.slice/vrtg-vms.scope/vms/cgroup.events` says
       `populated 0`.
