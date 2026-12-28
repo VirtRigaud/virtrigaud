@@ -315,6 +315,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		// A NO_RECORD right after a delivery does not count: the delivery may
 		// still be on its way.
 		r.attemptAnswers.answered(a.OpID, r.now(), !sent && poll.state() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD)
+		r.attemptAnswers.holdsRecord(a.OpID, poll.state() != providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD)
 	}
 	switch st := poll.state(); st {
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING:

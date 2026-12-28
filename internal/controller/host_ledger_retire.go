@@ -378,6 +378,9 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 			return held(r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf("%s attempt %d: %s (%s); %s",
 				a.Kind, a.Attempt, msg, reason, operationHoldRecovery), operationHoldRecheckInterval))
 		}
+		if reason == hostidentity.AuthorityReasonStoreBusy {
+			r.attemptAnswers.refusedBusy(a.OpID)
+		}
 		return decided(r.noSignedAnswer(ctx, vm, ia, a, fmt.Sprintf("the host refused its retirement (%s)", reason)))
 	}
 }
