@@ -18,6 +18,7 @@ package journaltest
 
 import (
 	"encoding/binary"
+	"math/rand"
 	"os"
 	"testing"
 
@@ -66,4 +67,29 @@ func ZeroLeafPage(t testing.TB, path, bucket string) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil { // #nosec G703 -- a test's own file
 		t.Fatal(err)
 	}
+}
+
+// DamageFile makes one of the ways a store file gets damaged, at random: a page
+// copied over another, flipped bytes, a damaged page header, a cut file. b is the
+// file, page its page size; b itself is not changed.
+func DamageFile(rng *rand.Rand, b []byte, page int) []byte {
+	b = append([]byte(nil), b...)
+	pages := len(b) / page
+	switch rng.Intn(4) {
+	case 0:
+		from, to := rng.Intn(pages), rng.Intn(pages)
+		copy(b[to*page:(to+1)*page], b[from*page:(from+1)*page])
+	case 1:
+		for range 1 + rng.Intn(20) {
+			b[rng.Intn(len(b))] ^= byte(1 + rng.Intn(255)) // #nosec G115 -- below 256
+		}
+	case 2:
+		at := rng.Intn(pages) * page
+		for range 1 + rng.Intn(4) {
+			b[at+rng.Intn(3*pageHeaderSize)] = byte(rng.Intn(8)) // #nosec G115 -- below 8
+		}
+	default:
+		b = b[:rng.Intn(len(b))]
+	}
+	return b
 }

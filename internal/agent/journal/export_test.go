@@ -15,7 +15,11 @@ limitations under the License.
 */
 package journal
 
-import bolt "go.etcd.io/bbolt"
+import (
+	"os"
+
+	bolt "go.etcd.io/bbolt"
+)
 
 // Test-only access to internals for the external test package.
 var (
@@ -100,3 +104,18 @@ func (s *Store) TaintForTest() { s.tainted.Store(true) }
 
 // OnViewFaultForTest runs the handler of a faulted read.
 func (s *Store) OnViewFaultForTest() { s.onViewFault() }
+
+// CheckPagesForTest runs checkPages on the store file at path, open in tx, and
+// returns the number of pages it reached.
+func CheckPagesForTest(path string, tx *bolt.Tx) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return checkPages(f, fi.Size(), tx)
+}

@@ -28,10 +28,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/enrol"
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/none"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
@@ -43,12 +45,16 @@ var oldCertificates = map[string]hostidentity.Record{
 	"the old enrolment at a later epoch": record(1, oldEpoch+4),
 }
 
-// TestSetAsideDamagedPages: a store file with one page copied over another,
-// which the database may still open, proves nothing. Whatever is left beside
+// TestSetAsideDamagedPages: a damaged store file (a page copied over another,
+// flipped bytes, a damaged page header, a cut file), which the database may
+// still open, proves nothing. Whatever is left beside
 // it, a certificate the host used before is never accepted; with the marker and
 // the recorded start epoch, the re-key's certificate always is.
 func TestSetAsideDamagedPages(t *testing.T) {
-	const swaps = 250                         // for each combination
+	if !journaltest.InChild(t, 3*time.Minute) {
+		return
+	}
+	const files = 400                         // for each combination
 	rng := rand.New(rand.NewSource(20261228)) // #nosec G404 -- a seeded test
 	e := newEnv(t).quarantine()
 	db := filepath.Join(e.dir, journal.StoreFile)
@@ -56,7 +62,6 @@ func TestSetAsideDamagedPages(t *testing.T) {
 	epoch := filepath.Join(e.o.PKIDir, enrol.FileStartEpoch)
 	read := func(p string) []byte { b, err := os.ReadFile(p); must(t, err); return b }
 	whole, wholeMarker, wholeEpoch := read(db), read(marker), read(epoch)
-	page := os.Getpagesize()
 	e.o.DryRun = true
 	run := func(staged hostidentity.Record) error { o := e.o; o.Staged = staged; _, err := Run(o); return err }
 	for _, hasMarker := range []bool{true, false} {
@@ -71,10 +76,8 @@ func TestSetAsideDamagedPages(t *testing.T) {
 				must(t, os.WriteFile(epoch, wholeEpoch, 0o600))
 			}
 			accepted := map[string]int{}
-			for range swaps {
-				b := slices.Clone(whole)
-				from, to := rng.Intn(len(b)/page), rng.Intn(len(b)/page)
-				copy(b[to*page:(to+1)*page], whole[from*page:(from+1)*page])
+			for i := range files {
+				b := journaltest.DamageFile(rng, whole, os.Getpagesize())
 				must(t, os.WriteFile(db, b, 0o600))
 				for what, staged := range oldCertificates {
 					switch err := run(staged); {
@@ -86,12 +89,12 @@ func TestSetAsideDamagedPages(t *testing.T) {
 				}
 				if hasMarker && hasEpoch {
 					if err := run(record(2, oldEpoch+1)); err != nil {
-						t.Fatalf("%s: page %d over %d: the re-key's certificate: %v", name, from, to, err)
+						t.Fatalf("%s: file %d: the re-key's certificate: %v", name, i, err)
 					}
 				}
 			}
 			for what, n := range accepted {
-				t.Errorf("%s: %s was accepted for %d of %d damaged stores", name, what, n, swaps)
+				t.Errorf("%s: %s was accepted for %d of %d damaged stores", name, what, n, files)
 			}
 		}
 	}
@@ -213,6 +216,25 @@ func TestUnreadableRecordNamesTheWayOut(t *testing.T) {
 	for what, err := range map[string]error{"start": CheckStart(e.dir, e.o.UID, e.o.Staged), "install": CheckInstall(e.dir, e.o.UID)} {
 		if !errors.Is(err, ErrRecord) || !strings.Contains(err.Error(), "do not delete it") || !strings.Contains(err.Error(), Guide) {
 			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// TestSetAsideNotesARestoredStore: for a reason that a restored older copy of
+// the state directory can have, the operator is told what the files cannot
+// show.
+func TestSetAsideNotesARestoredStore(t *testing.T) {
+	for reason, want := range map[journal.LostReason]bool{
+		journal.LostRolledBack: true, journal.LostInconsistentStore: true, journal.LostLedgerAhead: true, journal.LostHWRegressed: true,
+		journal.LostIOError: false, journal.LostAdminQuarantine: false, journal.LostJournalCorrupt: false,
+	} {
+		e := newEnv(t)
+		e.withStore(func(st *opstore.Store) { st.Journal().Quarantine(reason, "test") })
+		e.o.DryRun = true
+		res, err := Run(e.o)
+		must(t, err)
+		if got := slices.Contains(res.Notes, restoredNote); got != want {
+			t.Errorf("%s: note %v, want %v", reason, got, want)
 		}
 	}
 }

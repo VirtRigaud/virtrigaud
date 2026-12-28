@@ -122,6 +122,9 @@ func Run(o Options) (Result, error) {
 		err = ev.checkStaged(o.Staged)
 	}
 	res.Installed, res.Notes = ev.installed, append(ev.notes, unitNote)
+	if mayBeRestored(journal.LostReason(res.Reason)) {
+		res.Notes = append(res.Notes, restoredNote)
+	}
 	check("the new certificate is of a later enrolment", fmt.Sprintf("enrolment %x, start epoch %d; the last one before: %d",
 		o.Staged.EnrolmentID, o.Staged.Epoch(), ev.used.LastStartEpoch), err)
 
@@ -201,6 +204,21 @@ func (o Options) syncDone() error {
 
 // unitNote reminds of what the lock does not show.
 const unitNote = "check that the agent's unit is stopped: systemctl is-active vrtg-agent must not say active or activating. An agent that still waits for its signer does not hold the lock, and is not seen here"
+
+// restoredNote says what no file on the host can show.
+const restoredNote = "this quarantine can mean that the state directory is an older copy that was restored. Its files then all agree and know nothing of enrolments made after the copy. Go on only with a certificate from a re-key made after the quarantine"
+
+// mayBeRestored reports whether a store lost for reason can be a restored
+// older copy: it went back, or it does not fit what the manager knows.
+func mayBeRestored(reason journal.LostReason) bool {
+	switch reason {
+	case journal.LostRolledBack, journal.LostInconsistentStore:
+		return true
+	case journal.LostAdminQuarantine:
+		return false
+	}
+	return journal.IsLedgerReason(reason)
+}
 
 // refused joins the refusals of res, or returns nil.
 func refused(res Result) error {

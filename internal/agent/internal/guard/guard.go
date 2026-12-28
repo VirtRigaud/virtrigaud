@@ -2349,6 +2349,9 @@ const (
 	// SetAsideStoreVerified: the old store proves its enrolments only when it
 	// passes the checks the agent makes when it opens it.
 	SetAsideStoreVerified Name = "set-aside-store-verified"
+	// OfflinePagesChecked: the offline look at a store walks its pages before
+	// anything is read through bbolt, whose cursors never end on a damaged tree.
+	OfflinePagesChecked Name = "offline-pages-checked"
 	// SetAsideScopeTwice: the VM scope is checked again right before the move.
 	SetAsideScopeTwice Name = "set-aside-scope-twice"
 	// EnrolEpochRecordedFirst: the start epoch of an enrolment is recorded
@@ -2639,7 +2642,7 @@ func All() []Name {
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
 		StepRetryNotReadyDurable, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
 		SetAsideLock, SetAsideQuarantinedOnly, SetAsideScopeEmpty, SetAsideScopeReadable, SetAsideNewEnrolment,
-		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideIDsKnown, SetAsideStoreVerified, SetAsideScopeTwice, EnrolEpochRecordedFirst, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
+		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideIDsKnown, SetAsideStoreVerified, OfflinePagesChecked, SetAsideScopeTwice, EnrolEpochRecordedFirst, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
 		SetAsideStartFinished, SetAsideStartNewEnrolment, SetAsideInstallQuarantined,
 	}
 }

@@ -28,6 +28,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 	berrors "go.etcd.io/bbolt/errors"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 )
 
@@ -79,7 +80,8 @@ type OfflineState struct {
 	// StoreRead is set when the store file could be opened and its meta
 	// read. That alone proves nothing: a damaged store may still open.
 	// StoreErr says why it could not be read: ErrLocked while an agent runs
-	// it, fs.ErrNotExist when there is none.
+	// it, fs.ErrNotExist when there is none, ErrPages when its pages are
+	// damaged.
 	StoreRead bool
 	StoreErr  error
 	// Verified is set when the store passed the checks Open makes, whatever
@@ -150,8 +152,8 @@ func StoreFiles() []string {
 	return []string{StoreFile, MarkerFile, anchorNextFile, AnchorFile, QuarantineFile}
 }
 
-// readOffline opens the store file read-only, reads its meta and, with fn,
-// verifies it and runs fn, all in read transactions. It fills out's fields of
+// readOffline opens the store file read-only, checks its pages (checkPages:
+// a store that fails is read no further), reads its meta and, with fn, verifies it and runs fn, all in read transactions. It fills out's fields of
 // the store file and returns the store's own quarantine reason, if it has
 // one. A panic on a damaged page is an error, and releases the file.
 func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostReason) {
@@ -186,6 +188,18 @@ func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostRe
 		return nil
 	}
 	defer func() { _ = db.Close() }()
+	// Before anything is read through bbolt.
+	if err := db.View(func(btx *bolt.Tx) error {
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		_, err = checkPages(f, fi.Size(), btx)
+		return err
+	}); err != nil && !guard.Off(guard.OfflinePagesChecked) {
+		out.StoreErr = fmt.Errorf("check the store file: %w", err)
+		return nil
+	}
 	s.db = db
 	meta, pos, quarantine, hasState, err := s.readMeta()
 	if err != nil {
