@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 14:26] - Recovery of a quarantined host: a command that sets the old operation store aside, and a guide (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `cmd/vrtg-agent/store.go`, `internal/agent/setaside`: `vrtg-agent store set-aside` moves a quarantined operation store, whole, into an archive inside the state directory, so that the host can start a fresh store under a new enrolment. It moves by rename, deletes nothing and never writes into an existing archive. It refuses while an agent runs, when the store is not quarantined, while a process lives in the VM scope or the scope cannot be read, and unless the new certificate is of an enrolment this host never had, at a later start epoch. `--dry-run` only reports the checks. After an interruption or on a full disk it can be run again. A release build prints that the command is not available.
+- `internal/agent/daemon/daemon.go`, `internal/agent/journal/store.go`: the agent does not start (`StoreSetAside`) while a set-aside is not finished, or with a certificate that is not later than the store that was set aside. The check runs under the store's lock, before any file of the store is looked at.
+- `internal/agent/journal/offline.go`, `internal/agent/opstore/history.go`: read-only look at a store that no agent runs: its quarantine records, its marker and the enrolments it had. The store proves its enrolments only when it passes the checks the agent makes when it opens it (marker, chain, anchor log, every record), and nothing is read from it before its pages were checked: a damaged page that refers to itself would otherwise be followed without end. A damaged one needs its marker and `pki/start-epoch`; without them the command refuses, and the guide says what is left to do.
+- `internal/agent/internal/guard/guard.go`: 18 mutation guards for the refusals, the order of the move and the start checks.
+- `docs/per-host-agent-development.md`: "Recovering a quarantined host", with the ordered steps, what is lost, what to back up, and what to do when nothing proves the host's enrolments or the record is damaged. It also says that the `vmm` host helper keeps the old VMs' user ids bound: nothing releases them, and an administrator clears them by hand once every pool's trash is empty. It is linked from `docs/host-agent-enrolment.md` and `docs/fencing-recovery-requests.md`, and marked as not yet run as a whole on a host.
+
+### Changed
+- `cmd/vrtg-agent/enroll.go`: `vrtg-agent enroll install` refuses on a quarantined store and names the command. Before, it installed the certificate, and the host then gave no signed answer.
+- `internal/agent/daemon/daemon.go`: the agent records an enrolment's start epoch in `pki/start-epoch` before the store starts it, and does not enrol when it cannot. Before, a failed write was only logged, and the recorded epoch could be behind the store's.
+- `internal/agent/enrol/install.go`: the checks of a certificate can run without installing it (`Check`).
+
+### Why
+A quarantine is never lifted in place. The way back, a fresh store under a new enrolment on a host without VMs, was only possible by moving files by hand, in an order that was easy to get wrong.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 23:58] - A host shutdown stops the VMs before the state directory is unmounted (development builds)
 **Author:** @wrkode (William Rizzo)
 

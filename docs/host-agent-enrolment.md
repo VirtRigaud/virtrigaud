@@ -256,7 +256,9 @@ Take the certificate to the host with
 only once the manager has pinned its key for the Host, and install it with
 `vrtg-agent enroll install --replace`; the agent re-enrols its store, freezing
 the replaced enrolment's open operations
-([details](per-host-agent-development.md#re-enrolment-freeze)).
+([details](per-host-agent-development.md#re-enrolment-freeze)). On a host whose
+operation store is quarantined, `enroll install` refuses: follow
+[Recovering a quarantined host](per-host-agent-development.md#recovering-a-quarantined-host).
 
 ### Confirming a predecessor's freeze
 
@@ -1062,6 +1064,11 @@ Secret (condition `AgentStoreRegressed`), and, for a fork or a store mismatch,
 into the tagged ledger object too, so clearing the pins Secret's hold does not
 lift it. A ledger object found regressed or changed behind the manager's back
 is left untouched, as evidence.
+
+For a host held as `agent_quarantined` (its agent's own store is
+quarantined), the way back is
+[Recovering a quarantined host](per-host-agent-development.md#recovering-a-quarantined-host).
+
 A read of a host's ledger can write that Host's pins Secret. Every read
 path does this, including the re-read just before an operation is sent.
 It happens when the read finds the sessions changed by another manager:
