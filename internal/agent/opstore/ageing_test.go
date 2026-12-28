@@ -56,7 +56,7 @@ import (
 //
 // Seeds are fixed. A failure names the seed and the simulated day; one seed
 // runs with VIRTRIGAUD_AGEING_SEED. VIRTRIGAUD_AGEING_DAYS sets the length
-// (24 days by default, 10 with -short); make test-agent-ageing runs 360.
+// (24 days by default, with -short too); make test-agent-ageing runs 360.
 
 const (
 	ageingDaysEnv           = "VIRTRIGAUD_AGEING_DAYS"
