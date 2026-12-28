@@ -282,9 +282,9 @@ func TestHostStateDisk_Removed(t *testing.T) {
 }
 
 // A ready agent that cannot measure its state filesystem refuses every new
-// operation: one Warning event tells it, and the not_measured gauge, which an
-// alert rests on, is 1 while it lasts. It takes over from a low state
-// filesystem, whose own gauges and alert end with the measurement.
+// operation: one Warning event tells it, and the refusing gauge, which the
+// alert rests on, is 1 for it as for a low state filesystem, so that it stays 1
+// while the two alternate; not_measured tells them apart.
 func TestHostStateDisk_MeasurementFails(t *testing.T) {
 	live, disk := uint64(10), diskReport(0, 5000, true)
 	f := newDiskFixture(t, &live, &disk)
@@ -300,7 +300,7 @@ func TestHostStateDisk_MeasurementFails(t *testing.T) {
 	ev := step(diskReportNotMeasured(), time.Second)
 	require.Len(t, ev, 1)
 	assert.Equal(t, corev1.EventTypeWarning+" "+reasonStateDiskNotMeasured+" "+stateDiskFailedMessage, ev[0])
-	assert.Equal(t, map[string]float64{"not_measured": 1}, diskGauges(t))
+	assert.Equal(t, map[string]float64{"not_measured": 1, "refusing": 1}, diskGauges(t))
 	assert.Empty(t, step(diskReportNotMeasured(), time.Second), "it lasts")
 
 	// It fails on and off: nothing is told again within the hour, neither
@@ -310,6 +310,7 @@ func TestHostStateDisk_MeasurementFails(t *testing.T) {
 		assert.Equal(t, 0.0, diskGauges(t)["not_measured"])
 		assert.Equal(t, 1.0, diskGauges(t)["refusing"])
 		assert.Empty(t, step(diskReportNotMeasured(), time.Minute))
+		assert.Equal(t, 1.0, diskGauges(t)["refusing"])
 	}
 	// Space is measured as fine in between: a failure is told once an hour.
 	assert.Empty(t, step(diskReport(1<<39, 5000, false), time.Minute))
@@ -321,6 +322,65 @@ func TestHostStateDisk_MeasurementFails(t *testing.T) {
 	f.signed.hostErr = contracts.NewRetryableError("getHostInfo: connection refused", nil)
 	assert.Empty(t, step(disk, time.Second))
 	assert.Empty(t, diskGauges(t))
+}
+
+// The hourly limit only delays an event of a state that lasts: a failure, or a
+// low state filesystem after one, that begins within the hour is told once the
+// hour is over, once, and not at all when it ended before.
+func TestHostStateDisk_LimitedEventIsToldLater(t *testing.T) {
+	low, failed, fine := diskReport(0, 5000, true), diskReportNotMeasured(), diskReport(1<<39, 5000, false)
+	for name, tc := range map[string]struct {
+		lasts  *providerv1.StateDisk
+		reason string
+	}{
+		"a second failure":  {failed, reasonStateDiskNotMeasured},
+		"low after failing": {low, reasonStateDiskLow},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live, disk := uint64(10), fine
+			f := newDiskFixture(t, &live, &disk)
+			f.reconcile(t)
+			step := func(d *providerv1.StateDisk) []string {
+				t.Helper()
+				disk = d
+				f.clock.advance(time.Minute)
+				f.reconcile(t)
+				return diskEvents(f)
+			}
+			require.Len(t, step(low), 1)
+			require.Len(t, step(failed), 1)
+			require.Empty(t, step(low))
+			require.Empty(t, step(failed))
+			require.Empty(t, step(fine))
+			require.Empty(t, step(failed), "within the hour")
+			var told []string
+			at := 0
+			for i := range 180 {
+				if ev := step(tc.lasts); len(ev) > 0 {
+					told, at = append(told, ev...), i
+				}
+			}
+			require.Len(t, told, 1, "told once in the three hours it lasts")
+			assert.True(t, strings.HasPrefix(told[0], corev1.EventTypeWarning+" "+tc.reason+" "), told[0])
+			assert.InDelta(t, 55, at, 3, "once the hour since the last one is over")
+		})
+	}
+	t.Run("over before the hour", func(t *testing.T) {
+		live, disk := uint64(10), failed
+		f := newDiskFixture(t, &live, &disk)
+		f.reconcile(t)
+		require.Len(t, diskEvents(f), 1)
+		for _, d := range []*providerv1.StateDisk{fine, failed, fine} {
+			disk = d
+			f.clock.advance(time.Minute)
+			f.reconcile(t)
+		}
+		for range 90 {
+			f.clock.advance(time.Minute)
+			f.reconcile(t)
+		}
+		assert.Empty(t, diskEvents(f))
+	})
 }
 
 // Not measured by an agent that takes no operation anyway (quarantined, not
@@ -351,7 +411,7 @@ func TestHostStateDisk_NotMeasuredWithoutFailure(t *testing.T) {
 			f.clock.advance(time.Second)
 			f.reconcile(t)
 			assert.Len(t, diskEvents(f), 1)
-			assert.Equal(t, map[string]float64{"not_measured": 1}, diskGauges(t))
+			assert.Equal(t, map[string]float64{"not_measured": 1, "refusing": 1}, diskGauges(t))
 		})
 	}
 }

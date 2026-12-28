@@ -18,6 +18,7 @@ package controller
 
 import (
 	"fmt"
+	"maps"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -102,7 +103,8 @@ const stateDiskFailedMessage = "the host's agent cannot measure the free space o
 	"host's VMs keep running; the agent's log on the host names the error (see " + stateDiskDoc + ")"
 
 // stateDiskEventEvery is how often at most a Host gets the same Warning event
-// about its state filesystem while its measurement fails on and off.
+// about its state filesystem while its measurement fails on and off
+// (stateDiskEvent).
 const stateDiskEventEvery = time.Hour
 
 // stateDiskFailed reports whether the verified store capacity c, signed in
@@ -198,37 +200,54 @@ func (r *HostReconciler) applyStateDisk(host *infravirtrigaudiov1beta1.Host, c *
 	default:
 		metrics.DeleteHostAgentStateDisk(host.Namespace, host.Name)
 	}
-	if stateDiskSeverity(reason) <= stateDiskSeverity(prevReason) && (!failed || prevFailed) {
-		return
+	if !failed && stateDiskSeverity(reason) == 0 {
+		reason = "" // nothing to warn of
 	}
-	r.stateDiskEvent(host, reason, msg, failed || prevFailed)
+	r.stateDiskEvent(host, reason, msg, stateDiskSeverity(reason) > stateDiskSeverity(prevReason) || failed && !prevFailed, failed || prevFailed)
 }
 
-// stateDiskEvent emits a Warning event about host's state filesystem. While
-// its measurement fails on and off (limited), each reason is told at most once
-// in stateDiskEventEvery, so that neither the failure nor the low free space it
-// interrupts floods the events.
-func (r *HostReconciler) stateDiskEvent(host *infravirtrigaudiov1beta1.Host, reason, msg string, limited bool) {
+// stateDiskTold is what this process told of a Host's state filesystem.
+type stateDiskTold struct {
+	// at is when each Warning event was last emitted, by reason.
+	at map[string]time.Time
+	// due is the reason of the present state when its event was held back
+	// (stateDiskEventEvery); empty otherwise.
+	due string
+}
+
+// stateDiskEvent emits a Warning event about host's state filesystem when the
+// state reason ("": nothing to warn of) begins (begins). While its measurement
+// fails on and off (limited), each reason is told at most once in
+// stateDiskEventEvery, so that neither the failure nor the low free space it
+// interrupts floods the events. An event held back for that is told once the
+// time is over, if the state still lasts.
+func (r *HostReconciler) stateDiskEvent(host *infravirtrigaudiov1beta1.Host, reason, msg string, begins, limited bool) {
 	if r.Recorder == nil {
+		return
+	}
+	key := client.ObjectKeyFromObject(host)
+	v, _ := r.stateDiskEvents.Load(key)
+	told, _ := v.(stateDiskTold)
+	if reason == "" || !begins && told.due != reason {
+		if told.due != "" {
+			r.stateDiskEvents.Store(key, stateDiskTold{at: told.at})
+		}
 		return
 	}
 	now := time.Now()
 	if r.HostAnswers != nil {
 		now = r.HostAnswers.now()
 	}
-	key := client.ObjectKeyFromObject(host)
-	v, _ := r.stateDiskEvents.Load(key)
-	told, _ := v.(map[string]time.Time)
-	if last, ok := told[reason]; ok && limited && now.Sub(last) < stateDiskEventEvery {
+	if last, ok := told.at[reason]; ok && (limited || !begins) && now.Sub(last) < stateDiskEventEvery {
+		r.stateDiskEvents.Store(key, stateDiskTold{at: told.at, due: reason})
 		return
 	}
-	next := map[string]time.Time{reason: now}
-	for k, at := range told {
-		if k != reason {
-			next[k] = at
-		}
+	at := maps.Clone(told.at)
+	if at == nil {
+		at = map[string]time.Time{}
 	}
-	r.stateDiskEvents.Store(key, next)
+	at[reason] = now
+	r.stateDiskEvents.Store(key, stateDiskTold{at: at})
 	r.Recorder.Event(host, corev1.EventTypeWarning, reason, msg)
 }
 

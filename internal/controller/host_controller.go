@@ -164,9 +164,9 @@ type HostReconciler struct {
 	// to use.
 	ledgerUnconfirmed sync.Map
 
-	// stateDiskEvents is, per Host (a client.ObjectKey), when this process
-	// last emitted each Warning event about its state filesystem, by reason
-	// (stateDiskEvent). In-memory only: a restart may tell one again.
+	// stateDiskEvents is, per Host (a client.ObjectKey), the stateDiskTold of
+	// the Warning events about its state filesystem. In-memory only: after a
+	// restart an event may be told again, and one held back is not told.
 	stateDiskEvents sync.Map
 
 	// leftoverGone is when each placement held by an operation was first

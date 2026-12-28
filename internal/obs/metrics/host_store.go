@@ -63,7 +63,7 @@ func DeleteHostAgentStore(namespace, host string) {
 // life as the store capacity series above: a Host has them only while its
 // last verified answer measured the filesystem (AgentStateDiskPressure is
 // then True or False); while the measurement fails on a ready agent it has
-// the not_measured series alone. A filesystem without a fixed number of inodes has no
+// the refusing and not_measured series only. A filesystem without a fixed number of inodes has no
 // inode series.
 var (
 	hostAgentStateDiskFreeBytes = registerer.NewGaugeVec(
@@ -97,7 +97,7 @@ var (
 	hostAgentStateDiskRefusing = registerer.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "virtrigaud_host_agent_state_disk_refusing",
-			Help: "1 while a Host's per-host agent refuses new operations because its state directory's filesystem is low on free space or inodes (STATE_DISK_LOW), otherwise 0, from the agent's last verified answer. By namespace and host (development builds only).",
+			Help: "1 while a Host's per-host agent refuses new operations because its state directory's filesystem is low on free space or inodes, or cannot be measured (STATE_DISK_LOW), otherwise 0, from the agent's last verified answer. By namespace and host (development builds only).",
 		},
 		[]string{"namespace", "host"},
 	)
@@ -144,14 +144,15 @@ func SetHostAgentStateDisk(namespace, host string, d HostAgentStateDisk) {
 }
 
 // SetHostAgentStateDiskNotMeasured publishes that the ready agent of the Host
-// namespace/host cannot measure its state filesystem: its numbers are not
-// known, so their series are removed.
+// namespace/host cannot measure its state filesystem: it refuses new
+// operations, and its numbers are not known, so their series are removed.
 func SetHostAgentStateDiskNotMeasured(namespace, host string) {
 	for _, g := range hostAgentStateDiskGauges {
-		if g != hostAgentStateDiskNotMeasured {
+		if g != hostAgentStateDiskNotMeasured && g != hostAgentStateDiskRefusing {
 			g.DeleteLabelValues(namespace, host)
 		}
 	}
+	hostAgentStateDiskRefusing.WithLabelValues(namespace, host).Set(1)
 	hostAgentStateDiskNotMeasured.WithLabelValues(namespace, host).Set(1)
 }
 

@@ -80,13 +80,15 @@ func TestHostStateDisk_ChartAlerts(t *testing.T) {
 			}
 			assert.Contains(t, r.Annotations["description"], stateDiskDoc, r.Alert)
 			switch r.Alert {
-			case "VirtRigaudHostAgentStateDiskLow":
+			case "VirtRigaudHostAgentStateDiskRefusing":
+				// One alert for both causes: it neither starts again when they
+				// alternate nor pages twice.
 				assert.Equal(t, "max by (namespace, host) (virtrigaud_host_agent_state_disk_refusing) == 1", r.Expr)
-			case "VirtRigaudHostAgentStateDiskNotMeasured":
-				assert.Equal(t, "max by (namespace, host) (virtrigaud_host_agent_state_disk_not_measured) == 1", r.Expr)
+				assert.Contains(t, r.Annotations["description"], "low on free space or inodes, or cannot be measured")
+				assert.Contains(t, r.Annotations["description"], HostConditionAgentStateDiskPressure)
 			}
 		}
 	}
-	assert.Equal(t, map[string]string{"VirtRigaudHostAgentStateDiskLow": "critical 1m", "VirtRigaudHostAgentStateDiskNotMeasured": "critical 5m",
+	assert.Equal(t, map[string]string{"VirtRigaudHostAgentStateDiskRefusing": "critical 1m",
 		"VirtRigaudHostAgentStateDiskNearlyLow": "warning 15m"}, got)
 }
