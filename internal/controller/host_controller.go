@@ -211,6 +211,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resul
 			metrics.ForgetHostResidue(req.String())
 			r.leftoverGone.Delete(req.String())
 			metrics.DeleteHostAgentStore(req.Namespace, req.Name)
+			metrics.DeleteHostAgentStateDisk(req.Namespace, req.Name)
 			return ctrl.Result{}, nil
 		}
 		metrics.RecordError(errReasonHostGet, metrics.ComponentManager)

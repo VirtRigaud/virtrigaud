@@ -165,6 +165,7 @@ func (r *HostReconciler) getHostInfo(ctx context.Context, host *infravirtrigaudi
 			setHostCondition(host, HostConditionAgentStoreRegressed, metav1.ConditionFalse, reasonHostStoreNotRegressed, "")
 		}
 		r.applyStoreCapacity(host, v.Host.GetStoreCapacity())
+		r.applyStateDisk(host, v.Host.GetStoreCapacity().GetStateDisk(), v.Context.GetAgentState())
 		r.applyStorage(host, v.Host.GetStorage())
 		r.applyResidue(host, residueProviderKey(host), v.Host.GetResidue(),
 			r.hostLeftovers(ctx, provider, host, v.Context.GetEnrolmentId(), v.Host.GetResidue())...)

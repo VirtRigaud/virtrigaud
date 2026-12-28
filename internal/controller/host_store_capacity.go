@@ -174,11 +174,13 @@ func (r *HostReconciler) applyStoreCapacity(host *infravirtrigaudiov1beta1.Host,
 // host it still polls: a False AgentStorePressure becomes
 // Unknown/StoreCapacityStale (no event), so an old "OK" is never presented as
 // current; a True one is kept (the warning stands until a verified answer
-// lifts it); any other is left as it is.
+// lifts it); any other is left as it is. The state filesystem's condition, of
+// the same report, goes with it (markStateDiskStale).
 func markStorePressureStale(host *infravirtrigaudiov1beta1.Host) {
 	// The size gauges carry only a size measured by the last verified
 	// answer: with no verified answer now, they are removed.
 	metrics.DeleteHostAgentStore(host.Namespace, host.Name)
+	markStateDiskStale(host)
 	c := meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentStorePressure)
 	if c == nil || c.Status != metav1.ConditionFalse {
 		return
@@ -191,8 +193,10 @@ func markStorePressureStale(host *infravirtrigaudiov1beta1.Host) {
 // clearStorePressure removes the AgentStorePressure condition of a Host that
 // is no longer polled for, or cannot be checked with, signed answers, so a stale verdict (StoreFull, say)
 // is never shown for a store nobody reads. A later verified report sets it
-// again, with its event.
+// again, with its event. The state filesystem's condition, of the same report,
+// goes with it (clearStateDisk).
 func clearStorePressure(host *infravirtrigaudiov1beta1.Host) {
 	metrics.DeleteHostAgentStore(host.Namespace, host.Name)
 	meta.RemoveStatusCondition(&host.Status.Conditions, HostConditionAgentStorePressure)
+	clearStateDisk(host)
 }
