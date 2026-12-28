@@ -177,10 +177,22 @@ type fcOp struct {
 	touches []string
 }
 
+// fcDisk is what a run needs from the files under the store: to give the
+// space back, to lose what is not durable, and to read what is there.
+type fcDisk interface {
+	Heal()
+	Crash()
+	ReadFile(name string) ([]byte, error)
+	ReadDir(name string) ([]string, error)
+}
+
 // fcCase is one run: a store, the oracle and the counters.
 type fcCase struct {
-	t *testing.T
-	h *harness
+	t      *testing.T
+	h      *harness
+	disk   fcDisk
+	opName string
+	real   bool // the anchor log, markers and witnesses are real files
 
 	rotateAt    int // anchor records at which the log rotates; 0: never
 	afterStore  int // commits that reached the store file
@@ -215,6 +227,9 @@ func newFcCase(t *testing.T, fenced bool) *fcCase {
 			o.Journal.AnchorRotateBytes = int64(c.rotateAt) * journal.AnchorRecordSize
 		}
 		o.Fencing = fenced
+		if c.real {
+			o.Journal.FS = journal.OSFS{}
+		}
 		o.Journal.Hooks.Crash = func(p journal.Point) bool {
 			switch p {
 			case journal.PointAfterStoreCommit:
@@ -225,7 +240,7 @@ func newFcCase(t *testing.T, fenced bool) *fcCase {
 			return false
 		}
 	}
-	c.h = h
+	c.h, c.disk = h, h.mem
 	return c
 }
 
@@ -406,6 +421,7 @@ func (c *fcCase) execute(r opstore.Request) error {
 // call of it is acknowledged.
 func (c *fcCase) build(op fcOp, rotation bool) {
 	h := c.h
+	c.opName = op.name
 	switch {
 	case op.name == opEnrol:
 		h.boot()
@@ -486,19 +502,18 @@ type fcResult struct {
 	evidence    bool               // a quarantine record reached the disk
 }
 
-// quarantineEvidence reports whether the durable view holds a quarantine
-// record: the quarantine file, or a quarantine record in the anchor log.
-func quarantineEvidence(m *journaltest.MemFS, dir string) (file, anchor bool) {
-	snap := m.Snapshot()
-	if b, ok := snap[dir+"/"+journal.QuarantineFile]; ok && len(b) > 0 {
+// quarantineEvidence reports whether the files hold a quarantine record: the
+// quarantine file, or a quarantine record in the anchor log.
+func quarantineEvidence(d fcDisk, dir string) (file, anchor bool) {
+	if b, err := d.ReadFile(dir + "/" + journal.QuarantineFile); err == nil && len(b) > 0 {
 		file = true
 	}
-	if raw, ok := snap[dir+"/"+journal.AnchorFile]; ok {
-		if l, err := journal.ParseAnchorLog(raw); err == nil || len(l.Records) > 0 {
-			for _, r := range l.Records {
-				if r.Type == journal.AnchorQuarantine {
-					anchor = true
-				}
+	if raw, err := d.ReadFile(dir + "/" + journal.AnchorFile); err == nil {
+		// at every offset: a record appended after a torn one is not at a
+		// multiple of the record size
+		for i := 0; i+journal.AnchorRecordSize <= len(raw); i++ {
+			if r, err := journal.DecodeAnchorRecord(raw[i : i+journal.AnchorRecordSize]); err == nil && r.Type == journal.AnchorQuarantine {
+				anchor = true
 			}
 		}
 	}
@@ -512,10 +527,17 @@ type cellSpec struct {
 	fault  string
 	mode   string
 	hit    int
+	// keep: the restart is a process restart that keeps what the kernel
+	// had in its cache, not a power cut that drops what was not synced.
+	keep bool
 }
 
 func (s cellSpec) String() string {
-	return fmt.Sprintf("%s/%s/%s/%s/hit%d", s.op.name, s.target, s.fault, s.mode, s.hit)
+	restart := "powercut"
+	if s.keep {
+		restart = "processrestart"
+	}
+	return fmt.Sprintf("%s/%s/%s/%s/hit%d/%s", s.op.name, s.target, s.fault, s.mode, s.hit, restart)
 }
 
 // runCell runs one cell and checks the oracle.
@@ -564,16 +586,16 @@ func runCell(t *testing.T, s cellSpec) fcResult {
 func (c *fcCase) verify(s cellSpec, res fcResult, ack uint64) fcResult {
 	t, h := c.t, c.h
 	ctx := context.Background()
-	h.mem.Heal()
+	c.disk.Heal()
 	_ = h.s.Close()
-	h.mem.Crash()
+	c.restartDisk(s)
 	h.crash = nil
-	file, anchor := quarantineEvidence(h.mem, h.dir)
+	file, anchor := quarantineEvidence(c.disk, h.dir)
 	res.evidence = file || anchor
 	if res.lostNow != "" && s.mode == modeOnce {
 		require.True(t, res.evidence, "%s: one failed write left no quarantine record on the disk", s)
 	}
-	snap := h.mem.Snapshot()
+	qfile, qerr := c.disk.ReadFile(h.dir + "/" + journal.QuarantineFile)
 	torn := s.fault == fcShort
 
 	opened := h.open()
@@ -581,11 +603,23 @@ func (c *fcCase) verify(s cellSpec, res fcResult, ack uint64) fcResult {
 	if res.evidence {
 		require.Equal(t, journal.StateLost, state, "%s: a quarantine record was on the disk and the store opened (%v)", s, why)
 	}
-	if file && !torn && string(snap[h.dir+"/"+journal.QuarantineFile]) == string(journal.LostIOError) {
+	if file && !torn && string(qfile) == string(journal.LostIOError) {
 		require.Equal(t, journal.LostIOError, why, "%s", s)
 	}
 	if state == journal.StateLost {
 		res.restartLost = why
+		// an open that finds the loss writes every missing quarantine
+		// record again, so that no restart lifts it
+		fileNow, anchorNow := quarantineEvidence(c.disk, h.dir)
+		// A quarantine file that exists but is empty or torn (a failed write
+		// after the file was truncated) is not rewritten today, and the
+		// store then reads it as journal_corrupt; left open on purpose.
+		if qerr != nil {
+			require.True(t, fileNow, "%s: the open did not write the missing quarantine file again", s)
+		}
+		if !anchor {
+			require.True(t, anchorNow, "%s: the open did not append the missing quarantine record to the anchor log", s)
+		}
 	}
 	// the acknowledged commits are all there and at most one more
 	seq := opened.Position().Seq
@@ -605,6 +639,7 @@ func (c *fcCase) verify(s cellSpec, res fcResult, ack uint64) fcResult {
 		}
 		require.NoError(t, opened.Journal().VerifyChain(ctx), s.String())
 		require.NoError(t, opened.Journal().Scrub(ctx), s.String())
+		require.False(t, opened.Freezing(), "%s: recovery left a re-enrolment freeze unfinished", s)
 		// and it lives on: a clock floor commit, a compaction, another restart
 		h.s = opened
 		require.NoError(t, c.clockFloor(), s.String())
@@ -612,15 +647,16 @@ func (c *fcCase) verify(s cellSpec, res fcResult, ack uint64) fcResult {
 		require.NoError(t, err, s.String())
 		_, err = opened.TrimAudit(ctx, 0)
 		require.NoError(t, err, s.String())
+		require.False(t, opened.Discarding(), "%s: a discard is still pending after a compaction", s)
 		if c.prev != nil {
 			// a discard that a failed witness removal left half done is
 			// finished, and the retired enrolment's witnesses are gone
-			left, err := h.mem.ReadDir(fmt.Sprintf("%s/witness/%x", h.dir, c.prev))
+			left, err := c.disk.ReadDir(fmt.Sprintf("%s/witness/%x", h.dir, c.prev))
 			require.NoError(t, err, s.String())
 			require.Empty(t, left, "%s: witness files of a retired enrolment are left", s)
 		}
 		_ = opened.Close()
-		h.mem.Crash()
+		c.restartDisk(s)
 		opened = h.open()
 		state, why = opened.Journal().State()
 		require.Equal(t, journal.StateUnattested, state, "%s: the store that carried on is %v{%s} after another restart", s, state, why)
@@ -642,7 +678,7 @@ func (c *fcCase) verify(s cellSpec, res fcResult, ack uint64) fcResult {
 		// the quarantine survives another restart, with the same answers
 		pos := opened.Position()
 		_ = opened.Close()
-		h.mem.Crash()
+		c.restartDisk(s)
 		again := h.open()
 		st2, why2 := again.Journal().State()
 		require.Equal(t, journal.StateLost, st2, "%s: the quarantine did not survive a second restart", s)
@@ -654,6 +690,14 @@ func (c *fcCase) verify(s cellSpec, res fcResult, ack uint64) fcResult {
 		_ = opened.Close()
 	}
 	return res
+}
+
+// restartDisk is what the restart does to the files: a power cut loses what
+// was not synced, a process restart keeps all of it.
+func (c *fcCase) restartDisk(s cellSpec) {
+	if !s.keep {
+		c.disk.Crash()
+	}
 }
 
 // check compares a store with the oracle's requests.
@@ -676,6 +720,11 @@ func (c *fcCase) check(s cellSpec, st *opstore.Store) {
 		v, ok := lookup(r)
 		require.True(t, ok, "%s: an acknowledged accepted %v operation is missing", s, r.Kind)
 		require.NotEqual(t, opstore.StateFailedClean, v.State, "%s: %v", s, r.Kind)
+	}
+	if state, _ := st.Journal().State(); state != journal.StateLost {
+		if m := st.Journal().Marker(); c.opName != opEnrol || m.HostID != "" {
+			require.Equal(t, "host-1", m.HostID, "%s: the store marker lost its binding but the store opened", s)
+		}
 	}
 	if c.floorAck > 0 {
 		rec, found, err := st.LoadClockFloor(ctx)
@@ -766,9 +815,11 @@ func TestMaintenanceWriteFaults(t *testing.T) {
 				}
 				cells[k] = "run"
 				for i, hit := range hitsOf(op.hits, n) {
-					specs = append(specs, cellSpec{op: op, target: tg, fault: f, mode: modeOnce, hit: hit})
-					if i == 0 && tg != tgQuarantine && f != fcRemove {
-						specs = append(specs, cellSpec{op: op, target: tg, fault: f, mode: modeFull, hit: hit})
+					for _, keep := range []bool{false, true} {
+						specs = append(specs, cellSpec{op: op, target: tg, fault: f, mode: modeOnce, hit: hit, keep: keep})
+						if i == 0 && tg != tgQuarantine && f != fcRemove {
+							specs = append(specs, cellSpec{op: op, target: tg, fault: f, mode: modeFull, hit: hit, keep: keep})
+						}
 					}
 				}
 			}
