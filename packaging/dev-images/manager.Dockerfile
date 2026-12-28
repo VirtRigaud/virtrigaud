@@ -1,7 +1,9 @@
 # Development image of the manager: NOT FOR PRODUCTION USE and not a release
 # artefact. hack/build-dev-images.sh builds it from the output of
-# hack/build-dev-preview.sh; nothing publishes it. The release image is
-# build/Dockerfile.manager.
+# hack/build-dev-preview.sh. No release workflow publishes it; only
+# .github/workflows/release-dev.yml can, as virtrigaud-dev/manager, for a
+# prerelease that hack/release-dev-artefacts.txt lists (none yet; the workflow
+# has never run). The release image is build/Dockerfile.manager.
 #
 # It only copies prebuilt files: the build context is a directory the script
 # stages with the development program and its attribution, not the repository.

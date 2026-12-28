@@ -1,7 +1,10 @@
 # Development image of the clustered Cloud Hypervisor Provider: NOT FOR
 # PRODUCTION USE and not a release artefact. No release image of this Provider
 # exists. hack/build-dev-images.sh builds it from the output of
-# hack/build-dev-preview.sh; nothing publishes it.
+# hack/build-dev-preview.sh. No release workflow publishes it; only
+# .github/workflows/release-dev.yml can, as
+# virtrigaud-dev/provider-cloudhypervisor, for a prerelease that
+# hack/release-dev-artefacts.txt lists (none yet; the workflow has never run).
 #
 # It only copies prebuilt files: the build context is a directory the script
 # stages with the development program and its attribution, not the repository.
