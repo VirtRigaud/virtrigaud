@@ -214,7 +214,8 @@ reports no digest at all gives `NotChecked`. A development agent's
 (see [What is collected](per-host-agent-development.md#what-is-collected)). For
 hosts installed from a [host bundle](per-host-agent-development.md#host-bundle-development-builds),
 `hack/verify-host-bundle.sh --allow-list` checks the bundle and prints its
-allow-list. Every component named in `required` must be
+allow-list; that of a system extension image has a second alternative for each
+component, with the image's digest. Every component named in `required` must be
 reported ready; an allow-list must require at least one component (so that a host
 reporting nothing cannot pass). Unknown fields, repeated entries or file names, malformed names, versions
 or digests, and files larger than 1 MiB are refused.

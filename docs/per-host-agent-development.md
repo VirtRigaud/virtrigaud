@@ -4846,8 +4846,11 @@ The reason `not_content_addressed` is in the closed set but not produced yet,
 and a release build produces neither `socket_unanswered` nor
 `self_test_failed`.
 
-`artifact_sha256` is the digest of the delivered system extension image;
-a directory extension has none. `files` are listed by name with the digest the
+`artifact_sha256` is the digest of the delivered system extension image, hashed
+once per collection however many components name it;
+a directory extension has none. A manifest that names an image (a name that ends
+in `.raw`) needs that regular file, or a link to one: a directory or a dangling
+link of that name leaves the component `MISSING` (`not_installed`). `files` are listed by name with the digest the
 agent computed. Hashing reads at most 1 GiB of a file and 4 GiB per
 collection; a file above a limit makes its component `UNHEALTHY`
 (`digest_limit_exceeded`). The helper reads its files within its own bounds.
@@ -4969,7 +4972,8 @@ one build only, so change the managers first and the hosts one at a time:
    `cloud-hypervisor` `55.0` add the new files as another alternative of the
    entry it already has. For a host bundle,
    `hack/verify-host-bundle.sh --allow-list` prints the entries (see
-   [Host bundle](#host-bundle-development-builds)). While hosts with an older
+   [Host bundle](#host-bundle-development-builds)); a new system extension image
+   needs new entries even when its programs did not change. While hosts with an older
    agent remain, leave `virtrigaud-helper` and `virtrigaud-launcher` out of
    `required`, which that output includes: such an agent may not report them
    ready.
@@ -7317,7 +7321,10 @@ Start at boot: on a host where the units are installed as files, the
 `[Install]` sections apply (`systemctl enable`). On a host where they arrive
 in a system extension merged during the boot, the extension's `.wants` links
 start nothing (the boot transaction was computed before the merge), but a
-unit that `multi-user.target` upholds is started even so. The drop-in
+unit that `multi-user.target` upholds is started even so, once the service
+manager has been reloaded after the merge. The extension must ask for that
+reload with `EXTENSION_RELOAD_MANAGER=1` in its extension-release file, which
+systemd 255 and later honour. The drop-in
 `multi-user.target.d/virtrigaud-agent.conf` sets
 `Upholds=vrtg-vm-shutdown.service vrtg-agent-boot-start.service`:
 
@@ -7497,8 +7504,10 @@ that runs `vrtg-agent boot-start` with a preserved runtime directory. The CI lin
 ## Host bundle (development builds)
 
 `hack/build-host-bundle.sh` builds one tarball of the agent's host components,
-on your own machine. It is a development build, not for production use. Nothing
-publishes it, and CI builds it only to check it.
+on your own machine, and with `--sysext` also the same files as a
+[system extension image](#the-system-extension-image). It is a development
+build, not for production use. Nothing publishes it, and CI builds it only to
+check it.
 
 ```bash
 # in a clean checkout of the commit
@@ -7551,7 +7560,7 @@ The allow-list goes to standard output only after every check of the bundle has
 passed, and everything else goes to standard error. It lists the agent, the
 helper, the launcher and Cloud Hypervisor (binary and firmware), and requires
 all four; a bundle that does not declare one of them gives no allow-list. It is
-the same for both forms of the bundle. For hosts that run other builds too, and
+the same with and without the upstream files. For hosts that run other builds too, and
 for the order of an upgrade, see
 [Changing the components of a host](#changing-the-components-of-a-host-development-builds).
 
@@ -7595,7 +7604,7 @@ printed allow-list and `--host-inventory-accepted-origins=read-only`:
   Ready after the agent and the helpers were restarted.
 
 In a later run, on nested virtual machines of the same kind with a later
-bundle:
+tarball:
 
 - A delete issued while the `vmm` helper was stopped waited, and completed by
   itself once the helper was back.
@@ -7604,7 +7613,7 @@ bundle:
 
 Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking
 beyond the above; the
-without-upstream form and a system extension; an upgrade that changes the
+without-upstream form; the system extension image, on any host; an upgrade that changes the
 launcher or Cloud Hypervisor; a reboot of the host. The numbers are from one
 run and are not limits or promises. This is a development build and makes no
 claim of production readiness or of compliance.
@@ -7663,6 +7672,9 @@ directory, for the module check in step 5, only after everything else passed:
 5. The attribution names every program and upstream file in the bundle, and
    every Go module compiled into the agent and the helper.
 
+For the image it does the same, and the checks
+[below](#the-system-extension-image).
+
 It does not prove who built a bundle, and a bundle is not signed. The Go
 toolchain's stamp is only what `git status` said where the program was built, so
 a program built without these scripts can be stamped unmodified although it was
@@ -7693,6 +7705,97 @@ Extracting the bundle enables no unit. The `multi-user.target` drop-in still
 makes the host start `vrtg-vm-shutdown.service` and
 `vrtg-agent-boot-start.service` at the next boot; the second starts the agent
 only while `vrtg-agent.service` is enabled.
+
+The bundle's `README` also has the steps of an upgrade and a removal. A removal
+leaves the users, their directories and what is in `/etc`.
+
+### The system extension image
+
+`--sysext` also writes `virtrigaud-host-dev-<version>-x86-64.raw` (or
+`...-x86-64-without-upstream.raw`), a system extension that `systemd-sysext`
+merges over `/usr`, for hosts whose `/usr` is not written to:
+
+```bash
+hack/build-host-bundle.sh --upstream include --sysext v0.6.0-beta.1 ./dist/host-bundle
+hack/verify-host-bundle.sh --allow-list ./dist/host-bundle/virtrigaud-host-dev-v0.6.0-beta.1-x86-64.raw >allow-list.json
+```
+
+**It has not been tested on a host.** Neither the merge by systemd, nor the
+start of its units at boot, nor a Ready host with an image has been shown. It is not signed and has no verity data, and
+no host checks where it comes from; a host whose system extension image policy
+asks for a signature or verity refuses it.
+
+It is a plain squashfs file system with the tarball's files, modes and owners
+(`0:0`), and three differences: the file
+`/usr/lib/extension-release.d/extension-release.virtrigaud-host-dev`
+(`ID=_any`, `ARCHITECTURE=x86-64`, `EXTENSION_RELOAD_MANAGER=1` and the version
+as `SYSEXT_VERSION_ID`), the component manifests, and the `SHA256SUMS` that
+follows from both.
+
+**The image needs systemd 255 or newer** (the tarball: 249). At boot the service
+manager computes what to start before `systemd-sysext.service` merges the image,
+so it does not know the image's units or its `multi-user.target` drop-in until it
+is reloaded. From systemd 255 on, `EXTENSION_RELOAD_MANAGER=1` makes
+`systemd-sysext` do that after a merge, a refresh and an unmerge
+([systemd's NEWS](https://github.com/systemd/systemd/blob/main/NEWS), "CHANGES
+WITH 255"). systemd 252 to 254 merge the image too, because they accept
+`ID=_any`, but ignore the setting: after every boot `vrtg-vm-shutdown.service`
+and the agent stay stopped, and if only the agent is then started by hand, the
+next shutdown kills the VMs. Nothing refuses the image there, so these versions
+are ruled out rather than documented with a manual step after every boot. The
+boot of a host with the image has not been tested on any version: after a reboot,
+check that `vrtg-vm-shutdown.service` is active before VMs run. The `README` has
+the steps.
+
+**The installed name is `virtrigaud-host-dev.raw`, exactly.** Rename the
+versioned file. systemd compares the name with the extension-release file, and
+every manifest declares `"source": "sysext"` and `"artifact": {"name":
+"virtrigaud-host-dev.raw"}`. The manifests give no digest of the image, because
+they are in it. The agent computes that digest and reports it for each
+component, and the manager compares it with its allow-list. So:
+
+| The image on the host | The Host |
+|-----------------------|----------|
+| changed, or replaced by another one | not Ready: `DigestNotAllowListed` |
+| missing, or a directory or dangling link in its place | not Ready: `ComponentMissing` |
+| under another name | not Ready: `UnexpectedExtension`, or `ComponentMissing` when the name does not end in `.raw` but is otherwise the same |
+
+The digest is of the file in the extension directory, not of what is merged. A
+new file that is not merged yet does not go with the old files under `/usr`,
+which the same collection hashes, so the allow-list refuses the pair when the
+programs differ.
+
+**The allow-list of an image** has two alternatives for each component: the
+tarball's (`"artifactDigest": "none"`) and one with the image's digest. The
+tarball's own allow-list has the first only, and does not accept an image.
+
+**One form per host.** A merged image hides the files a tarball installed, and
+they come back when it is unmerged. While the image is in an extension directory
+and not merged, the tarball's manifests do not name it, so the agent reports an
+unexpected extension and the host is not Ready. Once it is merged the agent sees
+the image's files only, and cannot tell that there are others under them. The
+`README` has the check to run before installing.
+
+**What an image cannot hold** is the same as what the tarball does not:
+configuration in `/etc`, state in `/var`, users. `vrtg-agent-setup.service`
+applies the fragments from the image after the merge (see
+[systemd units](#systemd-units)). While an extension is merged, `/usr` is
+read-only by default, so the trust configuration must be in the host's own `/usr`
+before the merge or in a directory given with `--dev-trust-dir`, and the two
+files a `without-upstream` image lacks must be in the host's own `/usr`. A second
+extension for either would be an unexpected one.
+
+**How it is made and checked.** `hack/host-sysext.sh` runs `mksquashfs` on a tree
+staged from the verified tarball. The same commit gives the same bytes with
+squashfs-tools 4.5, 4.5.1 and 4.6.1, the versions the script accepts, as Ubuntu
+22.04, Debian 12 and Ubuntu 24.04 package them (compared on a test tree); another
+build of these versions, with another zlib, may differ. CI pins `4.5-3build1`,
+builds the image in two clones and compares. The verifier reads the image
+itself: it mounts nothing, needs no root, and refuses everything but plain files
+and directories of the exact list, all under `/usr`, among them links, devices,
+extended attributes, other owners and names that leave their directory. Then it
+makes the image again from the checked files and compares the two, so it needs
+`mksquashfs` too.
 
 ## Enrolment
 

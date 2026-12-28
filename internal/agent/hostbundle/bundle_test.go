@@ -95,7 +95,7 @@ func (f *fixture) reseal(t *testing.T, files contents) {
 		t.Fatal(err)
 	}
 	files[buildInfoPath] = f.info.render(f.src.Pins)
-	files[sumsPath] = renderSums(f.info.Form, files)
+	files[sumsPath] = renderSums(layout(f.info.Form), files)
 }
 
 // rawEntry is one tar entry of a test tarball.
@@ -210,8 +210,8 @@ func TestPackAndVerify(t *testing.T) {
 			if !bytes.Equal(store(t, raw), tarball(t, f.entries(f.files))) {
 				t.Fatal("the test tarball is not the packed one: the mutations below would not start from a valid bundle")
 			}
-			if got, err := CheckListing(a); err != nil || got != form {
-				t.Fatalf("CheckListing = %q, %v", got, err)
+			if got, image, err := CheckListing(a); err != nil || got != form || image {
+				t.Fatalf("CheckListing = %q, %v, %v", got, image, err)
 			}
 			bundle, err := Verify(a, f.src)
 			if err != nil {
@@ -308,7 +308,7 @@ func TestListingRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tgz := tarball(t, tc.mutate(t, f.entries(f.files)))
-			if _, err := CheckListing(tgz); !errors.Is(err, tc.want) {
+			if _, _, err := CheckListing(tgz); !errors.Is(err, tc.want) {
 				t.Errorf("CheckListing = %v, want %v", err, tc.want)
 			}
 			if _, err := Verify(tgz, f.src); !errors.Is(err, tc.want) {
@@ -320,12 +320,12 @@ func TestListingRefusals(t *testing.T) {
 	for p, n := range map[string]int{unit: maxTextBytes, sumsPath: maxListBytes, launcherPath: maxProgramBytes} {
 		files := maps.Clone(f.files)
 		files[p] = make([]byte, n+1)
-		_, err := CheckListing(tarball(t, f.entries(files)))
+		_, _, err := CheckListing(tarball(t, f.entries(files)))
 		wantError(t, p+" over its bound", err, ErrEntry, fmt.Sprintf("%s has %d bytes, more than %d", p, n+1, n))
 	}
 	files := maps.Clone(f.files)
 	files[buildInfoPath] = append(bytes.Clone(files[buildInfoPath]), bytes.Repeat([]byte("commit: x\n"), maxListBytes/10+1)...)
-	_, err := CheckListing(tarball(t, f.entries(files)))
+	_, _, err := CheckListing(tarball(t, f.entries(files)))
 	wantError(t, "a BUILD-INFO.txt over its bound", err, ErrEntry, fmt.Sprintf("more than %d", maxListBytes))
 	// Refusals another check would also make: the reason tells them apart.
 	for name, tc := range map[string]struct {
@@ -336,7 +336,7 @@ func TestListingRefusals(t *testing.T) {
 		"setgid":                {edit(helperPath, func(h *tar.Header) { h.Mode |= 0o2000 }), "is setuid or setgid"},
 		"a link name on a file": {edit(unit, func(h *tar.Header) { h.Linkname = "/etc/passwd" }), "has a link name"},
 	} {
-		_, err := CheckListing(tarball(t, tc.mutate(t, f.entries(f.files))))
+		_, _, err := CheckListing(tarball(t, tc.mutate(t, f.entries(f.files))))
 		wantError(t, name, err, ErrEntry, tc.text)
 	}
 	// The upstream files are extra in the other form.
@@ -344,7 +344,7 @@ func TestListingRefusals(t *testing.T) {
 	other.info.Form = FormWithoutUpstream
 	es := f.entries(f.files)
 	find(t, es, buildInfoPath).data = other.info.render(f.src.Pins)
-	if _, err := CheckListing(tarball(t, es)); !errors.Is(err, ErrExtra) {
+	if _, _, err := CheckListing(tarball(t, es)); !errors.Is(err, ErrExtra) {
 		t.Errorf("a without-upstream bundle with the upstream files: %v", err)
 	}
 }
@@ -389,23 +389,23 @@ func TestContentRefusals(t *testing.T) {
 		"a longer digest list":           {func(_ *testing.T, c contents) { c[sumsPath] = append(bytes.Clone(c[sumsPath]), "x\n"...) }, false, ErrDigest},
 		"an unlisted BUILD-INFO.txt line": {func(_ *testing.T, c contents) {
 			c[buildInfoPath] = append(bytes.Clone(c[buildInfoPath]), "x\n"...)
-			c[sumsPath] = renderSums(FormWithUpstream, c)
+			c[sumsPath] = renderSums(layout(FormWithUpstream), c)
 		}, false, ErrBuildInfo},
 		"a changed manifest": {func(_ *testing.T, c contents) {
 			p := manifestDir + "/virtrigaud-helper.json"
 			c[p] = bytes.Replace(c[p], []byte(hexSum(c[helperPath])), []byte(hexSum(c[agentPath])), 1)
-			c[sumsPath] = renderSums(FormWithUpstream, c)
+			c[sumsPath] = renderSums(layout(FormWithUpstream), c)
 		}, false, ErrDigest},
 		"a changed hypervisor manifest": {func(_ *testing.T, c contents) {
 			p := manifestDir + "/cloud-hypervisor.json"
 			c[p] = bytes.Replace(c[p], []byte(hexSum(c[firmwarePath])), []byte(hexSum(c[agentPath])), 1)
-			c[sumsPath] = renderSums(FormWithUpstream, c)
+			c[sumsPath] = renderSums(layout(FormWithUpstream), c)
 		}, false, ErrDigest},
 		"a manifest that names an extension": {func(t *testing.T, c contents) {
 			if err := addManifests(c, c, f.src.Pins, f.info, "virtrigaud-host-dev.raw"); err != nil {
 				t.Fatal(err)
 			}
-			c[sumsPath] = renderSums(FormWithUpstream, c)
+			c[sumsPath] = renderSums(layout(FormWithUpstream), c)
 		}, false, ErrDigest},
 		"qemu-img under a listed name":    {launcher(hostbundletest.StaticPIE("qemu-img version 10.1.0\n" + pins)), true, ErrQemuImg},
 		"qemu-img's copyright in a file":  {launcher(hostbundletest.StaticPIE("Copyright (c) 2003-2025 Fabrice Bellard and the QEMU Project developers" + pins)), true, ErrQemuImg},
@@ -529,9 +529,9 @@ func TestContentRefusals(t *testing.T) {
 	t.Run("a digest list with one line more", func(t *testing.T) {
 		files := maps.Clone(f.files)
 		files[sumsPath] = append(bytes.Clone(files[sumsPath]), "x\n"...)
-		wantError(t, "a line of text", checkSums(f.info.Form, files), ErrDigest, "does not have the digest")
+		wantError(t, "a line of text", checkSums(layout(f.info.Form), files), ErrDigest, "does not have the digest")
 		files[sumsPath] = append(bytes.Clone(f.files[sumsPath]), '\n')
-		wantError(t, "an empty line", checkSums(f.info.Form, files), ErrDigest, "lists more")
+		wantError(t, "an empty line", checkSums(layout(f.info.Form), files), ErrDigest, "lists more")
 	})
 	t.Run("a program as a unit, by its reason", func(t *testing.T) {
 		files := maps.Clone(f.files)
@@ -660,7 +660,7 @@ func TestTarballFraming(t *testing.T) {
 	info := Info{Version: "v0.9.0-beta.1", Commit: strings.Repeat("a", 40), Epoch: 1700000000, Form: FormWithoutUpstream, GoVersion: "go1.1", GCC: "gcc (GCC) 13.2.1"}
 	f := &fixture{info: info}
 	good := tarball(t, f.entries(contents{buildInfoPath: info.render(Pins{})}))
-	if _, err := CheckListing(good); err != nil {
+	if _, _, err := CheckListing(good); err != nil {
 		t.Fatalf("the starting tarball is refused: %v", err)
 	}
 	raw, err := decompress(good)
@@ -680,7 +680,7 @@ func TestTarballFraming(t *testing.T) {
 		}
 		return buf.Bytes()
 	}
-	if _, err := CheckListing(member(func(*gzip.Header) {})); err != nil {
+	if _, _, err := CheckListing(member(func(*gzip.Header) {})); err != nil {
 		t.Fatalf("a plain member is refused: %v", err)
 	}
 	const header, after = "the gzip header carries", "after the gzip stream"
@@ -701,7 +701,7 @@ func TestTarballFraming(t *testing.T) {
 		"not a tar":        {store(t, []byte("x")), "unexpected EOF"},
 		"over the maximum": {make([]byte, MaxTarballBytes+1), fmt.Sprintf("more than %d bytes", MaxTarballBytes)},
 	} {
-		_, err := CheckListing(tc.data)
+		_, _, err := CheckListing(tc.data)
 		wantError(t, name, err, ErrTarball, tc.text)
 	}
 }
@@ -825,7 +825,7 @@ func TestLayout(t *testing.T) {
 		if len(left) != 0 {
 			t.Errorf("%s: packaging/systemd files not in the bundle: %v", form, left)
 		}
-		if strings.Contains(List(form), "runtimes") != (form == FormWithUpstream) {
+		if strings.Contains(List(form, false), "runtimes") != (form == FormWithUpstream) {
 			t.Errorf("%s: the runtimes directory is in the wrong form", form)
 		}
 	}

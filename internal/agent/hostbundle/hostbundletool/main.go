@@ -22,19 +22,23 @@ limitations under the License.
 //	    print the pinned upstream files, "<name> <sha256> <url>" per line
 //	hostbundletool gcc -gcc S
 //	    check that a bundle can record the compiler's version line
-//	hostbundletool layout -form F
-//	    print the exact entries of a bundle, "<type> <mode> <path>" per line
+//	hostbundletool layout -form F [-image]
+//	    print the exact entries of a bundle, or of its system extension image,
+//	    "<type> <mode> <path>" per line
 //	hostbundletool pack -form F -version V -commit C -epoch N -go G -gcc S
 //	    -notices DIR -agent A -helper H -launcher L
 //	    [-hypervisor B -firmware W] -o TARBALL
 //	    write the bundle; one that would not pass verify is not written
-//	hostbundletool list TARBALL
-//	    check the tarball's entries only (paths, types, modes, owners)
+//	hostbundletool list FILE
+//	    check the entries of a tarball or image only (paths, types, modes,
+//	    owners)
 //	hostbundletool verify -commit C -epoch N -notices DIR [-extract DIR]
-//	    [-allow-list FILE] TARBALL
-//	    check the entries, then every file against the source tree; with
-//	    -extract, then write the Go programs into DIR; with -allow-list, then
-//	    write the manager's component allow-list into FILE
+//	    [-stage DIR] [-allow-list FILE] FILE
+//	    check the entries of a tarball or image, then every file against the
+//	    source tree; with -extract, then write the Go programs into DIR; with
+//	    -stage, then write the tree of its system extension image into DIR,
+//	    which must not exist (hack/host-sysext.sh makes the image of it); with
+//	    -allow-list, then write the manager's component allow-list into FILE
 package main
 
 import (
@@ -64,6 +68,8 @@ func run(args []string, out io.Writer) error {
 	notices := fs.String("notices", "", "directory of the generated development attribution")
 	form := fs.String("form", "", "with-upstream or without-upstream")
 	extract := fs.String("extract", "", "write the verified Go programs into this directory")
+	image := fs.Bool("image", false, "the entries of the system extension image")
+	stage := fs.String("stage", "", "write the tree of the verified bundle's system extension image into this directory (must not exist)")
 	allowList := fs.String("allow-list", "", "write the allow-list of the verified bundle into this file (must not exist)")
 	output := fs.String("o", "", "the tarball to write (must not exist)")
 	var info hostbundle.Info
@@ -107,7 +113,7 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		_, err = io.WriteString(out, hostbundle.List(f))
+		_, err = io.WriteString(out, hostbundle.List(f, *image))
 		return err
 	case "pack":
 		src, err := source()
@@ -128,11 +134,15 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		f, err := hostbundle.CheckListing(tgz)
+		f, image, err := hostbundle.CheckListing(tgz)
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(out, "the entries are exactly those of a %s bundle\n", f)
+		what := "bundle"
+		if image {
+			what = "system extension image"
+		}
+		_, err = fmt.Fprintf(out, "the entries are exactly those of a %s %s\n", f, what)
 		return err
 	case "verify":
 		src, err := source()
@@ -152,6 +162,11 @@ func run(args []string, out io.Writer) error {
 				return err
 			}
 		}
+		if *stage != "" {
+			if err := b.Stage(*stage, src.Pins); err != nil {
+				return err
+			}
+		}
 		if *allowList != "" {
 			list, err := b.AllowList()
 			if err != nil {
@@ -168,13 +183,13 @@ func run(args []string, out io.Writer) error {
 	return fmt.Errorf("unknown command %q", args[0])
 }
 
-// read reads the one tarball named, up to one byte over the size the package
+// read reads the one tarball or image named, up to one byte over the size the package
 // accepts. It must be a regular file.
 func read(names []string) ([]byte, error) {
 	if len(names) != 1 {
-		return nil, errors.New("exactly one tarball is required")
+		return nil, errors.New("exactly one tarball or image is required")
 	}
-	f, err := os.Open(names[0]) // #nosec G304 G703 -- the tarball the caller names; its content is what is checked
+	f, err := os.Open(names[0]) // #nosec G304 G703 -- the file the caller names; its content is what is checked
 	if err != nil {
 		return nil, err
 	}

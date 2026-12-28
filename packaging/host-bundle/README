@@ -9,6 +9,13 @@ fitness for a regulated environment.
 BUILD-INFO.txt records the version, the source commit, the toolchain and the
 form of this bundle. SHA256SUMS lists the digest of every other file.
 
+The bundle is delivered as a tarball (.tar.gz), for a host whose /usr you can
+write, or as a systemd system extension image (.raw) that systemd-sysext merges
+over /usr. USE ONE OF THE TWO ON A HOST, NEVER BOTH (see "One form per host").
+Both hold the same files; the image has one more, its extension-release file,
+and its component manifests name the image. Where the steps differ, this file
+says "tarball" or "image". The image has not been tested on any host.
+
 What is inside
 --------------
 
@@ -21,7 +28,8 @@ What is inside
                                        Hypervisor and firmware files that
                                        BUILD-INFO.txt names
   /usr/lib/systemd/system/             the units, and a drop-in for
-                                       multi-user.target (see "Install")
+                                       multi-user.target (see "After
+                                       installing")
   /usr/lib/sysusers.d/, /usr/lib/tmpfiles.d/
                                        the service users and directories
   /usr/share/virtrigaud/host-components.d/
@@ -33,13 +41,18 @@ What is inside
                                        helpers do not read it at this path
   /usr/share/doc/virtrigaud-host-dev/  this file, BUILD-INFO.txt, SHA256SUMS,
                                        LICENSE and the third-party attribution
+  /usr/lib/extension-release.d/extension-release.virtrigaud-host-dev
+                                       (image only) says that the image fits any
+                                       distribution on x86-64
 
-A bundle comes in one of two forms, named by "upstream-form" in BUILD-INFO.txt:
+Tarball and image each come with or without two upstream files, named by
+"upstream-form" in BUILD-INFO.txt:
 
   with-upstream      also holds the upstream Cloud Hypervisor release binary
                      and firmware, unmodified, under
                      /usr/lib/virtrigaud/runtimes/cloud-hypervisor/
-  without-upstream   holds neither; you fetch both (see "Install")
+  without-upstream   holds neither; you fetch both (see "Install a tarball"
+                     and "Install an image")
 
 The third-party attribution is that of all of VirtRigaud's development builds
 and of both forms, so it also lists components that are not in this bundle.
@@ -56,6 +69,10 @@ What is not inside
   keys, certificates    none, of any kind.
   /etc                  nothing. Until you write /etc/virtrigaud/helper.json
                         the helpers refuse to start.
+  /var, users           nothing either; an image could not hold them. The
+                        fragments in /usr/lib/sysusers.d/ and
+                        /usr/lib/tmpfiles.d/ create them on the host (see
+                        "Before installing").
   enablement links      no unit is enabled.
 
 When the host becomes Ready
@@ -65,23 +82,32 @@ The manager keeps a host not Ready, and starts no VM on it, until its component
 allow-list has every component the host reports. Print the allow-list of this
 bundle with the verifier (see "Verify before installing"):
 
-  hack/verify-host-bundle.sh --allow-list <bundle>.tar.gz > allow-list.json
+  hack/verify-host-bundle.sh --allow-list <bundle> > allow-list.json
 
 It requires all four components: the agent, the helper, the launcher and Cloud
 Hypervisor with its firmware. Give it to every manager before you install the
 bundle on a host. This trusts whoever built the bundle: rebuild it and compare
-the two files first (see "Verify before installing"). If other hosts run other
-builds, add its entries to the allow-list the managers have. "Changing the
-components of a host" in docs/per-host-agent-development.md has the order, and
-docs/host-inventory-manager.md the manager's flags.
+the two files first (see "Verify before installing"). The allow-list of an
+image accepts each component in two ways: from a tarball of the same files, and
+from exactly this image. That of a tarball does not accept an image. If other
+hosts run other builds, add its entries to the allow-list the managers have.
+"Changing the components of a host" in docs/per-host-agent-development.md has
+the order, and docs/host-inventory-manager.md the manager's flags.
 
 The manifests are in the read-only directory, so a manager may refuse the
 writable one (--host-inventory-accepted-origins=read-only). Remove a manifest
 in /etc/virtrigaud/host-components.d/ that declares one of the four
 components: two declarations of a component make its manifest invalid.
 
+Image: the agent also hashes the installed image file, once per collection. A
+host with another image, one byte changed or replaced, is not Ready, because
+the allow-list has another digest. One whose image has another name or is gone
+is not Ready, because the manifests name virtrigaud-host-dev.raw. The digest is
+of the file the agent finds, not proof of what is merged: refresh after you
+replace it.
+
 A without-upstream bundle declares Cloud Hypervisor too. The host reports it
-missing until you install the two files (see "Install"); no other files will do.
+missing until you install the two files; no other files will do.
 
 What was tested: see "What was tested" below.
 
@@ -89,7 +115,20 @@ Requirements
 ------------
 
 x86-64, Linux 6.8 or newer (the agent refuses to start on an older kernel), and
-systemd 249 or newer.
+systemd 249 or newer. The image needs systemd 255 or newer, and a kernel with
+squashfs (with zlib) and overlayfs.
+
+Do not use the image with systemd 252, 253 or 254. They merge it, and nothing
+refuses it, but they do not read the setting in its extension-release file that
+makes systemd load the image's units after the merge (EXTENSION_RELOAD_MANAGER).
+After every boot, vrtg-vm-shutdown.service and the agent would stay stopped, and
+once somebody started the agent alone, the next shutdown would kill the VMs
+instead of stopping them. Versions before 252 refuse the image. Check:
+
+  systemctl --version
+
+The image has no partition table, signature or verity data, so a host whose
+image policy asks for one of those refuses it.
 
 Verify before installing
 ------------------------
@@ -97,20 +136,42 @@ Verify before installing
 From a clean checkout of the commit BUILD-INFO.txt names, with the Go version
 of its go.mod:
 
-  hack/verify-host-bundle.sh <bundle>.tar.gz
+  hack/verify-host-bundle.sh <bundle>
 
-It checks that the bundle holds exactly the files that source tree says it
-must. It cannot check the C compiler that BUILD-INFO.txt names, and it does not
-prove who built the bundle: a bundle is not signed. To check that a bundle is
-what the source builds, build it yourself and compare the two files. With
---allow-list before the name it also prints the manager's allow-list, once
-every check has passed.
+It takes the tarball or the image, and checks that it holds exactly the files
+that source tree says it must. For an image it does not mount anything and
+needs no root; it makes the image again from the checked files and compares,
+which needs mksquashfs 4.5, 4.5.1 or 4.6.1. It cannot check the C compiler that
+BUILD-INFO.txt names, and it does not prove who built the bundle: a bundle is
+not signed, neither the tarball nor the image, and no host checks where an
+image comes from. To check that a bundle is what the source builds, build it
+yourself and compare the two files. With --allow-list before the name it also
+prints the manager's allow-list, once every check has passed.
+
+One form per host
+-----------------
+
+An image merged over a tarball's install hides the installed files, and leaves
+them there: after an unmerge the old programs run again. Before you install an
+image, check that the host has no tarball install; with no image merged, this
+must print nothing:
+
+  ls -d /usr/lib/virtrigaud/vrtg-agent 2>/dev/null
+
+If it prints the path, remove the tarball's files first (see "Removal"). Before
+you extract a tarball, remove the image and refresh.
+
+The agent finds only a part of such mistakes. An image that is in an extension
+directory but not merged, on a host with a tarball install, is an unexpected
+extension, so the host is not Ready. Once the image is merged, the agent sees
+the image's files alone and cannot tell that others are under them.
 
 Before installing: users and directories
 ----------------------------------------
 
 The next boot after installing creates, permanently, four system users with
-fixed ids and their directories, even if you never enable the agent:
+fixed ids and their directories, even if you never enable the agent. With an
+image that can happen at once, when "systemd-sysext refresh" merges it:
 
   564 virtrigaud-agent           /var/lib/virtrigaud-agent
   565 virtrigaud-signer          /var/lib/virtrigaud-signer
@@ -128,7 +189,8 @@ names the ids, no longer matches. Assign free ids in
 and in helper.json instead.
 
 To install the files without creating anything at boot, mask the two fragments
-and the units the boot would start, before the next boot:
+and the units the boot would start, before the next boot (an image: before you
+merge it):
 
   mkdir -p /etc/sysusers.d /etc/tmpfiles.d
   ln -s /dev/null /etc/sysusers.d/virtrigaud-agent.conf
@@ -138,8 +200,8 @@ and the units the boot would start, before the next boot:
 
 Undo all of it before you enable the agent.
 
-Install
--------
+Install a tarball
+-----------------
 
 As root, keeping the owners and modes of the archive and leaving the
 directories the host already has as they are:
@@ -154,6 +216,49 @@ check each SHA-256 against it, and install them with the path, mode and owner
 it gives (their directories root:root, mode 0755). The launcher refuses any
 other file.
 
+Then follow "After installing".
+
+Install an image
+----------------
+
+As root. The installed name must be exactly virtrigaud-host-dev.raw: systemd
+matches it with the extension-release file, and the manifests name it. Copy the
+image under a hidden name, which systemd and the agent skip, and rename it:
+
+  mkdir -p /var/lib/extensions
+  install -o root -g root -m 0644 <bundle>.raw \
+      /var/lib/extensions/.virtrigaud-host-dev.new
+  mv /var/lib/extensions/.virtrigaud-host-dev.new \
+      /var/lib/extensions/virtrigaud-host-dev.raw
+  systemd-sysext refresh
+  systemctl enable systemd-sysext.service
+  cd / && sha256sum --check --strict \
+      usr/share/doc/virtrigaud-host-dev/SHA256SUMS
+
+The file must stay readable by every user (0644), because the agent hashes it as
+its own user. The enabled service merges the image at every boot, and systemd
+then loads the image's units and starts what the drop-in for multi-user.target
+names. See "After installing" for the check after a reboot. While any
+extension is merged, all of /usr is read-only by default, also for the host's
+package manager. So these must be in the host's own /usr before the merge:
+
+  - the two upstream files, for a without-upstream image. An image-based host,
+    whose /usr you cannot write, needs the with-upstream form;
+  - the trust configuration, /usr/share/virtrigaud/trust/. Or give the agent
+    another directory with its --dev-trust-dir flag.
+
+To put them there later, "systemd-sysext unmerge" takes the image away for a
+while, and "systemd-sysext merge" brings it back. Do this only when no VMs are
+on the host. vrtg-vm-shutdown.service and the program it runs to stop the VMs
+(/usr/lib/virtrigaud/vrtg-agent) are both in the image: if the host shuts down
+while the image is unmerged, nothing stops the VMs cleanly.
+
+Everything else the host needs goes in /etc, as with a tarball: helper.json, the
+drop-ins of the units and the links that enable them.
+
+After installing
+----------------
+
 Then load the units and create the users and directories now, instead of at the
 next boot (skip this if you masked the fragments and units above):
 
@@ -167,6 +272,15 @@ The drop-in for multi-user.target makes it start vrtg-vm-shutdown.service and
 vrtg-agent-boot-start.service at the next boot. The second one starts the agent
 only while vrtg-agent.service is enabled, which it is not until you enable it.
 
+Image: this depends on the reload after the merge (see "Requirements"), and no
+boot of a host with this image has been tested. After every reboot, before VMs
+run on the host, check that this prints "active":
+
+  systemctl is-active vrtg-vm-shutdown.service
+
+If it does not, run "systemctl daemon-reload" and "systemctl start
+vrtg-vm-shutdown.service", check again, and only then start the agent.
+
 Then follow docs/per-host-agent-development.md of the same commit for the
 helper configuration, the trust configuration, enrolment and the units. The
 programs are not on PATH: run the agent as /usr/lib/virtrigaud/vrtg-agent. To
@@ -177,20 +291,83 @@ executor" of that document gives both, with their flags and directories.
 vrtg-vm-shutdown.service must be active before VMs run: after the drop-in, run
 systemctl daemon-reload and systemctl start vrtg-vm-shutdown.service, then check
 systemctl is-active vrtg-vm-shutdown.service. This has not been tested on a host
-installed from a bundle. After you install a bundle over an older one, restart the
-agent and every helper: a helper whose own file changed refuses to start a VM
-until it is restarted.
+installed from a bundle.
 
 Power-off and delete of a running VM go through the vmm helper, so they need it
 to be running. A delete issued while it is stopped waits, and completes once it
 is back.
 
+Upgrade
+-------
+
+First give every manager an allow-list with the entries of both bundles. A new
+image always needs one: its digest is another even if its programs are the same.
+
+Tarball: extract the new one over the old one, as above. A file that only the
+old bundle had stays; compare the two SHA256SUMS and delete it.
+
+Image: repeat the commands above from "install" to "systemd-sysext refresh".
+Never write into the installed file, and do not copy over it: it is the mounted
+file system. The rename leaves the old file to the mount that uses it. The host
+is not Ready between the rename and the restart below.
+
+Then, for both:
+
+  systemctl daemon-reload
+  systemctl restart vrtg-agent.service vrtg-helper-scope.service \
+      vrtg-helper-vmm.service vrtg-helper-fs.service
+
+and vrtg-helper-net.service where you use it. A helper whose own file changed
+refuses to start a VM until it is restarted, and the running agent is still the
+old program.
+
+Removal
+-------
+
+Move or delete the host's VMs first. As root, disable what you enabled, then
+remove the files:
+
+  systemctl disable --now vrtg-agent.service vrtg-helper-scope.socket \
+      vrtg-helper-vmm.socket vrtg-helper-fs.socket
+
+(and every other vrtg unit you enabled). Tarball:
+
+  cd / && cut -c 67- usr/share/doc/virtrigaud-host-dev/SHA256SUMS | \
+      xargs -d '\n' rm --
+  rm /usr/share/doc/virtrigaud-host-dev/SHA256SUMS
+  find /usr/lib/virtrigaud /usr/share/virtrigaud \
+      /usr/share/doc/virtrigaud-host-dev -type d -empty -delete
+
+Image:
+
+  rm /var/lib/extensions/virtrigaud-host-dev.raw
+  systemd-sysext refresh
+
+Then, for both, so that the removed drop-in no longer starts two of the units
+(the refresh already reloads systemd, and doing it twice is harmless):
+
+  systemctl daemon-reload
+  systemctl stop 'vrtg-*'
+
+What you made stays: the upstream files of a without-upstream bundle, the trust
+configuration, /etc/virtrigaud/, your drop-ins and links under
+/etc/systemd/system/, and the masks above. So do the four users and their
+directories under /var/lib/, with the host's private key and the agent's
+operation store. Delete them only when the host will not be used again as this
+Host. The removal steps have not been run on a host.
+
 What was tested
 ---------------
 
-In a first run, on one nested virtual machine (Ubuntu 24.04, Linux 6.8, systemd 255), with
-a bundle of the with-upstream form, the allow-list this bundle's verifier prints
-and the manager's read-only origins:
+The image has not been installed on any host: that systemd merges it, that its
+units start at boot, and that a host becomes Ready with it are not shown yet.
+The build checks its files, and reads them with the agent's collector and the
+manager's readiness check in a directory. The rest of this section is about the
+tarball.
+
+In a first run, on one nested virtual machine (Ubuntu 24.04, Linux 6.8, systemd
+255), with a tarball of the with-upstream form, the allow-list this bundle's
+verifier prints and the manager's read-only origins:
 
   - the host became Ready with exactly the files of the bundle;
   - the lifecycle of a VM: create, power off, power on, delete;
@@ -205,16 +382,17 @@ and the manager's read-only origins:
     helper changed: the VM kept running, and the host was Ready after the agent
     and the helpers were restarted.
 
-In a later run, on nested virtual machines of the same kind with a later bundle:
+In a later run, on nested virtual machines of the same kind with a later
+tarball:
 
   - a delete issued while the vmm helper was stopped completed by itself once the
     helper was back;
   - VMs with one NIC (untagged, strict anti-spoofing) were created, answered
     pings from the host and were deleted with their TAPs.
 
-Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking
-beyond the above; the
-without-upstream form and a system extension; an upgrade that changes the
-launcher or Cloud Hypervisor; a reboot of the host; qcow2 images (this bundle
-supports raw only). This is a development build: nothing here is a claim of
-production readiness or of compliance with any standard.
+Not tested: the graceful stop of VMs at a host shutdown; physical hardware;
+more than one host; VM networking beyond the above; the without-upstream form;
+the image in any form; an upgrade that changes the launcher or Cloud Hypervisor;
+the removal; a reboot of the host; qcow2 images (this bundle supports raw only).
+This is a development build: nothing here is a claim of production readiness or
+of compliance with any standard.

@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-27 20:00] - The host bundle as a system extension image (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `hack/build-host-bundle.sh`, `hack/host-sysext.sh`: `--sysext` also writes `virtrigaud-host-dev-<version>-x86-64.raw`, a squashfs system extension image with the files, owners and modes of the tarball, an extension-release file that makes systemd load the image's units after a merge, and component manifests that name the image. It needs systemd 255 or newer. The same commit gives the same bytes with squashfs-tools 4.5, 4.5.1 or 4.6.1; another version is refused. The image is not signed, and has not been tested on a host.
+- `hack/verify-host-bundle.sh`, `internal/agent/hostbundle/squashfs.go`, `internal/agent/hostbundle/image.go`: the verifier takes the image too. It reads it without mounting it and without root, refuses anything but the exact list of files under `/usr`, and makes the image again to compare. `--allow-list` prints a second alternative for each component, with the image's digest.
+- `.github/workflows/ci.yml`: the development-build job installs squashfs-tools 4.5-3build1, makes the image in two clones, compares them and tampers with it. Nothing is uploaded.
+
+### Changed
+- `packaging/host-bundle/README`, `docs/per-host-agent-development.md`, `docs/host-inventory-manager.md`: installing the image under the name `virtrigaud-host-dev.raw`, one form per host, upgrade and removal.
+- `internal/devgate/launcher_release_test.go`, `hack/release-tag_test.sh`: no release path may name the new script.
+
+### Fixed
+- `internal/agent/inventory/collect.go`: a system extension image that several components name is hashed once per collection, not once per component. A component whose manifest names an image (`x.raw`) is `MISSING` unless that image is there: a directory of that name, or an image removed during the collection, made it ready without an artifact digest.
+
+### Why
+Hosts whose `/usr` is not written to cannot install the tarball.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-27 22:00] - Recovery requests: no final verdict on an old snapshot, and two corrected messages (development builds)
 **Author:** @wrkode (William Rizzo)
 

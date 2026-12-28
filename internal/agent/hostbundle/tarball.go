@@ -141,11 +141,13 @@ func decompressUpTo(tgz []byte, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
-// item is one entry read from an untrusted archive.
+// item is one entry read from an untrusted archive or image.
 type item struct {
-	hdr  *tar.Header
-	path string
-	data []byte
+	path  string
+	dir   bool
+	mode  int64
+	mtime time.Time
+	data  []byte
 }
 
 // readTar reads the archive and refuses, by its header alone, any entry that
@@ -183,7 +185,7 @@ func readTar(raw []byte) ([]item, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s: %w", ErrTarball, name, err)
 		}
-		items = append(items, item{hdr: h, path: name, data: data})
+		items = append(items, item{path: name, dir: h.Typeflag == tar.TypeDir, mode: h.Mode, mtime: h.ModTime, data: data})
 	}
 }
 
@@ -207,12 +209,12 @@ func checkHeader(h *tar.Header, name string) error {
 	return nil
 }
 
-// checkListing requires the items to be exactly the layout of form: every
-// path, with the layout's type and mode, and one time stamp. It returns the
+// checkListing requires the items to be exactly the entries es of a bundle of
+// form: every path, with its type and mode, and one time stamp. It returns the
 // files by path.
-func checkListing(items []item, form Form) (contents, error) {
+func checkListing(items []item, es []entry, form Form) (contents, error) {
 	want := map[string]entry{}
-	for _, e := range layout(form) {
+	for _, e := range es {
 		want[e.path] = e
 	}
 	files := contents{}
@@ -222,23 +224,23 @@ func checkListing(items []item, form Form) (contents, error) {
 			return nil, fmt.Errorf("%w: %s (%s bundle)", ErrExtra, it.path, form)
 		}
 		delete(want, it.path)
-		if (it.hdr.Typeflag == tar.TypeDir) != (e.kind == kindDir) {
+		if it.dir != (e.kind == kindDir) {
 			return nil, fmt.Errorf("%w: %s has the wrong type", ErrEntry, it.path)
 		}
-		if it.hdr.Mode != int64(e.mode) {
-			return nil, fmt.Errorf("%w: %s has mode %04o, want %04o", ErrEntry, it.path, it.hdr.Mode, uint32(e.mode))
+		if it.mode != int64(e.mode) {
+			return nil, fmt.Errorf("%w: %s has mode %04o, want %04o", ErrEntry, it.path, it.mode, uint32(e.mode))
 		}
 		if len(it.data) > e.maxBytes() {
 			return nil, fmt.Errorf("%w: %s has %d bytes, more than %d", ErrEntry, it.path, len(it.data), e.maxBytes())
 		}
-		if !it.hdr.ModTime.Equal(items[0].hdr.ModTime) {
+		if !it.mtime.Equal(items[0].mtime) {
 			return nil, fmt.Errorf("%w: %s has another modification time than %s", ErrEntry, it.path, items[0].path)
 		}
 		if e.kind != kindDir {
 			files[it.path] = it.data
 		}
 	}
-	for _, e := range layout(form) {
+	for _, e := range es {
 		if _, missing := want[e.path]; missing {
 			return nil, fmt.Errorf("%w: %s (%s bundle)", ErrMissing, e.path, form)
 		}

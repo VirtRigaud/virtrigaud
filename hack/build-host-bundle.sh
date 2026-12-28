@@ -14,9 +14,10 @@
 # limitations under the License.
 
 # build-host-bundle.sh: build the host bundle, the tarball of the per-host
-# agent's host components (development builds only).
+# agent's host components, and optionally the same files as a system extension
+# image (development builds only).
 #
-#   hack/build-host-bundle.sh --upstream include|omit [--preview DIR] VERSION OUTDIR
+#   hack/build-host-bundle.sh --upstream include|omit [--sysext] [--preview DIR] VERSION OUTDIR
 #
 # Writes OUTDIR/virtrigaud-host-dev-VERSION-linux-amd64.tar.gz, or
 # ...-linux-amd64-without-upstream.tar.gz with --upstream omit, once it has
@@ -30,6 +31,14 @@
 #
 #   There is no default: whether the project redistributes the two files is
 #   not decided.
+#
+#   --sysext            also write the system extension image,
+#                       virtrigaud-host-dev-VERSION-x86-64.raw or
+#                       ...-x86-64-without-upstream.raw, from the tree of the
+#                       tarball (hack/host-sysext.sh, which needs mksquashfs of
+#                       a version it knows). It must be installed under the name
+#                       virtrigaud-host-dev.raw. It is not signed, and has no
+#                       verity data.
 #
 #   --preview DIR       take the agent from DIR, the output of
 #                       hack/build-dev-preview.sh for the same commit and
@@ -72,18 +81,23 @@ die() {
 }
 
 usage() {
-	echo "usage: $0 --upstream include|omit [--preview DIR] VERSION OUTDIR" >&2
+	echo "usage: $0 --upstream include|omit [--sysext] [--preview DIR] VERSION OUTDIR" >&2
 	exit 2
 }
 
 UPSTREAM=""
 PREVIEW=""
+SYSEXT=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--upstream)
 		[[ $# -ge 2 ]] || usage
 		UPSTREAM="$2"
 		shift 2
+		;;
+	--sysext)
+		SYSEXT=yes
+		shift
 		;;
 	--preview)
 		[[ $# -ge 2 && -n "$2" ]] || usage
@@ -98,11 +112,13 @@ done
 VERSION="$1"
 OUT="$2"
 NAME="virtrigaud-host-dev-${VERSION}-linux-amd64"
+IMAGE="virtrigaud-host-dev-${VERSION}-x86-64"
 case "${UPSTREAM}" in
 include) FORM=with-upstream ;;
 omit)
 	FORM=without-upstream
 	NAME="${NAME}-without-upstream"
+	IMAGE="${IMAGE}-without-upstream"
 	;;
 *) usage ;;
 esac
@@ -123,6 +139,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 
 bash hack/release-tag.sh require-prerelease "${VERSION}" ||
 	die "a host bundle is built for a prerelease version only"
+
+[[ -z "${SYSEXT}" ]] || bash hack/host-sysext.sh --check || die "--sysext needs a known mksquashfs"
 
 # A clean checkout, with no source file that is in no commit, and no qemu-img.
 changes="$(bash hack/tree-changes.sh)" || die "cannot compare the working tree with its commit"
@@ -218,8 +236,20 @@ go run "${TOOL}" pack -form "${FORM}" -version "${VERSION}" -commit "${COMMIT}" 
 # check an operator runs.
 ! compgen -G 'bin/qemu-img*' || die "the build made a qemu-img"
 hack/verify-host-bundle.sh "${tmp}/${NAME}.tar.gz"
+files=("${NAME}.tar.gz")
+
+if [[ -n "${SYSEXT}" ]]; then
+	go run "${TOOL}" verify -commit "${COMMIT}" -epoch "${EPOCH}" -notices "${tmp}/notices/dev" \
+		-stage "${tmp}/tree" "${tmp}/${NAME}.tar.gz"
+	hack/host-sysext.sh "${tmp}/tree" "${EPOCH}" "${tmp}/${IMAGE}.raw"
+	# Which makes the image again from its own files and compares.
+	hack/verify-host-bundle.sh "${tmp}/${IMAGE}.raw"
+	files+=("${IMAGE}.raw")
+fi
 
 mkdir -p "${OUT}"
-mv "${tmp}/${NAME}.tar.gz" "${OUT}/"
-echo "build-host-bundle: wrote ${NAME}.tar.gz (${FORM}; development build, not for production use)"
-(cd "${OUT}" && sha256sum "${NAME}.tar.gz")
+for f in "${files[@]}"; do
+	mv "${tmp}/${f}" "${OUT}/"
+	echo "build-host-bundle: wrote ${f} (${FORM}; development build, not for production use)"
+done
+(cd "${OUT}" && sha256sum "${files[@]}")

@@ -125,6 +125,12 @@ func (s Source) text(form Form) (contents, error) {
 // agent takes the name for a system extension that must be on the host.
 const noArtifact = ""
 
+// The manifest source of a component: how it reached the host.
+const (
+	sourcePackage = "package"
+	sourceImage   = "sysext"
+)
+
 // addManifests renders every component's manifest into out: the digests are
 // those of the programs in files and, for the upstream files, which a bundle
 // may not hold, the pins. artifact is the name of the system extension image
@@ -133,14 +139,14 @@ func addManifests(out, files contents, pins Pins, info Info, artifact string) er
 	upstream := pins.byPath()
 	for _, c := range components {
 		m := artefact.Manifest{
-			SchemaVersion: artefact.ManifestSchemaVersion, Component: c.name, Version: c.version, Source: "package",
+			SchemaVersion: artefact.ManifestSchemaVersion, Component: c.name, Version: c.version, Source: sourcePackage,
 			Files: map[string]string{},
 		}
 		if m.Version == "" {
 			m.Version = info.Version + devSuffix
 		}
 		if artifact != noArtifact {
-			m.Artifact = &artefact.ManifestArtifact{Name: artifact}
+			m.Source, m.Artifact = sourceImage, &artefact.ManifestArtifact{Name: artifact}
 		}
 		for _, p := range c.paths {
 			sum := hexSum(files[p])
@@ -158,11 +164,11 @@ func addManifests(out, files contents, pins Pins, info Info, artifact string) er
 	return nil
 }
 
-// renderSums writes SHA256SUMS: every file but itself, in the layout's order,
-// as sha256sum prints it, relative to the bundle's root.
-func renderSums(form Form, files contents) []byte {
+// renderSums writes SHA256SUMS: every file of es but itself, in that order, as
+// sha256sum prints it, relative to the bundle's root.
+func renderSums(es []entry, files contents) []byte {
 	var b bytes.Buffer
-	for _, e := range layout(form) {
+	for _, e := range es {
 		if e.kind != kindDir && e.kind != kindSums {
 			_, _ = fmt.Fprintf(&b, "%s  %s\n", hexSum(files[e.path]), e.path)
 		}
@@ -195,7 +201,7 @@ func Pack(src Source, progs Programs, info Info) ([]byte, error) {
 		return nil, err
 	}
 	files[buildInfoPath] = info.render(src.Pins)
-	files[sumsPath] = renderSums(info.Form, files)
+	files[sumsPath] = renderSums(layout(info.Form), files)
 	raw, err := writeTar(info.Form, files, info.Epoch)
 	if err != nil {
 		return nil, err
@@ -213,28 +219,37 @@ func Pack(src Source, progs Programs, info Info) ([]byte, error) {
 // Bundle is a verified bundle.
 type Bundle struct {
 	// Info is the bundle's BUILD-INFO.txt.
-	Info  Info
+	Info Info
+	// Image is the SHA-256 of the system extension image, in hex; empty for a
+	// tarball.
+	Image string
 	files contents
 }
 
-// CheckListing checks the tarball's framing and every entry's header against
-// the exact layout of the form its BUILD-INFO.txt names, and nothing else of
-// the files' content. It returns the form.
-func CheckListing(tgz []byte) (Form, error) {
-	_, _, form, err := listing(tgz)
-	return form, err
+// CheckListing checks the framing of a tarball or system extension image and
+// every entry's header against the exact entries of the form its
+// BUILD-INFO.txt names, and nothing else of the files' content. It returns the
+// form, and whether the file is an image.
+func CheckListing(data []byte) (form Form, image bool, err error) {
+	_, _, form, err = listing(data)
+	return form, isImage(data), err
 }
 
-// listing returns the unpacked archive, its files and its form.
-func listing(tgz []byte) ([]byte, contents, Form, error) {
-	if len(tgz) > MaxTarballBytes {
+// listing returns the unpacked archive (nil for an image), its files and its
+// form.
+func listing(data []byte) ([]byte, contents, Form, error) {
+	image := isImage(data)
+	if len(data) > MaxTarballBytes {
 		return nil, nil, "", fmt.Errorf("%w: more than %d bytes", ErrTarball, MaxTarballBytes)
 	}
-	raw, err := decompress(tgz)
-	if err != nil {
-		return nil, nil, "", err
+	var raw []byte
+	var items []item
+	var err error
+	if image {
+		items, err = readImage(data)
+	} else if raw, err = decompress(data); err == nil {
+		items, err = readTar(raw)
 	}
-	items, err := readTar(raw)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -254,24 +269,34 @@ func listing(tgz []byte) ([]byte, contents, Form, error) {
 	if form == "" {
 		return nil, nil, "", fmt.Errorf("%w: %s", ErrMissing, buildInfoPath)
 	}
-	files, err := checkListing(items, form)
+	files, err := checkListing(items, entries(form, image), form)
 	return raw, files, form, err
 }
 
-// Verify checks an untrusted tarball: first every header against the exact
-// layout, then every file against the source tree, which must be at the
-// bundle's commit. It returns the bundle only when everything passed.
+// Verify checks an untrusted tarball or system extension image: first every
+// header against the exact entries, then every file against the source tree,
+// which must be at the bundle's commit. It returns the bundle only when
+// everything passed.
+//
+// A tarball is also compared, byte for byte, with the one the packer writes for
+// its files. For an image that takes mksquashfs, so hack/verify-host-bundle.sh
+// does it, on the tree Stage writes.
 func Verify(tgz []byte, src Source) (*Bundle, error) {
 	raw, files, form, err := listing(tgz)
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range layout(form) {
+	image, artifact := isImage(tgz), noArtifact
+	if image {
+		artifact = ImageName
+	}
+	es := entries(form, image)
+	for _, e := range es {
 		if err := checkNoQemuImg(e.path, files[e.path]); err != nil {
 			return nil, err
 		}
 	}
-	if err := checkSums(form, files); err != nil {
+	if err := checkSums(es, files); err != nil {
 		return nil, err
 	}
 	info, err := parseInfo(files[buildInfoPath], src.Pins)
@@ -288,10 +313,13 @@ func Verify(tgz []byte, src Source) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := addManifests(want, files, src.Pins, info, noArtifact); err != nil {
+	if err := addManifests(want, files, src.Pins, info, artifact); err != nil {
 		return nil, err
 	}
-	for _, e := range layout(form) {
+	if image {
+		want[extensionReleasePath] = extensionRelease(info)
+	}
+	for _, e := range es {
 		w, ok := want[e.path]
 		switch {
 		case !ok || bytes.Equal(w, files[e.path]):
@@ -303,6 +331,12 @@ func Verify(tgz []byte, src Source) (*Bundle, error) {
 	}
 	if err := checkCoverage(form, files); err != nil {
 		return nil, err
+	}
+	if image {
+		if got := imageTime(tgz); got != info.Epoch {
+			return nil, fmt.Errorf("%w: its time %d is not the commit's time %d", ErrImage, got, info.Epoch)
+		}
+		return &Bundle{Info: info, Image: hexSum(tgz), files: files}, nil
 	}
 	// Last: the archive is byte for byte what the packer writes for these
 	// files, so no header field and no padding carries anything else.
@@ -327,11 +361,11 @@ func Verify(tgz []byte, src Source) (*Bundle, error) {
 	return &Bundle{Info: info, files: files}, nil
 }
 
-// checkSums requires SHA256SUMS to list exactly the bundle's files with their
+// checkSums requires SHA256SUMS to list exactly the files of es with their
 // digests, in order.
-func checkSums(form Form, files contents) error {
+func checkSums(es []entry, files contents) error {
 	got := strings.Split(string(files[sumsPath]), "\n")
-	want := strings.Split(string(renderSums(form, files)), "\n")
+	want := strings.Split(string(renderSums(es, files)), "\n")
 	for i, w := range want {
 		if i >= len(got) || got[i] != w {
 			_, name, _ := strings.Cut(w, "  ")
