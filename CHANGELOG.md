@@ -5,7 +5,7 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2026-12-28 16:30] - Write-fault tests for the per-host agent's operation store maintenance (development builds)
+## [2026-12-28 10:48] - Write-fault tests for the per-host agent's operation store maintenance (development builds)
 **Author:** @wrkode (William Rizzo)
 
 ### Added
