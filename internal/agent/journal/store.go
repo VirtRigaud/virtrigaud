@@ -268,7 +268,7 @@ type Store struct {
 	// lossUnnamed is set while lost stands in for a reason that was never
 	// recorded (applyUnnamedQuarantine). It stays set until a reason is found.
 	lossUnnamed bool
-	// evidenceOnly is set for good once lossUnnamed was: whatever reason is
+	// evidenceOnly is set, until the store is closed, once lossUnnamed was: whatever reason is
 	// found later need not be why the store was lost, so no quarantine record
 	// is written into it.
 	evidenceOnly bool
@@ -1390,7 +1390,7 @@ func (s *Store) readMeta() (meta *journalpb.StoreMeta, pos Position, q *journalp
 // reports whether the file is there without a reason (readQuarantineFile): the
 // caller then looks at the anchor log for one and calls applyUnnamedQuarantine.
 // An empty file counts as missing (had.file), so that it is written again once
-// the reason is known; one that cannot be read now is left alone.
+// the reason is known; one that cannot be read now is left alone at the open.
 func (s *Store) applyQuarantineFile() (unnamed bool) {
 	q, ok, err := s.readQuarantineFile()
 	if !ok {

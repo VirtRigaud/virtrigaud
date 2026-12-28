@@ -192,7 +192,8 @@ func TestUnnamedQuarantine_StoreNamesTheReason(t *testing.T) {
 }
 
 // A damaged anchor log names the loss at the open, but need not be why the store
-// was lost: nothing is written into the store, at that open or later.
+// was lost: nothing is written into the store at that open. Later ones see a
+// recorded reason, and the policy for a damaged anchor log applies.
 func TestUnnamedQuarantine_DamagedAnchorWritesNothingIntoTheStore(t *testing.T) {
 	e := newEnv(t)
 	s := e.ready()
