@@ -270,8 +270,9 @@ host, but not one that is already placed on it. As root:
 
        systemctl stop vrtg-helper-vmm.socket vrtg-helper-vmm.service
 
-     Then this must print nothing. If it prints a number, a VM is on the host:
-     start the agent, which starts the helper again, and begin again:
+     Then this must print nothing (it then ends with exit status 1, which is
+     fine). If it prints a number, a VM is on the host: start the agent, which
+     starts the helper again, and begin again:
 
        cat /sys/fs/cgroup/vrtg.slice/vrtg-vms.scope/vms/*/cgroup.procs \
            2>/dev/null
@@ -298,9 +299,10 @@ host, but not one that is already placed on it. As root:
        systemctl stop vrtg-helper-scope.service vrtg-helper-vmm.service \
            vrtg-helper-fs.service
 
-     If the agent or a helper was restarted often meanwhile, systemd may refuse
-     another start (ten in five minutes). This sets the counters back, and does
-     nothing for a unit the host does not use; keep the quotes and --all:
+     If the agent or a helper was started often meanwhile, systemd refuses
+     another start: the limit is 10 in five minutes, and 30 for the fs helper.
+     This sets the counters back, and does nothing for a unit the host does not
+     use; keep the quotes and --all:
 
        systemctl reset-failed --all 'vrtg-agent.service*' 'vrtg-helper-*'
 
@@ -322,7 +324,9 @@ Do not reboot in between.
 
 Unmerge recovery: if the image was unmerged while the agent ran, by mistake for
 example, stop the agent (systemctl stop vrtg-agent.service; running VMs go on),
-merge the image, and do all of step 4. The merge alone is not enough: the
+merge the image (systemd-sysext merge), and do all of step 4. If the image is
+merged already, the merge prints "Hierarchy '/usr' is already merged." and ends
+with exit status 1; that is harmless, go on. The merge alone is not enough: the
 running helpers go on working, but their sockets are still broken, and the next
 start of any of them fails.
 
@@ -455,6 +459,7 @@ Image:
   and, if the host has no other extension,
 
   systemctl disable systemd-sysext.service
+  rmdir --ignore-fail-on-non-empty /var/lib/extensions
 
 Then, for both, so that the removed drop-in no longer starts two of the units
 (the refresh already reloads systemd, and doing it twice is harmless):
@@ -477,9 +482,9 @@ this Host.
 What was tested
 ---------------
 
-The image, once, on one nested virtual machine (Ubuntu 24.04, Linux 6.8,
-systemd 255.4), with the with-upstream form and the allow-list this bundle's
-verifier prints:
+The image, in two runs, always on one nested virtual machine (Ubuntu 24.04,
+Linux 6.8, systemd 255.4), with the with-upstream form and the allow-list the
+bundle's verifier prints. In the first run, with an older bundle:
 
   - install, and the host became Ready with exactly the image's digest;
   - the lifecycle of a VM: create, power off, power on, delete;
@@ -493,16 +498,40 @@ verifier prints:
     suffix, or removed: each made the host not Ready;
   - removal.
 
-That run found faults that this bundle corrects: the user virtrigaud-anchor was
-not created, vrtg-helper-net.socket did not start at boot, the host stayed
-Ready and took a VM while the image was unmerged under a running agent, and the
-last command of the removal failed. The corrections, and the steps above that
-they changed, have not been run on a host.
+It found faults: the user virtrigaud-anchor was not created,
+vrtg-helper-net.socket did not start at boot, the host stayed Ready and took a
+VM while the image was unmerged under a running agent, and the last command of
+the removal failed. The second run tested the corrections, with two builds of
+the change that made them. With build 732b9ff8 only:
 
-Not tested with the image: physical hardware; more than one host; VM
-networking; the without-upstream form; any other version of systemd; a host
-shutdown while the image is unmerged; an upgrade that changes the launcher or
-Cloud Hypervisor.
+  - the upgrade from the older bundle: the user was created and the net socket
+    started at boot;
+  - a clean install in the order of this file, two boots, and host shutdowns
+    with the VMs stopped cleanly;
+  - a VM with one NIC: it answered pings before and after a reboot;
+  - the image unmerged under a running agent: the host was not Ready after 29
+    and 50 seconds, and a VM created then was not placed on it.
+
+With the later build c980870a:
+
+  - the upgrade from 732b9ff8;
+  - the change of /usr, steps 1 to 4 above;
+  - the host stayed not Ready after the merge until the agent was restarted,
+    and the unmerge recovery made it Ready, with and without VM networking, and
+    also after the start limit had been reached;
+  - removal. It left the empty directory /var/lib/extensions, for which the
+    rmdir was added since.
+
+This file and the bundle it is in are newer than both builds and have not run
+on a host. The change that made the corrections altered only text after
+c980870a.
+
+Not tested with the image: an unmerge and a merge between two looks of the
+agent; a restart of the agent that clears the state while the sockets are
+broken; a host shutdown while the image is unmerged; the without-upstream form;
+any other version of systemd; more than one host; physical hardware; an upgrade
+that changes the launcher or Cloud Hypervisor. The corrections have not been
+tested on a host installed from the tarball.
 
 The rest of this section is about the tarball.
 

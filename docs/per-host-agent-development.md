@@ -7760,17 +7760,30 @@ hack/build-host-bundle.sh --upstream include --sysext v0.6.0-beta.1 ./dist/host-
 hack/verify-host-bundle.sh --allow-list ./dist/host-bundle/virtrigaud-host-dev-v0.6.0-beta.1-x86-64.raw >allow-list.json
 ```
 
-**What was tested on a host.** Once, on one nested virtual machine (Ubuntu
-24.04, Linux 6.8, systemd 255.4), with the form that includes upstream: install
+**What was tested on a host.** Two runs, always on one nested virtual machine
+(Ubuntu 24.04, Linux 6.8, systemd 255.4), with the form that includes upstream.
+The first, with an older bundle: install
 and Ready; create, power off, power on and delete of a VM; two boots, after which
 the units and the agent started by themselves; a clean stop of every VM at the
 shutdowns before them; an upgrade with a VM running, in which only the agent and
 the helper changed; the refusals in the table below, except a directory or
-dangling link; and removal. The faults that run found are corrected (the
-`README` lists them), but the corrections have not been run on a host. Not
-tested: physical hardware, several hosts, VM networking on a host with the image,
-the form without upstream, any other systemd version, a host shutdown while the
-image is unmerged.
+dangling link; and removal. The second tested the corrections of the faults the
+first one found (the `README` lists them), with two builds of that change:
+
+- `732b9ff8` only: the upgrade from the older bundle, a clean install, boots,
+  host shutdowns, a VM with one NIC, and an unmerge under a running agent (not
+  Ready after 29 and 50 seconds, and a VM created then was not placed).
+- `c980870a`, the later one: the upgrade from `732b9ff8`, the change of `/usr`, the
+  Host staying not Ready after the merge until the agent was restarted, the
+  unmerge recovery with and without VM networking and after the start limit had
+  been reached, and removal.
+
+Only text changed after `c980870a`; the result has not run on a host itself. Not
+tested: an unmerge and a merge between two collections, an agent restart that
+clears the state while the sockets are broken, a host shutdown while the image is
+unmerged, the corrections on a host installed from the tarball, the form without
+upstream, any other systemd version, several hosts, physical hardware, and an
+upgrade that changes the launcher or Cloud Hypervisor.
 
 The image is not signed and has no verity data, and
 no host checks where it comes from; a host whose system extension image policy
