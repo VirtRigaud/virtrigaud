@@ -18,10 +18,12 @@ package controller
 
 import (
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
@@ -37,7 +39,9 @@ import (
 // returns to False only from stateDiskRecovery times the reserve.
 //
 // It is Unknown with reason StateDiskNotMeasured when the agent did not
-// measure it (the agent then accepts no new operation), StateDiskNotReported
+// measure it (the agent then accepts no new operation; the message and a
+// Warning event tell a measurement that failed on a ready agent, see
+// stateDiskFailed, from an agent that takes nothing anyway), StateDiskNotReported
 // when a verified answer of an agent older than the report carries none after
 // one did, and StateDiskStale when a heartbeat got no verified answer while
 // it was False. Its other rules are those of AgentStorePressure: only a
@@ -90,6 +94,34 @@ const stateDiskDoc = "docs/per-host-agent-development.md#free-space-on-the-state
 const stateDiskRecoveryAdvice = "free or add space on that filesystem; neither a compaction nor a re-key gives disk space back (see " +
 	stateDiskDoc + ")"
 
+// stateDiskFailedMessage is the condition's message while a ready agent cannot
+// measure its state filesystem. It is constant: stateDiskMeasurementFailed
+// tells the case by it, also after a manager restart.
+const stateDiskFailedMessage = "the host's agent cannot measure the free space of its state directory's filesystem, so it is not known: " +
+	"the agent refuses new operations, Deletes included (STATE_DISK_LOW, definitely not performed), until a measurement succeeds; the " +
+	"host's VMs keep running; the agent's log on the host names the error (see " + stateDiskDoc + ")"
+
+// stateDiskEventEvery is how often at most a Host gets the same Warning event
+// about its state filesystem while its measurement fails on and off.
+const stateDiskEventEvery = time.Hour
+
+// stateDiskFailed reports whether the verified store capacity c, signed in
+// agent state state, says that the measurement of the state filesystem failed
+// on an agent that otherwise takes operations: it is READY and measures its
+// store. A quarantined agent, one that is not ready yet, and a release build,
+// which measures neither, are not measured for a reason of their own.
+func stateDiskFailed(c *providerv1.StoreCapacity, state providerv1.AgentState) bool {
+	return c.GetStateDisk().GetLevel() == providerv1.StateDiskLevel_STATE_DISK_LEVEL_NOT_MEASURED &&
+		(state == providerv1.AgentState_AGENT_STATE_READY && c.GetLevel() != providerv1.StoreLevel_STORE_LEVEL_NOT_MEASURED ||
+			mutationOff(guardStateDiskFailedReady))
+}
+
+// stateDiskMeasurementFailed reports whether the AgentStateDiskPressure
+// condition c (nil: absent) shows a failed measurement (stateDiskFailed).
+func stateDiskMeasurementFailed(c *metav1.Condition) bool {
+	return c != nil && c.Reason == reasonStateDiskNotMeasured && c.Message == stateDiskFailedMessage
+}
+
 // stateDiskNumbers is the measurement d in words.
 func stateDiskNumbers(d *providerv1.StateDisk) string {
 	inodes := "no fixed number of inodes"
@@ -100,9 +132,10 @@ func stateDiskNumbers(d *providerv1.StateDisk) string {
 }
 
 // stateDiskCondition is the AgentStateDiskPressure status, reason and message
-// of a verified state filesystem report d (non-nil), given the condition's
-// previous reason (for the hysteresis).
-func stateDiskCondition(d *providerv1.StateDisk, prevReason string) (metav1.ConditionStatus, string, string) {
+// of a verified state filesystem report d (non-nil), given whether its
+// measurement failed (stateDiskFailed) and the condition's previous reason (for
+// the hysteresis).
+func stateDiskCondition(d *providerv1.StateDisk, failed bool, prevReason string) (metav1.ConditionStatus, string, string) {
 	const fs = "the filesystem of the host agent's state directory "
 	switch d.GetLevel() {
 	case providerv1.StateDiskLevel_STATE_DISK_LEVEL_LOW:
@@ -119,22 +152,26 @@ func stateDiskCondition(d *providerv1.StateDisk, prevReason string) (metav1.Cond
 		}
 		return metav1.ConditionFalse, reasonStateDiskOK, fs + "has at least four times its reserve free (" + stateDiskNumbers(d) + ")"
 	}
+	if failed {
+		return metav1.ConditionUnknown, reasonStateDiskNotMeasured, stateDiskFailedMessage
+	}
 	return metav1.ConditionUnknown, reasonStateDiskNotMeasured, "the host's agent did not measure the free space of its state directory's " +
-		"filesystem, so it is not known, and the agent accepts no new operation: the measurement failed (the agent's log on the host " +
-		"names the error, and new operations are refused until a measurement succeeds), its store is quarantined, or its build runs " +
-		"no operation"
+		"filesystem, so it is not known, and the agent accepts no new operation: its operation store is quarantined or not ready yet, or " +
+		"its build runs no operation"
 }
 
 // applyStateDisk sets the AgentStateDiskPressure condition and the state
-// filesystem gauges from the state filesystem report d of a verified host
-// answer in agent state state (nil when the answer carried none), and emits a
-// Warning event only when the severity rises, as applyStoreCapacity does. A
+// filesystem gauges from the state filesystem report in the store capacity c
+// of a verified host answer in agent state state (none when the agent reports
+// none), and emits a Warning event when the severity rises, as
+// applyStoreCapacity does, and when the measurement starts to fail. A
 // quarantined agent's report is never read as fine, whatever it says.
-func (r *HostReconciler) applyStateDisk(host *infravirtrigaudiov1beta1.Host, d *providerv1.StateDisk, state providerv1.AgentState) {
+func (r *HostReconciler) applyStateDisk(host *infravirtrigaudiov1beta1.Host, c *providerv1.StoreCapacity, state providerv1.AgentState) {
+	d := c.GetStateDisk()
+	prevReason, prevFailed := "", false
 	prev := meta.FindStatusCondition(host.Status.Conditions, HostConditionAgentStateDiskPressure)
-	prevReason := ""
 	if prev != nil {
-		prevReason = prev.Reason
+		prevReason, prevFailed = prev.Reason, stateDiskMeasurementFailed(prev)
 	}
 	if d == nil {
 		metrics.DeleteHostAgentStateDisk(host.Namespace, host.Name)
@@ -148,18 +185,50 @@ func (r *HostReconciler) applyStateDisk(host *infravirtrigaudiov1beta1.Host, d *
 	if state == providerv1.AgentState_AGENT_STATE_QUARANTINED && !mutationOff(guardStateDiskQuarantined) {
 		d = &providerv1.StateDisk{Level: providerv1.StateDiskLevel_STATE_DISK_LEVEL_NOT_MEASURED}
 	}
-	status, reason, msg := stateDiskCondition(d, prevReason)
+	failed := stateDiskFailed(c, state)
+	status, reason, msg := stateDiskCondition(d, failed, prevReason)
 	setHostCondition(host, HostConditionAgentStateDiskPressure, status, reason, msg)
-	if status == metav1.ConditionUnknown {
-		metrics.DeleteHostAgentStateDisk(host.Namespace, host.Name)
-	} else {
+	switch {
+	case failed:
+		metrics.SetHostAgentStateDiskNotMeasured(host.Namespace, host.Name)
+	case status != metav1.ConditionUnknown:
 		metrics.SetHostAgentStateDisk(host.Namespace, host.Name, metrics.HostAgentStateDisk{
 			FreeBytes: d.GetFreeBytes(), ReserveBytes: d.GetReserveBytes(), FreeInodes: d.GetFreeInodes(), ReserveInodes: d.GetReserveInodes(),
 			InodesLimited: d.GetTotalInodes() != 0, Refusing: d.GetLevel() == providerv1.StateDiskLevel_STATE_DISK_LEVEL_LOW})
+	default:
+		metrics.DeleteHostAgentStateDisk(host.Namespace, host.Name)
 	}
-	if stateDiskSeverity(reason) <= stateDiskSeverity(prevReason) || r.Recorder == nil {
+	if stateDiskSeverity(reason) <= stateDiskSeverity(prevReason) && (!failed || prevFailed) {
 		return
 	}
+	r.stateDiskEvent(host, reason, msg, failed || prevFailed)
+}
+
+// stateDiskEvent emits a Warning event about host's state filesystem. While
+// its measurement fails on and off (limited), each reason is told at most once
+// in stateDiskEventEvery, so that neither the failure nor the low free space it
+// interrupts floods the events.
+func (r *HostReconciler) stateDiskEvent(host *infravirtrigaudiov1beta1.Host, reason, msg string, limited bool) {
+	if r.Recorder == nil {
+		return
+	}
+	now := time.Now()
+	if r.HostAnswers != nil {
+		now = r.HostAnswers.now()
+	}
+	key := client.ObjectKeyFromObject(host)
+	v, _ := r.stateDiskEvents.Load(key)
+	told, _ := v.(map[string]time.Time)
+	if last, ok := told[reason]; ok && limited && now.Sub(last) < stateDiskEventEvery {
+		return
+	}
+	next := map[string]time.Time{reason: now}
+	for k, at := range told {
+		if k != reason {
+			next[k] = at
+		}
+	}
+	r.stateDiskEvents.Store(key, next)
 	r.Recorder.Event(host, corev1.EventTypeWarning, reason, msg)
 }
 

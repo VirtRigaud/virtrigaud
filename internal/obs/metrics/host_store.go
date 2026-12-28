@@ -62,7 +62,8 @@ func DeleteHostAgentStore(namespace, host string) {
 // (development builds only), from the same verified answers and with the same
 // life as the store capacity series above: a Host has them only while its
 // last verified answer measured the filesystem (AgentStateDiskPressure is
-// then True or False). A filesystem without a fixed number of inodes has no
+// then True or False); while the measurement fails on a ready agent it has
+// the not_measured series alone. A filesystem without a fixed number of inodes has no
 // inode series.
 var (
 	hostAgentStateDiskFreeBytes = registerer.NewGaugeVec(
@@ -100,8 +101,16 @@ var (
 		},
 		[]string{"namespace", "host"},
 	)
+	hostAgentStateDiskNotMeasured = registerer.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "virtrigaud_host_agent_state_disk_not_measured",
+			Help: "1 while a Host's ready per-host agent cannot measure the filesystem of its state directory and refuses new operations for it, 0 while it measures it, from the agent's last verified answer; no series for an agent that takes no operation anyway (quarantined, not ready, a release build). By namespace and host (development builds only).",
+		},
+		[]string{"namespace", "host"},
+	)
 	hostAgentStateDiskGauges = []*prometheus.GaugeVec{hostAgentStateDiskFreeBytes, hostAgentStateDiskReserveBytes,
-		hostAgentStateDiskFreeInodes, hostAgentStateDiskReserveInodes, hostAgentStateDiskRefusing}
+		hostAgentStateDiskFreeInodes, hostAgentStateDiskReserveInodes, hostAgentStateDiskRefusing,
+		hostAgentStateDiskNotMeasured}
 )
 
 // HostAgentStateDisk is one measured state filesystem report.
@@ -124,6 +133,7 @@ func SetHostAgentStateDisk(namespace, host string, d HostAgentStateDisk) {
 		refusing = 1
 	}
 	hostAgentStateDiskRefusing.WithLabelValues(namespace, host).Set(refusing)
+	hostAgentStateDiskNotMeasured.WithLabelValues(namespace, host).Set(0)
 	if !d.InodesLimited {
 		hostAgentStateDiskFreeInodes.DeleteLabelValues(namespace, host)
 		hostAgentStateDiskReserveInodes.DeleteLabelValues(namespace, host)
@@ -131,6 +141,18 @@ func SetHostAgentStateDisk(namespace, host string, d HostAgentStateDisk) {
 	}
 	hostAgentStateDiskFreeInodes.WithLabelValues(namespace, host).Set(float64(d.FreeInodes))
 	hostAgentStateDiskReserveInodes.WithLabelValues(namespace, host).Set(float64(d.ReserveInodes))
+}
+
+// SetHostAgentStateDiskNotMeasured publishes that the ready agent of the Host
+// namespace/host cannot measure its state filesystem: its numbers are not
+// known, so their series are removed.
+func SetHostAgentStateDiskNotMeasured(namespace, host string) {
+	for _, g := range hostAgentStateDiskGauges {
+		if g != hostAgentStateDiskNotMeasured {
+			g.DeleteLabelValues(namespace, host)
+		}
+	}
+	hostAgentStateDiskNotMeasured.WithLabelValues(namespace, host).Set(1)
 }
 
 // DeleteHostAgentStateDisk removes the state filesystem series of the Host

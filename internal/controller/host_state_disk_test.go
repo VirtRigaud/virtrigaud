@@ -71,7 +71,8 @@ func newDiskFixture(t *testing.T, live *uint64, disk **providerv1.StateDisk) *in
 func diskEvents(f *invFixture) []string {
 	var out []string
 	for _, e := range drainEvents(f.events) {
-		if strings.Contains(e, " "+reasonStateDiskNearlyLow+" ") || strings.Contains(e, " "+reasonStateDiskLow+" ") {
+		if strings.Contains(e, " "+reasonStateDiskNearlyLow+" ") || strings.Contains(e, " "+reasonStateDiskLow+" ") ||
+			strings.Contains(e, " "+reasonStateDiskNotMeasured+" ") {
 			out = append(out, e)
 		}
 	}
@@ -83,7 +84,7 @@ func diskEvents(f *invFixture) []string {
 func diskGauges(t *testing.T) map[string]float64 {
 	t.Helper()
 	out := map[string]float64{}
-	for _, name := range []string{"free_bytes", "reserve_bytes", "free_inodes", "reserve_inodes", "refusing"} {
+	for _, name := range []string{"free_bytes", "reserve_bytes", "free_inodes", "reserve_inodes", "refusing", "not_measured"} {
 		if v, ok := gaugeValue(t, "virtrigaud_host_agent_state_disk_"+name, map[string]string{"namespace": clusteredNS, "host": "host-alpha"}); ok {
 			out[name] = v
 		}
@@ -120,7 +121,7 @@ func TestHostStateDisk_Transitions(t *testing.T) {
 		{"cleared", diskReport(5*r, 5000, false), metav1.ConditionFalse, reasonStateDiskOK, false},
 		{"few inodes", diskReport(100*r, 39, false), metav1.ConditionTrue, reasonStateDiskNearlyLow, true},
 		{"too few inodes", diskReport(100*r, 9, true), metav1.ConditionTrue, reasonStateDiskLow, true},
-		{"not measured", diskReportNotMeasured(), metav1.ConditionUnknown, reasonStateDiskNotMeasured, false},
+		{"not measured", diskReportNotMeasured(), metav1.ConditionUnknown, reasonStateDiskNotMeasured, true},
 		{"measured again", diskReport(100*r, 5000, false), metav1.ConditionFalse, reasonStateDiskOK, false},
 		{"low at once", diskReport(0, 5000, true), metav1.ConditionTrue, reasonStateDiskLow, true},
 	} {
@@ -134,7 +135,7 @@ func TestHostStateDisk_Transitions(t *testing.T) {
 			assert.Contains(t, c.Message, "neither a compaction nor a re-key gives disk space back", s.name)
 			assert.Contains(t, c.Message, stateDiskDoc, s.name)
 		case metav1.ConditionUnknown:
-			assert.Contains(t, c.Message, "accepts no new operation", s.name)
+			assert.Equal(t, stateDiskFailedMessage, c.Message, s.name)
 		}
 		ev := diskEvents(f)
 		if !s.event {
@@ -218,7 +219,7 @@ func TestHostStateDisk_NeverAnOldOK(t *testing.T) {
 			live, disk := uint64(10), diskReport(1<<39, 5000, false)
 			f := newDiskFixture(t, &live, &disk)
 			requireCond(t, f.reconcile(t), HostConditionAgentStateDiskPressure, metav1.ConditionFalse, reasonStateDiskOK)
-			require.Len(t, diskGauges(t), 5)
+			require.Len(t, diskGauges(t), 6)
 			tc.edit(f, &disk)
 			f.clock.advance(time.Second)
 			requireCond(t, f.reconcile(t), HostConditionAgentStateDiskPressure, metav1.ConditionUnknown, tc.reason)
@@ -272,12 +273,87 @@ func TestHostStateDisk_Removed(t *testing.T) {
 	}
 	t.Run("the Host is gone", func(t *testing.T) {
 		metrics.SetHostAgentStateDisk(clusteredNS, "host-alpha", metrics.HostAgentStateDisk{InodesLimited: true})
-		require.Len(t, diskGauges(t), 5)
+		require.Len(t, diskGauges(t), 6)
 		r := newHostReconciler(coverageTestScheme(t), &stubResolver{provider: &stubProvider{}})
 		_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: clusteredNS, Name: "host-alpha"}})
 		require.NoError(t, err)
 		assert.Empty(t, diskGauges(t))
 	})
+}
+
+// A ready agent that cannot measure its state filesystem refuses every new
+// operation: one Warning event tells it, and the not_measured gauge, which an
+// alert rests on, is 1 while it lasts. It takes over from a low state
+// filesystem, whose own gauges and alert end with the measurement.
+func TestHostStateDisk_MeasurementFails(t *testing.T) {
+	live, disk := uint64(10), diskReport(0, 5000, true)
+	f := newDiskFixture(t, &live, &disk)
+	f.reconcile(t)
+	require.Len(t, diskEvents(f), 1)
+	step := func(d *providerv1.StateDisk, after time.Duration) []string {
+		t.Helper()
+		disk = d
+		f.clock.advance(after)
+		f.reconcile(t)
+		return diskEvents(f)
+	}
+	ev := step(diskReportNotMeasured(), time.Second)
+	require.Len(t, ev, 1)
+	assert.Equal(t, corev1.EventTypeWarning+" "+reasonStateDiskNotMeasured+" "+stateDiskFailedMessage, ev[0])
+	assert.Equal(t, map[string]float64{"not_measured": 1}, diskGauges(t))
+	assert.Empty(t, step(diskReportNotMeasured(), time.Second), "it lasts")
+
+	// It fails on and off: nothing is told again within the hour, neither
+	// the failure nor the low free space it interrupts.
+	for range 5 {
+		assert.Empty(t, step(diskReport(0, 5000, true), time.Minute))
+		assert.Equal(t, 0.0, diskGauges(t)["not_measured"])
+		assert.Equal(t, 1.0, diskGauges(t)["refusing"])
+		assert.Empty(t, step(diskReportNotMeasured(), time.Minute))
+	}
+	// Space is measured as fine in between: a failure is told once an hour.
+	assert.Empty(t, step(diskReport(1<<39, 5000, false), time.Minute))
+	assert.Empty(t, step(diskReportNotMeasured(), time.Minute))
+	step(diskReport(1<<39, 5000, false), time.Minute)
+	assert.Len(t, step(diskReportNotMeasured(), stateDiskEventEvery), 1)
+
+	// No verified answer: the gauge goes, as the others do.
+	f.signed.hostErr = contracts.NewRetryableError("getHostInfo: connection refused", nil)
+	assert.Empty(t, step(disk, time.Second))
+	assert.Empty(t, diskGauges(t))
+}
+
+// Not measured by an agent that takes no operation anyway (quarantined, not
+// ready, a release build, which measures neither) raises neither the event nor
+// the gauge; once such an agent is ready and still cannot measure, both come.
+func TestHostStateDisk_NotMeasuredWithoutFailure(t *testing.T) {
+	for name, edit := range map[string]func(f *invFixture){
+		"quarantined": func(f *invFixture) { f.signed.host.state = providerv1.AgentState_AGENT_STATE_QUARANTINED },
+		"not ready":   func(f *invFixture) { f.signed.host.state = providerv1.AgentState_AGENT_STATE_UNATTESTED },
+		"release build": func(f *invFixture) {
+			f.signed.storeCapacity = func() *providerv1.StoreCapacity {
+				return &providerv1.StoreCapacity{Level: providerv1.StoreLevel_STORE_LEVEL_NOT_MEASURED}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live, disk := uint64(10), diskReportNotMeasured()
+			f := newDiskFixture(t, &live, &disk)
+			measured := f.signed.storeCapacity
+			edit(f)
+			c := requireCond(t, f.reconcile(t), HostConditionAgentStateDiskPressure, metav1.ConditionUnknown, reasonStateDiskNotMeasured)
+			assert.Contains(t, c.Message, "accepts no new operation")
+			assert.NotEqual(t, stateDiskFailedMessage, c.Message)
+			assert.Empty(t, diskEvents(f))
+			assert.Empty(t, diskGauges(t))
+
+			f.signed.host.state, f.signed.storeCapacity = providerv1.AgentState_AGENT_STATE_READY, measured
+			f.clock.advance(time.Second)
+			f.reconcile(t)
+			assert.Len(t, diskEvents(f), 1)
+			assert.Equal(t, map[string]float64{"not_measured": 1}, diskGauges(t))
+		})
+	}
 }
 
 // The gauges carry the last measured report; a filesystem without a fixed
@@ -287,14 +363,14 @@ func TestHostStateDisk_Gauges(t *testing.T) {
 	f := newDiskFixture(t, &live, &disk)
 	f.reconcile(t)
 	assert.Equal(t, map[string]float64{"free_bytes": testReserveBytes + 5, "reserve_bytes": testReserveBytes, "free_inodes": 5000,
-		"reserve_inodes": testReserveInodes, "refusing": 1}, diskGauges(t))
+		"reserve_inodes": testReserveInodes, "refusing": 1, "not_measured": 0}, diskGauges(t))
 	disk = diskReport(1<<30, 0, false)
 	disk.TotalInodes = 0
 	disk.Level = providerv1.StateDiskLevel_STATE_DISK_LEVEL_OK
 	f.clock.advance(time.Second)
 	c := requireCond(t, f.reconcile(t), HostConditionAgentStateDiskPressure, metav1.ConditionFalse, reasonStateDiskOK)
 	assert.Contains(t, c.Message, "no fixed number of inodes")
-	assert.Equal(t, map[string]float64{"free_bytes": 1 << 30, "reserve_bytes": testReserveBytes, "refusing": 0}, diskGauges(t))
+	assert.Equal(t, map[string]float64{"free_bytes": 1 << 30, "reserve_bytes": testReserveBytes, "refusing": 0, "not_measured": 0}, diskGauges(t))
 }
 
 // The condition's name and reasons are what alerts and scripts match on.

@@ -127,6 +127,16 @@ spec:
             summary: {{ `Agent state filesystem low on Host {{ $labels.namespace }}/{{ $labels.host }}` | quote }}
             description: {{ `The agent refuses every new operation on this host, Delete included (STATE_DISK_LOW, definitely not performed), until twice its reserve is free on the filesystem of its state directory; its VMs keep running as they are. Do not force-delete or orphan a VM whose Delete is refused: its guest keeps running. The series go while heartbeats get no verified answer, which resolves this alert although space may still be low: the Host condition AgentStateDiskPressure stays True until a verified answer lifts it. Free or add space on that filesystem; neither a compaction nor a re-key gives disk space back (docs/per-host-agent-development.md#free-space-on-the-state-filesystem).` | quote }}
 
+        - alert: VirtRigaudHostAgentStateDiskNotMeasured
+          expr: |-
+            max by (namespace, host) (virtrigaud_host_agent_state_disk_not_measured) == 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: {{ `Agent state filesystem not measured on Host {{ $labels.namespace }}/{{ $labels.host }}` | quote }}
+            description: {{ `The agent cannot measure the free space of its state directory's filesystem and refuses every new operation on this host, Delete included (STATE_DISK_LOW, definitely not performed), until it can; its VMs keep running as they are. Space may be low as well: this replaces VirtRigaudHostAgentStateDiskLow, which needs a measurement. Do not force-delete or orphan a VM whose Delete is refused: its guest keeps running. The agent's log on the host names the error (docs/per-host-agent-development.md#free-space-on-the-state-filesystem).` | quote }}
+
         - alert: VirtRigaudHostAgentStateDiskNearlyLow
           expr: |-
             (
