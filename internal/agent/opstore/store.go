@@ -421,6 +421,9 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	if opts.Fencing {
 		jo = fencingJournalOptions(jo)
 	}
+	// What the store remembers of itself once it can no longer be read
+	// (AnswerHostView).
+	jo.Summary = func(tx *journal.Tx) (any, error) { return fullHostViewTx(tx, 0, opts.Fencing) }
 	j, err := journal.Open(ctx, jo)
 	if err != nil {
 		return nil, fmt.Errorf("open operation store: %w", err)

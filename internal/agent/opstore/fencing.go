@@ -352,6 +352,12 @@ func (s *Store) readFencing(tx *journal.Tx, id []byte) (*pb.FencingState, error)
 	if !s.opts.Fencing {
 		return nil, nil
 	}
+	return readFencingTx(tx, id)
+}
+
+// readFencingTx reads the fencing state of enrolment id in tx; nil when it
+// has none.
+func readFencingTx(tx *journal.Tx, id []byte) (*pb.FencingState, error) {
 	m := &pb.FencingState{}
 	ok, err := get(tx, bucketFencing, id, m)
 	if err != nil || !ok {

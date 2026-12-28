@@ -47,6 +47,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/none"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck/hostchecktest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/systemd"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
@@ -180,6 +181,9 @@ type host struct {
 	// and size threshold when set.
 	compactEvery  time.Duration
 	maxStoreBytes int64
+	// journalFS, when set, replaces the file system of the journal's files
+	// other than the store itself.
+	journalFS journal.FS
 	// noAttest leaves a development build awaiting its attestation: the
 	// harness does not attest it when it starts awaiting.
 	noAttest bool
@@ -301,7 +305,7 @@ func (h *host) start() *running {
 		Config: h.cfg, Probe: h.probe, UID: &uid, Executor: h.exec, DevEnrolment: h.dev, Notifier: h.notes,
 		Log: h.logs.logger(), Version: "test", Listener: lis, TrustDir: h.trustDir, TrustFileOwner: &uid, Hooks: hooks, ObserveEvery: 20 * time.Millisecond,
 		SignerUID: &signerUID, AllowSignerSameUser: !h.refuseSameUser, InventoryRoot: h.invRoot, Floor: daemon.FloorSources{Wall: wall{off: &h.wallOff}, Boot: h.boot, BootID: bootID{}, TimeNS: timeNS{}},
-		CompactEvery: h.compactEvery, MaxStoreBytes: h.maxStoreBytes,
+		CompactEvery: h.compactEvery, MaxStoreBytes: h.maxStoreBytes, JournalFS: h.journalFS,
 	}
 	if h.nowOff.Load() != 0 {
 		opts.Now = func() time.Time { return time.Now().Add(time.Duration(h.nowOff.Load())) }

@@ -640,6 +640,9 @@ func answerContext(h Host) (*providerv1.AnswerContext, error) {
 	if h.View.Position.Seq == 0 || h.View.Position.StoreID == ([16]byte{}) {
 		return nil, fmt.Errorf("%w: the store has no chain position", ErrNoAnswer)
 	}
+	if h.View.Lost != "" && h.State != providerv1.AgentState_AGENT_STATE_QUARANTINED && !guard.Off(guard.LostViewQuarantined) {
+		return nil, fmt.Errorf("%w: a view of a lost store in state %v", ErrSign, h.State)
+	}
 	switch h.State {
 	case providerv1.AgentState_AGENT_STATE_QUARANTINED:
 		if !slices.Contains(lostReasons, journal.LostReason(h.StateReason)) && !journal.IsLedgerReason(journal.LostReason(h.StateReason)) {

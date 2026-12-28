@@ -77,8 +77,13 @@ limitations under the License.
 //     build refuses every mutation (Unimplemented).
 //
 // A quarantined store also notifies READY=1, with the quarantine in STATUS=,
-// so that systemd keeps the agent running to answer reads instead of
-// restarting it.
+// so that systemd keeps the agent running instead of restarting it. A store
+// that is lost while the agent runs is shown in STATUS= within one
+// Options.ObserveEvery. The agent then answers reads from the store where it can
+// still be read. After a failed write it cannot: the host's signed answers
+// about itself say QUARANTINED at the last position the store acknowledged, and
+// a question about an operation or a VM, or an authority grant, gets no signed
+// answer until a restart.
 //
 // # Scrub
 //
@@ -589,6 +594,11 @@ func (a *agentState) HostView(ctx context.Context, continuitySeq uint64) (opstor
 	return a.store.HostView(ctx, continuitySeq)
 }
 
+// AnswerHostView implements server.Agent.
+func (a *agentState) AnswerHostView(ctx context.Context, continuitySeq uint64) (opstore.HostView, error) {
+	return a.store.AnswerHostView(ctx, continuitySeq)
+}
+
 // TrustState implements server.Agent. A store that is ready and recovered
 // reports READY only while nothing keeps the host from running operations
 // (UnattestedCause); otherwise it reports UNATTESTED. The signed answer
@@ -1092,6 +1102,13 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	// Steps 6 to 8: at once in a release build, or for a store that cannot
 	// be attested (quarantined at open); after the first attestation in a
 	// development build.
+	// shown is the trust state the main loop last put in the service status;
+	// only this goroutine uses it.
+	shown := ""
+	showStatus := func(suffix string) error {
+		shown = trustStatus(agent)
+		return d.notifier.Notify(systemd.NotifyReady + "\nSTATUS=" + shown + suffix)
+	}
 	startUp := func() {
 		if config.DevBuild {
 			_ = d.notifier.Notify(statusRecovering)
@@ -1103,7 +1120,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		}
 		if ctx.Err() == nil {
 			state, reason := agent.TrustState()
-			if err := d.notifier.Notify(systemd.NotifyReady + "\nSTATUS=" + trustStatus(agent)); err != nil {
+			if err := showStatus(""); err != nil {
 				d.log.Error(err, "notify systemd")
 			}
 			d.log.Info("started", "state", state.String(), "reason", reason)
@@ -1130,7 +1147,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 
 	// The cause that keeps a ready host from running operations (an incomplete
 	// freeze, the clock floor's state) is logged when it appears or goes, and
-	// shown in the service status.
+	// shown in the service status like the rest of the trust state.
 	var staleSaves staleSaveWatch
 	lastCause := agent.UnattestedCause()
 	if lastCause != "" {
@@ -1172,10 +1189,10 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 			if err := d.renewal.exclusive(func() error { return d.reload(ctx, st) }); err != nil {
 				reason := reloadRefusalReason(err)
 				d.log.Error(err, "reload refused; the running credentials stay in use", "reason", reason)
-				_ = d.notifier.Notify(systemd.NotifyReady + "\nSTATUS=" + trustStatus(agent) + "; reload refused: " + reason)
+				_ = showStatus("; reload refused: " + reason)
 			} else {
 				d.log.Info("credentials reloaded")
-				_ = d.notifier.Notify(systemd.NotifyReady + "\nSTATUS=" + trustStatus(agent) + "; credentials reloaded")
+				_ = showStatus("; credentials reloaded")
 			}
 		case <-ticker.C:
 			// The summary of a flood of non-stored audit events whose
@@ -1201,15 +1218,19 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 				startUp()
 			}
 			if c := agent.UnattestedCause(); c != lastCause {
-				if c != "" {
+				js, _ := st.Journal().State()
+				switch {
+				case c != "":
 					d.log.Error(nil, "the host refuses operations", "cause", c)
-				} else {
+				case js != journal.StateLost: // a quarantine ends every cause and accepts nothing
 					d.log.Info("the host accepts operations again", "was", lastCause)
 				}
 				lastCause = c
-				if d.started.Load() {
-					_ = d.notifier.Notify(systemd.NotifyReady + "\nSTATUS=" + trustStatus(agent))
-				}
+			}
+			// The status follows the trust state: the cause above, and a
+			// quarantine, which has none (the store's event logged its reason).
+			if d.started.Load() && trustStatus(agent) != shown {
+				_ = showStatus("")
 			}
 		}
 	}

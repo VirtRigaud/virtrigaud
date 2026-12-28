@@ -77,9 +77,11 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/inventory"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/operation/grantverify"
 	agentv1 "github.com/projectbeskar/virtrigaud/proto/rpc/agent/v1"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -193,6 +195,10 @@ func tlsConfig(creds *CredentialStore, onHello func(net.Conn) error, onRefused f
 type Agent interface {
 	// HostView reads the store's view (opstore.Store.HostView).
 	HostView(ctx context.Context, continuitySeq uint64) (opstore.HostView, error)
+	// AnswerHostView returns the view an answer about the host itself is
+	// made from (opstore.Store.AnswerHostView): HostView, or, with Lost set,
+	// what a store that can no longer be read remembers.
+	AnswerHostView(ctx context.Context, continuitySeq uint64) (opstore.HostView, error)
 	// TrustState returns the agent's trust state and its reason
 	// (answer.StoreState).
 	TrustState() (providerv1.AgentState, string)
@@ -848,11 +854,10 @@ func (s *Server) attested() bool {
 // helloAnswer is hostAnswer for Hello, under the separate Hello answer limit.
 func (s *Server) helloAnswer(ctx context.Context, nonce []byte) *providerv1.SignedBlob {
 	return s.signAnswerUnder(ctx, s.hellos, nonce, 0, 0, func(h answer.Host) (proto.Message, error) {
-		view, err := s.opts.Agent.HostView(ctx, 0)
+		h, err := s.withHostView(ctx, h, 0)
 		if err != nil {
-			return nil, fmt.Errorf("the store cannot be read: %w", err)
+			return nil, err
 		}
-		h.View = view
 		return answer.HostAnswer(h)
 	})
 }
@@ -875,11 +880,10 @@ type hostAnswerAsks struct {
 // answer rate allows an answer (StorageSource: a snapshot, never a wait).
 func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, continuitySeq uint64, a hostAnswerAsks) *providerv1.SignedBlob {
 	return s.signAnswerUnder(ctx, s.answers, nonce, a.inventory, a.renewal, func(h answer.Host) (proto.Message, error) {
-		view, err := s.opts.Agent.HostView(ctx, continuitySeq)
+		h, err := s.withHostView(ctx, h, continuitySeq)
 		if err != nil {
-			return nil, fmt.Errorf("the store cannot be read: %w", err)
+			return nil, err
 		}
-		h.View = view
 		h.StoreCapacityRequested, h.StoreCapacity = a.storeCapacity, s.opts.Agent.StoreCapacity()
 		h.LedgerRequested = a.ledger
 		h.FencingRequested = a.fencing
@@ -895,8 +899,46 @@ func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, cont
 		if a.residue != 0 && s.opts.Residue != nil {
 			h.Residue = s.opts.Residue.ResidueReport(a.residue)
 		}
+		if h.View.Lost != "" && !guard.Off(guard.LostViewNoStoreReports) {
+			// These reports count the store's records, which can no longer
+			// be read: answered as by an agent that started on the lost store.
+			h.StoragePools, h.Residue = poolsNotReady(h.StoragePools), nil
+		}
 		return answer.HostAnswer(h)
 	})
+}
+
+// withHostView sets h's view for an answer about the host itself: a host answer
+// or a challenge answer. The trust state in h was read before the view: a store
+// lost in between gives a view that says so (opstore.HostView.Lost), and the
+// answer is then QUARANTINED with its reason, never the state read before.
+//
+// The answers to authority grants, and those about an operation or a VM, are
+// not made from such a view, and are left unsigned: a manager takes a signed
+// QUARANTINED there as proof about the request or the operation it asked
+// about, and a store that cannot be read proves nothing about either.
+func (s *Server) withHostView(ctx context.Context, h answer.Host, continuitySeq uint64) (answer.Host, error) {
+	view, err := s.opts.Agent.AnswerHostView(ctx, continuitySeq)
+	if err != nil {
+		return h, fmt.Errorf("the store cannot be read: %w", err)
+	}
+	h.View = view
+	if view.Lost != "" && !guard.Off(guard.LostViewQuarantined) {
+		h.State, h.StateReason = answer.StoreState(journal.StateLost, view.Lost, false)
+	}
+	return h, nil
+}
+
+// poolsNotReady is pools, by name and in order, each not ready (RECOVERING)
+// with nothing measured or counted: what an agent whose local storage is not
+// started reports.
+func poolsNotReady(pools []*providerv1.StoragePoolState) []*providerv1.StoragePoolState {
+	out := make([]*providerv1.StoragePoolState, 0, len(pools))
+	for _, p := range pools {
+		out = append(out, &providerv1.StoragePoolState{Name: p.GetName(),
+			State: providerv1.StoragePoolReadiness_STORAGE_POOL_READINESS_NOT_READY, Reason: hostidentity.StoragePoolRecovering})
+	}
+	return out
 }
 
 // storageState reads the storage state from Options.Storage; the zero state
