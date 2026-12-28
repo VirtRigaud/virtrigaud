@@ -1155,8 +1155,8 @@ message GetHostInfoRequest {
   uint32 renewal_version = 5;
   // store_capacity_version asks the host's per-host agent to put how full
   // its operation store is in the signed answer (HostAnswer.store_capacity):
-  // the highest version of StoreCapacity the caller implements (1), or 0 for
-  // none. Set only together with answer_nonce. No built-in provider reads
+  // the highest version of StoreCapacity the caller implements (1 or 2), or 0
+  // for none. Set only together with answer_nonce. No built-in provider reads
   // it. Additive and backward-compatible.
   uint32 store_capacity_version = 6;
   // ledger_version asks the host's per-host agent for its ledger state in

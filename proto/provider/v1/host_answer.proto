@@ -748,7 +748,8 @@ enum StoragePoolReadiness {
 // RESOURCE_EXHAUSTED, reason STORE_FULL, definitely not performed). The
 // sizes are those the agent's admission compares: the bytes of the store's
 // live pages (its size less its free pages), as of the store's last
-// committed transaction.
+// committed transaction. Version 2 adds the free space of the filesystem the
+// store is on (state_disk).
 message StoreCapacity {
   // live_bytes is the bytes the store's live pages use; 0 when level is
   // NOT_MEASURED.
@@ -768,6 +769,71 @@ message StoreCapacity {
   // this is at least n. A verifier refuses a version above requested_version
   // or above the highest version it implements.
   uint32 version = 5;
+  // state_disk is the free space of the filesystem that holds the agent's
+  // state directory. Introduced in version 2: set exactly when version is at
+  // least 2 (with level NOT_MEASURED when it was not measured), never in
+  // version 1. An agent whose agent_api_version is at least 13 implements
+  // version 2, so a verifier that asked for at least 2 refuses version 1
+  // from it. Additive.
+  StateDisk state_disk = 6;
+}
+
+// StateDisk is one measurement of the filesystem that holds a per-host
+// agent's state directory, made when the answer was, with the reserve and
+// the level the agent's admission of new operations uses. It is another
+// measure than the store's size threshold (StoreCapacity.level): that one
+// counts the live pages inside the store file, this one what the filesystem
+// has left. For operators only: no decision may rest on it. It never carries
+// a path or a device name.
+//
+// Rules a verifier checks: with level NOT_MEASURED every other field is 0.
+// Otherwise total_bytes is not 0; free_bytes is at most total_bytes and
+// free_inodes at most total_inodes; reserve_bytes and reserve_inodes are
+// between 1 and 2^50; and level fits the numbers (StateDiskLevel).
+message StateDisk {
+  // free_bytes is what an unprivileged user can still write there.
+  uint64 free_bytes = 1;
+  // total_bytes is the size of the filesystem.
+  uint64 total_bytes = 2;
+  // reserve_bytes is the free space below which the agent refuses new
+  // operations.
+  uint64 reserve_bytes = 3;
+  // free_inodes is the number of free inodes; 0 when total_inodes is 0.
+  uint64 free_inodes = 4;
+  // total_inodes is the number of inodes of the filesystem; 0 when it has no
+  // fixed number, and its inodes are then not judged.
+  uint64 total_inodes = 5;
+  // reserve_inodes is the number of free inodes below which the agent
+  // refuses new operations.
+  uint64 reserve_inodes = 6;
+  // level is what the agent's admission makes of the measurement.
+  StateDiskLevel level = 7;
+}
+
+// StateDiskLevel is what an agent's admission makes of the free space of its
+// state filesystem. Bytes and inodes are judged alike, each against its own
+// reserve; inodes only when StateDisk.total_inodes is not 0. Once one of them
+// was below its reserve, new operations are refused until twice that reserve
+// is free again, so between the reserve and twice the reserve both
+// NEARLY_LOW and LOW are possible. The numbers settle the level everywhere
+// else: LOW when either is below its reserve; never LOW when both are at
+// twice their reserve or above; and of the other two, NEARLY_LOW when either
+// is below four times its reserve, otherwise OK.
+enum StateDiskLevel {
+  // STATE_DISK_LEVEL_UNSPECIFIED is never valid in an answer.
+  STATE_DISK_LEVEL_UNSPECIFIED = 0;
+  // STATE_DISK_LEVEL_OK: at least four times the reserve is free.
+  STATE_DISK_LEVEL_OK = 1;
+  // STATE_DISK_LEVEL_NEARLY_LOW: less than four times the reserve is free.
+  // New operations are still accepted.
+  STATE_DISK_LEVEL_NEARLY_LOW = 2;
+  // STATE_DISK_LEVEL_LOW: new operations are refused (STATE_DISK_LOW,
+  // definitely not performed); operations already accepted still complete.
+  STATE_DISK_LEVEL_LOW = 3;
+  // STATE_DISK_LEVEL_NOT_MEASURED: the free space was not measured, and the
+  // agent accepts no new operation: the measurement failed, or the store
+  // lost its persistence guarantee, or the build runs no operation.
+  STATE_DISK_LEVEL_NOT_MEASURED = 4;
 }
 
 // StoreLevel is how close a host's operation store is to its size
