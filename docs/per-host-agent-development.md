@@ -1646,10 +1646,12 @@ step. Do not mount another filesystem inside the state directory's `witness/`.
   (store_busy)". A VM that has been waiting for its deletion for two minutes shows
   `OperationStillExecuting` instead. Once the host has signed that it holds no record
   of the operation, and either the Host condition below shows that it refuses new
-  operations or the host signed `store_busy`, that message says that the host has
-  not taken the operation, names the likely cause, and warns against the two
-  annotations below instead of offering them. `store_busy` has other causes too, so
-  check the Host's conditions. The manager's log quotes the refusal of the operation.
+  operations or the host signed `store_busy`, that message says that the host had
+  not taken the operation when it last answered, gives the cause and what to do about
+  it, and warns against the two annotations below instead of offering them. For
+  `store_busy` alone, which has other causes too, it names the Host's conditions to
+  check. Once the host signs a record of the operation, or that its store is
+  quarantined, the message no longer says so. The manager's log quotes the refusal of the operation.
 - **Do not force-delete or orphan a VM in this state.** A refused Delete counts as
   sent, so `virtrigaud.io/force-delete=true` releases the VirtualMachine about 20
   minutes after that, and `virtrigaud.io/orphan-on-delete=true` at once. The host
@@ -1680,16 +1682,19 @@ and both can be `True` at once:
 | `OK` | `True`, reason `StateDiskNearlyLow` | after a `True` only: less than five times the reserve is free (the manager's hysteresis, so that free space near four times the reserve does not flap) |
 | `NEARLY_LOW` | `True`, reason `StateDiskNearlyLow` | less than four times the reserve is free (512 MiB or 65,536 inodes by default); new operations are still accepted |
 | `LOW` | `True`, reason `StateDiskLow` | the agent refuses new operations, until twice the reserve is free |
-| `NOT_MEASURED` | `Unknown`, reason `StateDiskNotMeasured` | the free space is not known and the agent accepts no new operation: the measurement failed, the store is quarantined, or the agent is a release build |
+| `NOT_MEASURED` by a ready agent that measures its store | `Unknown`, reason `StateDiskNotMeasured` | the measurement fails, and the agent refuses new operations until one succeeds; the agent's log names the error |
+| `NOT_MEASURED` otherwise | `Unknown`, reason `StateDiskNotMeasured` | the agent accepts no operation for another reason: its store is quarantined or not ready yet, or it is a release build. The message tells the two apart |
 
 The message gives the free space, the size and the reserve, in MiB and in inodes, and
 what to do; it never names a path. A `Warning` event with the condition's reason
-marks each rise in severity. The other rules are those of `AgentStorePressure`: a
+marks each rise in severity, and the start of a failing measurement. While the
+measurement fails on and off, the manager repeats each of these events at most once
+an hour. The other rules are those of `AgentStorePressure`: a
 heartbeat without a verified answer keeps a `True` and turns a `False` into
 `Unknown`, reason `StateDiskStale`; an answer of an older agent leaves the
 condition absent, or `Unknown`, reason `StateDiskNotReported`, once a report was
 seen; and the condition is removed in the same cases. The gauges
-`virtrigaud_host_agent_state_disk_*` and two alerts follow it
+`virtrigaud_host_agent_state_disk_*` and three alerts follow it
 ([Host state filesystem](clustered-observability.md#host-state-filesystem)).
 Nothing is scheduled, refused or released by this condition: the refusal is the
 agent's own.

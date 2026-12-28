@@ -579,7 +579,8 @@ of the filesystem that holds the agent's state directory, and sets a condition o
 `AgentStateDiskPressure`: `False/StateDiskOK`, `True/StateDiskNearlyLow` below four times the
 agent's reserve, `True/StateDiskLow` while the agent refuses new operations for it
 (`STATE_DISK_LOW`), and `Unknown/StateDiskNotMeasured` when it is not known and the agent
-accepts no new operation. The event, stale and removal rules are those above, with
+accepts no new operation. When a ready agent cannot measure it, a `Warning` event tells that
+too. The other event, stale and removal rules are those above, with
 `StateDiskNotReported` and `StateDiskStale`, and it gates nothing either. See
 [Free space on the state filesystem](per-host-agent-development.md#free-space-on-the-state-filesystem).
 
@@ -717,8 +718,9 @@ Ready if it is not (condition reasons only), and when a force-delete is honoured
 reason is used for an operation the host refused and never took. When the host has signed
 that it holds no record of it, and either its last verified report shows a full store or a
 state filesystem that is low or not measured, or it signed that it does not retire the
-operation (`store_busy`), the message says that the host has not taken it and why, and
-warns against a release instead of offering one. The message never rests on the refusal
+operation (`store_busy`), the message says that the host had not taken it when it last
+answered, why, and what to do, and warns against a release instead of offering one. It
+stops saying so once the host signs a record of the operation or a quarantine of its store. The message never rests on the refusal
 itself, which is not signed, and it changes nothing about when a VM is released. The ways
 out:
 

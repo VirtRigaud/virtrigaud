@@ -29,6 +29,7 @@ a uid.
 | `virtrigaud_host_agent_state_disk_free_inodes` | gauge | `namespace`, `host` | Free inodes of that filesystem, from the same answer. No series for a filesystem without a fixed number of inodes. |
 | `virtrigaud_host_agent_state_disk_reserve_inodes` | gauge | `namespace`, `host` | The number of free inodes below which the agent refuses new operations. Exists with the series above. |
 | `virtrigaud_host_agent_state_disk_refusing` | gauge | `namespace`, `host` | `1` while the agent refuses new operations for that filesystem, otherwise `0`. The agent refuses until twice its reserve is free again, so the other gauges alone do not tell. |
+| `virtrigaud_host_agent_state_disk_not_measured` | gauge | `namespace`, `host` | `1` while a ready agent cannot measure that filesystem, and refuses new operations for it; `0` while it measures it. While it is `1`, the other `state_disk` series of the Host do not exist. |
 | `virtrigaud_fencing_recovery_action_outcomes_total` | counter | `provider`, `action`, `outcome` | [FencingRecoveryRequests](per-host-agent-development.md) that reached a final phase, once per request when the phase becomes final: `outcome` is `Completed`, `Failed`, `Expired` or `Rejected`; `action` is the request's action (`operation_reinspect`, `operation_release`, `claim_release`, `placement_delete`, and so on). |
 | `virtrigaud_fencing_placement_delete_total` | counter | `provider`, `outcome` | The `placement_delete` requests of the metric above, on their own, by final phase. |
 | `virtrigaud_fencing_recovery_requests` | gauge | `provider`, `action`, `phase` | FencingRecoveryRequests that exist, by phase (`None` while a request has none yet). Requests in a final phase are kept by design, so the final-phase series only grow until an operator deletes requests. Computed at scrape time from the manager's cache. |
@@ -136,16 +137,18 @@ filesystem that holds each agent's state directory, the same report the Host
 condition `AgentStateDiskPressure` is set from. They exist only while the Host's
 last verified answer measured the filesystem, and go in the cases the store
 gauges above go in, so their alerts resolve too when the heartbeats stop getting
-verified answers: check the condition then. A failed measurement removes them as
-well, although the agent then refuses new operations: the condition says so
-(`Unknown`, reason `StateDiskNotMeasured`), and no alert does.
+verified answers: check the condition then. While a ready agent cannot measure the
+filesystem, it refuses new operations too: `virtrigaud_host_agent_state_disk_not_measured`
+is then `1` and is the only one left. An agent that takes no operation anyway
+(quarantined, not ready yet, or a release build) has no series at all.
 
-The same `PrometheusRule` has two alerts on them, in the group
+The same `PrometheusRule` has three alerts on them, in the group
 `virtrigaud.agent-state-disk.rules`:
 
 | Alert | Fires when | Severity |
 |-------|------------|----------|
 | `VirtRigaudHostAgentStateDiskLow` | the agent has refused new operations for low free space or inodes for 1 minute, a Delete included | critical |
+| `VirtRigaudHostAgentStateDiskNotMeasured` | a ready agent has not been able to measure the filesystem for 5 minutes, and refuses every new operation. It takes over from the alert above, which needs a measurement | critical |
 | `VirtRigaudHostAgentStateDiskNearlyLow` | less than four times the reserve has been free, in bytes or in inodes, for 15 minutes | warning |
 
 What to do is in
