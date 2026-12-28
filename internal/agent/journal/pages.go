@@ -23,8 +23,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"syscall"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 )
 
 // ErrPages reports a store file whose pages are not the trees of whole pages
@@ -61,22 +65,76 @@ const (
 	metaFreelist   = 32 // in the meta, behind the page's header
 	metaTxid       = 48
 	noFreelist     = math.MaxUint64
+	rootOwner      = 1 // in pageCheck.owner
 	freelistOwner  = math.MaxUint32
 	// maxPageDepth bounds the levels of one tree. bbolt's trees of this store
 	// have a handful.
 	maxPageDepth = 64
 )
 
-// errPageRead reports that the store file could not be read: the disk, not the
-// store, is at fault.
-var errPageRead = errors.New("the store file cannot be read")
+// ErrUnreadable reports that a file of the store could not be read: the disk,
+// not the store, is at fault. It says nothing about what is in the file.
+var ErrUnreadable = errors.New("a file of the store cannot be read from the disk")
+
+// A read that fails is tried again: an error that goes away says nothing.
+const (
+	pageReadTries = 3
+	pageReadPause = 50 * time.Millisecond
+)
+
+// StoreFileReader is implemented by an Options.FS that reads the store file's
+// pages itself: the check of the pages, before the store is opened, reads them
+// through the reader it returns for r, the store file. Tests use it for a disk
+// that fails.
+type StoreFileReader interface {
+	StoreFileReader(r io.ReaderAt) io.ReaderAt
+}
+
+// pageReader is the reader of the pages of the store file r.
+func pageReader(fsys FS, r io.ReaderAt) io.ReaderAt {
+	if o, ok := fsys.(StoreFileReader); ok {
+		r = o.StoreFileReader(r)
+	}
+	return retryReader{r}
+}
+
+// retryReader tries a read that fails again, a few times.
+type retryReader struct{ r io.ReaderAt }
+
+// ReadAt implements io.ReaderAt.
+func (r retryReader) ReadAt(p []byte, off int64) (n int, err error) {
+	for try := 1; ; try++ {
+		n, err = r.r.ReadAt(p, off)
+		if err == nil || errors.Is(err, io.EOF) || errors.Is(err, syscall.EISDIR) || try == pageReadTries {
+			return n, err
+		}
+		time.Sleep(pageReadPause)
+	}
+}
+
+// diskError reports whether err, of opening or reading a file, is the disk's:
+// not a file that is missing, is not one, or may not be opened, and not a limit
+// of this process.
+func diskError(err error) bool {
+	var no syscall.Errno
+	if !errors.As(err, &no) {
+		return false
+	}
+	switch no {
+	case syscall.ENOENT, syscall.ENOTDIR, syscall.EISDIR, syscall.ELOOP, syscall.EACCES, syscall.EPERM,
+		syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM, syscall.EINTR, syscall.EINVAL:
+		return false
+	}
+	return true
+}
 
 // bucketPages says what may be read of a bucket through bbolt.
 type bucketPages uint8
 
 const (
-	// pagesWhole: its pages are a tree of whole pages: every cursor ends, and
-	// finds each key that is there.
+	// pagesWhole: its pages are a tree of whole pages, none of them freed: every
+	// cursor ends, and finds each key that is in the tree. Whether a record is
+	// missing from it, only the live-state digest tells.
 	pagesWhole bucketPages = iota
 	// pagesHoled: as whole, but for pages that bbolt itself refuses to read
 	// (another page's id, or no page type): a cursor ends or panics there. A
@@ -127,18 +185,15 @@ type errHole struct{ error }
 
 // newPageCheck starts the check of the store file r of fileSize bytes, open in
 // tx, with the tree of the root bucket: it fills buckets. An error wraps
-// ErrPages (the root is damaged: nothing can be read) or errPageRead.
+// ErrPages (the root is damaged: nothing can be read) or ErrUnreadable.
 func newPageCheck(r io.ReaderAt, fileSize int64, tx *bolt.Tx) (*pageCheck, error) {
-	if testPageReader != nil {
-		r = testPageReader(r)
-	}
 	size := tx.DB().Info().PageSize
 	// The size comes from a meta page: one with a valid checksum can still
 	// claim any number of pages, and the product may overflow.
 	if size < pageHeaderSize+pageElemSize || tx.Size() < 0 || tx.Size() > fileSize {
 		return nil, fmt.Errorf("%w: %d bytes of %d-byte pages in a file of %d bytes", ErrPages, tx.Size(), size, fileSize)
 	}
-	c := &pageCheck{r: r, pageSize: uint64(size), tree: 1}
+	c := &pageCheck{r: r, pageSize: uint64(size), tree: rootOwner}
 	c.pages = uint64(tx.Size()) / c.pageSize // #nosec G115 -- between 0 and the file's size
 	c.owner = make([]uint32, c.pages)
 	err := c.walk(uint64(tx.Cursor().Bucket().Root()), 0, nil, nil)
@@ -151,13 +206,9 @@ func newPageCheck(r io.ReaderAt, fileSize int64, tx *bolt.Tx) (*pageCheck, error
 	return c, nil
 }
 
-// testPageReader, when set by a test of this package, wraps the reader of the
-// store file's pages.
-var testPageReader func(io.ReaderAt) io.ReaderAt
-
 // pageError wraps the error of a walk in ErrPages, unless the disk failed.
 func pageError(err error) error {
-	if errors.Is(err, errPageRead) {
+	if errors.Is(err, ErrUnreadable) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrPages, err)
@@ -179,7 +230,7 @@ func (c *pageCheck) bucket(i int) error {
 		err = c.walk(b.root, 0, nil, nil)
 	}
 	switch {
-	case errors.Is(err, errPageRead):
+	case errors.Is(err, ErrUnreadable):
 		return err
 	case err != nil:
 		b.damaged(pagesUnsafe, err)
@@ -236,7 +287,7 @@ func (c *pageCheck) read(id, pages uint64, level int) ([]byte, error) {
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return nil, fmt.Errorf("page %d is cut off", id)
 	case err != nil:
-		return nil, fmt.Errorf("%w: page %d: %w", errPageRead, id, err)
+		return nil, fmt.Errorf("%w: page %d: %w", ErrUnreadable, id, err)
 	}
 	return b, nil
 }
@@ -350,7 +401,7 @@ func (c *pageCheck) leaf(p []byte, id uint64, lo, hi []byte) error {
 		if e.flags != 0 && e.flags != elemBucket {
 			return fmt.Errorf("page %d, element %d has the flags %#x", id, i, e.flags)
 		}
-		if c.tree != 1 || e.flags != elemBucket {
+		if c.tree != rootOwner || e.flags != elemBucket {
 			continue
 		}
 		if len(e.value) < bucketHeader || binary.NativeEndian.Uint64(e.value) == 0 && len(e.value) < bucketHeader+pageHeaderSize {
@@ -367,9 +418,16 @@ func (c *pageCheck) leaf(p []byte, id uint64, lo, hi []byte) error {
 
 // freelist checks the free list that a writable bbolt handle on the state of tx
 // would load, once every bucket was walked: a damaged count makes bbolt
-// allocate without limit, which no recover ends, and a listed page that is in
-// use would be overwritten. The meta page names its page; bbolt keeps that
-// from its API.
+// allocate without limit, which no recover ends. The meta page names its page;
+// bbolt keeps that from its API.
+//
+// The free list also says which trees are current. bbolt never frees a page
+// that is in use, so a tree with a page on the list is a whole tree of an
+// earlier state, or one of the two is damaged: its bucket is marked unsafe,
+// for it would answer "absent" for every record since. When the page is the
+// root's, and when the list is not whole itself and so proves nothing of any
+// tree, freelist returns an error: nothing of the store may be read then. Such
+// an error wraps ErrPages, or ErrUnreadable for a disk that cannot be read.
 func (c *pageCheck) freelist(tx *bolt.Tx) error {
 	txid := uint64(tx.ID()) // #nosec G115 -- as bbolt counts
 	m, err := c.read(txid%2, 1, 0)
@@ -382,7 +440,7 @@ func (c *pageCheck) freelist(tx *bolt.Tx) error {
 	}
 	id := binary.NativeEndian.Uint64(m[metaFreelist:])
 	if id == noFreelist {
-		return nil // bbolt then finds the free pages by walking the trees
+		return fmt.Errorf("%w: the store has no free list, which this agent always writes", ErrPages)
 	}
 	c.tree = freelistOwner
 	p, err := c.load(id, 0)
@@ -403,13 +461,25 @@ func (c *pageCheck) freelist(tx *bolt.Tx) error {
 	if count > uint64(len(p)/8) { // #nosec G115 -- positive
 		return bad("has no room for its entries")
 	}
-	last := uint64(firstTreePage - 1)
+	last, root := uint64(firstTreePage-1), uint64(0)
 	for ; count > 0; p, count = p[8:], count-1 {
 		free := binary.NativeEndian.Uint64(p)
-		if free <= last || free >= c.pages || c.owner[free] != 0 {
-			return bad(fmt.Sprintf("names page %d, which is out of order or in use", free))
+		if free <= last || free >= c.pages {
+			return bad(fmt.Sprintf("names page %d, which is out of order", free))
 		}
 		last = free
+		switch by := c.owner[free]; {
+		case by == 0 || guard.Off(guard.StaleTreesFound):
+		case by == freelistOwner:
+			return bad("names its own page")
+		case by == rootOwner:
+			root = free
+		default:
+			c.buckets[by-2].damaged(pagesUnsafe, fmt.Errorf("page %d is not in use: the tree is an older one", free))
+		}
+	}
+	if root != 0 {
+		return fmt.Errorf("%w: page %d of the root is not in use: the tree is an older one", ErrPages, root)
 	}
 	return nil
 }

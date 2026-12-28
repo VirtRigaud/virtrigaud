@@ -125,9 +125,20 @@ limitations under the License.
 //     or allocates without limit, which no recover ends. A file that is not
 //     whole is lost{journal_corrupt}: it is not opened for writing, the loss is
 //     recorded beside it only, and reads are served from the buckets that are
-//     whole while the journal's own buckets and Options.HostBuckets are. A store
-//     of a newer agent is refused before its other buckets are looked at; a disk
-//     that cannot be read refuses the open and records nothing.
+//     whole while the journal's own buckets and Options.HostBuckets are, and
+//     while the position in the file is the anchor log's. A tree with a page on
+//     the free list is an older one, and not whole; a free list that is damaged
+//     itself vouches for no tree, and nothing is read. Whole does not mean
+//     complete: a record that is missing from a whole tree is found by the
+//     live-state digest only, and the lost store then still reads it as absent.
+//     A store of a newer agent is refused before its other buckets are looked
+//     at.
+//   - A disk that fails to read a file of the store, three times in a row, says
+//     nothing about the store. With a quarantine record in the marker file or
+//     the anchor log the store opens lost with that reason and its database
+//     closed; without one the open is refused (ErrUnreadable) and nothing is
+//     recorded. Only a block that fails later, on bbolt's mapping, is still
+//     taken for a corrupt store (below).
 //   - bbolt is never opened without fsync; a corrupt store surfaces as
 //     journal_corrupt, never as a panic of the caller. A memory fault on
 //     bbolt's mapping (unreadable blocks, a truncated file) is turned into such

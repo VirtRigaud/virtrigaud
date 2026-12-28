@@ -216,7 +216,7 @@ func (e *env) checkSetAside(archive string, want map[string]string) {
 	if err := e.start(e.o.Staged); err != nil {
 		t.Errorf("start with the new certificate: %v", err)
 	}
-	st, err := journal.Inspect(e.dir, nil)
+	st, err := journal.Inspect(nil, e.dir, nil)
 	if err != nil || st.Quarantined || !st.StoreRead {
 		t.Errorf("the fresh store: %+v %v", st, err)
 	}
@@ -721,28 +721,28 @@ func TestSetAsideNeverReplacesInTheArchive(t *testing.T) {
 func TestCheckInstall(t *testing.T) {
 	e := newEnv(t)
 	uid := e.o.UID
-	must(t, CheckInstall(e.dir, uid))
+	must(t, CheckInstall(nil, e.dir, uid))
 	e.withStore(func(st *opstore.Store) {
-		must(t, CheckInstall(e.dir, uid))
+		must(t, CheckInstall(nil, e.dir, uid))
 		st.Journal().Quarantine(journal.LostRolledBack, "test")
-		if err := CheckInstall(e.dir, uid); !errors.Is(err, ErrQuarantined) || !strings.Contains(err.Error(), Command) {
+		if err := CheckInstall(nil, e.dir, uid); !errors.Is(err, ErrQuarantined) || !strings.Contains(err.Error(), Command) {
 			t.Errorf("a quarantine of a running agent: %v", err)
 		}
 	})
-	if err := CheckInstall(e.dir, uid); !errors.Is(err, ErrQuarantined) {
+	if err := CheckInstall(nil, e.dir, uid); !errors.Is(err, ErrQuarantined) {
 		t.Errorf("a quarantined store: %v", err)
 	}
 	if crashed, err := runCrashing(e.o, &faultFS{at: 18}); !crashed {
 		t.Fatal(err)
 	}
-	if err := CheckInstall(e.dir, uid); !errors.Is(err, ErrIncomplete) {
+	if err := CheckInstall(nil, e.dir, uid); !errors.Is(err, ErrIncomplete) {
 		t.Errorf("half set aside: %v", err)
 	}
 	if _, err := Run(e.o); err != nil {
 		t.Fatal(err)
 	}
-	must(t, CheckInstall(e.dir, uid))
-	must(t, CheckInstall(t.TempDir(), uid))
+	must(t, CheckInstall(nil, e.dir, uid))
+	must(t, CheckInstall(nil, t.TempDir(), uid))
 }
 
 func TestInStateDir(t *testing.T) {

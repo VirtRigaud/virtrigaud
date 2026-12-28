@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -59,7 +58,7 @@ func lostCorrupt(t *testing.T, s *journal.Store, dir string) {
 	if b, err := os.ReadFile(filepath.Join(dir, journal.QuarantineFile)); err != nil || string(b) != string(journal.LostJournalCorrupt) {
 		t.Errorf("the quarantine file: %q %v", b, err)
 	}
-	if st, err := journal.Inspect(dir, nil); err != nil || !st.Quarantined || st.Reason != journal.LostJournalCorrupt {
+	if st, err := journal.Inspect(nil, dir, nil); err != nil || !st.Quarantined || st.Reason != journal.LostJournalCorrupt {
 		t.Errorf("beside the store: %+v %v", st, err)
 	}
 }
@@ -171,7 +170,8 @@ func freeListPage(b []byte, size uint64) uint64 {
 }
 
 // TestOpen_DamagedFreeList: a damaged free list is found before the writable
-// open loads it; every bucket is still read.
+// open loads it. It no longer tells which trees are current, so nothing of the
+// store is read.
 func TestOpen_DamagedFreeList(t *testing.T) {
 	if !journaltest.InChild(t, 2*time.Minute) {
 		return
@@ -215,11 +215,8 @@ func TestOpen_DamagedFreeList(t *testing.T) {
 			s := openPaged(t, dir)
 			defer func() { _ = s.Close() }()
 			lostCorrupt(t, s, dir)
-			n := 0
-			if err := s.View(context.Background(), func(tx *journal.Tx) error {
-				return tx.ForEach("a", nil, func(_, _ []byte) error { n++; return nil })
-			}); err != nil || n != 5000 {
-				t.Errorf("%d records, %v", n, err)
+			if err := s.View(context.Background(), func(*journal.Tx) error { return nil }); !errors.Is(err, journal.ErrLost) {
+				t.Errorf("a read: %v", err)
 			}
 		})
 	}
@@ -319,32 +316,140 @@ func TestOpen_NewerAgentsStoreKeepsItsRefusal(t *testing.T) {
 	}
 }
 
-// failingReader fails every read behind the first pages.
-type failingReader struct{ r io.ReaderAt }
-
-func (f failingReader) ReadAt(p []byte, off int64) (int, error) {
-	if off >= 4*int64(os.Getpagesize()) {
-		return 0, &os.PathError{Op: "read", Path: journal.StoreFile, Err: syscall.EIO}
+// TestOpen_UnreadablePage: a page that the disk fails to read says nothing
+// about the store. A store with a quarantine record is lost with its reason; one
+// without is refused, and nothing is recorded, until the disk reads again. An
+// error that goes away at once is not noticed.
+func TestOpen_UnreadablePage(t *testing.T) {
+	open := func(dir string, d *journaltest.FailingDisk) (*journal.Store, error) {
+		return journal.Open(context.Background(), journal.Options{Dir: dir, Buckets: []string{"a", "b"}, FS: d})
 	}
-	return f.r.ReadAt(p, off)
+	for _, page := range []int64{0, 1, 5, 40} {
+		t.Run(fmt.Sprintf("page %d", page), func(t *testing.T) {
+			dir := pagedStore(t, 3000, 200)
+			d := &journaltest.FailingDisk{Page: page}
+
+			d.Fails.Store(2) // transient
+			s, err := open(dir, d)
+			if err != nil {
+				t.Fatalf("an error that goes away: %v", err)
+			}
+			if st, why := s.State(); st != journal.StateUnattested {
+				t.Fatalf("an error that goes away: %v (%s)", st, why)
+			}
+			_ = s.Close()
+
+			d.Fails.Store(-1)
+			before, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := open(dir, d); !errors.Is(err, journal.ErrUnreadable) || !errors.Is(err, syscall.EIO) {
+				t.Fatalf("Open on a failing disk: %v", err)
+			}
+			if after, err := os.ReadDir(dir); err != nil || len(after) != len(before) {
+				t.Errorf("the refused open left %v", after)
+			}
+			st, err := journal.Inspect(d, dir, nil)
+			if err != nil || st.Quarantined || !errors.Is(st.Unreadable, journal.ErrUnreadable) || errors.Is(st.StoreErr, journal.ErrPages) {
+				t.Errorf("the offline look on a failing disk: %+v %v", st, err)
+			}
+
+			d.Fails.Store(0) // the disk reads again
+			if s, err = open(dir, d); err != nil {
+				t.Fatal(err)
+			}
+			if st, why := s.State(); st != journal.StateUnattested {
+				t.Fatalf("the next open: %v (%s)", st, why)
+			}
+			s.Quarantine(journal.LostRolledBack, "test")
+			_ = s.Close()
+
+			d.Fails.Store(-1)
+			for _, remove := range []string{"", journal.QuarantineFile} { // the anchor log's record alone will do
+				if remove != "" {
+					if err := os.Remove(filepath.Join(dir, remove)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if s, err = open(dir, d); err != nil {
+					t.Fatalf("a quarantined store on a failing disk (without %q): %v", remove, err)
+				}
+				if st, why := s.State(); st != journal.StateLost || why != journal.LostRolledBack {
+					t.Errorf("a quarantined store on a failing disk: %v (%s)", st, why)
+				}
+				if err := s.View(context.Background(), func(*journal.Tx) error { return nil }); !errors.Is(err, journal.ErrLost) {
+					t.Errorf("a read of it: %v", err)
+				}
+				_ = s.Close()
+			}
+		})
+	}
 }
 
-// TestOpen_ReadErrorIsNotDamage: a disk that fails to read refuses the open and
-// records nothing; the next open, on a disk that reads again, uses the store.
-func TestOpen_ReadErrorIsNotDamage(t *testing.T) {
-	dir := pagedStore(t, 3000, 200)
-	journal.SetTestPageReader(func(r io.ReaderAt) io.ReaderAt { return failingReader{r} })
-	defer journal.SetTestPageReader(nil)
-	if _, err := journal.Open(context.Background(), journal.Options{Dir: dir, Buckets: []string{"a", "b"}}); !errors.Is(err, syscall.EIO) {
-		t.Fatalf("Open on a failing disk: %v", err)
+// TestOpen_UnreadableFileBesideTheStore: the same for the anchor log and the
+// store marker.
+func TestOpen_UnreadableFileBesideTheStore(t *testing.T) {
+	for _, name := range []string{journal.AnchorFile, journal.MarkerFile} {
+		t.Run(name, func(t *testing.T) {
+			dir := pagedStore(t, 100, 200)
+			d := &journaltest.FailingDisk{}
+			d.File.Store(&name)
+			o := journal.Options{Dir: dir, Buckets: []string{"a", "b"}, FS: d}
+			if _, err := journal.Open(context.Background(), o); !errors.Is(err, journal.ErrUnreadable) {
+				t.Fatalf("Open: %v", err)
+			}
+			if st, err := journal.Inspect(d, dir, nil); err != nil || st.Quarantined || !errors.Is(st.Unreadable, journal.ErrUnreadable) {
+				t.Errorf("the offline look: %+v %v", st, err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, journal.QuarantineFile), []byte("io_error"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := journal.Open(context.Background(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			if st, why := s.State(); st != journal.StateLost || why != journal.LostIOError {
+				t.Errorf("quarantined: %v (%s)", st, why)
+			}
+		})
 	}
-	if st, err := journal.Inspect(dir, nil); err != nil || st.Quarantined || !errors.Is(st.StoreErr, syscall.EIO) || errors.Is(st.StoreErr, journal.ErrPages) {
-		t.Errorf("the offline look on a failing disk: %+v %v", st, err)
+}
+
+// TestOpen_StaleTree: a bucket, or the root, that names a whole tree of an
+// earlier state is found by its pages: the free list names them as unused. Such
+// a tree would answer "absent" for every record since.
+func TestOpen_StaleTree(t *testing.T) {
+	if !journaltest.InChild(t, 2*time.Minute) {
+		return
 	}
-	journal.SetTestPageReader(nil)
-	s := openPaged(t, dir)
-	defer func() { _ = s.Close() }()
-	if st, why := s.State(); st != journal.StateUnattested {
-		t.Fatalf("the next open: %v (%s)", st, why)
+	for _, bucket := range []string{"a", ""} {
+		t.Run("bucket "+bucket, func(t *testing.T) {
+			dir := pagedStore(t, 3000, 200)
+			path := filepath.Join(dir, journal.StoreFile)
+			old := journaltest.RootPage(t, path, bucket)
+			s := openPaged(t, dir)
+			if err := s.EstablishContinuity(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Update(context.Background(), func(tx *journal.Tx) error { return tx.Put("a", []byte("new"), []byte("record")) }); err != nil {
+				t.Fatal(err)
+			}
+			_ = s.Close()
+			journaltest.StaleRoot(t, path, bucket, old)
+			s = openPaged(t, dir)
+			defer func() { _ = s.Close() }()
+			lostCorrupt(t, s, dir)
+			read := func(b, k string) error {
+				return s.View(context.Background(), func(tx *journal.Tx) error { _, err := tx.Get(b, []byte(k)); return err })
+			}
+			if err := read("a", "new"); !errors.Is(err, journal.ErrCorruptRecord) && !errors.Is(err, journal.ErrLost) {
+				t.Errorf("a record that the stale tree lacks: %v", err)
+			}
+			if err := read("b", "one"); (err == nil) != (bucket != "") {
+				t.Errorf("another bucket: %v", err)
+			}
+		})
 	}
 }

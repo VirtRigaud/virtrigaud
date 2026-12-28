@@ -555,7 +555,9 @@ func (s *Store) open(ctx context.Context) error {
 	// unfinished anchor rotation is cleaned up. The same look finds a file whose
 	// pages are damaged: bbolt must not follow them.
 	if dbExists {
-		if err := s.examineFile(); err != nil {
+		if err := s.examineFile(); errors.Is(err, ErrUnreadable) {
+			return s.openUnreadable(err)
+		} else if err != nil {
 			return fmt.Errorf("open journal: %w", err)
 		}
 	}
@@ -586,6 +588,9 @@ func (s *Store) open(ctx context.Context) error {
 	}
 	if anchorExists {
 		raw, _, err := s.readAnchor()
+		if err != nil && diskError(err) {
+			return s.openUnreadable(fmt.Errorf("%w: %w", ErrUnreadable, err))
+		}
 		if err != nil {
 			return err
 		}
@@ -609,10 +614,7 @@ func (s *Store) open(ctx context.Context) error {
 		s.lossDetail = "the store file is damaged: " + s.fileDamage
 		s.setLost(LostJournalCorrupt)
 		if s.db != nil {
-			if meta, pos, quarantine, _, err := s.readMeta(); err == nil {
-				copy(s.storeID[:], meta.GetStoreId())
-				s.seq, s.head, s.had.store = pos.Seq, pos.Head, quarantine != nil
-			}
+			s.readDamaged()
 		}
 		return nil
 	}
@@ -668,7 +670,10 @@ func (s *Store) open(ctx context.Context) error {
 		return s.restartFresh(anchorExists)
 	}
 	if markerExists {
-		if err := s.readMarker(); err != nil {
+		if err := s.readMarker(); err != nil && s.state != StateLost {
+			if diskError(err) {
+				err = fmt.Errorf("%w: %w", ErrUnreadable, err)
+			}
 			return err
 		}
 		if s.marker == nil || !bytes.Equal(s.marker.GetStoreId(), s.storeID[:]) {
@@ -719,6 +724,77 @@ func (s *Store) open(ctx context.Context) error {
 		}
 	}
 	s.state = StateUnattested
+	return nil
+}
+
+// openUnreadable ends an open whose disk failed to read a file of the store
+// (cause, which wraps ErrUnreadable), after the read was tried again. A
+// quarantine that is recorded beside the store holds whatever is in the store
+// file: the store is lost with that reason, and nothing of it is read. Without
+// one the open is refused and nothing is recorded: the disk may read again, and
+// the store may be sound.
+func (s *Store) openUnreadable(cause error) error {
+	_ = s.closeFiles()
+	if q, ok := s.readQuarantineFile(); ok {
+		s.setLost(q)
+		s.had.file = true
+	}
+	if raw, _, err := s.readAnchor(); err == nil {
+		if q, ok := s.scanAnchorQuarantine(raw); ok {
+			s.setLost(q)
+			s.had.anchor = true
+		}
+	}
+	if s.state != StateLost {
+		return fmt.Errorf("open journal: %w", cause)
+	}
+	if err := s.readMarker(); err == nil {
+		copy(s.storeID[:], s.marker.GetStoreId())
+	}
+	s.lossDetail = cause.Error()
+	return nil
+}
+
+// readDamaged reads the identity and the position of a store whose file is
+// damaged through the read-only handle that examineFile left open, and closes
+// it unless the position is the one the anchor log records: an answer about
+// the host is made from it.
+func (s *Store) readDamaged() {
+	meta, pos, quarantine, _, err := s.readMeta()
+	if err == nil {
+		copy(s.storeID[:], meta.GetStoreId())
+		s.had.store = quarantine != nil
+		var prevHead [32]byte
+		if err = s.dbView(s.db, func(btx *bolt.Tx) (verr error) {
+			prevHead, verr = verifyChain(btx, pos)
+			return verr
+		}); err == nil {
+			err = s.anchorAgrees(pos, prevHead)
+		}
+	}
+	if err != nil {
+		s.lossDetail += "; nothing of it is read: " + err.Error()
+		_ = s.db.Close()
+		s.db, s.boltFile = nil, nil
+		return
+	}
+	s.seq, s.head = pos.Seq, pos.Head
+}
+
+// anchorAgrees compares the position pos with the anchor log, whatever
+// quarantine it records, and changes nothing.
+func (s *Store) anchorAgrees(pos Position, prevHead [32]byte) error {
+	raw, bounded, err := s.readAnchor()
+	if err != nil {
+		return err
+	}
+	l, err := ParseAnchorLog(raw)
+	if err != nil || !bounded {
+		return errors.New("the anchor log cannot be read")
+	}
+	if _, _, reason := compareAnchor(l.Records, s.storeID, pos, prevHead); reason != "" {
+		return fmt.Errorf("the store and its anchor log do not agree: %s", reason)
+	}
 	return nil
 }
 
@@ -970,9 +1046,9 @@ func checkDirMode(dir string) error {
 // first, then, once the store is known not to need a newer agent, the others
 // and the free list.
 //
-// Its error refuses the open: the store needs a newer agent (ErrSchemaTooNew),
-// another process holds it (ErrLocked), or the disk cannot be read, which says
-// nothing about the store. A damaged file is no error: fileDamage then says
+// Its error is a store that needs a newer agent (ErrSchemaTooNew) or that
+// another process holds (ErrLocked), or a disk that cannot be read
+// (ErrUnreadable), which says nothing about the store: openUnreadable goes on. A damaged file is no error: fileDamage then says
 // what is wrong, the writable handle is not opened, and the read-only one stays
 // open in s.db as long as the root, the journal's own buckets and
 // Options.HostBuckets are whole.
@@ -981,7 +1057,7 @@ func (s *Store) examineFile() (err error) {
 	if guard.Off(guard.OpenPagesChecked) {
 		return nil
 	}
-	if empty, err := probeFile(path); err != nil || empty {
+	if empty, err := probeFile(s.fsys, path); err != nil || empty {
 		return err // an empty file is one that bbolt never filled
 	}
 	var f *os.File
@@ -1034,13 +1110,13 @@ func (s *Store) examinePages(f *os.File, btx *bolt.Tx) (keep bool, err error) {
 		return false, err
 	}
 	damaged := func(err error) (bool, error) {
-		if errors.Is(err, errPageRead) {
+		if errors.Is(err, ErrUnreadable) {
 			return false, err
 		}
 		s.fileDamage = err.Error()
 		return false, nil
 	}
-	c, err := newPageCheck(f, fi.Size(), btx)
+	c, err := newPageCheck(pageReader(s.fsys, f), fi.Size(), btx)
 	if err != nil {
 		return damaged(err)
 	}
@@ -1062,9 +1138,8 @@ func (s *Store) examinePages(f *os.File, btx *bolt.Tx) (keep bool, err error) {
 			}
 		}
 	}
-	ferr := c.freelist(btx)
-	if errors.Is(ferr, errPageRead) {
-		return false, ferr
+	if err := c.freelist(btx); err != nil {
+		return damaged(err)
 	}
 	need := map[string]bool{bucketMeta: true, bucketChain: true, bucketCheckpoints: true}
 	for _, b := range s.opts.HostBuckets {
@@ -1080,7 +1155,7 @@ func (s *Store) examinePages(f *os.File, btx *bolt.Tx) (keep bool, err error) {
 			keep = keep && !need[b.name]
 		}
 	}
-	if err := errors.Join(append(errs, ferr)...); err != nil {
+	if err := errors.Join(errs...); err != nil {
 		s.fileDamage = strings.ReplaceAll(err.Error(), "\n", "; ")
 		return keep, nil
 	}
@@ -1104,24 +1179,27 @@ func (s *Store) refuseNewer(btx *bolt.Tx) error {
 	return nil
 }
 
-// probeFile reads the start of the store file and reports whether the file is
-// empty. Its error is a disk that cannot be read; what else is wrong with the
-// file is bbolt's to find.
-func probeFile(path string) (empty bool, err error) {
+// probeFile reads the start of the store file, which bbolt reads before anything
+// else, and reports whether the file is empty. Its error is a disk that cannot
+// be read (ErrUnreadable) or a limit of this process; what else is wrong with
+// the file is bbolt's to find.
+func probeFile(fsys FS, path string) (empty bool, err error) {
 	f, err := os.Open(path) // #nosec G304 -- the store file of the state directory
-	if err != nil {
-		if errors.Is(err, syscall.EIO) {
-			return false, fmt.Errorf("%w: %w", errPageRead, err)
-		}
+	switch {
+	case err != nil && diskError(err):
+		return false, fmt.Errorf("%w: %w", ErrUnreadable, err)
+	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE), errors.Is(err, syscall.ENOMEM):
+		return false, err
+	case err != nil:
 		return false, nil
 	}
 	defer func() { _ = f.Close() }()
-	n, err := f.Read(make([]byte, 64<<10))
+	n, err := pageReader(fsys, f).ReadAt(make([]byte, 64<<10), 0)
 	switch {
 	case errors.Is(err, io.EOF):
 		return n == 0, nil
 	case err != nil && !errors.Is(err, syscall.EISDIR):
-		return false, fmt.Errorf("%w: %w", errPageRead, err)
+		return false, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
 	return false, nil
 }

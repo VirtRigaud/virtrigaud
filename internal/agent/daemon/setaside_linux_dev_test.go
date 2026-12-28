@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,7 +110,7 @@ func TestQuarantinedHostRecovers(t *testing.T) {
 	if _, err := h.setAside(newRecord); !errors.Is(err, setaside.ErrRefused) {
 		t.Fatalf("with a running agent: %v", err)
 	}
-	if err := setaside.CheckInstall(h.stateDir, testUID); !errors.Is(err, setaside.ErrQuarantined) {
+	if err := setaside.CheckInstall(nil, h.stateDir, testUID); !errors.Is(err, setaside.ErrQuarantined) {
 		t.Fatalf("enroll install on the quarantined store: %v", err)
 	}
 	if err := r.stop(); err != nil {
@@ -131,7 +132,7 @@ func TestQuarantinedHostRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.refusedStart("with the old certificate", daemon.ReasonStoreSetAside)
-	if err := setaside.CheckInstall(h.stateDir, testUID); err != nil {
+	if err := setaside.CheckInstall(nil, h.stateDir, testUID); err != nil {
 		t.Fatalf("enroll install after the set-aside: %v", err)
 	}
 	h.installCert(newCert)
@@ -256,6 +257,87 @@ func TestDamagedPageTreeIsQuarantinedAndRecovers(t *testing.T) {
 			if h.exec, err = fake.New(filepath.Join(h.stateDir, config.FakeExecutorDirName)); err != nil {
 				t.Fatal(err)
 			}
+			h.installCert(newCert)
+			h.pki.Record = newRecord
+			r, state = h.run()
+			if v, ok := r.managerAnswer(hostidentity.StoreRecord{}); state != providerv1.AgentState_AGENT_STATE_READY || !ok ||
+				v.Context.GetAgentState() != providerv1.AgentState_AGENT_STATE_READY {
+				t.Fatalf("the fresh store starts %v and answers %v", state, v.Context)
+			}
+		})
+	}
+}
+
+// TestUnreadableStoreRecovers: a disk that keeps failing to read a page of a
+// store without a quarantine record refuses the agent's start, and so does not
+// quarantine a store that may be sound. The store is set aside only when asked
+// for, and a fresh one reaches READY. With a quarantine record the agent starts,
+// quarantined.
+func TestUnreadableStoreRecovers(t *testing.T) {
+	for _, quarantined := range []bool{false, true} {
+		t.Run(fmt.Sprintf("quarantined %v", quarantined), func(t *testing.T) {
+			h := newHost(t)
+			d := &journaltest.FailingDisk{Page: 3}
+			h.journalFS = d
+			r, _ := h.run()
+			if err := r.stop(); err != nil {
+				t.Fatal(err)
+			}
+			d.Fails.Store(2) // goes away: not noticed
+			r, state := h.run()
+			if state != providerv1.AgentState_AGENT_STATE_READY {
+				t.Fatalf("after a read error that went away: %v", state)
+			}
+			if err := r.stop(); err != nil {
+				t.Fatal(err)
+			}
+			if quarantined {
+				if err := os.WriteFile(filepath.Join(h.stateDir, journal.QuarantineFile), []byte(journal.LostRolledBack), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.Fails.Store(-1)
+			if quarantined {
+				r, state = h.run()
+				if state != providerv1.AgentState_AGENT_STATE_QUARANTINED {
+					t.Fatalf("the agent starts %v", state)
+				}
+				if _, ok := r.managerAnswer(hostidentity.StoreRecord{}); ok {
+					t.Error("the host signs an answer from a store it cannot read")
+				}
+				if err := r.stop(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				select {
+				case err := <-h.start().done:
+					if !errors.Is(err, daemon.ErrStartRefused) || !strings.Contains(err.Error(), daemon.ReasonStoreUnreadable) {
+						t.Fatalf("the start: %v", err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("the agent started")
+				}
+				if exists(t, filepath.Join(h.stateDir, journal.QuarantineFile)) {
+					t.Fatal("a read error was recorded as a quarantine")
+				}
+			}
+			newRecord := h.pki.Record
+			newRecord.EnrolmentID, newRecord.StartEpoch = bytes.Repeat([]byte{0x55}, hostidentity.IDLen), 0x55
+			newCert := certWithEnrolment(h, 0x55)
+			o := setaside.Options{StateDir: h.stateDir, PKIDir: h.cfg.PKIDir(), UID: testUID, HostURI: h.pki.HostURI, JournalFS: d,
+				Staged: newRecord, ScopeEmpty: func() error { return nil }, MountOf: h.probe.MountOf, Now: time.Now}
+			if !quarantined {
+				if _, err := setaside.Run(o); !errors.Is(err, setaside.ErrRefused) || !strings.Contains(err.Error(), setaside.UnreadableFlag) {
+					t.Fatalf("set-aside without the flag: %v", err)
+				}
+				o.AcceptUnreadable = true
+			}
+			if _, err := setaside.Run(o); err != nil {
+				t.Fatal(err)
+			}
+			d.Fails.Store(0) // the fresh store lies elsewhere on the disk
+			h.dev = nil
+			h.refusedStart("with the old certificate", daemon.ReasonStoreSetAside)
 			h.installCert(newCert)
 			h.pki.Record = newRecord
 			r, state = h.run()

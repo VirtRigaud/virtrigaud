@@ -180,6 +180,11 @@ const ReasonExecutorChanged = "ExecutorChanged"
 // setaside).
 const ReasonStoreSetAside = "StoreSetAside"
 
+// ReasonStoreUnreadable is the start refusal reason for a store without a
+// quarantine record that the disk fails to read. Nothing is recorded: the next
+// start uses the store if the disk reads again.
+const ReasonStoreUnreadable = "StoreUnreadable"
+
 // ReasonStorageConfig is the start refusal reason for a fakestorage executor
 // whose local storage configuration cannot be read (development builds
 // only).
@@ -940,6 +945,10 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		case errors.Is(err, setaside.ErrIncomplete), errors.Is(err, setaside.ErrOldEnrolment), errors.Is(err, setaside.ErrRecord):
 			d.log.Error(err, "start refused", "reason", ReasonStoreSetAside)
 			return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStoreSetAside, err)
+		case errors.Is(err, journal.ErrUnreadable):
+			d.log.Error(err, "start refused: the disk fails to read the operation store, which has no quarantine record. Check the disk; if the error stays, see Damaged pages in docs/per-host-agent-development.md",
+				"reason", ReasonStoreUnreadable)
+			return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStoreUnreadable, err)
 		case errors.Is(err, journal.ErrLocked):
 			d.log.Error(err, "another agent holds the state directory")
 		case errors.Is(err, journal.ErrSchemaTooNew):

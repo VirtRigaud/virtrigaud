@@ -16,7 +16,6 @@ limitations under the License.
 package journal
 
 import (
-	"io"
 	"os"
 
 	bolt "go.etcd.io/bbolt"
@@ -45,9 +44,6 @@ func (s *Store) StartViewForTest() func(fn func(tx *Tx) error) error {
 	db := s.db
 	return func(fn func(tx *Tx) error) error { return s.viewDB(db, s.storeID, fn) }
 }
-
-// SetTestPageReader wraps the reader of the store file's pages; nil removes it.
-func SetTestPageReader(f func(io.ReaderAt) io.ReaderAt) { testPageReader = f }
 
 // CheckSchemasForTest verifies the schema table.
 func CheckSchemasForTest() error { return checkSchemas() }

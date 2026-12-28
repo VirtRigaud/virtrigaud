@@ -85,3 +85,39 @@ func TestDamagedPagesAtOpen(t *testing.T) {
 		})
 	}
 }
+
+// TestStaleTreeAtOpen: a store file that names a whole but older tree, for the
+// operations or for everything, does not answer "no such operation", nor for
+// an earlier position of the host.
+func TestStaleTreeAtOpen(t *testing.T) {
+	if !journaltest.InChild(t, 2*time.Minute) {
+		return
+	}
+	for _, bucket := range []string{"ops", ""} {
+		t.Run("bucket "+bucket, func(t *testing.T) {
+			h := newHarness(t)
+			h.fresh()
+			for i := range 60 {
+				h.do(h.req(fmt.Sprintf("vm-%02d", i), rid(), kCreate, 1))
+			}
+			_ = h.s.Close()
+			path := filepath.Join(h.dir, journal.StoreFile)
+			old := journaltest.RootPage(t, path, bucket)
+			h.s = h.open()
+			if err := errors.Join(h.s.EstablishContinuity(t.Context()), func() error { _, err := h.s.Recover(t.Context()); return err }()); err != nil {
+				t.Fatal(err)
+			}
+			last := h.req("vm-new", rid(), kCreate, 1)
+			h.mustAccept(last)
+			_ = h.s.Close()
+			journaltest.StaleRoot(t, path, bucket, old)
+			h.s = h.open()
+			if v, err := h.s.AnswerOp(t.Context(), ref(last), 0); err == nil {
+				t.Errorf("AnswerOp of an accepted operation: %+v", v)
+			}
+			if v, err := h.s.AnswerHostView(t.Context(), 0); (err == nil) != (bucket != "") {
+				t.Errorf("AnswerHostView: %+v, %v", v.Position, err)
+			}
+		})
+	}
+}

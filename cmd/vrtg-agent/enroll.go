@@ -337,7 +337,7 @@ func enrollInstall(args []string, log logr.Logger, stdout, stderr io.Writer, dep
 // and installs. A quarantined store refuses it (setaside.CheckInstall).
 func installCertificate(cfg *config.Config, csrFile, certFile string, uris []string, replace bool, deps enrollDeps) (enrol.Result, error) {
 	o, err := installOptions(cfg, csrFile, certFile, uris, deps, func() error {
-		return setaside.CheckInstall(cfg.StateDir, deps.probe.EUID())
+		return setaside.CheckInstall(nil, cfg.StateDir, deps.probe.EUID())
 	})
 	if err != nil {
 		return enrol.Result{}, err

@@ -70,7 +70,7 @@ func pagedStore(t *testing.T, n, size int) string {
 func inspect(t *testing.T, dir string) (journal.OfflineState, int) {
 	t.Helper()
 	n := 0
-	st, err := journal.Inspect(dir, func(tx *journal.Tx) error {
+	st, err := journal.Inspect(nil, dir, func(tx *journal.Tx) error {
 		return tx.ForEach("a", nil, func(_, _ []byte) error { n++; return nil })
 	})
 	if err != nil {
@@ -207,7 +207,7 @@ func TestInspectDamagedPageTree(t *testing.T) {
 			if !st.MarkerRead {
 				t.Error("the marker beside the store was not read")
 			}
-			if _, err := journal.Inspect(dir, nil); err != nil {
+			if _, err := journal.Inspect(nil, dir, nil); err != nil {
 				t.Error(err)
 			}
 		})
