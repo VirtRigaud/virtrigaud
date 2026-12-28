@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"sort"
@@ -63,17 +64,41 @@ import (
 //   - a release ends an accepted or executing operation only then, and no
 //     step of a released operation runs afterwards.
 //
+// Each seed also draws the store's maintenance knobs: a small anchor
+// rotation size, a small discard chunk and a small compaction batch, so that
+// the schedule reaches a crash in the middle of an anchor rotation, of a
+// compaction and of a confirmed discard, as well as the commit points. The
+// model predicts an anchor rotation from the anchor log's size (read from the
+// file system, as the commits it walks add to it) and a compaction batch by
+// walking the same bounded scan. It does not track how many records a
+// confirmed discard removes, so for a crash in the middle of one it takes the
+// store's word on whether the point was reached; every state it compares
+// afterwards is still its own.
+//
 // Runs: VIRTRIGAUD_MODEL_RUNS (default 15000, 3000 with -short, so that a
 // normal go test stays short). make test-agent-model runs 100000 seeds and
 // make test-agent-model-long 10 million. One seed: VIRTRIGAUD_MODEL_SEED.
+// Events per history: VIRTRIGAUD_MODEL_EVENTS (default 14); make
+// test-agent-ageing runs a few long histories.
 
 const (
 	modelRunsEnv     = "VIRTRIGAUD_MODEL_RUNS"
 	modelSeedEnv     = "VIRTRIGAUD_MODEL_SEED"
+	modelEventsEnv   = "VIRTRIGAUD_MODEL_EVENTS"
 	modelDefaultRuns = 15000
 	modelShortRuns   = 3000
-	modelEvents      = 14
+	// modelDefaultEvents is the length of one history unless
+	// VIRTRIGAUD_MODEL_EVENTS sets another.
+	modelDefaultEvents = 14
 )
+
+// modelEventCount is the number of events of one history.
+func modelEventCount() int {
+	if v, err := strconv.Atoi(os.Getenv(modelEventsEnv)); err == nil && v > 0 {
+		return v
+	}
+	return modelDefaultEvents
+}
 
 // modelStats counts what the runs exercised, to show the schedule reaches
 // every path; it is logged at the end of the test.
@@ -99,6 +124,7 @@ var modelPoints = []journal.Point{
 	opstore.PointBeforeAccept, journal.PointAfterStoreCommit, journal.PointAfterAnchor, opstore.PointAfterIntent,
 	opstore.PointAfterWitness, opstore.PointAfterEffect, opstore.PointAfterLastDone, opstore.PointAfterTerminal,
 	opstore.PointMidReenrolment, opstore.PointMidFreeze,
+	opstore.PointMidCompaction, opstore.PointMidDiscard, journal.PointMidAnchorRotation,
 }
 
 func TestReferenceModel(t *testing.T) {
@@ -205,7 +231,13 @@ type model struct {
 	bindings map[string][]byte
 	crash    *journaltest.Crasher // the model's own counter, armed like the store's
 	crashed  bool
-	ids      uint64
+	// rotate is the anchor log size that rotates it, dchunk the records one
+	// discard transaction removes, cbatch the compaction batch; anchor is the
+	// model's count of the anchor log's size, read from the file system when
+	// a crash is armed and grown by the commits the model walks.
+	rotate, anchor int64
+	dchunk, cbatch int
+	ids            uint64
 	// fenced runs under host-scoped fencing: hw is the activated epoch's
 	// counter, session the attestation session, eal the last authority log
 	// position, and used the release requests applied, by uid.
@@ -249,7 +281,18 @@ func runModel(seed uint64) (err error) {
 		vms: map[string]*mVM{}, vmTomb: map[string]bool{}, attempts: map[string]uint64{}, bindings: map[string][]byte{}}
 	h.enrol, h.holder, h.start = m.newID(), m.newID(), 2
 	m.chunk = 1 + m.rnd.IntN(3)
-	h.opts = func(o *opstore.Options) { o.FreezeChunk, o.FreezeScanCap = m.chunk, 1<<30 } // the scan cap has its own tests
+	m.rotate = int64(3+m.rnd.IntN(10)) * journal.AnchorRecordSize
+	if m.rnd.IntN(4) > 0 {
+		m.dchunk = 1 + m.rnd.IntN(6)
+	}
+	m.cbatch = 1 << 20
+	if m.rnd.IntN(3) > 0 {
+		m.cbatch = 1 + m.rnd.IntN(3)
+	}
+	h.opts = func(o *opstore.Options) {
+		o.FreezeChunk, o.FreezeScanCap = m.chunk, 1<<30 // the scan cap has its own tests
+		o.DiscardChunk, o.Journal.AnchorRotateBytes = m.dchunk, m.rotate
+	}
 	defer func() {
 		if h.s != nil {
 			_ = h.s.Close()
@@ -278,7 +321,7 @@ func runModel(seed uint64) (err error) {
 		h.fresh()
 	}
 	m.active, m.start, m.lastStart = h.enrol, h.start, h.start
-	for i := 0; i < modelEvents; i++ {
+	for i, n := 0, modelEventCount(); i < n; i++ {
 		m.step()
 		m.check()
 	}
@@ -296,10 +339,33 @@ func fastDir() string {
 // arm arms a crash, for the store and the model alike, with probability p.
 func (m *model) arm(p float64) {
 	m.h.crash, m.crash, m.crashed = nil, nil, false
+	m.anchor = m.anchorSize()
 	if m.rnd.Float64() >= p {
 		return
 	}
 	pt := modelPoints[m.rnd.IntN(len(modelPoints))]
+	n := 1 + m.rnd.IntN(3)
+	m.h.crash = &journaltest.Crasher{Point: pt, N: n}
+	m.crash = &journaltest.Crasher{Point: pt, N: n}
+}
+
+// anchorSize is the size of the anchor log on the file system.
+func (m *model) anchorSize() int64 {
+	b, err := m.h.mem.ReadFile(filepath.Join(m.h.dir, journal.AnchorFile))
+	if err != nil {
+		m.fail("read the anchor log: %v", err)
+	}
+	return int64(len(b))
+}
+
+// armOnly arms the crash point pt, for the store and the model alike, with
+// probability p.
+func (m *model) armOnly(p float64, pt journal.Point) {
+	m.h.crash, m.crash, m.crashed = nil, nil, false
+	m.anchor = m.anchorSize()
+	if m.rnd.Float64() >= p {
+		return
+	}
 	n := 1 + m.rnd.IntN(3)
 	m.h.crash = &journaltest.Crasher{Point: pt, N: n}
 	m.crash = &journaltest.Crasher{Point: pt, N: n}
@@ -316,7 +382,9 @@ func (m *model) point(p journal.Point) bool {
 	return m.crashed
 }
 
-// commit applies a durable change and walks the commit's two journal points.
+// commit applies a durable change and walks the commit's journal points: the
+// store commit, the anchor append, the anchor rotation when the append takes
+// the log to its rotation size, and the end of the commit.
 func (m *model) commit(apply func()) bool {
 	if m.crashed {
 		return true
@@ -324,6 +392,14 @@ func (m *model) commit(apply func()) bool {
 	apply()
 	if m.point(journal.PointAfterStoreCommit) {
 		return true
+	}
+	m.anchor += journal.AnchorRecordSize
+	if m.anchor >= m.rotate {
+		if m.point(journal.PointMidAnchorRotation) {
+			return true
+		}
+		m.anchor = journal.AnchorRecordSize
+		stat("rotation")
 	}
 	return m.point(journal.PointAfterAnchor)
 }
@@ -914,27 +990,82 @@ func (m *model) recoverAll() {
 }
 
 func (m *model) compact() {
-	any := false
-	for _, op := range m.ops {
-		if op.recorded && !op.gone && !op.compact && terminal(op.state) && !holds(op.state, op.reason) {
-			any = true
+	if m.h.s.Discarding() {
+		// Compaction first finishes the confirmed discard, one transaction
+		// per chunk; the model does not count those, so only a crash in the
+		// middle of the discard is armed, and the store says whether it was
+		// reached. Nothing else of the compaction ran if it was.
+		m.armOnly(0.3, opstore.PointMidDiscard)
+		_, err := m.h.s.Compact(context.Background(), m.cbatch)
+		if m.h.crash != nil {
+			m.crashed = m.h.crash.Fired()
 		}
+		if !m.crashed {
+			if err != nil {
+				m.fail("compact: %v", err)
+			}
+			m.compactModel()
+		}
+		m.settle()
+		return
 	}
 	m.arm(0.3)
-	_, err := m.h.s.Compact(context.Background(), 1<<20)
-	if any {
-		m.commit(func() {
-			for _, op := range m.ops {
-				if op.recorded && !op.gone && terminal(op.state) && !holds(op.state, op.reason) {
-					op.compact = true
-				}
-			}
-		})
-	}
+	_, err := m.h.s.Compact(context.Background(), m.cbatch)
+	m.compactModel()
 	if err != nil && !m.crashed {
 		m.fail("compact: %v", err)
 	}
 	m.settle()
+}
+
+// compactModel is the model's walk of the batches of a compaction.
+func (m *model) compactModel() {
+	after := ""
+	for {
+		keys, more, last := m.compactScan(after)
+		if len(keys) > 0 && m.commit(func() {
+			for _, op := range keys {
+				op.compact = true
+			}
+		}) {
+			return
+		}
+		if !more {
+			return
+		}
+		after = last
+		if m.point(opstore.PointMidCompaction) {
+			return
+		}
+	}
+}
+
+// compactScan is one batch's scan: the records after the key after, in key
+// order, until the batch holds m.cbatch droppable ones or the scan has read
+// its share of records and one record more is left (more).
+func (m *model) compactScan(after string) (keys []*mOp, more bool, last string) {
+	var recs []*mOp
+	for _, k := range m.order {
+		op := m.ops[k]
+		if op.recorded && !op.gone && !op.compact && k > after {
+			recs = append(recs, op)
+		}
+	}
+	sort.Slice(recs, func(i, j int) bool {
+		return key(recs[i].r.EnrolmentID, recs[i].r.OpID) < key(recs[j].r.EnrolmentID, recs[j].r.OpID)
+	})
+	visited := 0
+	for _, op := range recs {
+		if len(keys) == m.cbatch || visited == m.cbatch*opstore.CompactScanFactor {
+			return keys, true, last
+		}
+		visited++
+		last = key(op.r.EnrolmentID, op.r.OpID)
+		if terminal(op.state) && !holds(op.state, op.reason) {
+			keys = append(keys, op)
+		}
+	}
+	return keys, false, last
 }
 
 func (m *model) reenrol() {
@@ -1021,6 +1152,16 @@ func (m *model) confirm() {
 		return
 	}
 	prev := m.frozen[0]
+	if m.h.s.Discarding() {
+		// A confirmation is refused while too many discards are pending:
+		// finish them first, without a crash.
+		m.armOnly(0, opstore.PointMidDiscard)
+		if _, err := m.h.s.Compact(context.Background(), m.cbatch); err != nil {
+			m.fail("compact before a confirmation: %v", err)
+		}
+		m.compactModel()
+		m.settle()
+	}
 	m.arm(0.3)
 	err := m.h.s.ConfirmFreeze(context.Background(), prev)
 	m.commit(func() {
@@ -1041,6 +1182,12 @@ func (m *model) confirm() {
 			}
 		}
 	})
+	if !m.crashed && m.h.crash != nil && m.h.crash.Point == opstore.PointMidDiscard {
+		// The first discard transaction removes at most a chunk of records,
+		// and whether more are left is not tracked: the store says whether the
+		// point was reached.
+		m.crashed = m.h.crash.Fired()
+	}
 	if err != nil && !m.crashed {
 		m.fail("confirm freeze: %v", err)
 	}
