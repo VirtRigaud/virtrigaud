@@ -281,19 +281,36 @@ host, but not one that is already placed on it. As root:
        systemd-sysext unmerge
        systemd-sysext merge
 
-  4. Restart the helpers, which still see the old /usr, check that the second
+  4. The unmerge broke the helper sockets: systemd lost their unit files and
+     closed them. They stay closed after the merge, although systemctl shows
+     them as active, until they are restarted. Stop the helpers first, because
+     systemd does not start a socket whose service runs:
+
+       systemctl stop vrtg-helper-scope.service vrtg-helper-vmm.service \
+           vrtg-helper-fs.service
+       systemctl restart vrtg-helper-scope.socket vrtg-helper-vmm.socket \
+           vrtg-helper-fs.socket
+
+     On a host with VM networking, also:
+
+       systemctl stop vrtg-helper-net.service
+       systemctl restart vrtg-helper-net.socket
+
+     The helpers start again when the agent connects. Check that the first
      command prints "active", and start the agent:
 
-       systemctl restart vrtg-helper-scope.service vrtg-helper-vmm.service \
-           vrtg-helper-fs.service
        systemctl is-active vrtg-vm-shutdown.service
        systemctl start vrtg-agent.service
 
-     and restart vrtg-helper-net.service where you use it.
+Do not reboot in between.
 
-Do not reboot in between. If the agent runs all the same, it notices that
-systemd has lost the units, and the host becomes not Ready, but only after up
-to about two minutes.
+If the image was unmerged while the agent ran, by mistake for example, the
+agent notices that systemd has lost the units, and the host becomes not Ready
+after up to about two minutes. After the merge the host becomes Ready again BY
+ITSELF, BUT ITS HELPER SOCKETS ARE STILL BROKEN: the running helpers go on
+working, and the next start of any of them fails. So also when the host shows
+Ready, stop the agent (systemctl stop vrtg-agent.service; running VMs go on),
+and do all of step 4. The agent does not detect this state.
 
 Everything else the host needs goes in /etc, as with a tarball: helper.json, the
 drop-ins of the units and the links that enable them.

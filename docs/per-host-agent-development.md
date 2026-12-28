@@ -7799,10 +7799,24 @@ image's files from the host, but the agent and the helpers have mount namespaces
 of their own and keep the old `/usr`. They go on working, their inventory hashes
 files the host no longer has, and a VM can be created, while
 `vrtg-vm-shutdown.service` has lost its file and its program. The `README` has the
-steps: no VMs on the host, stop the agent, unmerge, merge, restart the helpers,
-start the agent. Cordoning the Host is not enough, because a VM already placed on
+steps: no VMs on the host, stop the agent and the `vmm` helper, unmerge, merge,
+stop the helpers, restart their sockets, start the agent. Cordoning the Host is not enough, because a VM already placed on
 it is still created. As a second line the agent reports itself unhealthy
 ("Clean stop of the VMs" in [What is collected](#what-is-collected)).
+
+**An unmerge breaks the helper sockets.** The reload after it finds no file for
+the `vrtg-helper-*.socket` units, and systemd closes their descriptors ("no open
+socket file descriptor left. The socket unit is not functional until restarted"
+in the journal). The merge does not open them again, and `systemctl` still shows
+the units as active. Helpers that run keep the socket they were given, so the Host
+becomes Ready again after the merge, but the next start of a helper fails with "no
+listening socket from systemd" or is never triggered, and an agent that is
+restarted cannot reach it. After any unmerge, restart every helper socket the host
+uses, with its service stopped (systemd refuses to start a socket whose service is
+active), also when the Host shows Ready. The agent does not detect this state. An
+upgrade with `systemd-sysext refresh` does not cause it: on systemd 255.4 that
+reloads once, after the new image is merged. A refresh that finds no usable image
+unmerges, and does cause it.
 
 **The installed name is `virtrigaud-host-dev.raw`, exactly.** Rename the
 versioned file. systemd compares the name with the extension-release file, and
