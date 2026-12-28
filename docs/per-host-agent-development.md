@@ -1689,12 +1689,13 @@ The message gives the free space, the size and the reserve, in MiB and in inodes
 what to do; it never names a path. A `Warning` event with the condition's reason
 marks each rise in severity, and the start of a failing measurement. While the
 measurement fails on and off, the manager repeats each of these events at most once
-an hour. The other rules are those of `AgentStorePressure`: a
+an hour; an event held back for that is told once the hour is over if the state still
+lasts. The other rules are those of `AgentStorePressure`: a
 heartbeat without a verified answer keeps a `True` and turns a `False` into
 `Unknown`, reason `StateDiskStale`; an answer of an older agent leaves the
 condition absent, or `Unknown`, reason `StateDiskNotReported`, once a report was
 seen; and the condition is removed in the same cases. The gauges
-`virtrigaud_host_agent_state_disk_*` and three alerts follow it
+`virtrigaud_host_agent_state_disk_*` and two alerts follow it
 ([Host state filesystem](clustered-observability.md#host-state-filesystem)).
 Nothing is scheduled, refused or released by this condition: the refusal is the
 agent's own.
