@@ -25,6 +25,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -62,7 +63,7 @@ func TestHostAnswerStoreCapacity(t *testing.T) {
 		a, err := answer.HostAnswer(h)
 		require.NoError(t, err)
 		assert.EqualValues(t, 7, a.GetStoreCapacity().GetRequestedVersion())
-		assert.EqualValues(t, 1, a.GetStoreCapacity().GetVersion(), "min(requested, supported)")
+		assert.EqualValues(t, hostidentity.StoreCapacityVersion, a.GetStoreCapacity().GetVersion(), "min(requested, supported)")
 	})
 	t.Run("not asked: never a capacity", func(t *testing.T) {
 		h := testHost(p)

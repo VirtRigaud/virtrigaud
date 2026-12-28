@@ -22,8 +22,9 @@ import (
 
 // StoreCapacityVersion is the highest version of StoreCapacity this build
 // implements: what a manager sends as GetHostInfoRequest.store_capacity_version
-// and the highest an agent answers.
-const StoreCapacityVersion uint32 = 1
+// and the highest an agent answers. Version 2 adds the free space of the
+// agent's state filesystem (StateDiskCapacityVersion).
+const StoreCapacityVersion uint32 = 2
 
 // Store levels as fractions of the threshold: WARNING from
 // StoreWarningNum/StoreWarningDen of it. The per-host agent's compaction
@@ -68,7 +69,9 @@ const StoreCapacityAgentAPIVersion uint32 = 4
 //   - when it sent at least 1, an agent of StoreCapacityAgentAPIVersion or
 //     later must have answered with one: its absence means the request lost
 //     its store_capacity_version in transit (or a faulty agent), never "not
-//     reported".
+//     reported";
+//   - the state filesystem report goes with the content version, and follows
+//     its own rules (VerifyStateDisk).
 //
 // A nil c from an older agent is valid: the manager treats it as no report.
 func VerifyStoreCapacity(c *providerv1.StoreCapacity, requested, agentAPI uint32) error {
@@ -96,5 +99,5 @@ func VerifyStoreCapacity(c *providerv1.StoreCapacity, requested, agentAPI uint32
 	case c.GetLevel() != StoreLevelOf(c.GetLiveBytes(), c.GetThresholdBytes()):
 		return refuse("the store capacity level %s does not match its sizes", c.GetLevel())
 	}
-	return nil
+	return verifyStateDiskOf(c, requested, agentAPI)
 }

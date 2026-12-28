@@ -62,7 +62,7 @@ func TestStoreLevelOf(t *testing.T) {
 // a store capacity.
 func (f *answerFixture) storeAnswer(c *providerv1.StoreCapacity) (*providerv1.HostAnswer, hostidentity.AnswerExpectation) {
 	exp := f.exp(hostidentity.BodyTypeHostAnswer)
-	exp.StoreCapacityVersion = hostidentity.StoreCapacityVersion
+	exp.StoreCapacityVersion = 1
 	return &providerv1.HostAnswer{Context: f.ctx(), AgentApiVersion: hostidentity.StoreCapacityAgentAPIVersion, GrantVersions: []uint32{1},
 		Mode: providerv1.AgentMode_AGENT_MODE_IDENTITY, StoreCapacity: c}, exp
 }

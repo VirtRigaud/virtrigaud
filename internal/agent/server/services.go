@@ -40,7 +40,7 @@ type providerService struct {
 // request carries answer_nonce. When the request also carries an
 // inventory_version of at least 1, the signed answer carries the host
 // inventory, when it carries a store_capacity_version of at least 1, how
-// full the store is, and when it carries a storage_version of at least 1, the
+// full the store is (from version 2 also the free space of its filesystem), and when it carries a storage_version of at least 1, the
 // state of its local storage pools, and when it carries a network_version of
 // at least 1, the state of its physical networks, and when it carries a
 // residue_version of at least 1, its residue report; the other RPCs of the

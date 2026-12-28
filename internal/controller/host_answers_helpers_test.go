@@ -117,6 +117,9 @@ func (h *testHost) context(nonce []byte, continuitySeq uint64) *providerv1.Answe
 	if continuitySeq > 0 && continuitySeq <= h.seq {
 		c.ContinuityHead = headAt(continuitySeq)
 	}
+	if h.state == providerv1.AgentState_AGENT_STATE_QUARANTINED {
+		c.StateReason = "io_error" // a quarantine always names its reason
+	}
 	return c
 }
 
@@ -241,6 +244,10 @@ type signedHostStub struct {
 	// that asks for one (an agent that reports it); unset, the host ignores
 	// the request's store capacity version, as an older agent does.
 	storeCapacity func() *providerv1.StoreCapacity
+	// stateDisk, when set, is the state filesystem of a store capacity the
+	// host answers in version 2; unset, it answers version 1, as an older
+	// agent does.
+	stateDisk func() *providerv1.StateDisk
 	// stripCapacityRequest makes the host see every request without its
 	// store_capacity_version (a relay that strips it).
 	stripCapacityRequest bool
@@ -447,7 +454,10 @@ func (s *signedHostStub) hostAnswer(q contracts.HostAnswerQuery) (contracts.Host
 	if s.storeCapacity != nil && (seen > 0 || s.capacityUnasked) {
 		a.StoreCapacity = s.storeCapacity()
 		if a.StoreCapacity != nil {
-			a.StoreCapacity.RequestedVersion, a.StoreCapacity.Version = seen, max(min(seen, hostidentity.StoreCapacityVersion), 1)
+			a.StoreCapacity.RequestedVersion, a.StoreCapacity.Version = seen, 1
+			if s.stateDisk != nil && seen >= hostidentity.StateDiskCapacityVersion {
+				a.StoreCapacity.Version, a.StoreCapacity.StateDisk = hostidentity.StateDiskCapacityVersion, s.stateDisk()
+			}
 		}
 	}
 	storageSeen := q.StorageVersion

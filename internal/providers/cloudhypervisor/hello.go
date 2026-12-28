@@ -65,13 +65,15 @@ import (
 // delivers a placement delete only to a host of version 11 or later);
 // version 12 adds nothing the Provider does (the agent also ends a stopped
 // operation of a gone VirtualMachine on an approved release, relayed
-// unchanged on HostAuthority Admin). This
-// Provider therefore routes agents of versions 12 and 11 (update Providers
+// unchanged on HostAuthority Admin); version 13 adds nothing the Provider does
+// (the agent answers the free space of its state filesystem in the store
+// capacity of a GetHostInfo that asks for version 2 of it, relayed unchanged).
+// This Provider therefore routes agents of versions 13 and 12 (update Providers
 // before agents). A Provider of
 // an older version, configured through Options.APIVersion, still answers the
 // host authority calls of an agent before HostAuthorityAgentAPIVersion
 // Unimplemented itself.
-const APIVersion uint32 = 12
+const APIVersion uint32 = 13
 
 // The signed host answer, as a per-host agent signs it (internal/agent/answer;
 // a test pins the two together). The Provider verifies only the answer to its

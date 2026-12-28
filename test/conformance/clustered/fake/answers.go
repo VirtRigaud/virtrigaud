@@ -247,6 +247,11 @@ func (p *provider) signedHostInfo(req *providerv1.GetHostInfoRequest, hs *hostSt
 		a.StoreCapacity = &providerv1.StoreCapacity{LiveBytes: FakeStoreLiveBytes, ThresholdBytes: FakeStoreThresholdBytes,
 			Level: hostidentity.StoreLevelOf(FakeStoreLiveBytes, FakeStoreThresholdBytes), RequestedVersion: v,
 			Version: min(v, hostidentity.StoreCapacityVersion)}
+		if a.StoreCapacity.GetVersion() >= hostidentity.StateDiskCapacityVersion {
+			// Far more than four times the agent's default reserve (OK).
+			a.StoreCapacity.StateDisk = &providerv1.StateDisk{FreeBytes: 8 << 30, TotalBytes: 16 << 30, ReserveBytes: 128 << 20,
+				FreeInodes: 1 << 19, TotalInodes: 1 << 20, ReserveInodes: 16_384, Level: providerv1.StateDiskLevel_STATE_DISK_LEVEL_OK}
+		}
 	}
 	blob, err := p.sign(req.GetHostId(), a)
 	if err != nil {

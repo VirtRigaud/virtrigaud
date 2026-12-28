@@ -84,13 +84,17 @@ const (
 	// trace scanner, so it retires nothing; asking again does not change
 	// that (a scan that failed is store_busy).
 	AuthorityReasonTraceScanUnavailable = "trace_scan_unavailable"
+	// AuthorityReasonStoreBusy: the agent's store could not be read or takes
+	// nothing now (above its size threshold, its filesystem low on free space
+	// or not measured, a trace scan that failed).
+	AuthorityReasonStoreBusy = "store_busy"
 )
 
 // AuthorityReasons is the closed set of AuthorityAnswer.outcome_reason a
 // manager accepts; it equals the set an agent signs.
 var AuthorityReasons = []string{"grant_invalid", AuthorityReasonStaleAttestation, AuthorityReasonChallengeUnknown,
 	AuthorityReasonChallengeExpired, "not_attested", "already_attested", "session_replaced", AuthorityReasonOpKnown, AuthorityReasonOpTraceFound,
-	AuthorityReasonEnrolmentNotActive, AuthorityReasonTraceScanUnavailable, "ledger_mismatch", "ledger_ahead", "ledger_unverifiable", "ledger_store_mismatch", "store_busy"}
+	AuthorityReasonEnrolmentNotActive, AuthorityReasonTraceScanUnavailable, "ledger_mismatch", "ledger_ahead", "ledger_unverifiable", "ledger_store_mismatch", AuthorityReasonStoreBusy}
 
 // FencingAuthorityReasons are the upper-case outcome reasons of a grant at
 // grant version 3 (host-scoped fencing), accepted only in an answer of a host

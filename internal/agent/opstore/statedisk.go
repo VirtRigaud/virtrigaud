@@ -180,7 +180,9 @@ func (s *Store) stateDiskRefusalLocked() Refusal {
 }
 
 // MeasureStateDisk measures the state filesystem as the admission of a new
-// operation does, and returns what it decided. The agent calls it at start.
+// operation does, and returns what it decided: a state below the reserve
+// counts for the next admission too. The agent calls it at start and for each
+// signed host answer that reports the state filesystem.
 func (s *Store) MeasureStateDisk() StateDiskState {
 	s.mu.Lock()
 	defer s.mu.Unlock()

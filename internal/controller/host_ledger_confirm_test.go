@@ -200,7 +200,7 @@ func (e *confirmEnv) HostAnswer(_ context.Context, q contracts.HostAnswerQuery) 
 	body := &providerv1.HostAnswer{Context: c, AgentVersion: "test", AgentApiVersion: ledgerAgentAPIVersion, GrantVersions: []uint32{2},
 		Mode: providerv1.AgentMode_AGENT_MODE_IDENTITY}
 	if v := q.StoreCapacityVersion; v > 0 {
-		body.StoreCapacity = &providerv1.StoreCapacity{RequestedVersion: v, Version: v,
+		body.StoreCapacity = &providerv1.StoreCapacity{RequestedVersion: v, Version: 1,
 			Level: providerv1.StoreLevel_STORE_LEVEL_NOT_MEASURED}
 	}
 	if q.LedgerVersion > 0 {

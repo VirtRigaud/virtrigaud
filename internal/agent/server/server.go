@@ -215,6 +215,11 @@ type Agent interface {
 	// in a release build or for a store it cannot measure. It must be cheap:
 	// it is read for every signed HostAnswer but Hello's, asked for or not.
 	StoreCapacity() opstore.Capacity
+	// StateDisk measures the state filesystem as admission does and returns
+	// what admission makes of it (opstore.Store.MeasureStateDisk); not
+	// measured in a release build. It is read only for a GetHostInfo that
+	// asks for it, once the answer rate allows an answer.
+	StateDisk() opstore.StateDiskState
 }
 
 // The causes of an UNATTESTED refusal besides the store's own continuity. A
@@ -886,7 +891,9 @@ type hostAnswerAsks struct {
 // residue report in version a.residue (0: it asked for none). See signWith for what happens
 // when the inventory cannot be signed. The capacity is read just after the
 // store's view (Agent.StoreCapacity: two counters, not a scan); the answer
-// carries it only when the request asked for it (answer.HostAnswer). The
+// carries it only when the request asked for it (answer.HostAnswer). The state
+// filesystem is measured only for a request that asks for store capacity
+// version 2 (one statfs under the store's lock, as at an admission). The
 // storage state is read only for a request that asks for it, once the
 // answer rate allows an answer (StorageSource: a snapshot, never a wait).
 func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, continuitySeq uint64, a hostAnswerAsks) *providerv1.SignedBlob {
@@ -896,6 +903,9 @@ func (s *Server) hostAnswerWithInventory(ctx context.Context, nonce []byte, cont
 			return nil, err
 		}
 		h.StoreCapacityRequested, h.StoreCapacity = a.storeCapacity, s.opts.Agent.StoreCapacity()
+		if a.storeCapacity >= hostidentity.StateDiskCapacityVersion {
+			h.StateDisk = s.opts.Agent.StateDisk()
+		}
 		h.LedgerRequested = a.ledger
 		h.FencingRequested = a.fencing
 		h.StorageRequested = a.storage

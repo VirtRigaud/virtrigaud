@@ -72,7 +72,7 @@ func (r *running) managerAnswer(held hostidentity.StoreRecord) (v hostidentity.V
 	t.Helper()
 	nonce := bytes.Repeat([]byte{0x2a}, 16)
 	info, err := providerv1.NewProviderClient(r.conn()).GetHostInfo(callCtx(t), &providerv1.GetHostInfoRequest{AnswerNonce: nonce,
-		ContinuitySeq: held.ContinuitySeq(), LedgerVersion: 2, StoreCapacityVersion: 1, StorageVersion: 1, NetworkVersion: 1, ResidueVersion: 1})
+		ContinuitySeq: held.ContinuitySeq(), LedgerVersion: 2, StoreCapacityVersion: hostidentity.StoreCapacityVersion, StorageVersion: 1, NetworkVersion: 1, ResidueVersion: 1})
 	if err != nil {
 		t.Fatalf("GetHostInfo: %v", err)
 	}
@@ -87,7 +87,7 @@ func (r *running) managerAnswer(held hostidentity.StoreRecord) (v hostidentity.V
 	v, err = hostidentity.VerifyAnswer(info.GetHostAnswer(), hostidentity.AnswerExpectation{BodyType: hostidentity.BodyTypeHostAnswer,
 		Anchors: r.h.pki.HostCAPool(), HostURI: r.h.pki.HostURI, HostName: trusttest.HostName, HostID: trusttest.HostName, Pins: []string{pin},
 		ProviderUID: rec.ProviderUID, InstallID: rec.InstallID, EnrolmentID: rec.EnrolmentID, Nonce: nonce, Now: time.Now(),
-		ContinuitySeq: held.ContinuitySeq(), LedgerVersion: 2, StoreCapacityVersion: 1, StorageVersion: 1, NetworkVersion: 1, ResidueVersion: 1})
+		ContinuitySeq: held.ContinuitySeq(), LedgerVersion: 2, StoreCapacityVersion: hostidentity.StoreCapacityVersion, StorageVersion: 1, NetworkVersion: 1, ResidueVersion: 1})
 	if err != nil {
 		t.Fatalf("the manager refuses the answer: %v", err)
 	}
@@ -153,6 +153,9 @@ func TestLostStoreIsReportedByARunningAgent(t *testing.T) {
 		}
 		if l := v.Host.GetStoreCapacity().GetLevel(); l != providerv1.StoreLevel_STORE_LEVEL_NOT_MEASURED {
 			t.Fatalf("%s: store capacity %v", when, l)
+		}
+		if l := v.Host.GetStoreCapacity().GetStateDisk().GetLevel(); l != providerv1.StateDiskLevel_STATE_DISK_LEVEL_NOT_MEASURED {
+			t.Fatalf("%s: state filesystem %v", when, l)
 		}
 	}
 	lost, ok := r.managerAnswer(held)

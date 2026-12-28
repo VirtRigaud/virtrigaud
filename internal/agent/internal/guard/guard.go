@@ -2302,6 +2302,16 @@ const (
 	// StateDiskUnmeasured: a failed measurement of the state filesystem
 	// refuses new operations.
 	StateDiskUnmeasured Name = "state-disk-unmeasured"
+	// StateDiskReportVersion: the state filesystem is put only in a store
+	// capacity of content version 2 or later (an older manager refuses an
+	// answer that carries a field it does not know).
+	StateDiskReportVersion Name = "state-disk-report-version"
+	// StateDiskReportLost: a quarantined store's state filesystem is
+	// reported as not measured, never with free space that reads as fine.
+	StateDiskReportLost Name = "state-disk-report-lost"
+	// StateDiskReportRefusing: the reported level is LOW for as long as
+	// admission refuses, up to twice the reserve, not only below it.
+	StateDiskReportRefusing Name = "state-disk-report-refusing"
 	// AdminRequestIndexReserved: a quarantine, a jump approval or an
 	// operation action of a request uid the request index holds is
 	// REQUEST_CONSUMED.
@@ -2574,6 +2584,7 @@ func All() []Name {
 		AdminDeleteConsumedJournal, AdminDeleteIndexBound, AdminDeleteOpIDConflict, AdminDeleteVMOwned, AdminDeleteBinding,
 		AdminDeleteProvider, AdminDeleteBusy, AdminDeleteSettlesDirty, AdminDeleteVMHold, AdminDeleteRunning, AdminDeleteRecheck, AdminDeleteStoreFull,
 		StateDiskAdmit, StateDiskRetire, StateDiskAdminDelete, StateDiskHysteresis, StateDiskInodes, StateDiskUnmeasured,
+		StateDiskReportVersion, StateDiskReportLost, StateDiskReportRefusing,
 		AdminRequestIndexReserved, AdminOpsDiscarded, AdminDeleteRunningAudited,
 		HelperNetWatchBridgeEvents, HelperNetWatchSetsDown, HelperNetWatchStartSync, HelperNetWatchResyncOnOverflow, HelperNetWatchOwnedOnly,
 		HelperNetForwardingConfiguredBridge, HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,
