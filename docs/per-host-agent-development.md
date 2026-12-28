@@ -1696,6 +1696,33 @@ Two tests in `internal/agent/opstore` run the store through histories that its u
   size stays within a linear bound of the counts that may grow. The run fails if an event it meant
   to produce (each crash point, each re-key style, the full store, a retirement) did not happen. A
   failure names the seed and the simulated day.
+- **Write faults in maintenance** (`maintenance_fault_test.go`, `maintenance_fault_linux_test.go`,
+  `journal/commit_linux_test.go`): every maintenance operation of the store (accept, step, terminal
+  commit, witness creation, compaction, audit trim, audit cursor, re-enrolment freeze, activation,
+  discard, witness removal, clock floor, checkpoint, enrolment) is run against every target (the
+  store file, the anchor log's append and rotation, the store marker, a witness file, the
+  quarantine file itself) and every fault (ENOSPC, EIO and a short write on a write; EIO on fsync;
+  ENOSPC on creating a file; EIO on removing one). The in-memory file system fails one call (a
+  fault that goes away) or stays full from that call on (a volume that stays full until the test
+  gives the space back), then the store restarts as after a power cut and as after a process
+  restart that keeps the kernel's cache, and an oracle kept outside the store compares what it
+  finds. Real errnos run too, without a privilege and without filling a file system: an open
+  descriptor of the store file or the anchor log is replaced by `/dev/full`, and a child process
+  lowers `RLIMIT_FSIZE` so that an append is cut short. The cells that cannot exist are listed in
+  the test with their reasons, and the test fails when a cell is neither run nor listed, when a
+  listed operation stops writing to a target, or when an injected fault never fires. Asserted: a
+  failed write or fsync inside a commit, a rotation, a marker write or a witness creation
+  quarantines the store with `io_error` and the call returns the loss; no read is served through
+  the store after it; every acknowledged commit and operation is still there and at most one
+  commit that was not acknowledged is; no once step runs twice; no operation whose step ran is
+  answered as definitely not performed; a quarantine with a record on the disk survives every
+  restart, and the open writes a missing record again. Where a single fault never leaves a store
+  without a quarantine record, a volume that stays full can: when neither the quarantine file
+  nor the anchor record could be written, the store opens again without a quarantine and
+  carries on, and the oracle then also checks that it is sound, finishes what it holds and
+  survives another restart. Left open: which commit of the failed call is present, the text of an
+  error, the lost reason after a restart when a quarantine record was torn, and whether a failed
+  witness removal quarantines (it fails the call today).
 
 The default run is 24 simulated days per seed (also with `-short`, since fewer days do not reach every event; `VIRTRIGAUD_AGEING_DAYS`,
 `VIRTRIGAUD_AGEING_SEED` and `VIRTRIGAUD_AGEING_LIFECYCLES` change it). `make test-agent-ageing`

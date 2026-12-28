@@ -153,6 +153,10 @@ func TestMaintenanceWriteFaults_DevFull(t *testing.T) {
 		}
 	}
 	require.Equal(t, 2*len(fcOps), n)
+	for _, skip := range fcRealSkips {
+		t.Log("not covered by the real layer: " + skip)
+	}
+	require.NotEmpty(t, fcRealSkips)
 }
 
 // childEnv marks the child process of the file size limit test.
