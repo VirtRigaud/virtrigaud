@@ -5,6 +5,33 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 04:20] - Workflow for development artefacts, rehearsal by default (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `.github/workflows/release-dev.yml`: started by hand, from a prerelease tag that `hack/release-dev-artefacts.txt` lists. It builds the development programs, the host bundle (tarball and system extension image) and the two development images on two runners, stops unless every digest is the same, writes the attribution and an SBOM for each file, and signs `checksums-dev.txt` and a SLSA v1 provenance statement with its own identity. Every later job checks the files it gets against the digests recorded by the comparison. Only with `publish=true` does it push the images to the `virtrigaud-dev` namespace and add the files to the existing GitHub prerelease. The job that can write to the release runs no repository code; a job before and one after it, both read-only, check the release. No job creates or edits a release or a tag, or replaces an asset. The provenance of the files is not SLSA Build L3. No tag is listed, so every tag is refused today. The workflow has not run yet.
+- `hack/release-dev-assets.sh`: checks the GitHub release before anything is built and before and after the upload: a complete, published prerelease that is not the latest release, no development file that is there already, no file in both checksum lists, and nothing changed but the files added.
+- `hack/release-dev-sboms.sh`: writes the SBOMs, including those of the two host bundle forms.
+- `hack/release-dev-fixture.sh`, `hack/release-dev-files_test.sh`: fake files and the tests of these checks.
+
+### Changed
+- `hack/verify-release-artifacts.sh`, `hack/release-checksums.sh`: `--dev` checks and lists the files of a development preview: exactly the expected names, matching checksums, an SBOM for each artefact, attribution, and no qemu-img, and no file with a usual name or the pinned digest of the upstream Cloud Hypervisor files, also inside the host bundle. A release is checked as before.
+- `hack/release-rehearsal.sh`: `--dev` rehearses the steps after the builds on fake files.
+- `hack/build-dev-preview.sh`: `BUILD-INFO-dev.txt` no longer says that the programs are not published.
+- `internal/devgate/devworkflow_test.go`, `internal/devgate/devworkflow_mutation_test.go`, `internal/devgate/devworkflow_steps_test.go`, `internal/devgate/devworkflow_writers_test.go`, `internal/devgate/testdata/release-dev-workflow.yml`: the workflow is now required and must equal, in every value, an expected copy kept with the tests. Rules about its trigger, tag check, permissions, expressions, runners and actions hold for both files, and the jobs that sign, push or upload must have exactly the steps written in the test. For the read-only jobs, a change of both files rests on review. The workflow's own checks of its files, its release and its image tags are run on made-up files.
+- `internal/devgate/devimages_test.go`: the builder of the development images must be pinned by digest.
+- `RELEASING.md`, `hack/release-dev-artefacts.txt`: the workflow exists; its signing identity; what to do after a partial failure; what to settle about the image packages before the first tag is listed; a tag must be listed before it is created.
+- `.github/workflows/ci.yml`, `Makefile`: run the new script tests.
+
+### Why
+The development artefacts could only be built by each user from source, with nothing signed to compare with.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 00:30] - Host bundle: faults found in a first run of the image on a nested host (development builds)
 **Author:** @wrkode (William Rizzo)
 

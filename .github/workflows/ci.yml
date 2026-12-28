@@ -233,7 +233,8 @@ jobs:
       - name: Launcher mutation builds
         run: make launcher-mutation
 
-      # The host bundle: the refusals of its builder and verifier, then two
+      # The host bundle: the refusals of its builder and verifier (and of the
+      # checks of a development preview's files, which look inside one), then two
       # builds of the same commit in two clones (each with its own launcher
       # toolchain, the second with a fresh Go build cache), which must be the
       # same file and pass the verifier; then every tampered copy must fail
@@ -251,6 +252,7 @@ jobs:
         run: |
           set -euo pipefail
           bash hack/build-host-bundle_test.sh
+          bash hack/release-dev-files_test.sh
           cd "${RUNNER_TEMP}"
           for d in bundle-a bundle-b/another/path; do
             git clone --quiet --no-hardlinks "${GITHUB_WORKSPACE}" "${d}"

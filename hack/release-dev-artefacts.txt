@@ -12,7 +12,9 @@
 # Only a prerelease tag may be listed, and never one that is also listed in
 # hack/release-source-only.txt: classify-dev refuses a stable tag, a
 # source-only tag, an unlisted tag and a malformed line. Add a tag here,
-# through a reviewed pull request, before the workflow is dispatched for it.
+# through a reviewed pull request, before the tag is created: the workflow runs
+# from the tag and reads this list as it is at the tag's commit, so a tag
+# listed later is still refused. A listed tag may be rehearsed and published.
 # One tag per line; blank lines and lines starting with # are ignored.
 #
 # No tag is listed yet.

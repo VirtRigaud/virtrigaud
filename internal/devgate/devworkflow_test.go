@@ -18,86 +18,121 @@ package devgate
 
 import (
 	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-// The structure the development-artefact workflow (devReleaseWorkflow) must
-// keep, so that it can never publish a release artefact, move a stable
-// alias or edit the GitHub release:
+// The development-artefact workflow (devReleaseWorkflow) is checked twice.
 //
-//   - it runs only by workflow_dispatch, with a tag input and a publish
-//     input that defaults to false (rehearsal);
-//   - its top-level permissions are contents: read, and only the signing,
-//     provenance, image-push and asset-upload jobs hold a write scope, each
-//     only the scopes it needs;
-//   - its prepare job first refuses a run whose ref is not the tag, then
-//     runs release-tag.sh classify and classify-dev with nothing that can
-//     swallow their failure, and exports classify-dev's dev_artefacts as a
-//     job output; every other job is gated on that output being 'true',
-//     in its own condition or through a job it needs; the image-push and
-//     asset-upload jobs are gated on the publish input too; a condition is
-//     a conjunction only (no ||, no negation, no status function) and no
-//     step or job continues on error;
-//   - the asset-upload job runs only gh release upload (never --clobber)
-//     and read-only checks, and uses no action but checkout;
-//   - every action is pinned by commit SHA, except the SLSA generator's
-//     reusable workflows, which must be referenced by their release tag;
-//   - no value in it replaces an asset, creates, edits or deletes a GitHub
-//     release, marks one latest, writes through the GitHub API, writes to
-//     gh-pages or a Helm repository, pushes a latest, semver or alias image
-//     tag, names the build tag, overrides the tag lists release-tag.sh
-//     reads, reads a repository variable or a secret other than
-//     GITHUB_TOKEN, or names an image outside
-//     ghcr.io/${{ github.repository_owner }}/virtrigaud-dev/.
+// TestDevWorkflowIsTheExpectedOne compares the whole parsed workflow with
+// devWorkflowExpected, a copy without comments: any change of a trigger, a
+// permission, a condition, an output, an action or its inputs, or of a single
+// character of a shell line fails until the expected file is changed too, so
+// it is seen in review twice. That is the only check of what the steps do: it
+// says that the workflow is the reviewed one, not that the reviewed one is
+// right.
 //
-// The text checks run on the parsed YAML scalars (keys and values), so a
-// comment is never read as code and no comment heuristic can hide code.
+// checkDevRules states rules that hold for any version of the workflow, so that
+// changing both files together still fails when it would
+//
+//   - start the workflow by anything but workflow_dispatch, or publish by
+//     default;
+//   - drop or change the check that the run was started from the tag, or the
+//     step that runs classify and classify-dev, or run another job without
+//     classify-dev's answer, or a publishing job without the publish input;
+//   - give a write scope to another job than devWriteScopes;
+//   - change, add, remove or reorder a step of a job that signs, pushes or
+//     uploads: they are exactly devWriterSteps (the commit an action is pinned
+//     to excepted), and the generator for the images gets exactly its inputs;
+//   - use an expression that is not on devExpressionRE's list, or put the token
+//     anywhere but in devTokenKeys;
+//   - use a runner not in devRunners, an action not in devActions or not pinned
+//     by commit SHA (the SLSA generator excepted, which its README wants by
+//     release tag), or fetch an artefact of another run or replace one;
+//   - set another shell, or an environment for the workflow or a job;
+//   - put an expression in a shell line, condition a step, continue on error or
+//     hide a failure inside an echo.
+//
+// The remaining rules look for texts in the steps of the read-only jobs too
+// (devBannedRE, runsCode beside a token, checkImages). They only help a
+// reviewer: a command that is spelled another way passes them. What those jobs
+// do rests on the comparison, on the review of both files, and on their token,
+// which can only read.
 
-// devWriteScopes are the jobs of the development-artefact workflow that may
-// hold a write scope, and the scopes each may hold.
+// devWorkflowExpected is the expected workflow.
+const devWorkflowExpected = "testdata/release-dev-workflow.yml"
+
+// updateDevWorkflow rewrites devWorkflowExpected from the workflow.
+var updateDevWorkflow = flag.Bool("update-dev-workflow", false, "rewrite "+devWorkflowExpected+" from the workflow")
+
+const (
+	devPushJob            = "push-images"
+	devImageProvenanceJob = "provenance-images"
+	devUploadJob          = "upload-assets"
+)
+
+// devWriteScopes are the jobs that may hold a write scope or an OIDC token,
+// and which.
 var devWriteScopes = map[string][]string{
-	"sign-checksums": {"id-token"},
-	"provenance":     {"id-token"},
-	"push-images":    {"id-token", "packages"},
-	"upload-assets":  {"contents"},
+	"sign-checksums":      {"id-token"},
+	"provenance":          {"id-token"},
+	devPushJob:            {"id-token", "packages"},
+	devImageProvenanceJob: {"id-token", "packages"},
+	devUploadJob:          {"contents"},
 }
 
-// devPublishJobs are the jobs that write outside the workflow run (images,
-// release assets); they must run only when the publish input is set.
-var devPublishJobs = []string{"push-images", "upload-assets"}
-
-// devUploadJob is the job that uploads release assets; it runs an allowlist
-// of commands only (devUploadCommandAllowed).
-const devUploadJob = "upload-assets"
-
-// devPushJob is the job that pushes images.
-const devPushJob = "push-images"
+// devPublishJobs write outside the run; they need the publish input.
+var devPublishJobs = []string{devPushJob, devImageProvenanceJob, devUploadJob}
 
 // devGate is the conjunct that gates a job on classify-dev's answer.
 const devGate = "needs.prepare.outputs.dev_artefacts == 'true'"
 
-// devImagePrefix is the only image prefix the workflow may name.
-const devImagePrefix = "ghcr.io/${{ github.repository_owner }}/virtrigaud-dev/"
+// devTagInput is the tag as an environment value.
+const devTagInput = "${{ inputs.tag }}"
 
-// slsaGeneratorRE matches the SLSA generator reusable workflows at the
-// release tag release.yml documents; the generator must be referenced by tag.
+// devRefCheck is the whole first step of prepare.
+const devRefCheck = `if [[ "${GITHUB_REF}" != "refs/tags/${TAG}" ]]; then
+  echo "::error::run this workflow from the tag it is for (--ref)"
+  exit 1
+fi
+`
+
+// devClassify is the whole step that decides whether the tag may have
+// development artefacts.
+const devClassify = `bash hack/release-tag.sh classify "${TAG}"
+bash hack/release-tag.sh classify-dev "${TAG}" >> "${GITHUB_OUTPUT}"
+`
+
+// devOwner is the whole step that lowercases the owner: GHCR names are
+// lowercase and the owner's login may not be.
+const devOwner = `echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "${GITHUB_OUTPUT}"
+`
+
+// devImagePrefix is the only image prefix the workflow may name, and
+// devImagePrefixEnv the variable that carries it into a shell line.
+const (
+	devImagePrefix    = "ghcr.io/${{ needs.prepare.outputs.owner }}/virtrigaud-dev/"
+	devImagePrefixEnv = "DEV_IMAGE_PREFIX"
+)
+
+// slsaGeneratorRE matches the SLSA generator's reusable workflow for images at
+// the release tag release.yml documents; it must be referenced by tag.
 var slsaGeneratorRE = regexp.MustCompile(
-	`^slsa-framework/slsa-github-generator/\.github/workflows/generator_(generic|container)_slsa3\.yml@v2\.1\.0$`)
+	`^slsa-framework/slsa-github-generator/\.github/workflows/generator_container_slsa3\.yml@v2\.1\.0$`)
 
-// shaPinnedRE matches an action or reusable workflow pinned by commit SHA.
+// shaPinnedRE matches an action pinned by commit SHA.
 var shaPinnedRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$`)
-
-// checkoutRE matches the checkout action pinned by commit SHA.
-var checkoutRE = regexp.MustCompile(`^actions/checkout@[0-9a-f]{40}$`)
 
 // devBannedRE are the texts no scalar of the development-artefact workflow
 // may hold, with the reason.
@@ -108,6 +143,7 @@ var devBannedRE = []struct {
 	{regexp.MustCompile(`--clobber\b`), "replaces a release asset (--clobber)"},
 	{regexp.MustCompile(`\bgh\s+release\s+(create|edit|delete|delete-asset)\b`), "creates, edits or deletes a GitHub release"},
 	{regexp.MustCompile(`\bmake_latest\b|--latest\b`), "marks a GitHub release latest"},
+	{regexp.MustCompile(`\bgit[ \t]+(\S+[ \t]+)*(push|tag|commit|update-ref)\b`), "writes with git"},
 	{regexp.MustCompile(`\bgh-pages\b`), "writes to gh-pages"},
 	{regexp.MustCompile(`\bhelm\s+(push|repo\s+index)\b|chart-releaser`), "publishes a Helm chart"},
 	{regexp.MustCompile(`(?i):latest\b|\blatest=|type=semver|\{\{\s*(major|minor)`), "pushes a latest, semver or alias image tag"},
@@ -116,9 +152,13 @@ var devBannedRE = []struct {
 	{regexp.MustCompile(`IMAGE_NAME_PREFIX`), "uses the release image namespace variable"},
 	{regexp.MustCompile(`\bvars\.`), "reads a repository variable"},
 	{regexp.MustCompile(`\bsecrets\.([A-Za-z0-9_]+)`), "reads a secret"},
-	{regexp.MustCompile(`RELEASE_DEV_ARTEFACTS_LIST|RELEASE_SOURCE_ONLY_LIST`), "overrides a tag list release-tag.sh reads"},
+	{regexp.MustCompile(`RELEASE_DEV_ARTEFACTS_LIST|RELEASE_SOURCE_ONLY_LIST|UPSTREAM_PINS`), "overrides a list the checks read"},
 	{regexp.MustCompile(`\b(always|failure|cancelled)\s*\(`), "uses a status function that runs a job or step after a failure"},
+	{regexp.MustCompile(`\b(docker|podman|buildah|crane|oras|regctl)\s+(push|tag|copy|cp|manifest|login)\b`), "handles images with another program than skopeo"},
 	{regexp.MustCompile(`^continue-on-error$`), "continues on error"},
+	{regexp.MustCompile(`GITHUB_ENV|GITHUB_PATH|BASH_ENV|LD_PRELOAD`), "changes the environment of later steps or of the shell"},
+	{regexp.MustCompile(`--upstream[= ]+include`), "puts the upstream files in the host bundle (whether the project redistributes them is not decided)"},
+	{regexp.MustCompile(`(?i)buildkit|docker\s+(buildx|build|run|pull)|setup-buildx`), "uses a builder of its own (hack/build-dev-images.sh pins one by digest)"},
 	{regexp.MustCompile(`\b(docker\.io|quay\.io|gcr\.io|registry-1\.docker\.io)\b`), "names a registry other than ghcr.io"},
 	{regexp.MustCompile(regexp.QuoteMeta(BuildTag)), "names the build tag (the build scripts name it)"},
 }
@@ -126,10 +166,12 @@ var devBannedRE = []struct {
 // devAllowedSecrets are the secrets the workflow may read.
 var devAllowedSecrets = []string{"GITHUB_TOKEN"}
 
-// devWorkflow is the part of a workflow the structural checks read.
+// devWorkflow is the part of a workflow the rules read.
 type devWorkflow struct {
 	On          yaml.Node         `yaml:"on"`
 	Permissions yaml.Node         `yaml:"permissions"`
+	Env         yaml.Node         `yaml:"env"`
+	Defaults    yaml.Node         `yaml:"defaults"`
 	Jobs        map[string]devJob `yaml:"jobs"`
 }
 
@@ -139,18 +181,28 @@ type devJob struct {
 	Needs       yaml.Node         `yaml:"needs"`
 	Permissions yaml.Node         `yaml:"permissions"`
 	Outputs     map[string]string `yaml:"outputs"`
+	Env         map[string]string `yaml:"env"`
+	Container   yaml.Node         `yaml:"container"`
+	Services    yaml.Node         `yaml:"services"`
 	Uses        string            `yaml:"uses"`
+	With        map[string]string `yaml:"with"`
+	Secrets     yaml.Node         `yaml:"secrets"`
+	RunsOn      yaml.Node         `yaml:"runs-on"`
+	Defaults    yaml.Node         `yaml:"defaults"`
 	Steps       []devStep         `yaml:"steps"`
 }
 
 // devStep is one step of a job.
 type devStep struct {
-	ID   string            `yaml:"id"`
-	If   string            `yaml:"if"`
-	Uses string            `yaml:"uses"`
-	Run  string            `yaml:"run"`
-	With map[string]string `yaml:"with"`
-	Env  map[string]string `yaml:"env"`
+	Name             string            `yaml:"name"`
+	ID               string            `yaml:"id"`
+	If               string            `yaml:"if"`
+	Uses             string            `yaml:"uses"`
+	Run              string            `yaml:"run"`
+	Shell            string            `yaml:"shell"`
+	WorkingDirectory string            `yaml:"working-directory"`
+	With             map[string]string `yaml:"with"`
+	Env              map[string]string `yaml:"env"`
 }
 
 // devDispatch is the workflow_dispatch trigger.
@@ -159,6 +211,73 @@ type devDispatch struct {
 		Type    string `yaml:"type"`
 		Default string `yaml:"default"`
 	} `yaml:"inputs"`
+}
+
+// parseWorkflow decodes the one YAML document in text into out. A second
+// document or a repeated key is an error.
+func parseWorkflow(text string, out any) error {
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	if err := dec.Decode(out); err != nil {
+		return fmt.Errorf("not a workflow: %w", err)
+	}
+	var more yaml.Node
+	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+		return errors.New("not a workflow: more than one document")
+	}
+	return nil
+}
+
+// workflowDiff lists every place where two parsed workflows differ.
+func workflowDiff(at string, want, got any) []string {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			break
+		}
+		keys := maps.Clone(w)
+		maps.Copy(keys, g)
+		var out []string
+		for _, k := range slices.Sorted(maps.Keys(keys)) {
+			wv, inWant := w[k]
+			gv, inGot := g[k]
+			switch {
+			case !inWant:
+				out = append(out, fmt.Sprintf("%s.%s is new: %v", at, k, gv))
+			case !inGot:
+				out = append(out, fmt.Sprintf("%s.%s is gone", at, k))
+			default:
+				out = append(out, workflowDiff(at+"."+k, wv, gv)...)
+			}
+		}
+		return out
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			break
+		}
+		var out []string
+		for i := range w {
+			out = append(out, workflowDiff(fmt.Sprintf("%s[%d]", at, i), w[i], g[i])...)
+		}
+		return out
+	}
+	if reflect.DeepEqual(want, got) {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s: got %#v, want %#v", at, got, want)}
+}
+
+// compareWorkflows lists where text differs from the expected workflow.
+func compareWorkflows(expected, text string) []string {
+	var want, got map[string]any
+	if err := parseWorkflow(expected, &want); err != nil {
+		return []string{"expected: " + err.Error()}
+	}
+	if err := parseWorkflow(text, &got); err != nil {
+		return []string{err.Error()}
+	}
+	return workflowDiff("workflow", want, got)
 }
 
 // devScalar is one scalar of the parsed workflow: a mapping key (isKey), or
@@ -283,77 +402,6 @@ func conjuncts(cond string) ([]string, error) {
 	return out, nil
 }
 
-// classifyLineRE matches a line that runs one of the tag classifiers.
-var classifyLineRE = regexp.MustCompile(`hack/release-tag\.sh\s+classify(-dev)?\s`)
-
-// stepOutputRE matches a job output taken from a step output.
-var stepOutputRE = regexp.MustCompile(`^\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.dev_artefacts\s*\}\}$`)
-
-// checkPrepare checks the prepare job: the ref check first, both
-// classifiers with nothing that swallows their failure, no GITHUB_ENV
-// write, and dev_artefacts exported from the classify-dev step.
-func checkPrepare(prepare devJob, bad func(string, ...any)) {
-	if len(prepare.Steps) == 0 {
-		bad("the prepare job has no steps")
-		return
-	}
-	first := prepare.Steps[0]
-	firstText := first.Run + "\n" + strings.Join(mapValues(first.Env), "\n")
-	namesRef := strings.Contains(firstText, "github.ref") || strings.Contains(firstText, "GITHUB_REF")
-	if !namesRef || !strings.Contains(firstText, "refs/tags/") || !strings.Contains(firstText, "inputs.tag") {
-		bad("the first step of prepare must refuse a run whose ref is not refs/tags/<inputs.tag>")
-	}
-	var classify, classifyDev bool
-	devStepIDs := map[string]bool{}
-	for _, s := range prepare.Steps {
-		if strings.Contains(s.Run, "GITHUB_ENV") {
-			bad("prepare must not write GITHUB_ENV (it could change what the classifiers read)")
-		}
-		if strings.Contains(s.Run, "set +e") || strings.Contains(s.Run, "set +o errexit") {
-			bad("prepare must not turn off errexit")
-		}
-		for _, l := range strings.Split(s.Run, "\n") {
-			m := classifyLineRE.FindStringSubmatch(l + " ")
-			if m == nil {
-				continue
-			}
-			if strings.Contains(l, "||") || strings.Contains(l, ";") || strings.Contains(l, "&") && !strings.Contains(l, "&&") {
-				bad("the classify line %q can swallow a refusal", strings.TrimSpace(l))
-			}
-			if m[1] == "" {
-				classify = true
-				continue
-			}
-			classifyDev = true
-			if !strings.Contains(l, "GITHUB_OUTPUT") {
-				bad("classify-dev must write dev_artefacts to $GITHUB_OUTPUT (%q)", strings.TrimSpace(l))
-			} else if s.ID != "" {
-				devStepIDs[s.ID] = true
-			}
-		}
-	}
-	if !classify {
-		bad("prepare must run hack/release-tag.sh classify")
-	}
-	if !classifyDev {
-		bad("prepare must run hack/release-tag.sh classify-dev")
-	}
-	m := stepOutputRE.FindStringSubmatch(strings.TrimSpace(prepare.Outputs["dev_artefacts"]))
-	if m == nil || !devStepIDs[m[1]] {
-		bad("prepare must export dev_artefacts from the step that runs classify-dev into $GITHUB_OUTPUT")
-	}
-}
-
-// mapValues returns the values of m.
-func mapValues(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for _, v := range m {
-		out = append(out, v)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // devGated reports whether job is gated on classify-dev's answer: its own
 // condition has the gate and it needs prepare, or a job it needs is gated
 // (a job whose needs are skipped is skipped, since no status function is
@@ -382,143 +430,270 @@ func devGated(jobs map[string]devJob, job string, seen map[string]bool) bool {
 	return false
 }
 
-// shellSegmentRE splits a shell line into its simple commands.
-var shellSegmentRE = regexp.MustCompile(`&&|\|\||;|\|`)
+// devRunners are the runner images the jobs may use.
+var devRunners = []string{"ubuntu-22.04", "ubuntu-24.04"}
 
-// substRE matches an innermost command substitution.
-var substRE = regexp.MustCompile(`\$\(([^()]*)\)`)
+// devActions are the actions the steps may use.
+var devActions = []string{"actions/checkout", "actions/setup-go", "actions/upload-artifact", "actions/download-artifact",
+	"anchore/sbom-action/download-syft", "docker/login-action", "sigstore/cosign-installer"}
 
-// assignRE matches a leading variable assignment.
-var assignRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|\S*)\s*`)
+// expressionRE matches an expression; devExpressionRE the ones the workflow may
+// use. Conditions are held to conjuncts and devGate besides.
+var (
+	expressionRE    = regexp.MustCompile(`(?s)\$\{\{(.*?)\}\}`)
+	devExpressionRE = regexp.MustCompile(`^(inputs\.(tag|publish)|runner\.temp|matrix\.component|github\.(token|actor|repository)|secrets\.GITHUB_TOKEN|` +
+		`(needs|steps)\.[a-z-]+\.outputs\.[a-z_]+|fromJSON\(needs\.compare\.outputs\.images\)\[matrix\.component\]|` +
+		`needs\.prepare\.outputs\.dev_artefacts == 'true'( && inputs\.publish)?)$`)
+)
 
-// shellCommands returns the simple commands of a script (command
-// substitutions included), each trimmed and without leading assignments,
-// negation or control keywords. It refuses what it cannot read: backticks,
-// here-documents and eval.
-func shellCommands(script string) ([]string, error) {
-	if strings.Contains(script, "`") || strings.Contains(script, "<<") || regexp.MustCompile(`\beval\b`).MatchString(script) {
-		return nil, errors.New("uses backticks, a here-document or eval")
+// devTokenKeys are the only keys whose value may be the token.
+var devTokenKeys = []string{"GH_TOKEN", "password", "registry-password"}
+
+// checkExpressions checks every expression of the workflow.
+func checkExpressions(scalars []devScalar, bad func(string, ...any)) {
+	for _, s := range scalars {
+		all := expressionRE.FindAllStringSubmatch(s.value, -1)
+		if strings.Count(s.value, "${{") != len(all) || s.key == "if" && len(all) != 1 {
+			bad("%q is not a plain expression", s.value)
+		}
+		for _, m := range all {
+			e := strings.TrimSpace(m[1])
+			if !devExpressionRE.MatchString(e) {
+				bad("the expression %q is not one the workflow may use", e)
+			}
+			if (e == "github.token" || e == "secrets.GITHUB_TOKEN") && !slices.Contains(devTokenKeys, s.key) {
+				bad("%s holds the token", s.key)
+			}
+		}
 	}
+}
+
+// checkWriter checks that a job that signs, pushes or uploads has exactly the
+// steps of devWriterSteps.
+func checkWriter(name string, job devJob, want []devStep, bad func(string, ...any)) {
+	for i := 0; i < max(len(want), len(job.Steps)); i++ {
+		if i >= len(want) {
+			bad("job %s has a step more: %q", name, job.Steps[i].Name)
+			continue
+		}
+		if i >= len(job.Steps) {
+			bad("job %s has no step %q", name, want[i].Name)
+			continue
+		}
+		got := job.Steps[i]
+		got.Uses, _, _ = strings.Cut(got.Uses, "@")
+		if !reflect.DeepEqual(got, want[i]) {
+			bad("job %s: step %d (%q) is not exactly the one of devWriterSteps (%q)", name, i+1, got.Name, want[i].Name)
+		}
+	}
+}
+
+// devGeneratorInputs are the inputs of the generator for the images.
+var devGeneratorInputs = map[string]string{
+	"image":             devImagePrefix + "${{ matrix.component }}",
+	"digest":            "${{ fromJSON(needs.compare.outputs.images)[matrix.component] }}",
+	"registry-username": "${{ github.actor }}",
+}
+
+// checkGenerator checks the job that calls the generator.
+func checkGenerator(job devJob, bad func(string, ...any)) {
+	secrets := map[string]string{}
+	if err := job.Secrets.Decode(&secrets); err != nil || !maps.Equal(secrets, map[string]string{"registry-password": "${{ secrets.GITHUB_TOKEN }}"}) || !maps.Equal(job.With, devGeneratorInputs) || len(job.Steps) != 0 {
+		bad("job %s gives the generator other inputs or secrets than devGeneratorInputs and the registry password", devImageProvenanceJob)
+	}
+}
+
+// repoCodeRE matches a shell line that runs, or fetches, code: the
+// repository's, an interpreter, or a download.
+var repoCodeRE = regexp.MustCompile(`\bhack/|\bgo\s+(run|build|test|install|generate)\b|\b(make|git|curl|wget|bash|sh|python3?|perl|ruby|node|source|eval|exec|chmod|xargs|env|command|sudo)\s`)
+
+// programRE matches a command that is a path or a variable: a file of the run.
+// "\(" is jq's interpolation, not a command.
+var programRE = regexp.MustCompile(`(?m)(?:^|[;&|{]|(?:^|[^\\])\(|\b(?:do|then|else|if|elif|while|until)\s|!)\s*(?:\w+=\S*\s+)*["']?(?:\$\{?\w+|[\w.~-]*/)`)
+
+// runsCode returns the part of a script that runs something other than an
+// installed command, or "".
+func runsCode(script string) string {
 	script = strings.ReplaceAll(script, "\\\n", " ")
-	var cmds []string
-	for {
-		m := substRE.FindStringSubmatchIndex(script)
-		if m == nil {
-			break
-		}
-		cmds = append(cmds, script[m[2]:m[3]])
-		script = script[:m[0]] + "SUBST" + script[m[1]:]
-	}
-	if strings.Contains(script, "$(") {
-		return nil, errors.New("has a nested command substitution it cannot read")
-	}
-	var out []string
-	for _, line := range append(strings.Split(script, "\n"), cmds...) {
-		for _, seg := range shellSegmentRE.Split(line, -1) {
-			seg = strings.TrimSpace(seg)
-			for {
-				before := seg
-				seg = strings.TrimSpace(strings.TrimPrefix(seg, "!"))
-				for _, kw := range []string{"if ", "then ", "else ", "elif ", "do ", "while ", "until "} {
-					seg = strings.TrimSpace(strings.TrimPrefix(seg, kw))
-				}
-				seg = strings.TrimSpace(assignRE.ReplaceAllString(seg, ""))
-				if seg == before {
-					break
-				}
-			}
-			switch {
-			case seg == "", strings.HasPrefix(seg, "#"), strings.HasPrefix(seg, "for "),
-				slices.Contains([]string{"fi", "done", "then", "else", "do", "{", "}"}, seg):
-				continue
-			}
-			out = append(out, seg)
-		}
-	}
-	return out, nil
+	return strings.TrimSpace(repoCodeRE.FindString(script) + programRE.FindString(script))
 }
 
-// devUploadReadOnly are the first words of the read-only commands the
-// asset-upload job may run besides gh.
-var devUploadReadOnly = []string{"echo", "printf", "test", "[", "[[", "]]", "sha256sum", "jq", "grep", "ls", "cat",
-	"sort", "diff", "cmp", "comm", "wc", "set", "cd", "exit", "basename", "mapfile", "read", "local"}
+// maskedRE matches a command substitution in an echo: the shell ignores its
+// failure, and the step would go on with an empty value.
+var maskedRE = regexp.MustCompile(`\becho\s[^\n]*\$\(`)
 
-// devUploadScripts are the read-only repository checks the asset-upload job
-// may run.
-var devUploadScripts = []string{"bash hack/verify-release-artifacts.sh", "bash hack/release-tag.sh"}
+// commandRE matches a use of cosign or skopeo, and its subcommand.
+var commandRE = regexp.MustCompile(`\b(cosign|skopeo)\s+(\S+)[^\n]*`)
 
-// devUploadCommandAllowed reports whether the asset-upload job may run cmd:
-// gh release upload (without --clobber), a read-only gh release view or gh
-// api call, a read-only shell command, or a repository check.
-func devUploadCommandAllowed(cmd string) bool {
-	f := strings.Fields(cmd)
-	if len(f) == 0 {
-		return true
-	}
-	if f[0] == "gh" {
-		switch {
-		case len(f) >= 3 && f[1] == "release" && f[2] == "upload":
-			return !strings.Contains(cmd, "--clobber")
-		case len(f) >= 3 && f[1] == "release" && (f[2] == "view" || f[2] == "list"):
-			return true
-		case len(f) >= 2 && f[1] == "api":
-			return !regexp.MustCompile(`\s-[fFX]|\s--(field|raw-field|input|method)\b`).MatchString(" " + cmd)
-		}
-		return false
-	}
-	for _, s := range devUploadScripts {
-		if cmd == s || strings.HasPrefix(cmd, s+" ") {
-			return true
-		}
-	}
-	return slices.Contains(devUploadReadOnly, f[0])
-}
+// The only commands that write an image or what is attached to it.
+const (
+	devSkopeoCopy = `skopeo copy --preserve-digests "oci-archive:a/images/${c}-dev-image.oci.tar" ` +
+		`"docker://${` + devImagePrefixEnv + `}${c}:${TAG}-dev"`
+	devCosignTarget = `"${` + devImagePrefixEnv + `}${c}@${want}"`
+)
 
-// imageCommandRE matches a command that pushes or tags an image, and its
-// arguments.
-var imageCommandRE = regexp.MustCompile(`\b(docker\s+push|docker\s+tag|docker\s+buildx\s+imagetools\s+create|crane\s+(push|copy|cp|tag)|oras\s+push|skopeo\s+copy)\s+(.*)$`)
-
-// checkPushImages checks that every image the push job pushes or tags is
-// named literally under devImagePrefix.
-func checkPushImages(job devJob, bad func(string, ...any)) {
+// checkImages checks every use of an image in a job: the prefix variable, the
+// one push, and what cosign signs.
+func checkImages(name string, job devJob, bad func(string, ...any)) {
 	for _, s := range job.Steps {
-		for _, l := range strings.Split(s.Run, "\n") {
-			m := imageCommandRE.FindStringSubmatch(l)
-			if m == nil {
-				continue
-			}
-			// The owner expression holds spaces; keep it one word.
-			const owner = "${{ github.repository_owner }}"
-			args := strings.ReplaceAll(m[3], owner, "\x00")
-			prefix := strings.ReplaceAll(devImagePrefix, owner, "\x00")
-			for _, arg := range strings.Fields(args) {
-				arg = strings.Trim(arg, `"'`)
-				if strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "oci-archive:") || strings.HasPrefix(arg, "oci:") ||
-					strings.HasSuffix(arg, ".tar") {
-					continue
-				}
-				if !strings.HasPrefix(arg, prefix) {
-					arg = strings.ReplaceAll(arg, "\x00", owner)
-					bad("%s pushes or tags %q, which does not start with %s", devPushJob, arg, devImagePrefix)
-				}
-			}
+		if v, ok := s.Env[devImagePrefixEnv]; ok && v != devImagePrefix {
+			bad("job %s sets %s to %q, want %s", name, devImagePrefixEnv, v, devImagePrefix)
 		}
-		for _, t := range strings.FieldsFunc(s.With["tags"], func(r rune) bool { return r == '\n' || r == ',' }) {
-			if t = strings.TrimSpace(t); t != "" && !strings.HasPrefix(t, devImagePrefix) {
-				bad("%s tags %q, which does not start with %s", devPushJob, t, devImagePrefix)
+		run := strings.ReplaceAll(s.Run, "\\\n", " ")
+		if strings.Count(run, devImagePrefixEnv) != strings.Count(run, "${"+devImagePrefixEnv+"}${c}") {
+			bad("job %s uses %s in another way than ${%s}${c}", name, devImagePrefixEnv, devImagePrefixEnv)
+		}
+		if strings.Count(run, "docker://") != strings.Count(run, `"docker://${`+devImagePrefixEnv+`}${c}:${TAG}-dev"`) {
+			bad("job %s names an image other than the component's <tag>-dev", name)
+		}
+		for _, m := range commandRE.FindAllStringSubmatch(run, -1) {
+			line := strings.TrimSpace(m[0])
+			switch m[1] + " " + m[2] {
+			case "skopeo inspect", "cosign sign-blob", "cosign attest-blob", "cosign verify-blob", "cosign verify-blob-attestation":
+			case "skopeo copy":
+				if line != devSkopeoCopy {
+					bad("job %s pushes with %q, want %q", name, line, devSkopeoCopy)
+				}
+			case "cosign sign", "cosign attest":
+				if !strings.HasSuffix(line, " "+devCosignTarget) {
+					bad("job %s signs with %q, want the digest %s", name, line, devCosignTarget)
+				}
+			default:
+				bad("job %s runs %q", name, line)
 			}
 		}
 	}
 }
 
-// checkDevWorkflow returns every way text breaks the structure the
-// development-artefact workflow must keep (see the comment at the top).
-func checkDevWorkflow(text string) []string {
+// checkPrepare checks the job every other one is gated on: its first step
+// refuses another ref, and the outputs come from the steps that are exactly
+// devClassify and devOwner.
+func checkPrepare(prepare devJob, bad func(string, ...any)) {
+	tagEnv := map[string]string{"TAG": devTagInput}
+	is := func(s devStep, run string, env map[string]string) bool {
+		return s.Run == run && s.If == "" && s.Shell == "" && s.WorkingDirectory == "" && maps.Equal(s.Env, env)
+	}
+	if len(prepare.Steps) == 0 || !is(prepare.Steps[0], devRefCheck, tagEnv) {
+		bad("the first step of prepare must be exactly the check that the ref is the tag")
+	}
+	if len(prepare.Env) != 0 {
+		bad("prepare sets an environment for its steps")
+	}
+	for out, want := range map[string]struct {
+		run string
+		env map[string]string
+	}{"dev_artefacts": {devClassify, tagEnv}, "owner": {devOwner, nil}} {
+		i := slices.IndexFunc(prepare.Steps, func(s devStep) bool { return s.ID != "" && is(s, want.run, want.env) })
+		if i < 0 {
+			bad("prepare has no step that is exactly %q", want.run)
+		} else if prepare.Outputs[out] != "${{ steps."+prepare.Steps[i].ID+".outputs."+out+" }}" {
+			bad("prepare must take its output %s from the step that is exactly %q", out, want.run)
+		}
+	}
+}
+
+// devArtifactInputs are the inputs an artefact action may be given: none
+// reads another run or repository, and none replaces an artefact.
+var devArtifactInputs = map[string][]string{
+	"actions/download-artifact": {"name", "path"},
+	"actions/upload-artifact":   {"name", "path", "if-no-files-found", "retention-days"},
+}
+
+// checkDevJob checks one job's scopes, actions and steps.
+func checkDevJob(name string, job devJob, bad func(string, ...any)) {
+	scopes, err := permissionScopes(&job.Permissions)
+	if err != nil {
+		bad("job %s: %v", name, err)
+	}
+	if len(scopes) == 0 {
+		bad("job %s states no permissions", name)
+	}
+	writes := false
+	for scope, level := range scopes {
+		if level == "write" {
+			writes = true
+			if !slices.Contains(devWriteScopes[name], scope) {
+				bad("job %s holds %s: write, which it may not", name, scope)
+			}
+		}
+	}
+	if job.Defaults.Kind != 0 {
+		bad("job %s sets defaults for its steps", name)
+	}
+	if job.Container.Kind != 0 || job.Services.Kind != 0 {
+		bad("job %s runs in or beside a container", name)
+	}
+	if job.Uses != "" && (name != devImageProvenanceJob || !slsaGeneratorRE.MatchString(job.Uses)) {
+		bad("job %s calls the workflow %s", name, job.Uses)
+	}
+	if job.Uses == "" && !slices.Contains(devRunners, job.RunsOn.Value) {
+		bad("job %s runs on %q, want one of %v", name, job.RunsOn.Value, devRunners)
+	}
+	if name == devImageProvenanceJob {
+		checkGenerator(job, bad)
+	} else if job.Secrets.Kind != 0 {
+		bad("job %s passes secrets on", name)
+	}
+	if want, ok := devWriterSteps[name]; ok {
+		checkWriter(name, job, want, bad)
+	}
+	for _, s := range job.Steps {
+		if s.If != "" {
+			bad("job %s: the step %q has a condition", name, s.Name)
+		}
+		if s.Shell != "" {
+			bad("job %s: the step %q sets a shell", name, s.Name)
+		}
+		if strings.Contains(s.Run, "${{") {
+			bad("job %s puts an expression in a shell line; pass it through env", name)
+		}
+		if maskedRE.MatchString(s.Run) {
+			bad("job %s: the step %q hides a failure inside echo; assign the value first", name, s.Name)
+		}
+		action, _, _ := strings.Cut(s.Uses, "@")
+		if s.Uses != "" && !shaPinnedRE.MatchString(s.Uses) {
+			bad("job %s uses %s: actions must be pinned by commit SHA", name, s.Uses)
+		}
+		if s.Uses != "" && !slices.Contains(devActions, action) {
+			bad("job %s uses %s, which is not one of %v", name, action, devActions)
+		}
+		if allowed, ok := devArtifactInputs[action]; ok {
+			for in := range s.With {
+				if !slices.Contains(allowed, in) {
+					bad("job %s gives %s the input %s", name, action, in)
+				}
+			}
+		}
+		if action == "actions/checkout" && (s.With["persist-credentials"] != "false" || s.With["ref"] != "" || s.With["repository"] != "") {
+			bad("job %s must check out the run's own commit with persist-credentials: false", name)
+		}
+		if writes && action == "actions/checkout" {
+			bad("job %s can write and checks the repository out", name)
+		}
+		if code := runsCode(s.Run); code != "" {
+			if writes {
+				bad("job %s can write and runs code (%q)", name, code)
+			}
+			for k, v := range s.Env {
+				if strings.Contains(v, "github.token") || strings.Contains(v, "secrets.") {
+					bad("job %s: the step %q has the token (%s) and runs code (%q)", name, s.Name, k, code)
+				}
+			}
+		}
+	}
+	for k, v := range job.Env {
+		bad("job %s sets %s=%q for all its steps", name, k, v)
+	}
+	checkImages(name, job, bad)
+}
+
+// checkDevRules returns every rule of the comment at the top that text breaks.
+func checkDevRules(text string) []string {
 	var problems []string
 	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 	var root yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &root); err != nil {
-		return []string{fmt.Sprintf("not a workflow: %v", err)}
+	if err := parseWorkflow(text, &root); err != nil {
+		return []string{err.Error()}
 	}
 	var wf devWorkflow
 	if err := root.Decode(&wf); err != nil {
@@ -540,45 +715,30 @@ func checkDevWorkflow(text string) []string {
 			bad("workflow_dispatch needs a boolean input publish that defaults to false")
 		}
 	}
-
-	// Permissions: read-only at the top, write scopes only where allowed.
 	if top, err := permissionScopes(&wf.Permissions); err != nil || len(top) != 1 || top["contents"] != "read" {
 		bad("the top-level permissions must be exactly contents: read (got %v)", top)
 	}
-	if len(wf.Jobs) == 0 {
-		bad("the workflow has no jobs")
-	}
-	names := make([]string, 0, len(wf.Jobs))
-	for name := range wf.Jobs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		job := wf.Jobs[name]
-		scopes, err := permissionScopes(&job.Permissions)
-		if err != nil {
-			bad("job %s: %v", name, err)
-			continue
-		}
-		for scope, level := range scopes {
-			if level == "write" && !slices.Contains(devWriteScopes[name], scope) {
-				bad("job %s holds %s: write, which it may not", name, scope)
-			}
-		}
-	}
 
-	// Conditions: plain conjunctions; every job but prepare gated on
-	// classify-dev; the publishing jobs on the publish input too.
+	if wf.Env.Kind != 0 {
+		bad("the workflow sets an environment for every job")
+	}
+	var defaults map[string]map[string]string
+	if err := wf.Defaults.Decode(&defaults); err != nil || !reflect.DeepEqual(defaults, map[string]map[string]string{"run": {"shell": "bash"}}) {
+		bad("the default shell must be bash, and nothing else a default")
+	}
+	checkExpressions(devScalars(&root), bad)
+	for name := range devWriteScopes {
+		if _, ok := wf.Jobs[name]; !ok {
+			bad("there is no job %s", name)
+		}
+	}
+	names := slices.Sorted(maps.Keys(wf.Jobs))
 	for _, name := range names {
 		job := wf.Jobs[name]
+		checkDevJob(name, job, bad)
 		cs, err := conjuncts(job.If)
 		if err != nil {
 			bad("job %s: %v", name, err)
-		}
-		for _, s := range job.Steps {
-			if _, err := conjuncts(s.If); err != nil {
-				bad("job %s step: %v", name, err)
-			}
 		}
 		if name == "prepare" {
 			continue
@@ -586,77 +746,22 @@ func checkDevWorkflow(text string) []string {
 		if !devGated(wf.Jobs, name, map[string]bool{}) {
 			bad("job %s is not gated on %s (in its condition, or through a job it needs)", name, devGate)
 		}
-		if slices.Contains(devPublishJobs, name) && !slices.Contains(cs, "inputs.publish") &&
-			!slices.Contains(cs, "inputs.publish == true") {
+		if slices.Contains(devPublishJobs, name) && !slices.Contains(cs, "inputs.publish") {
 			bad("job %s must run only when inputs.publish is set (a conjunct of its own condition)", name)
 		}
 	}
-	if prepare, ok := wf.Jobs["prepare"]; ok {
-		checkPrepare(prepare, bad)
-	} else {
-		bad("there is no prepare job")
-	}
-	for _, name := range devPublishJobs {
-		if _, ok := wf.Jobs[name]; !ok {
-			bad("there is no %s job", name)
-		}
-	}
-
-	// Pinned actions; the upload job uses checkout only and runs an
-	// allowlist of commands.
-	for _, name := range names {
-		job := wf.Jobs[name]
-		uses := []string{job.Uses}
-		for _, s := range job.Steps {
-			uses = append(uses, s.Uses)
-		}
-		for _, u := range uses {
-			if u != "" && !shaPinnedRE.MatchString(u) && !slsaGeneratorRE.MatchString(u) {
-				bad("job %s uses %s: actions must be pinned by commit SHA (the SLSA generator by v2.1.0)", name, u)
-			}
-			if name == devUploadJob && u != "" && !checkoutRE.MatchString(u) {
-				bad("job %s uses %s: it may use no action but checkout", name, u)
-			}
-		}
-	}
-	if up, ok := wf.Jobs[devUploadJob]; ok {
-		for _, s := range up.Steps {
-			cmds, err := shellCommands(s.Run)
-			if err != nil {
-				bad("job %s: a step %v", devUploadJob, err)
-				continue
-			}
-			for _, c := range cmds {
-				if !devUploadCommandAllowed(c) {
-					bad("job %s runs %q: it may run only gh release upload and read-only checks", devUploadJob, c)
-				}
-			}
-		}
-	}
-	if push, ok := wf.Jobs[devPushJob]; ok {
-		checkPushImages(push, bad)
-	}
+	checkPrepare(wf.Jobs["prepare"], bad)
 
 	// Banned texts and the image namespace, on every parsed scalar.
-	sawDev := false
 	for _, s := range devScalars(&root) {
 		for _, b := range devBannedRE {
 			m := b.re.FindStringSubmatch(s.value)
-			if m == nil {
-				continue
-			}
-			if strings.HasPrefix(m[0], "secrets.") && slices.Contains(devAllowedSecrets, m[1]) {
+			if m == nil || strings.HasPrefix(m[0], "secrets.") && slices.Contains(devAllowedSecrets, m[1]) {
 				continue
 			}
 			bad("%s (%q)", b.reason, m[0])
 		}
-		if s.isKey {
-			continue
-		}
-		if strings.Contains(s.value, "virtrigaud-dev") {
-			sawDev = true
-		}
-		if s.key == "registry" && s.value == "ghcr.io" {
+		if s.isKey || s.key == "registry" && s.value == "ghcr.io" {
 			continue
 		}
 		v := s.value
@@ -668,218 +773,84 @@ func checkDevWorkflow(text string) []string {
 			v = v[i+len("ghcr.io"):]
 		}
 	}
-	if !sawDev {
-		bad("names no virtrigaud-dev image namespace")
-	}
 	return problems
 }
 
-// The development-artefact workflow keeps its structure. The workflow is
-// not in the repository yet; until it is, this test skips and the checks
-// are proven on the fixture below.
-func TestDevWorkflowStructure(t *testing.T) {
-	p := filepath.Join("..", "..", filepath.FromSlash(devReleaseWorkflow))
-	data, err := os.ReadFile(p) // #nosec G304 -- a fixed repository path
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skipf("%s does not exist yet: nothing to check (the checks are proven by TestDevWorkflowChecksCatchRegressions)", devReleaseWorkflow)
-	}
+// readDevWorkflow returns the development-artefact workflow.
+func readDevWorkflow(t *testing.T) string {
+	t.Helper()
+	text, err := readRel(filepath.Join("..", ".."), devReleaseWorkflow)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the development-artefact workflow is required: %v", err)
 	}
-	for _, p := range checkDevWorkflow(string(data)) {
-		t.Errorf("%s: %s", devReleaseWorkflow, p)
+	return text
+}
+
+// readExpectedWorkflow returns the expected workflow.
+func readExpectedWorkflow(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(devWorkflowExpected)
+	if err != nil {
+		t.Fatalf("the expected workflow is required: %v", err)
+	}
+	return string(data)
+}
+
+// checkUpdateAllowed refuses to rewrite the expected workflow in CI, where the
+// comparison would then compare the workflow with itself.
+func checkUpdateAllowed(update bool, ci string) error {
+	if update && ci != "" {
+		return errors.New("-update-dev-workflow is set in CI: the comparison would check nothing")
+	}
+	return nil
+}
+
+func TestDevWorkflowIsNotUpdatedInCI(t *testing.T) {
+	for _, c := range []struct {
+		update  bool
+		ci      string
+		refused bool
+	}{{false, "", false}, {false, "true", false}, {true, "", false}, {true, "true", true}, {true, "false", true}} {
+		if err := checkUpdateAllowed(c.update, c.ci); (err != nil) != c.refused {
+			t.Errorf("update %v with CI=%q: refused %v, want %v", c.update, c.ci, err != nil, c.refused)
+		}
 	}
 }
 
-// devWorkflowFixture is a minimal workflow with the required structure.
-const devWorkflowFixture = `name: Development artefacts
-
-"on":
-  workflow_dispatch:
-    inputs:
-      tag:
-        type: string
-        required: true
-      publish:
-        type: boolean
-        default: false
-
-# Read-only by default; never --clobber, never latest, never gh release edit.
-permissions:
-  contents: read
-
-jobs:
-  prepare:
-    runs-on: ubuntu-24.04
-    outputs:
-      dev_artefacts: ${{ steps.classify.outputs.dev_artefacts }}
-    steps:
-      - env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          [[ "$GITHUB_REF" == "refs/tags/$TAG" ]] || exit 1
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-      - id: classify
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          bash hack/release-tag.sh classify "$TAG"
-          bash hack/release-tag.sh classify-dev "$TAG" >> "$GITHUB_OUTPUT"
-  build-a:
-    needs: prepare
-    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - run: bash hack/build-dev-preview.sh "$TAG" out
-  sign-checksums:
-    needs: [prepare, build-a]
-    permissions:
-      id-token: write
-    runs-on: ubuntu-24.04
-    steps:
-      - run: cosign sign-blob --bundle checksums-dev.txt.bundle checksums-dev.txt
-  provenance:
-    needs: [prepare, build-a]
-    permissions:
-      id-token: write
-      actions: read
-      contents: read
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
-  push-images:
-    needs: [prepare, sign-checksums]
-    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}
-    permissions:
-      packages: write
-      id-token: write
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - run: docker push "ghcr.io/${{ github.repository_owner }}/virtrigaud-dev/manager:${TAG}-dev"
-  upload-assets:
-    needs: [prepare, push-images]
-    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}
-    permissions:
-      contents: write
-    runs-on: ubuntu-24.04
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for f in out/*; do test -s "$f"; done
-          gh release view "$TAG" --json isPrerelease --jq .isPrerelease | grep -qx true
-          gh release upload "$TAG" out/*
-          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$TAG" --jq '.assets[].name'
-`
-
-// The checks accept the fixture and catch each way of breaking it.
-func TestDevWorkflowChecksCatchRegressions(t *testing.T) {
-	if problems := checkDevWorkflow(devWorkflowFixture); len(problems) != 0 {
-		t.Fatalf("the fixture is refused: %v", problems)
+// The workflow is the expected one, in every value.
+func TestDevWorkflowIsTheExpectedOne(t *testing.T) {
+	if err := checkUpdateAllowed(*updateDevWorkflow, os.Getenv("CI")); err != nil {
+		t.Fatal(err)
 	}
-	const (
-		upload = `          gh release upload "$TAG" out/*`
-		push   = `      - run: docker push "ghcr.io/${{ github.repository_owner }}/virtrigaud-dev/manager:${TAG}-dev"`
-		cdev   = `          bash hack/release-tag.sh classify-dev "$TAG" >> "$GITHUB_OUTPUT"`
-		cls    = `          bash hack/release-tag.sh classify "$TAG"`
-		pubIf  = "    needs: [prepare, sign-checksums]\n    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}\n"
-		buildA = "  build-a:\n    needs: prepare\n    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' }}\n"
-		topEnv = "permissions:\n  contents: read\n\njobs:"
-	)
-	mutations := map[string][2]string{
-		// Trigger and inputs.
-		"a push trigger":           {"  workflow_dispatch:\n", "  push:\n    tags: ['v*']\n  workflow_dispatch:\n"},
-		"publish defaults to true": {"        default: false\n", "        default: true\n"},
-		"no tag input":             {"      tag:\n        type: string\n", "      ref:\n        type: string\n"},
-		// Permissions.
-		"a write scope at the top":     {topEnv, "permissions:\n  contents: write\n\njobs:"},
-		"write-all at the top":         {topEnv, "permissions: write-all\n\njobs:"},
-		"a write scope in a build job": {buildA, buildA + "    permissions:\n      contents: write\n"},
-		"another scope for signing":    {"      id-token: write\n    runs-on", "      id-token: write\n      contents: write\n    runs-on"},
-		// The ref check and the classifiers.
-		"the ref check dropped":          {`          [[ "$GITHUB_REF" == "refs/tags/$TAG" ]] || exit 1`, "          true"},
-		"no classify-dev":                {cdev + "\n", ""},
-		"no classify":                    {cls + "\n", ""},
-		"classify-dev || true":           {cdev, cdev + " || true"},
-		"classify-dev || :":              {cdev, cdev + " || :"},
-		"classify || true":               {cls, cls + " || true"},
-		"classify; true":                 {cls, cls + "; true"},
-		"classify-dev without an output": {cdev, `          bash hack/release-tag.sh classify-dev "$TAG"`},
-		"set +e before classify":         {cls, "          set +e\n" + cls},
-		"continue-on-error on classify":  {"      - id: classify\n", "      - id: classify\n        continue-on-error: true\n"},
-		"continue-on-error on a job":     {buildA, buildA + "    continue-on-error: true\n"},
-		"no dev_artefacts output":        {"    outputs:\n      dev_artefacts: ${{ steps.classify.outputs.dev_artefacts }}\n", ""},
-		"the output from another step":   {"steps.classify.outputs.dev_artefacts", "steps.other.outputs.dev_artefacts"},
-		"a list override at the top":     {topEnv, "env:\n  RELEASE_DEV_ARTEFACTS_LIST: /tmp/x\n" + topEnv},
-		"a list override via GITHUB_ENV": {cls, `          echo "RELEASE_SOURCE_ONLY_LIST=/dev/null" >> "$GITHUB_ENV"` + "\n" + cls},
-		"a GITHUB_ENV write in prepare":  {cls, `          echo "X=1" >> "$GITHUB_ENV"` + "\n" + cls},
-		// Gates.
-		"a job not gated on dev_artefacts": {buildA, "  build-a:\n    needs: prepare\n"},
-		"a gate that does not need prepare": {buildA,
-			"  build-a:\n    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' }}\n"},
-		"a gate in a disjunction": {buildA,
-			"  build-a:\n    needs: prepare\n    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' || true }}\n"},
-		"push-images without publish":   {pubIf, "    needs: [prepare, sign-checksums]\n    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' }}\n"},
-		"push-images with always()":     {pubIf, "    needs: [prepare, sign-checksums]\n    if: ${{ always() && needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}\n"},
-		"push-images with !publish":     {pubIf, "    needs: [prepare, sign-checksums]\n    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && !inputs.publish }}\n"},
-		"push-images with publish || x": {pubIf, "    needs: [prepare, sign-checksums]\n    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && (inputs.publish || true) }}\n"},
-		"a step with failure()":         {"      - run: bash hack/build-dev-preview.sh", "      - if: failure()\n        run: bash hack/build-dev-preview.sh"},
-		// Actions.
-		"an action pinned by tag":   {"actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd", "actions/checkout@v6"},
-		"the generator by a branch": {"generator_generic_slsa3.yml@v2.1.0", "generator_generic_slsa3.yml@main"},
-		"a release action in upload-assets": {"      - env:\n          GH_TOKEN: ${{ github.token }}\n",
-			"      - uses: softprops/action-gh-release@c062e08bd532815e2082a85e87e3ef29c3e6d191\n      - env:\n          GH_TOKEN: ${{ github.token }}\n"},
-		// The upload job's commands, and release writes anywhere.
-		"--clobber":                    {upload, `          gh release upload --clobber "$TAG" out/*`},
-		"gh release edit":              {upload, `          gh release edit "$TAG" --prerelease=false`},
-		"gh release create":            {upload, `          gh release create "$TAG"`},
-		"gh release edit after \" #\"": {upload, `          echo " #"; gh release edit "$TAG" --draft`},
-		"gh api -f":                    {upload, `          gh api "repos/o/r/releases/1" -f prerelease=false`},
-		"gh api --method=PATCH":        {upload, `          gh api --method=PATCH "repos/o/r/releases/1"`},
-		"gh api -X PATCH":              {upload, `          gh api -X PATCH repos/o/r/releases/1`},
-		"gh api --input":               {upload, `          gh api repos/o/r/releases/1 --input body.json`},
-		"curl to the API":              {upload, `          curl -s https://api.github.com/repos/o/r/releases`},
-		"another command in upload":    {upload, upload + "\n          git push origin HEAD:refs/heads/x"},
-		"a substituted command":        {upload, `          echo "$(rm -rf out)"`},
-		"a here-document":              {upload, "          cat <<EOF\n          x\n          EOF"},
-		"a PAT secret":                 {"${{ github.token }}", "${{ secrets.RELEASE_PAT }}"},
-		"a repository variable":        {`virtrigaud-dev/manager:${TAG}-dev"`, `virtrigaud-dev/manager:${TAG}-dev" "${{ vars.EXTRA }}"`},
-		// Images.
-		"a latest image tag":    {"virtrigaud-dev/manager:${TAG}-dev", "virtrigaud-dev/manager:latest"},
-		"an X.Y alias":          {push, push + " type=semver,pattern={{major}}.{{minor}}"},
-		"the release namespace": {push, `      - run: docker push "ghcr.io/${{ github.repository_owner }}/virtrigaud/manager:${TAG}"`},
-		"a literal owner":       {push, `      - run: docker push "ghcr.io/someone/virtrigaud-dev/manager:${TAG}-dev"`},
-		"a bare ghcr.io in env": {topEnv, "env:\n  REGISTRY: ghcr.io\n" + topEnv},
-		"a bare ghcr.io in run": {push, "      - run: R=ghcr.io && echo $R"},
-		"a push by variable": {push,
-			"      - env:\n          REF: ghcr.io/${{ github.repository_owner }}/virtrigaud-dev/manager:x-dev\n        run: docker push \"$REF\""},
-		"the release prefix":      {push, `      - run: echo "${IMAGE_NAME_PREFIX}"`},
-		"another registry":        {push, `      - run: docker push "docker.io/x/y:z"`},
-		"gh-pages":                {upload, `          git push origin gh-pages`},
-		"helm push":               {upload, `          helm push chart.tgz oci://x`},
-		"the build tag":           {`bash hack/build-dev-preview.sh "$TAG" out`, `go build -tags ` + BuildTag + ` ./cmd/manager`},
-		"no dev namespace at all": {push, `      - run: echo pushed`},
-		"no upload-assets job":    {"  upload-assets:\n", "  upload-other:\n"},
+	text := readDevWorkflow(t)
+	if *updateDevWorkflow {
+		var parsed map[string]any
+		if err := parseWorkflow(text, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		b.WriteString("# The expected value of " + devReleaseWorkflow + ", without its comments\n" +
+			"# (internal/devgate/devworkflow_test.go). Review a change of it as a change of the\n" +
+			"# workflow. Rewritten by: go test ./internal/devgate -run IsTheExpectedOne -update-dev-workflow\n")
+		enc := yaml.NewEncoder(&b)
+		enc.SetIndent(2)
+		if err := enc.Encode(parsed); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(devWorkflowExpected, []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for name, m := range mutations {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(devWorkflowFixture, m[0]) {
-				t.Fatalf("the fixture has no %q to mutate", m[0])
-			}
-			mutated := strings.Replace(devWorkflowFixture, m[0], m[1], 1)
-			problems := checkDevWorkflow(mutated)
-			if len(problems) == 0 {
-				t.Fatal("the mutation is not caught")
-			}
-			t.Logf("caught: %v", problems)
-		})
+	for _, d := range compareWorkflows(readExpectedWorkflow(t), text) {
+		t.Errorf("%s is not %s: %s", devReleaseWorkflow, devWorkflowExpected, d)
 	}
-	// A comment that names what the workflow never does is not a violation.
-	if problems := checkDevWorkflow(devWorkflowFixture + "# never gh release edit, never :latest, never always()\n"); len(problems) != 0 {
-		t.Fatalf("a comment is read as code: %v", problems)
+}
+
+// The rules hold for the workflow and for the expected value.
+func TestDevWorkflowRules(t *testing.T) {
+	for name, text := range map[string]string{devReleaseWorkflow: readDevWorkflow(t), devWorkflowExpected: readExpectedWorkflow(t)} {
+		for _, p := range checkDevRules(text) {
+			t.Errorf("%s: %s", name, p)
+		}
 	}
 }

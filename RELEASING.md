@@ -153,12 +153,12 @@ tag to the list through a reviewed pull request before you push it.
 
 Release builds never include development-build programs (the `virtrigaud_dev`
 build tag). A technology preview that needs them is built by its users from
-the tag with `hack/build-dev-preview.sh`; nothing publishes those builds yet.
-`hack/release-dev-artefacts.txt` is the list of prerelease tags that may get
-development-preview artefacts from a separate, not yet added workflow; it
-lists no tag. `hack/release-tag.sh classify-dev` refuses a stable tag, a tag
-that is not listed and a tag that is also source-only, and the release
-workflow never reads the list. The `internal/devgate` tests check that no
+the tag with `hack/build-dev-preview.sh`, or published by a separate workflow
+(see [Development artefacts](#development-artefacts)), which has published
+nothing yet. `hack/release-dev-artefacts.txt` is the list of prerelease tags
+that workflow accepts; it lists no tag. `hack/release-tag.sh classify-dev`
+refuses a stable tag, a tag that is not listed and a tag that is also
+source-only, and the release workflow never reads the list. The `internal/devgate` tests check that no
 release path (the release workflow, every CI job but the development test
 jobs, composite actions, any Dockerfile, the Makefile release targets) names
 the development-artefact channel. See
@@ -187,6 +187,55 @@ directories; it then prints the first program whose digest differs, and exits 0
 only when every digest is identical. `BUILD-INFO-dev.txt` records the pins. The CI workflow's
 development-build test job builds twice, in two clones with separate build
 caches, and compares.
+
+### Development artefacts
+
+`.github/workflows/release-dev.yml` builds, compares, signs and attests the
+development-preview files of a listed prerelease. It is started by hand from
+the tag. By default it is a rehearsal; with `publish=true` it also pushes two
+images to `ghcr.io/virtrigaud/virtrigaud-dev/` and adds the files to the
+existing GitHub prerelease. A rehearsal needs the maintainer's explicit approval
+too: its files are public artefacts of the run, and its signatures stay in the
+public transparency log. The tag must be in `hack/release-dev-artefacts.txt`
+before it is created, because the workflow reads the list at the tag.
+
+Before the first tag is listed, settle how the registry answers for the two
+image packages, `virtrigaud-dev/manager` and
+`virtrigaud-dev/provider-cloudhypervisor`, which do not exist yet. The
+workflow accepts only "manifest unknown" and "name unknown" as "no such tag" and
+stops on anything else, and an anonymous request for them is answered with
+"denied". If a workflow's token gets the same answer, the first publication stops
+before it pushes anything, and the tag's workflow cannot be corrected. A rehearsal
+does not reach this check. So either find out what an Actions token of this
+repository with `packages: write` gets for a package that does not exist, or have
+the maintainer create both packages and give this repository write access to them.
+
+The files are signed with one identity, exactly:
+
+```text
+https://github.com/VirtRigaud/virtrigaud/.github/workflows/release-dev.yml@refs/tags/vX.Y.Z-beta.N
+```
+
+with the issuer `https://token.actions.githubusercontent.com`. Check
+`checksums-dev.txt` with `cosign verify-blob --bundle checksums-dev.txt.bundle`,
+and any file with `cosign verify-blob-attestation --new-bundle-format --type
+slsaprovenance1 --bundle provenance-dev.sigstore.json`, both with
+`--certificate-identity` and `--certificate-oidc-issuer`. The provenance of the
+files is a statement this workflow writes and signs itself: it is not SLSA
+Build L3, and `slsa-verifier` does not accept it.
+
+The workflow never deletes or replaces anything, so a publishing run that fails
+part-way is finished by hand:
+
+- **Before `upload-assets` started:** the release is unchanged. Re-run the failed
+  jobs. An image that was pushed is accepted if it has the same digest.
+- **`upload-assets` failed part-way:** remove the files the run added (names of
+  `checksums-dev.txt`, that file, its `.bundle` and
+  `provenance-dev.sigstore.json`) from the prerelease, and nothing else. Then
+  re-run the failed jobs: the upload runs only if the release is again what it
+  was.
+- **`verify-upload` failed:** treat the release as changed by somebody else.
+  Compare it with the run's artefact `dev-release-before` before anything else.
 
 ## Release artefacts
 

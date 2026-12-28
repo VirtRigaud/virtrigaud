@@ -697,9 +697,10 @@ gosec: ## Scan the code with gosec, as the CI Security Scan job does
 	@./hack/run-gosec.sh
 
 .PHONY: test-project-scripts
-test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files, release tag classification, CI summary, pinned downloads, chart licences, image inspection, gosec)
+test-project-scripts: ## Run the regression tests of the project check scripts (DCO, release files, development-preview files, release tag classification, CI summary, pinned downloads, chart licences, image inspection, gosec)
 	@./hack/check-dco_test.sh
 	@./hack/verify-release-artifacts_test.sh
+	@./hack/release-dev-files_test.sh
 	@./hack/ci-summary_test.sh
 	@./hack/fetch-pinned_test.sh
 	@./hack/verify-chart-licenses_test.sh
