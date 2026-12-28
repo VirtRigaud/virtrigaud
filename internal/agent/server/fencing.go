@@ -575,7 +575,9 @@ func (s *Server) operationAdmin(ctx context.Context, g *grantverify.AdminGrant, 
 //     for every administrative grant; another session stale_attestation;
 //   - the store's admission refusals (UNATTESTED, VM_BUSY,
 //     VM_BINDING_STALE, VM_NOT_OWNED, PROVIDER_MISMATCH, OP_ID_CONFLICT,
-//     STORE_FULL, LEDGER_BEHIND) REFUSED with that reason; a store that could
+//     STORE_FULL, LEDGER_BEHIND) REFUSED with that reason; a state
+//     filesystem that admits no new operation REFUSED STORE_FULL too (the
+//     reasons are a closed set the manager checks); a store that could
 //     not decide (or hold the VM) REFUSED store_busy;
 //   - a VMM found while the request does not allow a running VM:
 //     NOT_APPLICABLE vm_running, naming the op_id with NO_RECORD;
@@ -633,6 +635,10 @@ func (s *Server) placementDelete(ctx context.Context, g *grantverify.AdminGrant,
 		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE, reason: res.Reason, opID: opID,
 			opState: providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD}
 	}
+	if res.Refusal == opstore.RefusalStateDiskLow || res.Refusal == opstore.RefusalStateDiskUnmeasured {
+		s.opts.Log.Info("placement delete refused for the state filesystem; the answer says "+answer.ReasonStoreFull,
+			"request", g.RequestUID, "reason", res.Refusal.String())
+	}
 	return placementRefusal(res.Refusal)
 }
 
@@ -645,7 +651,7 @@ func placementRefusal(r opstore.Refusal) administration {
 		return administration{outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED}
 	case opstore.RefusalStaleAttestation:
 		out.reason = answer.ReasonStaleAttestation
-	case opstore.RefusalStoreFull:
+	case opstore.RefusalStoreFull, opstore.RefusalStateDiskLow, opstore.RefusalStateDiskUnmeasured:
 		out.reason = answer.ReasonStoreFull
 	case opstore.RefusalLedgerBehind:
 		out.reason = answer.ReasonLedgerBehind

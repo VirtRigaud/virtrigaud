@@ -40,6 +40,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor"
 	"github.com/projectbeskar/virtrigaud/internal/agent/inventory"
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 )
 
 // Defaults.
@@ -122,6 +123,12 @@ const (
 	// FlagAuditRetainBytes names the development-only audit retention byte
 	// bound flag.
 	FlagAuditRetainBytes = "audit-retain-bytes"
+	// FlagStateDiskReserveBytes names the development-only flag of the free
+	// space the state filesystem must have for new operations.
+	FlagStateDiskReserveBytes = "state-disk-reserve-bytes"
+	// FlagStateDiskReserveInodes names the development-only flag of the free
+	// inodes the state filesystem must have for new operations.
+	FlagStateDiskReserveInodes = "state-disk-reserve-inodes"
 	// FlagDevStorageConfig names the development-only local storage
 	// configuration file flag.
 	FlagDevStorageConfig = "dev-storage-config"
@@ -212,6 +219,14 @@ type Config struct {
 	AuditRetainEvents int
 	// AuditRetainBytes bounds the record bytes of the audit events kept.
 	AuditRetainBytes int64
+	// StateDiskReserveBytes and StateDiskReserveInodes are the free space and
+	// inodes of the state directory's filesystem below which new operations
+	// are refused (development builds only; zero uses the store's defaults,
+	// opstore.DefaultStateDiskReserveBytes and
+	// DefaultStateDiskReserveInodes). The check cannot be switched off.
+	StateDiskReserveBytes int64
+	// StateDiskReserveInodes is the bound for free inodes.
+	StateDiskReserveInodes int64
 	// DevStorageConfig names the local storage configuration file (pools,
 	// image sources, the development VM uid range); required by the
 	// fakestorage executor (development builds only).
@@ -245,6 +260,8 @@ func Register(fs *flag.FlagSet) *Config {
 	fs.StringVar(&c.DevEnrolmentFile, FlagDevEnrolmentFile, "", "development builds only: enrol a fresh store from this file and the host certificate")
 	fs.IntVar(&c.AuditRetainEvents, FlagAuditRetainEvents, 0, "development builds only: the newest audit events the operation store keeps (0: 100000); the system journal keeps every event")
 	fs.Int64Var(&c.AuditRetainBytes, FlagAuditRetainBytes, 0, "development builds only: the record bytes of the audit events the operation store keeps (0: 32 MiB)")
+	fs.Int64Var(&c.StateDiskReserveBytes, FlagStateDiskReserveBytes, 0, "development builds only: refuse new operations while the state directory's filesystem has fewer bytes free, until twice as many are (0: 128 MiB)")
+	fs.Int64Var(&c.StateDiskReserveInodes, FlagStateDiskReserveInodes, 0, "development builds only: refuse new operations while the state directory's filesystem has fewer inodes free, until twice as many are (0: 16384)")
 	fs.StringVar(&c.DevStorageConfig, FlagDevStorageConfig, "", "development builds only: the local storage configuration file (pools, image sources, VM uid range) of the fakestorage and cloudhypervisor executors")
 	fs.StringVar(&c.DevHostHelper, FlagDevHostHelper, "", "development builds only: off; identify (at start, identify the privileged host helpers and refuse to start unless each one authenticates and matches); or storage (identify them, then run the VM scope watcher and set the local storage's per-binding project quotas and labels through them; needs --executor=fakestorage or cloudhypervisor)")
 	return c
@@ -348,6 +365,16 @@ func (c *Config) Validate() error {
 		switch {
 		case v < 0:
 			return fmt.Errorf("--%s must not be negative", name)
+		case v > 0 && !DevBuild:
+			return fmt.Errorf("--%s: %w", name, ErrDevOnly)
+		}
+	}
+	for name, v := range map[string]int64{FlagStateDiskReserveBytes: c.StateDiskReserveBytes, FlagStateDiskReserveInodes: c.StateDiskReserveInodes} {
+		switch {
+		case v < 0:
+			return fmt.Errorf("--%s must not be negative", name)
+		case v > opstore.MaxStateDiskReserve:
+			return fmt.Errorf("--%s must be at most %d", name, int64(opstore.MaxStateDiskReserve))
 		case v > 0 && !DevBuild:
 			return fmt.Errorf("--%s: %w", name, ErrDevOnly)
 		}

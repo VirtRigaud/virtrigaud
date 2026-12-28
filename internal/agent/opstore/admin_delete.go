@@ -237,7 +237,8 @@ type adminDeleteVerdict struct {
 //  4. the VM record: none VM_NOT_OWNED, another binding VM_BINDING_STALE,
 //     another Provider PROVIDER_MISMATCH, a busy mark that does not release
 //     the VM for a Delete VM_BUSY;
-//  5. the store above its size threshold is refused (store full), the
+//  5. the store above its size threshold is refused (store full), the state
+//     filesystem below its reserve or not measurable (state disk low), the
 //     ledger gate's backlog bound (ledger behind);
 //  6. under the executor's VM lock (executor.VMHolder; ErrNoVMHold
 //     without one): a VMM found while the record does not allow a running
@@ -507,7 +508,7 @@ func adminOpsFull(tx *journal.Tx, enrolment []byte, bound int) (bool, error) {
 }
 
 // adminDeleteCommit is AdminDelete's row 7: under the store lock (the
-// caller holds the VM lock), the size and backlog bounds, then rows 1 to 4
+// caller holds the VM lock), the size, state filesystem and backlog bounds, then rows 1 to 4
 // again in the commit's transaction, and the commit.
 func (s *Store) adminDeleteCommit(ctx context.Context, storeID [16]byte, r AdminDeleteRequest) (AdminDeleteResult, error) {
 	s.mu.Lock()
@@ -520,6 +521,9 @@ func (s *Store) adminDeleteCommit(ctx context.Context, storeID [16]byte, r Admin
 	}
 	if s.j.LiveSize() > s.opts.MaxStoreBytes && !guard.Off(guard.AdminDeleteStoreFull) {
 		return adminDeleteRefused(RefusalStoreFull), nil
+	}
+	if rf := s.stateDiskRefusalLocked(); rf != RefusalNone && !guard.Off(guard.StateDiskAdminDelete) {
+		return adminDeleteRefused(rf), nil
 	}
 	if !s.admitBacklogLocked(nil) {
 		return adminDeleteRefused(RefusalLedgerBehind), nil

@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -437,4 +438,73 @@ func TestAgentIdentity_RetireOpKnownHeld(t *testing.T) {
 	assert.Equal(t, operationHoldRecheckInterval, d.res.RequeueAfter)
 	assert.Equal(t, k8s.ReasonOperationOutcomeUnknown, readyReason(e.vm(t)))
 	assert.Contains(t, readyMessage(e.vm(t)), hostidentity.AuthorityReasonOpKnown)
+}
+
+// A host whose state filesystem is low refuses a new operation, and, with the
+// host ledger, the retirement of that operation too (store_busy): the attempt
+// stays Sent, nothing runs, no new attempt is minted and a VM being deleted is
+// not released. Once space is free the host retires the refused attempt and a
+// new one, with a new op_id, does the work, with nothing to repeat by hand.
+func TestAgentIdentity_StateDiskLow(t *testing.T) {
+	e := newAgentEnv(t)
+	// The agent signs 10 answers a second for one Provider: poll below that.
+	const every = 500 * time.Millisecond
+	// blocked reconciles while the filesystem is low until the host refused
+	// the retirement of the first attempt of kind twice, and returns the
+	// attempt.
+	blocked := func(kind contracts.OperationKind) *infravirtrigaudiov1beta1.OperationAttempt {
+		t.Helper()
+		require.NoError(t, e.host.SetStateDiskLow(true))
+		var first *infravirtrigaudiov1beta1.OperationAttempt
+		refusals := 0
+		require.Eventually(t, func() bool {
+			e.step(t, 1)
+			vm := e.vm(t)
+			require.NotNil(t, vm, "not released")
+			a := findAttempt(vm, kind)
+			require.NotNil(t, a)
+			if first == nil {
+				first = a
+			}
+			require.Equal(t, first.OpID, a.OpID)
+			require.Equal(t, int64(1), a.Attempt, "no new attempt")
+			require.Equal(t, infravirtrigaudiov1beta1.OperationAttemptPhaseSent, a.Phase)
+			require.Equal(t, k8s.ReasonOperationAnswerUnverified, readyReason(vm))
+			if strings.Contains(readyMessage(vm), "the host refused its retirement (store_busy)") {
+				refusals++
+			}
+			return refusals == 2
+		}, 30*time.Second, every, "the retirement is refused store_busy")
+		require.NoError(t, e.host.SetStateDiskLow(false))
+		return first
+	}
+
+	create := blocked(contracts.OperationKindCreate)
+	assert.Zero(t, e.createOps(t))
+	e.step(t, 1)
+	closed := findAttempt(e.vm(t), contracts.OperationKindCreate)
+	require.Equal(t, create.OpID, closed.OpID)
+	assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptPhaseTerminal, closed.Phase)
+	assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptOutcomeRetired, closed.Outcome)
+	assert.Equal(t, retiredNeverReceived, closed.OutcomeReason)
+	second := findAttempt(e.waitCreated(t), contracts.OperationKindCreate)
+	assert.Equal(t, int64(2), second.Attempt)
+	assert.NotEqual(t, create.OpID, second.OpID)
+	assert.Equal(t, 1, e.createOps(t), "exactly one Create executed")
+
+	e.markDeleted(t)
+	del := blocked(contracts.OperationKindDelete)
+	defer func() { e.r.clock = nil }()
+	require.Eventually(t, func() bool {
+		if readyReason(e.vm(t)) == k8s.ReasonOperationRetryBackoff { // past the backoff of the retired attempt
+			e.r.clock = func() time.Time { return time.Now().Add(blockedRetryMax) }
+		}
+		e.step(t, 1)
+		return e.vm(t) == nil
+	}, 30*time.Second, every, "the Delete goes on by itself")
+	effects, err := e.host.Effects()
+	require.NoError(t, err)
+	for _, ef := range effects {
+		assert.NotContains(t, []string{create.OpID, del.OpID}, ef.OpID, "a refused operation never ran")
+	}
 }

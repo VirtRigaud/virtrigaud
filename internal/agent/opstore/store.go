@@ -140,6 +140,21 @@ type Options struct {
 	// MaxStoreBytes is the store size above which new operations are
 	// refused. Zero uses DefaultMaxStoreBytes.
 	MaxStoreBytes int64
+	// StateDisk measures the filesystem of the state directory, at every
+	// admission of a new operation. Nil measures it with statfs.
+	StateDisk StateDiskSource
+	// StateDiskReserveBytes is the free space of the state filesystem below
+	// which new operations are refused, until twice as much is free again.
+	// Zero uses DefaultStateDiskReserveBytes; at most MaxStateDiskReserve.
+	StateDiskReserveBytes int64
+	// StateDiskReserveInodes is the same bound for free inodes. Zero uses
+	// DefaultStateDiskReserveInodes; at most MaxStateDiskReserve.
+	StateDiskReserveInodes int64
+	// OnStateDisk, when set, is called when the level of the state
+	// filesystem changes (from StateDiskOK at open), not at every refusal.
+	// It is called with the store lock held: it must not block and must not
+	// call back into the store.
+	OnStateDisk func(StateDiskState)
 	// AuditRetainEvents and AuditRetainBytes bound the audit events the
 	// store keeps (TrimAudit): the newest events within both bounds stay.
 	// Zero uses DefaultAuditRetainEvents and DefaultAuditRetainBytes.
@@ -326,6 +341,8 @@ type Store struct {
 	// transitions, enrolment changes and compaction batches.
 	mu    sync.Mutex
 	ready bool
+	// disk is the check of the state filesystem's free space, guarded by mu.
+	disk stateDisk
 	// freezing is set while a re-enrolment's freeze is incomplete (its
 	// marker is in the store, or the marker cannot be read). The host refuses
 	// every operation while it is set; Recover and Reenrol finish the freeze.
@@ -428,7 +445,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open operation store: %w", err)
 	}
-	s := &Store{j: j, exec: opts.Executor, opts: opts, fsys: j.FS(), audit: opts.Audit,
+	s := &Store{j: j, exec: opts.Executor, opts: opts, fsys: j.FS(), audit: opts.Audit, disk: newStateDisk(opts),
 		running: map[string]bool{}, dirs: map[string]bool{}, discardSem: make(chan struct{}, 1),
 		parked: map[string][]byte{}, awaitSince: map[string]time.Time{}, wake: make(chan struct{})}
 	if err := s.checkMarker(ctx); err != nil {

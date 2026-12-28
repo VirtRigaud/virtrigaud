@@ -266,6 +266,9 @@ const (
 	// a host in fencing mode, of a grant whose authority generation is below
 	// the lowest the host accepts (development builds).
 	CauseGenerationBelowMinimum = "generation_below_minimum"
+	// CauseStateDiskNotMeasured is the cause, in a STATE_DISK_LOW refusal, of
+	// a free space that could not be measured, rather than too little of it.
+	CauseStateDiskNotMeasured = "state_disk_not_measured"
 )
 
 // ReasonLedgerBehind is the ErrorInfo reason (in ErrorInfoDomain) of an
@@ -280,6 +283,14 @@ const ReasonLedgerBehind = "LEDGER_BEHIND"
 // threshold: RESOURCE_EXHAUSTED, definitely not performed. A re-key of the
 // Host reclaims the space (development builds only serve operations).
 const ReasonStoreFull = "STORE_FULL"
+
+// ReasonStateDiskLow is the ErrorInfo reason (in ErrorInfoDomain) of an
+// operation refused because the filesystem of the host's state directory is
+// low on free space or inodes, or cannot be measured (the cause
+// CauseStateDiskNotMeasured): RESOURCE_EXHAUSTED, definitely not performed.
+// Space must be freed or added on the host (development builds only serve
+// operations).
+const ReasonStateDiskLow = "STATE_DISK_LOW"
 
 // Options configures New.
 type Options struct {

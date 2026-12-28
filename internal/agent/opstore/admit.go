@@ -116,6 +116,16 @@ const (
 	// clock probation after a clock-floor reset. Not definite (decided
 	// before the op_id is looked up); CLOCK_PROBATION.
 	RefusalClockProbation
+	// RefusalStateDiskLow: the state filesystem has less free space or fewer
+	// free inodes than the store's reserve, or had and is not back at twice
+	// the reserve. Definite (the op_id is not known, as known op_ids are
+	// answered first); the agent's server answers RESOURCE_EXHAUSTED with
+	// its own reason STATE_DISK_LOW (Reason here stays empty).
+	RefusalStateDiskLow
+	// RefusalStateDiskUnmeasured: the free space of the state filesystem
+	// could not be measured. Definite, and answered with the reason
+	// STATE_DISK_LOW and a cause of its own.
+	RefusalStateDiskUnmeasured
 )
 
 // The reason strings of the refusals. They equal the provider contract's
@@ -135,20 +145,22 @@ const (
 
 // DefiniteNotPerformed reports whether the refusal says the operation was
 // definitely not performed and never will be: GRANT_MISMATCH,
-// PROVIDER_MISMATCH, store full and ledger behind. Every other refusal leaves the outcome to
+// PROVIDER_MISMATCH, store full, ledger behind and the two refusals for the
+// state filesystem. Every other refusal leaves the outcome to
 // a later answer for the same op_id. It matches the provider contract's
 // classification of the reason strings; a test checks that.
 func (r Refusal) DefiniteNotPerformed() bool {
 	switch r {
-	case RefusalGrantMismatch, RefusalProviderMismatch, RefusalStoreFull, RefusalLedgerBehind, RefusalStaleAttestation:
+	case RefusalGrantMismatch, RefusalProviderMismatch, RefusalStoreFull, RefusalLedgerBehind, RefusalStaleAttestation,
+		RefusalStateDiskLow, RefusalStateDiskUnmeasured:
 		return true
 	}
 	return false
 }
 
 // Reason returns the refusal's reason string ("" for RefusalNone,
-// RefusalStoreFull and RefusalLedgerBehind; UNKNOWN_TO_AGENT for
-// RefusalExpectKnownUnknown).
+// RefusalStoreFull, RefusalLedgerBehind, RefusalStateDiskLow and
+// RefusalStateDiskUnmeasured; UNKNOWN_TO_AGENT for RefusalExpectKnownUnknown).
 func (r Refusal) Reason() string {
 	switch r {
 	case RefusalQuarantined:
@@ -190,6 +202,10 @@ func (r Refusal) String() string {
 		return "STORE_FULL"
 	case RefusalLedgerBehind:
 		return "LEDGER_BEHIND"
+	case RefusalStateDiskLow:
+		return "STATE_DISK_LOW"
+	case RefusalStateDiskUnmeasured:
+		return AuditStateDiskUnmeasured
 	case RefusalExpectKnownUnknown:
 		return AuditExpectKnownUnknown
 	case RefusalStaleAttestation:
@@ -226,6 +242,9 @@ const AuditStaleAttestation = "stale_attestation"
 // AuditGenerationBelowMinimum is the audit reason of
 // RefusalGenerationBelowMinimum.
 const AuditGenerationBelowMinimum = "generation_below_minimum"
+
+// AuditStateDiskUnmeasured is the audit reason of RefusalStateDiskUnmeasured.
+const AuditStateDiskUnmeasured = "state_disk_not_measured"
 
 // Decision is the answer to an admission.
 type Decision struct {
@@ -276,7 +295,9 @@ type Acceptance struct {
 //     placement ⇒ VM_BINDING_STALE;
 //  9. an attempt not above the highest accepted for the VM and kind in this
 //     enrolment ⇒ OP_ID_CONFLICT;
-//  10. the store's live size above its threshold ⇒ store full;
+//  10. the store's live size above its threshold ⇒ store full; then the state
+//     filesystem below its reserve (measured now, under the lock) ⇒ state
+//     disk low, or not measurable ⇒ state disk unmeasured;
 //  11. with the ledger gate: the accepted operations above the ledger mark
 //     at their bound, or a request that would take the parked request bytes
 //     above their budget ⇒ ledger behind;
@@ -359,6 +380,9 @@ func (s *Store) admitLocked(ctx context.Context, r Request) (Decision, *auditBuf
 	}
 	if s.j.LiveSize() > s.opts.MaxStoreBytes {
 		return refused(RefusalStoreFull), buf, nil
+	}
+	if rf := s.stateDiskRefusalLocked(); rf != RefusalNone && !guard.Off(guard.StateDiskAdmit) {
+		return refused(rf), buf, nil
 	}
 	if !s.admitBacklogLocked(r.RequestBytes) {
 		return refused(RefusalLedgerBehind), buf, nil

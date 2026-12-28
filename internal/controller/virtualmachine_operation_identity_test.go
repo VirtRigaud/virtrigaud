@@ -658,6 +658,46 @@ func TestIdentityCreate_NoRefusalDecidesAnAttempt(t *testing.T) {
 	}
 }
 
+// On a host whose ledger the manager does not drive (with a ledger:
+// TestAgentIdentity_StateDiskLow), a refusal for a reason of the host's own
+// that this manager does not know, or knows of no rule for, is neither a success nor a decision: the attempt
+// stays open, nothing new is minted, the host is asked about the op_id, and
+// the same op_id is sent again until the host accepts it.
+func TestIdentityCreate_HostResourceRefusalIsRetried(t *testing.T) {
+	for _, reason := range []string{"STORE_FULL", "STATE_DISK_LOW", "A_REASON_OF_A_LATER_AGENT"} {
+		t.Run(reason, func(t *testing.T) {
+			stub := newIdentityStub()
+			r, req := identityFixture(t, stub)
+			refuse := true
+			stub.onSend = func(contracts.PreparedOperation) (contracts.OperationAnswer, error) {
+				if refuse {
+					return contracts.OperationAnswer{}, grpcReason(codes.ResourceExhausted, reason)
+				}
+				return contracts.OperationAnswer{ID: "vm-1"}, nil
+			}
+			for range 3 {
+				reconcileN(t, r, req, 1)
+				vm := idVM(t, r)
+				a := findAttempt(vm, contracts.OperationKindCreate)
+				require.NotNil(t, a)
+				assert.Equal(t, infravirtrigaudiov1beta1.OperationAttemptPhaseSent, a.Phase, "neither accepted nor closed")
+				assert.Equal(t, int64(1), a.Attempt)
+				assert.Empty(t, vm.Status.ID)
+			}
+			assert.GreaterOrEqual(t, stub.signed.answers, 3, "the host is asked about the op_id")
+			refuse = false
+			reconcileN(t, r, req, 2)
+			sends := stub.sent()
+			require.Greater(t, len(sends), 1)
+			for _, p := range sends {
+				assert.Equal(t, sends[0].Identity.OpID, p.Identity.OpID, "only the same op_id is ever re-sent")
+			}
+			assert.Len(t, stub.builds, 1, "nothing new is minted")
+			assert.Equal(t, "vm-1", idVM(t, r).Status.ID)
+		})
+	}
+}
+
 // A VM whose Create marker was removed (status loss) is held: no new op_id.
 func TestIdentityCreate_StatusLossHolds(t *testing.T) {
 	stub := newIdentityStub()

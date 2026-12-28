@@ -807,7 +807,8 @@ with attestation but without receipts, ledger marks or the ledger gate.
   tombstone an earlier retirement committed), with other identity fields `REFUSED`
   `op_known`; a witness file of the operation, or a VM record naming it busy, without
   its record quarantines the store (`inconsistent_store`, `QUARANTINED`); a store above
-  its size threshold writes nothing (`REFUSED` `store_busy`), as admission; otherwise a
+  its size threshold, or whose filesystem is low on free space or cannot be measured,
+  writes nothing (`REFUSED` `store_busy`), as admission; otherwise a
   `RETIRED` tombstone with reason `never_received` is committed and anchored, the
   attempt mark of the operation's VM and kind is raised to its attempt, and the answer
   is `APPLIED` with `op_state` `RETIRED`. A later delivery of the op_id meets the
@@ -841,6 +842,11 @@ with attestation but without receipts, ledger marks or the ledger gate.
   `LEDGER_BEHIND` (definitely not performed) while 4096 accepted operations sit above
   the mark, or when its request would take the parked request bytes above their budget
   (256 MiB). An op_id the agent already knows is answered as usual.
+- **`STATE_DISK_LOW`.** A new operation is refused `RESOURCE_EXHAUSTED` with reason
+  `STATE_DISK_LOW` (definitely not performed) while the filesystem of the agent's state
+  directory is low on free space or inodes, or cannot be measured (metadata
+  `cause=state_disk_not_measured`). See
+  [Free space on the state filesystem](per-host-agent-development.md#free-space-on-the-state-filesystem).
 - **`expect_known`.** A grant that sets `expect_known` for an op_id the agent holds
   neither a record nor a tombstone of is refused `NOT_FOUND` `UNKNOWN_TO_AGENT` (not
   definite), nothing is accepted, and the decision is audited as
@@ -1183,7 +1189,8 @@ present, even empty, wherever it is not implemented.
   (`evidence_absent`, `evidence_undecided`, `step_not_started`, `op_not_found`) and of a
   placement delete: `vm_running` (`NOT_APPLICABLE`, naming the grant's `op_id` with
   `NO_RECORD`), `UNATTESTED`, `VM_BUSY`, `VM_BINDING_STALE`, `VM_NOT_OWNED`,
-  `PROVIDER_MISMATCH`, `OP_ID_CONFLICT`, `STORE_FULL` and `LEDGER_BEHIND` (`REFUSED`).
+  `PROVIDER_MISMATCH`, `OP_ID_CONFLICT`, `STORE_FULL` (also for a state filesystem that is
+  low on free space or cannot be measured) and `LEDGER_BEHIND` (`REFUSED`).
   An applied placement delete is `APPLIED` (or `ALREADY_APPLIED` for a re-delivery) with
   the `op_id` and the operation's state; the operation's later answers
   (`OperationAnswer`) carry the host action record's digest as their `intent_digest`, and

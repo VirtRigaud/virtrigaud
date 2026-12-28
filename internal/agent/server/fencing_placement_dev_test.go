@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -196,6 +197,18 @@ func TestFencingServer_AdminPlacementDelete(t *testing.T) {
 	// An action this agent does not implement.
 	a, _ = p.send(t, "req-pd", op, true, nil, func(b *providerv1.GrantBody) { b.Action = "placement_purge" })
 	wantOutcome(t, a, refused, answer.ReasonGrantInvalid)
+
+	// The state filesystem admits no new operation: the closed reason set has
+	// no reason of its own for it, and the host's log names it.
+	disk, ok := e.storeOpts.StateDisk.(*stateDisk)
+	require.True(t, ok)
+	for state, why := range map[int32]string{diskLow: "STATE_DISK_LOW", diskFails: "state_disk_not_measured"} {
+		disk.state.Store(state)
+		a, _ = p.send(t, "req-pd", op, true, nil, nil)
+		wantOutcome(t, a, refused, answer.ReasonStoreFull)
+		assert.Contains(t, strings.Join(e.logs.all(), "\n"), `"reason"="`+why+`"`)
+	}
+	disk.state.Store(diskPlenty)
 
 	// whenRunning Stop: admitted, run, deleted.
 	a, digest := p.send(t, "req-pd", op, true, nil, nil)

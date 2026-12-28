@@ -335,7 +335,7 @@ func newOpsEnvStorePKI(t testing.TB, p *trusttest.PKI, enrolment []byte, storeMo
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	so := opstore.Options{Journal: journal.Options{Dir: dir}, Executor: x,
+	so := opstore.Options{Journal: journal.Options{Dir: dir}, Executor: x, StateDisk: &stateDisk{},
 		StepDeadlines: map[providerv1.OperationKind]time.Duration{providerv1.OperationKind_OPERATION_KIND_POWER_OFF: 300 * time.Millisecond}}
 	if storeMod != nil {
 		storeMod(&so)

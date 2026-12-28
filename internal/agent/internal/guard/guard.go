@@ -2284,6 +2284,24 @@ const (
 	// AdminDeleteStoreFull: a placement delete is refused above the store's
 	// size threshold.
 	AdminDeleteStoreFull Name = "admin-delete-store-full"
+	// StateDiskAdmit: a new operation is refused while the state filesystem
+	// is below its reserve.
+	StateDiskAdmit Name = "state-disk-admit"
+	// StateDiskRetire: a retire-if-unknown commits nothing while the state
+	// filesystem is below its reserve.
+	StateDiskRetire Name = "state-disk-retire"
+	// StateDiskAdminDelete: a placement delete is refused while the state
+	// filesystem is below its reserve.
+	StateDiskAdminDelete Name = "state-disk-admin-delete"
+	// StateDiskHysteresis: once the state filesystem was below its reserve,
+	// new operations are accepted again only at twice the reserve.
+	StateDiskHysteresis Name = "state-disk-hysteresis"
+	// StateDiskInodes: too few free inodes refuse new operations as too few
+	// free bytes do.
+	StateDiskInodes Name = "state-disk-inodes"
+	// StateDiskUnmeasured: a failed measurement of the state filesystem
+	// refuses new operations.
+	StateDiskUnmeasured Name = "state-disk-unmeasured"
 	// AdminRequestIndexReserved: a quarantine, a jump approval or an
 	// operation action of a request uid the request index holds is
 	// REQUEST_CONSUMED.
@@ -2555,6 +2573,7 @@ func All() []Name {
 		AdminDeleteSession, AdminDeleteGrantState, AdminDeletePrecondition, AdminDeleteIndexed, AdminDeleteReplay,
 		AdminDeleteConsumedJournal, AdminDeleteIndexBound, AdminDeleteOpIDConflict, AdminDeleteVMOwned, AdminDeleteBinding,
 		AdminDeleteProvider, AdminDeleteBusy, AdminDeleteSettlesDirty, AdminDeleteVMHold, AdminDeleteRunning, AdminDeleteRecheck, AdminDeleteStoreFull,
+		StateDiskAdmit, StateDiskRetire, StateDiskAdminDelete, StateDiskHysteresis, StateDiskInodes, StateDiskUnmeasured,
 		AdminRequestIndexReserved, AdminOpsDiscarded, AdminDeleteRunningAudited,
 		HelperNetWatchBridgeEvents, HelperNetWatchSetsDown, HelperNetWatchStartSync, HelperNetWatchResyncOnOverflow, HelperNetWatchOwnedOnly,
 		HelperNetForwardingConfiguredBridge, HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,

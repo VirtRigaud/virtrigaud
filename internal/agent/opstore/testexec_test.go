@@ -278,12 +278,14 @@ type harness struct {
 	opts     func(*opstore.Options)
 	audit    []opstore.AuditEvent
 	auditMu  sync.Mutex
+	disk     *fakeDisk
 }
 
 func newHarness(t testing.TB) *harness {
 	t.Helper()
 	h := &harness{t: t, dir: journaltest.FastTempDir(t), mem: journaltest.NewMemFS(), exec: newTestExec(),
-		enrol: rid(), provider: "provider-uid-1", holder: rid(), start: 2}
+		enrol: rid(), provider: "provider-uid-1", holder: rid(), start: 2, disk: &fakeDisk{}}
+	h.disk.plenty()
 	t.Cleanup(func() {
 		if h.s != nil {
 			_ = h.s.Close()
@@ -299,10 +301,15 @@ func rid() []byte {
 }
 
 func (h *harness) options() opstore.Options {
+	if h.disk == nil {
+		h.disk = &fakeDisk{}
+		h.disk.plenty()
+	}
 	o := opstore.Options{
 		Journal: journal.Options{Dir: h.dir, FS: h.mem, OpenTimeout: 200 * time.Millisecond,
 			Hooks: journal.Hooks{Crash: func(p journal.Point) bool { return h.crash.At(p) }}},
 		Executor:    h.exec,
+		StateDisk:   h.disk,
 		ReplayAudit: true,
 		// Short retry waits keep the tests fast; tests that need other
 		// bounds set them in h.opts.

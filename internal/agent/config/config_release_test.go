@@ -34,6 +34,7 @@ func TestReleaseBuildRefusesDevelopmentSettings(t *testing.T) {
 	for _, args := range [][]string{
 		{"--executor=fake"}, {"--dev-trust-dir=/srv/trust"}, {"--dev-enrolment-file=/srv/enrolment.json"},
 		{"--audit-retain-events=10"}, {"--audit-retain-bytes=4096"},
+		{"--state-disk-reserve-bytes=4096"}, {"--state-disk-reserve-inodes=10"},
 		{"--executor=fakestorage", "--dev-storage-config=/srv/storage.json"}, {"--dev-storage-config=/srv/storage.json"},
 		{"--executor=cloudhypervisor", "--dev-storage-config=/srv/storage.json", "--dev-host-helper=storage"},
 	} {

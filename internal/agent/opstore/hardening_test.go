@@ -32,10 +32,16 @@ import (
 
 // The definite not-performed classification is the provider contract's.
 func TestRefusalClassificationMatchesContract(t *testing.T) {
-	for r := opstore.RefusalQuarantined; r <= opstore.RefusalStoreFull; r++ {
+	for r := opstore.RefusalQuarantined; r <= opstore.RefusalStateDiskUnmeasured; r++ {
 		reason := r.Reason()
 		if reason == "" {
-			if r != opstore.RefusalStoreFull {
+			// The agent's own reasons, unknown to the contract: definite.
+			switch r {
+			case opstore.RefusalStoreFull, opstore.RefusalLedgerBehind, opstore.RefusalStateDiskLow, opstore.RefusalStateDiskUnmeasured:
+				if !r.DefiniteNotPerformed() || contracts.IsDefiniteNotPerformedReason(r.String()) {
+					t.Errorf("%v: definite %v; the contract must not decide on it", r, r.DefiniteNotPerformed())
+				}
+			default:
 				t.Errorf("%v has no reason", r)
 			}
 			continue

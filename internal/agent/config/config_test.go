@@ -134,3 +134,27 @@ func TestAuditRetentionFlags(t *testing.T) {
 		t.Fatalf("release build: %v", err)
 	}
 }
+
+// TestStateDiskReserveFlags: zero (the store's defaults, never off)
+// everywhere; a reserve in a development build only; never negative, and
+// never so large that twice it overflows.
+func TestStateDiskReserveFlags(t *testing.T) {
+	c := parse(t)
+	if err := c.Validate(); err != nil || c.StateDiskReserveBytes != 0 || c.StateDiskReserveInodes != 0 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	for _, args := range [][]string{{"--state-disk-reserve-bytes=-1"}, {"--state-disk-reserve-inodes=-1"},
+		{"--state-disk-reserve-bytes=1125899906842625"}, {"--state-disk-reserve-inodes=9223372036854775807"}} {
+		if err := parse(t, args...).Validate(); err == nil || errors.Is(err, config.ErrDevOnly) {
+			t.Errorf("%v: %v, want a refusal of the value", args, err)
+		}
+	}
+	c = parse(t, "--state-disk-reserve-bytes=1125899906842624", "--state-disk-reserve-inodes=10")
+	err := c.Validate()
+	if config.DevBuild && (err != nil || c.StateDiskReserveBytes != 1<<50 || c.StateDiskReserveInodes != 10) {
+		t.Fatalf("development build: %+v %v", c, err)
+	}
+	if !config.DevBuild && !errors.Is(err, config.ErrDevOnly) {
+		t.Fatalf("release build: %v", err)
+	}
+}

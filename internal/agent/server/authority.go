@@ -425,8 +425,9 @@ func (s *Server) ledgerMark(ctx context.Context, req *providerv1.LedgerMarkReque
 //     the answer is APPLIED with state RETIRED (ALREADY_APPLIED for a
 //     retirement already committed). A store whose executor has no trace
 //     scanner is REFUSED trace_scan_unavailable; a scan that failed, a full
-//     store or a store that cannot be read is REFUSED store_busy: nothing
-//     is retired.
+//     store, a state filesystem that is low on free space or cannot be
+//     measured, or a store that cannot be read is REFUSED store_busy:
+//     nothing is retired.
 //
 // The answer echoes the grant's op_id once the grant verified.
 func (a *authorityService) RetireIfUnknown(ctx context.Context, req *providerv1.RetireIfUnknownRequest) (*providerv1.AuthorityResponse, error) {

@@ -149,7 +149,8 @@ type RetireResult struct {
 //     other identity fields RetireOpKnown; a witness file of the
 //     operation, or a VM record naming it busy, quarantines the store
 //     (inconsistent_store); a store above its size threshold returns
-//     ErrStoreFull, as admission refuses then; otherwise the RETIRED
+//     ErrStoreFull, and a state filesystem below its reserve or not
+//     measurable ErrStateDiskLow, as admission refuses then; otherwise the RETIRED
 //     tombstone and the raised attempt mark are committed and anchored, and
 //     RetireApplied returned.
 //
@@ -364,6 +365,9 @@ func (s *Store) retireLocked(ctx context.Context, r RetireRequest) (RetireResult
 	}
 	if s.j.LiveSize() > s.opts.MaxStoreBytes {
 		return RetireResult{}, fmt.Errorf("retire: %w", ErrStoreFull)
+	}
+	if rf := s.stateDiskRefusalLocked(); rf != RefusalNone && !guard.Off(guard.StateDiskRetire) {
+		return RetireResult{}, fmt.Errorf("retire: %w (%s)", ErrStateDiskLow, rf)
 	}
 	buf := s.newAuditBuf()
 	_, err := s.j.Update(ctx, func(tx *journal.Tx) error {

@@ -118,7 +118,9 @@ var operationOutcomeReasons = []string{opstore.ReasonEvidenceAbsent, opstore.Rea
 // The reasons of a placement delete the store refused for its size or its
 // ledger gate (opstore.RefusalStoreFull, opstore.RefusalLedgerBehind).
 const (
-	// ReasonStoreFull: the store is above its size threshold.
+	// ReasonStoreFull: the store is above its size threshold, or its
+	// filesystem admits no new operation (opstore.RefusalStateDiskLow,
+	// opstore.RefusalStateDiskUnmeasured), which has no reason of its own here.
 	ReasonStoreFull = "STORE_FULL"
 	// ReasonLedgerBehind: the ledger gate holds back too many accepted
 	// operations.

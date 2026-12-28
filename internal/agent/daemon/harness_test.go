@@ -48,6 +48,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck/hostchecktest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/systemd"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
@@ -181,6 +182,10 @@ type host struct {
 	// and size threshold when set.
 	compactEvery  time.Duration
 	maxStoreBytes int64
+	// stateDisk is the measured filesystem of the state directory (nil: a
+	// large one); realStateDisk measures the real one.
+	stateDisk     opstore.StateDiskSource
+	realStateDisk bool
 	// journalFS, when set, replaces the file system of the journal's files
 	// other than the store itself.
 	journalFS journal.FS
@@ -191,6 +196,14 @@ type host struct {
 	providerCert tls.Certificate
 	// grants signs attestation grants under the test grant anchor.
 	grants *attesttest.Signer
+}
+
+// largeDisk is a state filesystem with room, so that the free space of the
+// machine a test runs on does not matter.
+type largeDisk struct{}
+
+func (largeDisk) StateDisk() (opstore.DiskSpace, error) {
+	return opstore.DiskSpace{FreeBytes: 1 << 39, TotalBytes: 1 << 40}, nil
 }
 
 // testSigner is a real signer process stand-in: the signer's server on a
@@ -305,7 +318,10 @@ func (h *host) start() *running {
 		Config: h.cfg, Probe: h.probe, UID: &uid, Executor: h.exec, DevEnrolment: h.dev, Notifier: h.notes,
 		Log: h.logs.logger(), Version: "test", Listener: lis, TrustDir: h.trustDir, TrustFileOwner: &uid, Hooks: hooks, ObserveEvery: 20 * time.Millisecond,
 		SignerUID: &signerUID, AllowSignerSameUser: !h.refuseSameUser, InventoryRoot: h.invRoot, Floor: daemon.FloorSources{Wall: wall{off: &h.wallOff}, Boot: h.boot, BootID: bootID{}, TimeNS: timeNS{}},
-		CompactEvery: h.compactEvery, MaxStoreBytes: h.maxStoreBytes, JournalFS: h.journalFS,
+		CompactEvery: h.compactEvery, MaxStoreBytes: h.maxStoreBytes, JournalFS: h.journalFS, StateDisk: h.stateDisk,
+	}
+	if h.stateDisk == nil && !h.realStateDisk {
+		opts.StateDisk = largeDisk{}
 	}
 	if h.nowOff.Load() != 0 {
 		opts.Now = func() time.Time { return time.Now().Add(time.Duration(h.nowOff.Load())) }

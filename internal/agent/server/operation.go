@@ -507,6 +507,14 @@ func admissionRefusal(r opstore.Refusal) error {
 		return refusal(codes.ResourceExhausted, ReasonStoreFull, "the host's operation store is full: the operation was not "+
 			"performed and new operations are refused; re-keying the Host (a new enrolment) reclaims the space once its "+
 			"predecessor's freeze is confirmed")
+	case opstore.RefusalStateDiskLow:
+		return refusal(codes.ResourceExhausted, ReasonStateDiskLow, "the filesystem of the host's state directory is low on free "+
+			"space or inodes: the operation was not performed and new operations are refused; free or add space on that "+
+			"filesystem")
+	case opstore.RefusalStateDiskUnmeasured:
+		return refusalWith(codes.ResourceExhausted, ReasonStateDiskLow, "the free space of the filesystem of the host's state "+
+			"directory cannot be measured: the operation was not performed and new operations are refused until it can; the "+
+			"agent's log on the host names the error", map[string]string{MetadataCause: CauseStateDiskNotMeasured})
 	}
 	return status.Error(codes.Internal, "the operation was not admitted")
 }
