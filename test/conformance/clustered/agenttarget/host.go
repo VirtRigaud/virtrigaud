@@ -91,6 +91,23 @@ func (h *Host) StateDir() string { return h.stateDir }
 // LogPath is the file the agent process logs to.
 func (h *Host) LogPath() string { return h.logPath }
 
+// stateDiskLowPath is the file markedDisk looks for, outside the state
+// directory.
+func (h *Host) stateDiskLowPath() string { return filepath.Join(h.root, "state-disk-low") }
+
+// SetStateDiskLow makes the agent measure its state filesystem as having no
+// space free, or as having room again. It takes effect at once, on a running
+// agent too.
+func (h *Host) SetStateDiskLow(low bool) error {
+	if low {
+		return os.WriteFile(h.stateDiskLowPath(), nil, 0o600)
+	}
+	if err := os.Remove(h.stateDiskLowPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // State is the trust state the agent reported when its start-up ended.
 func (h *Host) State() providerv1.AgentState {
 	h.mu.Lock()
@@ -156,7 +173,8 @@ func newHost(root, name, hostURI string, enrolment []byte, hostCertPEM []byte, h
 		return nil, err
 	}
 	cfg, err := json.Marshal(childConfig{StateDir: h.stateDir, TrustDir: trustDir, SignerSocket: filepath.Join(sockDir, "s.sock"),
-		SignerKeyFile: keyFile, HostURI: hostURI, StartEpoch: startEpoch, StepDeadline: stepDeadline.Milliseconds()})
+		SignerKeyFile: keyFile, HostURI: hostURI, StartEpoch: startEpoch, StepDeadline: stepDeadline.Milliseconds(),
+		StateDiskLow: h.stateDiskLowPath()})
 	if err != nil {
 		return nil, err
 	}

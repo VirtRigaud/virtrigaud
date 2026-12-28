@@ -658,8 +658,9 @@ func TestIdentityCreate_NoRefusalDecidesAnAttempt(t *testing.T) {
 	}
 }
 
-// A refusal for a reason of the host's own that this manager does not know,
-// or knows of no rule for, is neither a success nor a decision: the attempt
+// On a host whose ledger the manager does not drive (with a ledger:
+// TestAgentIdentity_StateDiskLow), a refusal for a reason of the host's own
+// that this manager does not know, or knows of no rule for, is neither a success nor a decision: the attempt
 // stays open, nothing new is minted, the host is asked about the op_id, and
 // the same op_id is sent again until the host accepts it.
 func TestIdentityCreate_HostResourceRefusalIsRetried(t *testing.T) {

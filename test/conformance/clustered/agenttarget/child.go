@@ -38,6 +38,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/fake"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck/hostchecktest"
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
@@ -64,6 +65,22 @@ type childConfig struct {
 	HostURI       string `json:"hostURI"`
 	StartEpoch    uint64 `json:"startEpoch"`
 	StepDeadline  int64  `json:"stepDeadlineMillis"`
+	// StateDiskLow is the file that, while it exists, stands for a state
+	// filesystem with no space free (Host.SetStateDiskLow).
+	StateDiskLow string `json:"stateDiskLow"`
+}
+
+// markedDisk is a state filesystem with room, or with none while the file it
+// names exists. Nothing real is filled.
+type markedDisk string
+
+// StateDisk implements opstore.StateDiskSource.
+func (d markedDisk) StateDisk() (opstore.DiskSpace, error) {
+	space := opstore.DiskSpace{FreeBytes: 1 << 39, TotalBytes: 1 << 40}
+	if _, err := os.Stat(string(d)); err == nil {
+		space.FreeBytes = 0
+	}
+	return space, nil
 }
 
 // RunChildIfRequested runs the test binary as an agent process and exits
@@ -159,7 +176,7 @@ func runChild(path string, stdout, stderr io.Writer) int {
 		Config: cfg, Executor: exec, DevEnrolment: &config.DevEnrolment{StartEpoch: c.StartEpoch}, Notifier: noNotify{},
 		Log: log, Version: "agenttarget", Probe: probe, UID: &ownUID, SignerUID: &ownUID, AllowSignerSameUser: true,
 		Listener: lis, TrustDir: c.TrustDir, TrustFileOwner: &ownUID, StepDeadlines: deadlines,
-		InspectAttempts: 2, InspectBackoff: 10 * time.Millisecond, InspectBudget: 5 * time.Second,
+		StateDisk: markedDisk(c.StateDiskLow), InspectAttempts: 2, InspectBackoff: 10 * time.Millisecond, InspectBudget: 5 * time.Second,
 		Hooks: daemon.Hooks{Started: func(s providerv1.AgentState) { _, _ = fmt.Fprintf(stdout, "%s %s\n", lineStarted, s) },
 			AwaitingAttestation: func() { _, _ = fmt.Fprintf(stdout, "%s\n", lineAwaiting) }},
 	}, signals)
