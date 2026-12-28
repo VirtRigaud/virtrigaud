@@ -587,8 +587,10 @@ more than 4096 records beyond the head (`MaxProvenPositionAhead`) is not a plaus
 restore: either only quarantines the host. **Recovery** for a Provider held
 `eal_behind_host_position`: check the host's reported position against the log (the
 log was taken back, or the host holds a grant it should not), resolve with the restore
-ceremony once it exists, or quarantine the host (revoke and re-enrol it) and restart the
-manager, which forgets proofs kept in memory.
+ceremony once it exists, or give the host a new enrolment (re-key it; a revocation is not
+a way to do this, because it cannot be cleared) and restart the manager, which forgets
+proofs kept in memory. This hold is the manager's: it is not a quarantine of the host's own
+operation store, which a new enrolment does not lift.
 
 ## Provider status
 

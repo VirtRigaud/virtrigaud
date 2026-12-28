@@ -185,7 +185,7 @@ the host's URI identity and, under the same trust domain,
 | 0 | Host checks (below); the signer is reached and its public key fetched (if the signer is not there yet, the agent waits for it without a time limit, serving nothing (no listener, no store opened), and sends `READY=1` with `STATUS=waiting for the host key signer`, so that a signer that is down for minutes neither holds up the boot (`multi-user.target`) nor `systemctl start`, nor uses up the agent's start rate limit; here "ready" means started and waiting, and every call fails until the signer arrives; `READY=1` follows again, with the trust state, when start-up ends; a stop during the wait exits 0); then the trust configuration and the host identity are loaded, the host certificate must certify the signer's key, and the provisioning marker must name the host. | The start is refused (exit 1) with a reason; nothing on the host changes. |
 | 1 | The store's single-writer lock. | A second agent on the same state directory exits. |
 | 2 | The store opens with full fsync and checks its schema. Every build refuses a store that holds a storage bucket it did not enable, and a store that holds storage records while its executor does not keep them; a development build also checks the executor it was started with against the one the store remembers (see [Storage records](#storage-records-development-builds)). | A store written for a newer agent, or one that holds the buckets of a feature this agent does not enable, refuses the start, naming what it needs. A store that holds storage records, or an operation that is not terminal under another executor, refuses the start (exit 1, reason `ExecutorChanged`). A check that cannot read the store refuses it too (reason `ExecutorUnverified`) and records nothing. |
-| 3 | Local continuity checks: chain, anchor log, store marker, quarantine record. | The store is quarantined: reads still answer, every mutation is refused. |
+| 3 | Local continuity checks: chain, anchor log, store marker, quarantine record. | The store is quarantined: every mutation is refused. Reads still answer when the store file can be opened and read. |
 | 4 | The clock floor record is read from the store and raised in memory from the host's own clocks. Nothing is written. | A missing floor for an enrolled store, or an unreadable one, quarantines the store (`inconsistent_store`); clocks the floor cannot use refuse the start. |
 | 5 | The server starts serving, unattested. Nothing is committed before step 6. A development build then awaits its first attestation by the manager's host ledger (`HostAuthority` `Challenge` and `Attest`, see [Host ledger attestation](#host-ledger-attestation)): it sends `READY=1` with `STATUS=awaiting attestation by the manager; operations are refused until then`, refuses every mutation `UNATTESTED` (cause `awaiting_attestation`), and runs steps 6 to 8 only after the first attestation. The commits before it are those of an enrolment change (step 6 for a store whose active enrolment is not the certificate's), without which no answer could be signed, and from then on the clock floor's own, about once a minute, so the store's position keeps moving while the agent waits; recovery still waits. The first attestation a store ever receives also commits, once its ledger position has passed the checks: the store's attestation record (see [Host ledger attestation](#host-ledger-attestation)) and, when the store has not established continuity yet, steps 6 up to recovery before it. A release build goes on at once. | An attestation that quarantines the store ends the start-up as a quarantine. |
 | 6 | Continuity is established. The clock floor is committed as the first write. The store's active enrolment is brought to the one the host certificate carries: in a development build a store that was never enrolled is enrolled, and a store with another (or no) active enrolment is re-enrolled with the [freeze](#re-enrolment-freeze) (see [Enrolment](#enrolment)); a release build does neither. | A floor that cannot be committed quarantines the store (`io_error`). |
@@ -193,8 +193,41 @@ the host's URI identity and, under the same trust domain,
 | 8 | systemd is notified `READY=1`; the agent's trust state is READY. A development build now runs signed operations. | |
 
 A quarantined store also sends `READY=1`, with `STATUS=AGENT_STATE_QUARANTINED
-(<reason>)`, so that systemd keeps the agent running to answer reads. A store
-stays quarantined until the host is enrolled again.
+(<reason>)`, so that systemd keeps the agent running instead of restarting it. A
+store that is lost while the agent runs is shown in `STATUS=` within a few
+seconds, and the log names the reason and, for a failed write (`io_error`), the
+error.
+
+**A quarantine is not lifted in place.** No command lifts it, and enrolling the
+same state directory again does not lift it either: a reload with a certificate
+of a new enrolment is refused (`ReenrolmentRefused`), and an agent that starts
+with such a certificate on the quarantined store signs no answer, because the
+store's active enrolment is not the one the certificate names. The host takes
+operations again only with a fresh store under a new enrolment, and a fresh
+store must not be used on a host that still runs VMs (see
+[Store size](#store-size)). Do not remove the `quarantine` file: the anchor log
+normally holds the reason too, and the next start writes the file again.
+
+A quarantine whose record could not be written (a full disk, for example) does
+not survive a restart: the store's checks then decide again, and a store that
+passes them is used.
+
+**After a failed write in a running agent** (`io_error`) the store is closed, and
+nothing is read from it until the agent is restarted. Until then:
+
+- The host's signed answers about itself (`GetHostInfo`, `Hello`) and to an
+  attestation challenge say `QUARANTINED` with the reason. They are made from
+  what the agent remembers of the last commit the store acknowledged: the
+  enrolment, the chain position and the fencing state. The commit that failed is
+  not in them. The store's capacity and the residue report are not measured, and
+  every storage pool is reported not ready.
+- If the agent does not remember the chain head the manager asks about (it keeps
+  at least the last 4,096, as far as the store still held them when the agent
+  started), it gives no signed answer.
+- A question about an operation or a VM, and an authority grant, gets no signed
+  answer. For the manager, an operation in flight on the host has no answer, not
+  an outcome. After a restart, the agent answers these from the quarantined
+  store when it can be read.
 
 ### The clock floor
 
@@ -919,7 +952,9 @@ attest. The effects:
   quarantined with the reason `admin_quarantine`, recorded durably like every other
   quarantine (the quarantine file, the anchor log and the store), so it survives a
   restart. The answer is `QUARANTINED`; from then on the store refuses every commit and
-  the host reports the reason in its state. Leaving the quarantine is a re-enrolment.
+  the host reports the reason in its state. The quarantine is not
+  lifted in place, and enrolling the same state directory again does not lift it (see
+  [Start-up order](#start-up-order)).
 - **jump approval**: the approval (the epoch and the request) and the journalled request
   are committed before the answer, which is `APPLIED`. An activation (or a version 3
   attestation) at exactly that epoch then passes the 2^20 bound; any other epoch, a
@@ -1624,9 +1659,12 @@ store exists. At about 215 B each, the default threshold holds roughly 1.2
 million deleted VMs (more than three years at 1,000 a day), fewer while the current enrolment's own tombstones
 share it. A store filled by VM tombstones stays full after a re-key. It is
 recovered with a fresh store, as for a host whose disk was reinstalled:
-once no VM is left on the host, reinstall the agent's state and re-key the
-Host with a new key
+once no VM is left on the host, the operation store is replaced by a fresh one
+and the Host is re-keyed with a new key
 ([Re-keying an enrolled Host](host-agent-enrolment.md#re-keying-an-enrolled-host)).
+The agent enrols a fresh store under the certificate it finds when it starts, so
+a fresh store that is started with the old certificate belongs to the old
+enrolment, and the manager then holds the host.
 A fresh store has no record of the VMs a host runs, so it must not be used on
 a host that still runs VMs.
 
