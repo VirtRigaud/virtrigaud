@@ -6304,20 +6304,26 @@ repository is written. The artefact check
 a static x86-64 PIE (an interpreter or a `NEEDED` entry is a dynamic ELF; a
 static executable that is not position-independent is refused too), a mode
 other than `0711`, or a digest unlike the manifest's; the check itself must
-refuse a dynamic ELF and a static non-PIE ELF, or the build fails.
+refuse a dynamic ELF and a static non-PIE ELF, or the build fails. The script
+also refuses a binary that contains the path of the build directory or of the
+checkout.
 
 Each build stage is skipped when its stamp is current; a stamp is a digest of
-the pins, the toolchain, the stage's code and the previous stamp, and does
-not re-hash the stage's outputs (remove `bin/qemu-img-build` to rebuild from
-scratch). The sources are pinned, the host tools are not (`g++`, `python3`,
-`make`, `ar`, `pkg-config` and so on), so two hosts with different tools may
-produce different binaries; CI builds from scratch. A full rebuild on the
-same host was byte-identical.
+the pins, the toolchain and build paths, the stage's code and the previous
+stamp, and does not re-hash the stage's outputs (remove `bin/qemu-img-build`
+to rebuild from scratch). The sources are pinned, the host tools are not
+(`g++`, `python3`, `make`, `ar`, `pkg-config` and so on), so two hosts with
+different tools may produce different binaries; CI builds from scratch. Two
+builds from scratch of the same commit on the same host, in directories with
+paths of different length, were byte-identical. That was a comparison by
+hand: CI checks that no build path is in the binary, but does not build it
+twice.
 
 ```bash
 make build-qemu-img    # bin/qemu-img/10.1.0/qemu-img and qemu-img.json
 make verify-qemu-img   # build, artefact check, the check refuses a dynamic and a
-                       # non-PIE ELF, and a scratch conversion as the current user
+                       # non-PIE ELF, the path check refuses a build path, and a
+                       # scratch conversion as the current user
 ```
 
 A host installs it at `/usr/lib/virtrigaud/runtimes/qemu-img/10.1.0/qemu-img`,

@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 09:30] - The static qemu-img no longer depends on the build directory (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `hack/qemu-img-static.sh`: the binary contained the path of the directory it was built in, because GLib compiles its installation prefix into the library and that prefix was below the checkout. GLib is now configured with a fixed prefix and installed through a staging directory. Two builds from scratch of the same commit on one host, in directories with paths of different length, now have the same digest. The script resolves symlinks in the checkout path, and a stage is rebuilt when the build directory changes.
+
+### Changed
+- `hack/qemu-img-static.sh`: the build fails if the binary contains the path of the build directory or of the checkout, and `make verify-qemu-img` also tests that this check refuses such a binary. Source file names in the binary's messages start with `/virtrigaud-build` instead of `/build`.
+- `docs/per-host-agent-development.md`: says what was compared: two builds from scratch on one host, in two directories. Host tools are not pinned, so two hosts can still produce different binaries.
+
+### Why
+Two builds of the same commit in different directories had different digests, and the binary disclosed the builder's directory name.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 08:43] - User guide for the development preview files
 **Author:** @wrkode (William Rizzo)
 
