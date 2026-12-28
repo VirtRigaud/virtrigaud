@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 11:55] - A host whose operation store is lost at runtime reports it without a restart (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/journal/lastack.go`, `internal/agent/journal/store.go`: the store remembers, in memory, its last acknowledged commit: the position, the newest chain heads and a summary its client reads in the commit's own transaction. After a failed write closed the database, `AfterLoss` returns it. Nothing is read from the store, and the commit that failed is not in it.
+- `internal/agent/journal/store.go`: a read that saw a commit still in progress returns only once that commit is acknowledged, and fails when it is not. Before, a signed answer could name a position that a failed write then took back.
+- `internal/agent/opstore/hostview.go`, `internal/agent/server/server.go`, `internal/agent/server/authority.go`: after a failed write (`io_error`) in a running agent, the host's signed answers about itself and to an attestation challenge say `QUARANTINED` with the reason, at the last acknowledged position. Before, the host gave no signed answer until the agent was restarted, so the manager saw a silent host. An answer that would need a chain head the agent does not remember is not signed. Questions about an operation or a VM, and authority grants, still get no signed answer until a restart: nothing is claimed about them.
+- `internal/agent/daemon/daemon.go`: the service status shows a store that is lost while the agent runs. Before, it stayed `AGENT_STATE_READY`. The log no longer says that a host accepts operations again when its store was lost.
+- `internal/agent/journal/store.go`: a failed anchor log append names its cause (a full disk, for example) in the returned error and in the quarantine event. The events of a failed commit, anchor rotation and marker write name theirs too.
+- `docs/per-host-agent-development.md`, `docs/host-agent-enrolment.md`, `docs/fencing-recovery-requests.md`, `docs/fencing-authority-log.md`: a quarantine is not lifted in place, and enrolling the same state directory again does not lift it. The guides said that enrolling the host again was enough. They now also say what a host answers after a failed write, and that a revocation is not a way to enrol a host again.
+
+### Changed
+- `docs/operation-grants-manager.md`: a force-delete waits longer on a host whose store was lost while its agent runs than on a silent host, because the host now signs answers about itself but none about the operation: 24 hours for a Create in flight and 1 hour for a power operation or Reconfigure (about 20 minutes before this change), and without a time limit in fencing mode while the manager's term does not cover the operation. A Delete still waits 20 minutes, except in that last case. The guide says when a restart of the agent shortens the wait and when only `orphan-on-delete` ends it; the manager's behaviour is unchanged.
+
+### Why
+After a failed write the manager could not tell a quarantined host from one that was down, and the service status said that the host was ready.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 10:48] - Write-fault tests for the per-host agent's operation store maintenance (development builds)
 **Author:** @wrkode (William Rizzo)
 

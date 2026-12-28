@@ -87,6 +87,17 @@ func (f *fakeAgent) setCapacity(c opstore.Capacity) {
 func (f *fakeAgent) HostView(context.Context, uint64) (opstore.HostView, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.view.Lost != "" {
+		return opstore.HostView{}, &journal.LostError{Reason: f.view.Lost}
+	}
+	return f.view, nil
+}
+
+// AnswerHostView returns the view a test set, also a lost store's, which
+// HostView does not serve.
+func (f *fakeAgent) AnswerHostView(context.Context, uint64) (opstore.HostView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.view, nil
 }
 

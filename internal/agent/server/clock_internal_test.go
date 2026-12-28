@@ -41,6 +41,10 @@ type floorAgent struct {
 func (a *floorAgent) HostView(context.Context, uint64) (opstore.HostView, error) {
 	return opstore.HostView{}, nil
 }
+
+func (a *floorAgent) AnswerHostView(context.Context, uint64) (opstore.HostView, error) {
+	return opstore.HostView{}, nil
+}
 func (a *floorAgent) TrustState() (providerv1.AgentState, string) {
 	return providerv1.AgentState_AGENT_STATE_READY, ""
 }

@@ -155,7 +155,12 @@ limitations under the License.
 //     it: the lock follows the directory, but files are opened by path.
 //   - After an I/O failure the store serves no more reads (bbolt's in-memory
 //     state may show a commit that never reached the disk); a reopen reads
-//     what is on disk and stays quarantined.
+//     what is on disk and stays quarantined. Until then AfterLoss returns
+//     what the store remembers, in memory, of its last acknowledged commit;
+//     a commit that failed is not in it.
+//   - A read never reports a commit that was not acknowledged: one that saw a
+//     commit in progress returns once that commit is acknowledged, and fails
+//     when it is not.
 //   - Position.MarshalBinary gives (store_id, seq, head) in the fixed form an
 //     agent can sign and a manager can compare.
 //

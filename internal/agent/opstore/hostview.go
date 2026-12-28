@@ -18,8 +18,10 @@ package opstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/projectbeskar/virtrigaud/internal/agent/internal/guard"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	pb "github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 )
@@ -70,7 +72,18 @@ type HostView struct {
 	// Fencing is the fencing state of the active enrolment; nil when it is
 	// not in fencing mode (or none is active).
 	Fencing *FencingState
+	// Lost is set when the store can no longer be read and the view is what
+	// it remembers of its last acknowledged commit (AnswerHostView): the
+	// reason it was lost. An answer made from such a view says QUARANTINED
+	// with this reason, whatever state was read before.
+	Lost journal.LostReason
 }
+
+// ErrHeadNotRemembered is returned by AnswerHostView for a lost store that
+// does not remember the chain head the caller asks for. An answer without the
+// head would say that the store holds none, which a manager may read as a
+// fork.
+var ErrHeadNotRemembered = errors.New("the lost store does not remember the chain head asked for")
 
 // HostView reads the active enrolment, the committed chain position, the
 // newest checkpoint at or below it and, when continuitySeq is not 0, the
@@ -80,19 +93,66 @@ func (s *Store) HostView(ctx context.Context, continuitySeq uint64) (HostView, e
 	var v HostView
 	err := s.j.View(ctx, func(tx *journal.Tx) error {
 		var err error
-		if v, err = hostViewTx(tx, continuitySeq); err != nil || v.Enrolment == nil {
-			return err
-		}
-		f, err := s.readFencing(tx, v.Enrolment.ID)
-		if err != nil || f == nil {
-			return err
-		}
-		st := fencingStateOf(f)
-		v.Fencing = &st
-		return nil
+		v, err = fullHostViewTx(tx, continuitySeq, s.opts.Fencing)
+		return err
 	})
 	if err != nil {
 		return HostView{}, fmt.Errorf("read host view: %w", err)
+	}
+	return v, nil
+}
+
+// AnswerHostView is HostView for a signed answer about the host itself. When the
+// store was lost while it was open and its database is closed (a failed write
+// closes it: nothing is read through it again), it returns the view the store
+// remembers of its last acknowledged commit, with Lost set: the enrolment, the
+// position and its checkpoint, the origin and attestation evidence and the
+// fencing state. Nothing of a commit that failed is in it, and it says nothing
+// about any operation or VM. It fails with ErrHeadNotRemembered when the store
+// does not remember the head at continuitySeq. The caller must not change the
+// view.
+func (s *Store) AnswerHostView(ctx context.Context, continuitySeq uint64) (HostView, error) {
+	v, err := s.HostView(ctx, continuitySeq)
+	if err == nil || !errors.Is(err, journal.ErrLost) {
+		return v, err
+	}
+	r, ok := s.j.AfterLoss()
+	if !ok {
+		return HostView{}, err
+	}
+	last, ok := r.Summary.(HostView)
+	if !ok {
+		return HostView{}, err
+	}
+	last.Lost = r.Reason
+	if continuitySeq != 0 && continuitySeq <= last.Position.Seq {
+		h, ok := r.HeadAt(continuitySeq)
+		switch {
+		case ok:
+			last.ContinuityHead = append([]byte(nil), h[:]...)
+		case !guard.Off(guard.LostViewHeadKnown):
+			return HostView{}, fmt.Errorf("host view of a lost store at %d: %w", continuitySeq, ErrHeadNotRemembered)
+		}
+	}
+	return last, nil
+}
+
+// fullHostViewTx is hostViewTx with the fencing state, when fencing is set.
+func fullHostViewTx(tx *journal.Tx, continuitySeq uint64, fencing bool) (HostView, error) {
+	v, err := hostViewTx(tx, continuitySeq)
+	if err != nil {
+		return HostView{}, err
+	}
+	if v.Enrolment == nil || !fencing {
+		return v, nil
+	}
+	f, err := readFencingTx(tx, v.Enrolment.ID)
+	if err != nil {
+		return HostView{}, err
+	}
+	if f != nil {
+		st := fencingStateOf(f)
+		v.Fencing = &st
 	}
 	return v, nil
 }

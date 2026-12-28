@@ -86,6 +86,18 @@ const (
 	// CloseAfterIOError: after an I/O failure the store stops serving reads
 	// through bbolt's in-memory state.
 	CloseAfterIOError Name = "close-after-io-error"
+	// ReadOnlyAcknowledged: a read that saw a commit returns only once that
+	// commit is acknowledged.
+	ReadOnlyAcknowledged Name = "read-only-acknowledged"
+	// LostViewQuarantined: an answer made from what a lost store remembers
+	// says QUARANTINED, whatever state was read before.
+	LostViewQuarantined Name = "lost-view-quarantined"
+	// LostViewHeadKnown: no answer is made from what a lost store remembers
+	// when it does not remember the chain head the request asks for.
+	LostViewHeadKnown Name = "lost-view-head-known"
+	// LostViewNoStoreReports: an answer made from what a lost store remembers
+	// carries no report that depends on the store's records.
+	LostViewNoStoreReports Name = "lost-view-no-store-reports"
 	// UnknownEnrolmentNotDefinite: a grant naming an enrolment the store has
 	// no record of is not refused as definitely not performed.
 	UnknownEnrolmentNotDefinite Name = "unknown-enrolment-not-definite"
@@ -2290,7 +2302,7 @@ func All() []Name {
 		TombstoneLookup, TombstoneKept, Witness, WitnessKept, AuditTrimOnlyAudit, AuditTrimEmittedOnly, AuditReplayCeiling, AnchorBeforeAck, AnchorFsync,
 		CommitAfterContinuity, VMBusy, Binding, Attempt, MintEpoch, QuarantinePersist, RefuseNoSync,
 		LockFile, MarkerCheck, QuarantineRewrite, WitnessScan, CommitErrorQuarantine, KnownBeforeMismatch,
-		CloseAfterIOError, UnknownEnrolmentNotDefinite, FreezeResumeRecover, FreezeResumeReenrol,
+		CloseAfterIOError, ReadOnlyAcknowledged, LostViewQuarantined, LostViewHeadKnown, LostViewNoStoreReports, UnknownEnrolmentNotDefinite, FreezeResumeRecover, FreezeResumeReenrol,
 		ClockFloorNeverLower, ClockFloorReadOnlyOpen, SignerPeerCheck, SignerClientPeerCheck, SignerDigestCheck,
 		SignerRateLimit, SignerVerify, HostKeyUnreadable, KernelFloor, SourceThrottle, HandshakeCap, RefusalLinger,
 		DeletedOnlyFromVMTombstone, LookupBeforeEnrolment, RecoveredOpsRun, InventoryValidate, InventoryOnlyWhenAsked,

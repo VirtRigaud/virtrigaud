@@ -31,6 +31,16 @@ var (
 	MaxAnchorBytesForTest = maxAnchorBytes
 )
 
+// StartViewForTest is the first half of a View, which passes the store's lock;
+// the function it returns is the second half, which begins the read, possibly
+// while a commit is in progress.
+func (s *Store) StartViewForTest() func(fn func(tx *Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	db := s.db
+	return func(fn func(tx *Tx) error) error { return s.viewDB(db, s.storeID, fn) }
+}
+
 // CheckSchemasForTest verifies the schema table.
 func CheckSchemasForTest() error { return checkSchemas() }
 

@@ -101,11 +101,14 @@ func (a *authorityService) Challenge(ctx context.Context, req *providerv1.Challe
 	}
 	var reported time.Time
 	blob := s.signAnswer(ctx, req.GetAnswerNonce(), 0, func(h answer.Host) (proto.Message, error) {
-		view, err := s.opts.Agent.HostView(ctx, 0)
+		h, err := s.withHostView(ctx, h, 0)
 		if err != nil {
 			return nil, err
 		}
-		h.View = view
+		if h.State == providerv1.AgentState_AGENT_STATE_QUARANTINED {
+			// Lost since the decision above: nothing is issued.
+			nonce, notIssued = nil, answer.NotIssuedQuarantined
+		}
 		h.FencingRequested = req.GetFencingVersion()
 		reported = h.ClockFloor
 		return answer.ChallengeAnswer(answer.Challenge{Host: h, Purpose: purpose, Nonce: nonce, NotIssued: notIssued})

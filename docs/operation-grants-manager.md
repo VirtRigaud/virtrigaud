@@ -765,6 +765,32 @@ the new process.
   verified answer, so a host that died is given up about 22 minutes after it last answered.
   A change between `False` and `Unknown` starts the 20 minutes again. The message says since
   when no answer verifies.
+- <a id="a-host-whose-operation-store-was-lost"></a>**A host whose operation store was lost
+  while its agent ran** (a failed write, `io_error`) is not gone. It signs that it is
+  `QUARANTINED`, so its `AgentAnswerVerified` stays `True`, but until the agent is restarted it
+  gives no signed answer about an operation
+  ([details](per-host-agent-development.md#start-up-order)). A force-delete then waits longer
+  than on a host that is silent. For an operation in flight, counted from its delivery:
+
+  | In flight | The store was lost, the agent still runs | For comparison: the host is silent |
+  |---|---|---|
+  | a Create | 24 hours | about 20 minutes |
+  | a Delete | 20 minutes | 20 minutes |
+  | a power operation or a Reconfigure | 1 hour | about 20 minutes |
+  | any of these, in fencing mode, while the manager's term does not cover it | no time limit | about 20 minutes |
+
+  Such a Host's `ComponentsReady` is `False/AgentNotReady`, so the shorter wait for an unhealthy
+  component, above, does not apply. The term does not cover an operation when the manager restarted, or another replica
+  leads, after the operation was sent: the quarantined host activates no new term.
+
+  The times for a silent host also count from when it became silent, if that is later.
+
+  **Restarting the agent** ends the wait for a Create or a Delete at once, if the quarantined
+  store can be read: the agent then signs `QUARANTINED` about the operation too. A power
+  operation or a Reconfigure is then superseded by the VM's Delete, which cannot be sent to a
+  quarantined host, so a force-delete is honoured 20 minutes later. In the last row nothing
+  supersedes a power operation or a Reconfigure, before or after a restart of the agent: only
+  `virtrigaud.io/orphan-on-delete=true` ends that wait.
 - **A Host that is being deleted** loses its enrolment first. No answer of it ever verifies
   again and no Delete can be signed for it, so a force-delete then releases the VM at once.
   Delete its VMs before the Host. A host that has no Host object any more counts as silent
@@ -796,7 +822,7 @@ not tell: `OperationOutcomeUnknown`, for example, is also reported after a timeo
 
 | Evidence | Why nothing can change it |
 |---|---|
-| The host signs now that the outcome is unknown, that it does not know the operation, or that its agent is quarantined (a Create or a Delete; a power operation is superseded instead) | it runs nothing of the operation any more |
+| The host signs now that the outcome is unknown, that it does not know the operation, or, in an answer about the operation, that its agent is quarantined (a Create or a Delete; a power operation is superseded instead). A signed `QUARANTINED` about the host alone is not such an answer ([a host whose operation store was lost](#a-host-whose-operation-store-was-lost)) | it runs nothing of the operation any more |
 | The host signs now that a Create or Delete sent under an earlier enrolment is retired | it never runs again. The host may have lost the record of a step it had begun, so a guest may be left there: check the host |
 | The host signs now that the Create was not performed | nothing of it runs or will run |
 | The VM's Delete ended `FAILED_DIRTY` | the host takes no other Delete of the VM |
