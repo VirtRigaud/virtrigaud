@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 12:43] - A host refuses new operations while its state filesystem is low on free space (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/opstore/statedisk.go`, `internal/agent/opstore/statedisk_linux.go`: at each admission of a new operation the store measures the filesystem of its state directory. With less than 128 MiB or fewer than 16,384 inodes free it refuses the operation, a Delete included, until twice as much is free again. A free space that cannot be measured refuses too, until a measurement succeeds. A refusal writes nothing and is definitely not performed; a known op_id is still answered.
+- `internal/agent/opstore/admit.go`, `internal/agent/opstore/retire.go`, `internal/agent/opstore/admin_delete.go`: the check sits after the one of the store's size threshold, for operations, for a retire-if-unknown and for a placement delete. Steps and results of accepted operations, freezes, discards, compaction, attestation, the clock floor and quarantine records are still written.
+- `internal/agent/server/operation.go`, `internal/agent/server/server.go`: the refusal is `RESOURCE_EXHAUSTED` with the ErrorInfo reason `STATE_DISK_LOW`; a failed measurement has a message of its own and `cause=state_disk_not_measured`. `internal/agent/server/fencing.go`: a placement delete answers `STORE_FULL`, because its reasons are a closed set, and the agent's log names the filesystem.
+- `internal/agent/daemon/statedisk.go`: the agent logs each change of the state once, and warns at start when the filesystem is smaller than the store's size threshold plus twice the reserve.
+- `internal/agent/config/config.go`: `--state-disk-reserve-bytes` and `--state-disk-reserve-inodes`, for development builds only. The check cannot be switched off.
+- `internal/agent/internal/guard/guard.go`: six mutation guards for the check. `internal/agent/opstore/maintenance_fault_test.go`: every maintenance operation runs with no space free, no inodes free and a failed measurement.
+- `docs/per-host-agent-development.md`, `docs/operation-grants-wire-shape.md`: what the refusal means, the limits, what to do, and that neither a compaction nor a re-key gives disk space back.
+
+### Why
+A write that fails because the state filesystem is full quarantines the host's store for good, and nothing watched the free space. The check stops new work before that. It is not a guarantee: another program on the same filesystem can still fill it.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 11:55] - A host whose operation store is lost at runtime reports it without a restart (development builds)
 **Author:** @wrkode (William Rizzo)
 

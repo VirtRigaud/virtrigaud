@@ -74,6 +74,8 @@ VM. Neither build links Kubernetes or the VirtRigaud API packages.
 | `--executor` | `none` | `none`, or in a development build `fake`, `fakestorage` (fake VMs on real local storage) or `cloudhypervisor` (real Cloud Hypervisor VMs on real local storage, Linux only; needs `--dev-storage-config` and `--dev-host-helper=storage`, see [Cloud Hypervisor executor](#cloud-hypervisor-executor-development-builds)). |
 | `--dev-trust-dir` | (empty: `/usr/share/virtrigaud/trust`) | Development builds only: another trust configuration directory. The start-up checks still apply to it. |
 | `--dev-enrolment-file` | (empty) | Development builds only: the development enrolment file. |
+| `--state-disk-reserve-bytes` | `0` (128 MiB) | Development builds only: the free space the state directory's filesystem must have for new operations (see [Free space on the state filesystem](#free-space-on-the-state-filesystem)). At most 2^50; negative is refused; the check cannot be switched off. |
+| `--state-disk-reserve-inodes` | `0` (16,384) | Development builds only: the same bound for free inodes. |
 | `--dev-host-helper` | (empty: off) | Development builds only: `off`; `identify`: at start, identify the three privileged host helpers and refuse to start unless each one authenticates and matches; or `storage` (needs `--executor=fakestorage` or `cloudhypervisor`): identify them, then run the VM scope watcher and set the local storage's per-binding project quotas and security labels through them (see [Host helpers](#host-helpers-development-builds) and [Per-binding project quotas and labels](#per-binding-project-quotas-and-labels-development-builds)). A release build refuses the flag with any value. |
 
 `shutdown-vms` also takes `--timeout` (default `5m`).
@@ -1119,7 +1121,9 @@ terminal transaction writes the VM tombstone. Only the admission is new.
 4. the VM record: none `VM_NOT_OWNED`, another binding `VM_BINDING_STALE`, another
    Provider `PROVIDER_MISMATCH`, held by an operation `VM_BUSY` (an operation an approved
    `operation_release` ended lets this Delete in, as it lets an ordinary Delete in);
-5. the store above its size threshold (`STORE_FULL`) or the ledger gate's backlog bound
+5. the store above its size threshold (`STORE_FULL`), its filesystem low on free space or
+   not measurable (answered `STORE_FULL` too, because the reasons of this answer are a
+   closed set; the agent's log names the filesystem), or the ledger gate's backlog bound
    (`LEDGER_BEHIND`);
 6. **under the executor's VM lock** (every step of the VM holds it; the wait is bounded at
    10 seconds, `store_busy` after it): if a VMM of the VM is found (running or not) and
@@ -1594,6 +1598,66 @@ freeze ([Freeze confirmation](#freeze-confirmation)), the store discards
 the predecessor's records, tombstones, attempt marks and witness files. VM
 tombstones stay.
 
+#### Free space on the state filesystem
+
+The size threshold above says nothing about the disk. A write that fails because
+the state directory's filesystem is full quarantines the store for good (see
+[Start-up order](#start-up-order)), so the agent stops taking new operations
+before that.
+
+At each admission of a new operation the agent measures the filesystem of its
+state directory (`statfs`: the space an unprivileged user can still write, and
+the free inodes). All of the store is there: the store file, the anchor log, the
+markers, the quarantine file and the witness files, one inode for each once-only
+step. Do not mount another filesystem inside the state directory's `witness/`.
+
+| State | New operations |
+|-------|----------------|
+| less than 128 MiB or fewer than 16,384 inodes free | refused, until twice that much of what was short is free again |
+| the free space cannot be measured | refused, until a measurement succeeds |
+| otherwise | accepted |
+
+- **The refusal.** `RESOURCE_EXHAUSTED` with the ErrorInfo reason
+  `STATE_DISK_LOW` in the agent's `provider.virtrigaud.io` domain: definitely not
+  performed, nothing written. A failed measurement has the same reason, another
+  message and the metadata `cause=state_disk_not_measured`. When the store is also
+  above its size threshold, the reason is `STORE_FULL`. A retire-if-unknown is
+  answered `store_busy` and a placement delete `STORE_FULL`, as for a full store.
+- **What is refused.** Every new operation, a Delete included, a placement delete
+  and a retire-if-unknown. The host's VMs keep running as they are. An `op_id`
+  the store knows is answered as ever.
+- **What is still written.** The steps, witnesses and results of accepted
+  operations, recovery, a re-enrolment's freeze and activation, confirmed
+  discards, compaction, attestation, the clock floor and quarantine records.
+- **What the manager does.** It treats the refusal as no decision: it asks the
+  host about the `op_id` and sends the same operation again until the host
+  accepts it. Nothing has to be repeated by hand. No Host condition shows this
+  state yet; the manager's log quotes the refusal.
+- **What the host's log says.** One line when the state changes, not one for each
+  refusal: an error when space is low or cannot be measured (with the numbers,
+  or the error), and a line when new operations are accepted again. The state is
+  measured at start and when an operation asks, so that last line comes with the
+  next operation. The agent does not remember across a restart that space was
+  low: it then accepts again at the reserve itself, not at twice the reserve.
+- **What to do.** Free space on that filesystem, or make it larger.
+  **Neither a compaction nor a re-key gives disk space back**: the store file never
+  shrinks, only the space inside it is used again. (A re-key does free inodes, once its
+  discard has removed the predecessor's witness files.) A Delete through
+  VirtRigaud cannot free the space either, because it is refused.
+
+A filesystem without a fixed number of inodes (Btrfs reports 0) is judged by its
+free space only. A user quota is not seen: do not set one on the agent's user.
+
+This is a check, not a guarantee. Another program that writes to the same
+filesystem can use up the rest at any time, and a write that then fails
+quarantines the store as before. Give the state directory a filesystem of its
+own. This is recommended, not required. At start the agent logs a warning when
+the filesystem is smaller than the store's size threshold plus twice the reserve
+(512 MiB by default), or has fewer inodes than twice the reserve.
+
+The limits are set with `--state-disk-reserve-bytes` and
+`--state-disk-reserve-inodes` (development builds).
+
 #### Store pressure procedure
 
 The signals, earliest first: the alert `VirtRigaudHostAgentStoreFillsWithin14Days`
@@ -1628,7 +1692,8 @@ answer lifts it; check it before treating the store as recovered.
 3. **Let the manager confirm the freeze** ([Freeze confirmation](#freeze-confirmation)).
    The agent then discards the predecessor's records in chunks of 2,048 (its next
    compactions finish the rest) and removes its witness directory. The live size
-   falls by what the predecessor held; `AgentStorePressure` returns to `False` below
+   falls by what the predecessor held (the store file keeps its size on the disk, see
+   [Free space on the state filesystem](#free-space-on-the-state-filesystem)); `AgentStorePressure` returns to `False` below
    70% of the threshold.
 
 What holds through it, tested at a reduced threshold with thousands of lifecycles
@@ -1748,7 +1813,10 @@ Two tests in `internal/agent/opstore` run the store through histories that its u
   restart that keeps the kernel's cache, and an oracle kept outside the store compares what it
   finds. Real errnos run too, without a privilege and without filling a file system: an open
   descriptor of the store file or the anchor log is replaced by `/dev/full`, and a child process
-  lowers `RLIMIT_FSIZE` so that an append is cut short. The cells that cannot exist are listed in
+  lowers `RLIMIT_FSIZE` so that an append is cut short. The volume that stays full is run
+  with the free space measured as enough and as none, and `TestMaintenanceBelowReserve` runs every
+  operation with no space free, no inode free and a failed measurement: only the acceptance of a
+  new operation is refused, without one file call. The cells that cannot exist are listed in
   the test with their reasons, and the test fails when a cell is neither run nor listed, when a
   listed operation stops writing to a target, or when an injected fault never fires. Asserted: a
   failed write or fsync inside a commit, a rotation, a marker write or a witness creation
