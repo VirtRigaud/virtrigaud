@@ -236,11 +236,11 @@ jobs:
 
       - name: Compare the programs, the host bundles and the images
         run: |
-          cd "${RUNNER_TEMP}"
-          bash "${GITHUB_WORKSPACE}/hack/build-dev-preview.sh" --compare a/preview b/preview
-          diff -r a/bundle b/bundle
-          bash "${GITHUB_WORKSPACE}/hack/build-dev-images.sh" --compare a/images b/images
-          (cd a/bundle && sha256sum -- *)
+          a="${RUNNER_TEMP}/a" b="${RUNNER_TEMP}/b"
+          bash hack/build-dev-preview.sh --compare "${a}/preview" "${b}/preview"
+          diff -r "${a}/bundle" "${b}/bundle"
+          bash hack/build-dev-images.sh --compare "${a}/images" "${b}/images"
+          (cd "${a}/bundle" && sha256sum -- *)
 
       - name: Record the images' digests
         id: images

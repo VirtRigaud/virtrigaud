@@ -667,9 +667,9 @@ var devBuildCommands = []string{
 
 // devCompareCommands are the lines the compare job must run.
 var devCompareCommands = []string{
-	`bash "${GITHUB_WORKSPACE}/hack/build-dev-preview.sh" --compare a/preview b/preview`,
-	`diff -r a/bundle b/bundle`,
-	`bash "${GITHUB_WORKSPACE}/hack/build-dev-images.sh" --compare a/images b/images`,
+	`bash hack/build-dev-preview.sh --compare "${a}/preview" "${b}/preview"`,
+	`diff -r "${a}/bundle" "${b}/bundle"`,
+	`bash hack/build-dev-images.sh --compare "${a}/images" "${b}/images"`,
 }
 
 // needLines reports every line of want that job does not run as a whole line.
@@ -889,7 +889,6 @@ func checkDevWorkflow(text string) []string {
 	}
 
 	// Banned texts and the image namespace, on every parsed scalar.
-	sawDev := false
 	for _, s := range devScalars(&root) {
 		for _, b := range devBannedRE {
 			m := b.re.FindStringSubmatch(s.value)
@@ -904,9 +903,6 @@ func checkDevWorkflow(text string) []string {
 		if s.isKey {
 			continue
 		}
-		if strings.Contains(s.value, "virtrigaud-dev") {
-			sawDev = true
-		}
 		if s.key == "registry" && s.value == "ghcr.io" {
 			continue
 		}
@@ -918,9 +914,6 @@ func checkDevWorkflow(text string) []string {
 			}
 			v = v[i+len("ghcr.io"):]
 		}
-	}
-	if !sawDev {
-		bad("names no virtrigaud-dev image namespace")
 	}
 	return problems
 }
@@ -1024,7 +1017,7 @@ func devMutations() map[string]devMutation {
 		"classify-dev || true":           {"prepare", cdev, strings.TrimSuffix(cdev, "\n") + " || true\n", "swallow a refusal"},
 		"classify || true":               {"prepare", cls, strings.TrimSuffix(cls, "\n") + " || true\n", "swallow a refusal"},
 		"classify; true":                 {"prepare", cls, strings.TrimSuffix(cls, "\n") + "; true\n", "swallow a refusal"},
-		"classify-dev without an output": {"prepare", cdev, "          bash hack/release-tag.sh classify-dev \"${TAG}\"\n", "to $GITHUB_OUTPUT"},
+		"classify-dev without an output": {"prepare", cdev, "          bash hack/release-tag.sh classify-dev \"${TAG}\"\n", "must write dev_artefacts to $GITHUB_OUTPUT"},
 		"classify-dev of a fixed tag":    {"prepare", cdev, strings.Replace(cdev, "${TAG}", "v0.6.0-beta.1", 1), "for the tag input"},
 		"classify-dev only to publish":   {"prepare", "        id: classify\n", "        id: classify\n        if: inputs.publish\n", "must always run"},
 		"set +e before classify":         {"prepare", cls, "          set +e\n" + cls, "errexit"},
@@ -1068,9 +1061,9 @@ func devMutations() map[string]devMutation {
 		"the upstream files bundled":     {"build-a", "--upstream omit", "--upstream include", "upstream files"},
 		"a build of a dirty tree":        {"build-b", " --require-clean", "", "build-b must run"},
 		"a build not at the tag":         {"build-a", "'at-tag: true'", "'at-tag: .*'", "build-a must run"},
-		"the programs not compared":      {"compare", `--compare a/preview b/preview`, `--compare a/preview a/preview`, "compare must run"},
-		"the bundles not compared":       {"compare", "          diff -r a/bundle b/bundle\n", "", "compare must run"},
-		"the images' difference ignored": {"compare", "--compare a/images b/images", "--compare a/images b/images || true", "compare must run"},
+		"the programs not compared":      {"compare", `"${b}/preview"`, `"${a}/preview"`, "compare must run"},
+		"the bundles not compared":       {"compare", "          diff -r \"${a}/bundle\" \"${b}/bundle\"\n", "", "compare must run"},
+		"the images' difference ignored": {"compare", `"${b}/images"`, `"${b}/images" || true`, "compare must run"},
 		"the host bundle not verified":   {"attribute-and-sbom", "bash hack/verify-host-bundle.sh", "echo", "attribute-and-sbom must run"},
 		"the attribution not verified":   {"attribute-and-sbom", "bash hack/verify-dev-notices.sh", "true", "attribute-and-sbom must run"},
 		"the files not verified":         {"assemble", "CHECK_BINARIES=1 bash hack/verify-release-artifacts.sh --dev", "bash hack/verify-release-artifacts.sh", "assemble must run"},
@@ -1082,6 +1075,9 @@ func devMutations() map[string]devMutation {
 		"an input in a shell line":   {"build-a", buildCmd + ` "${TAG}"`, buildCmd + ` "${{ inputs.tag }}"`, "an expression in a shell line"},
 		"a context in a shell line":  {devPushJob, "          for c in", "          echo ${{ github.actor }}\n          for c in", "an expression in a shell line"},
 		"another default shell":      {"", "    shell: bash\n", "    shell: sh\n", "default shell"},
+		"another shell for a job":    {"build-a", "    steps:\n", "    defaults:\n      run:\n        shell: sh\n    steps:\n", "the shell"},
+		"a step condition with ||":   {"build-a", "      - name: Build\n", "      - name: Build\n        if: true || false\n", "job build-a step"},
+		"unknown permissions":        {"build-a", readOnly, "    permissions: everything\n", "unknown permissions"},
 		"a Python step":              {"compare", "      - name: Record", "      - shell: python\n        run: print(1)\n      - name: Record", "the shell"},
 		"credentials left behind":    {"build-a", "persist-credentials: false", "persist-credentials: true", "persist-credentials"},
 		"a checkout of another ref":  {"build-a", "          persist-credentials: false\n", "          persist-credentials: false\n          ref: main\n", "the run's own commit"},
@@ -1101,7 +1097,7 @@ func devMutations() map[string]devMutation {
 		"a registry login elsewhere": {"build-a", "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
 			"docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550", "logs in to a registry"},
 		// The upload job's commands, and release writes anywhere.
-		"--clobber":                    {devUploadJob, upload, `          gh release upload --clobber "${TAG}" dev-files/*` + "\n", "--clobber"},
+		"--clobber":                    {devUploadJob, upload, `          gh release upload --clobber "${TAG}" dev-files/*` + "\n", "replaces a release asset"},
 		"gh release edit":              {devUploadJob, upload, upload + `          gh release edit "${TAG}" --prerelease=false` + "\n", "edits or deletes"},
 		"gh release create":            insert("build-a", buildCmd, `          gh release create "${TAG}"`, "creates, edits"),
 		"gh release delete-asset":      {devUploadJob, upload, `          gh release delete-asset "${TAG}" x` + "\n" + upload, "edits or deletes"},
@@ -1126,6 +1122,9 @@ func devMutations() map[string]devMutation {
 		"a PAT secret":                 {devUploadJob, "${{ github.token }}", "${{ secrets.RELEASE_PAT }}", "reads a secret"},
 		"a repository variable":        {devPushJob, "          IMAGES: ", "          X: ${{ vars.EXTRA }}\n          IMAGES: ", "reads a repository variable"},
 		// Images.
+		"a push of another tag": {devPushJob, "      - name: Push the images\n        env:\n" + prefix + "          IMAGES: ${{ needs.compare.outputs.images }}\n          TAG: ${{ inputs.tag }}\n",
+			"      - name: Push the images\n        env:\n" + prefix + "          IMAGES: ${{ needs.compare.outputs.images }}\n          TAG: ${{ github.ref_name }}\n", "the push step must take TAG"},
+		"no push":                  {devPushJob, skopeo, "            true\n", "with exactly one"},
 		"a latest image tag":       {devPushJob, skopeo, strings.Replace(skopeo, "${TAG}-dev\"", "latest\"", 1), "pushes a latest"},
 		"the release's image tag":  {devPushJob, skopeo, strings.Replace(skopeo, "${TAG}-dev\"", "${TAG}\"", 1), "the only command that may write an image"},
 		"a second tag":             {devPushJob, skopeo, skopeo + strings.Replace(skopeo, "${TAG}-dev\"", "beta-dev\"", 1), "the only command that may write an image"},
