@@ -5,6 +5,23 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 23:58] - A host shutdown stops the VMs before the state directory is unmounted (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `packaging/systemd/vrtg-vm-shutdown.service`: the unit is ordered after the mount units that can hold the state directory (`/var`, `/var/lib` and `/var/lib/virtrigaud-agent`). Before, it relied on `local-fs.target` alone. When that target was inactive at the shutdown, which stopping any mount it requires causes, a state directory with a mount of its own could be unmounted first. The stop action then failed, and the guests were killed when the VM scope's stop timed out.
+- `hack/verify-systemd-units.sh`, `cmd/vrtg-agent/units_test.go`: both check the order, and that it is an order only (no `RequiresMountsFor=`).
+- `docs/per-host-agent-development.md`: the shutdown order names these mounts, and the helper configuration says to set `vmScope.stateMount` when the state directory has a file system of its own.
+
+### Why
+A reboot of a test host killed its running guests instead of shutting them down. Nothing showed the problem before the reboot: the unit was loaded and active.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 14:25] - A Host shows the free space of its agent's state filesystem (development builds)
 **Author:** @wrkode (William Rizzo)
 

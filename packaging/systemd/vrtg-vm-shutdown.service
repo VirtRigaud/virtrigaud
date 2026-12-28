@@ -44,11 +44,23 @@
 # (DefaultDependencies=yes keeps Conflicts=shutdown.target and
 # Before=shutdown.target), so shutdown stops it; nothing starts it again
 # there, because multi-user.target, which upholds it, is stopped first.
+#
+# local-fs.target alone does not keep the state directory mounted: when the
+# target is not active at the shutdown (stopping any mount it requires, such
+# as /boot/efi, stops it, and nothing starts it again), it orders nothing.
+# The stop action would then find the state directory unmounted and fail, and
+# the VMs would be killed with their scope. So the unit also names the mount
+# units that can hold /var/lib/virtrigaud-agent. After= on a mount unit that
+# does not exist does nothing. It is not RequiresMountsFor=: its Requires=
+# would stop this unit with the mount, and start it again without end while
+# the mount fails (Upholds=). A host that mounts the state directory's
+# file system at another path above it needs a drop-in with that mount unit.
 [Unit]
 Description=VirtRigaud: stop the per-host agent's VMs at host shutdown (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
 Wants=vrtg-agent-setup.service
 After=local-fs.target remote-fs.target network.target dbus.service vrtg-agent-setup.service
+After=var.mount var-lib.mount var-lib-virtrigaud\x2dagent.mount
 # Never start-limited: StartLimitIntervalSec=0 turns the start limit off
 # (leaving the key out would fall back to the manager's default, typically
 # 5 starts in 10 seconds). Every stop, start, restart, try-restart and
