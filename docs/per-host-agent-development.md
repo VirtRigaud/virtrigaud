@@ -4874,11 +4874,14 @@ the answer changes.
 |----------------------------|--------|
 | loaded and active | yes, even when its stop action has no executor and would stop nothing (below) |
 | loaded and not active, or masked | no |
-| not found, but still active: its file is gone, as after an unmerge | no |
-| not found and inactive | yes, a host that is not set up from the packaged units; no, when `vrtg-agent.service` itself runs without its file |
+| not found, but still active: its file is gone, as after an unmerge | no, until the agent is restarted |
+| not found and inactive | yes, a host that is not set up from the packaged units; no, until the agent is restarted, when `vrtg-agent.service` itself runs without its file |
 
 It reads up to three times, two seconds apart, so that a restart of the unit does
-not count. It is not immediate: with the collection every 60 seconds and the
+not count. Every no ends by itself once its cause does, a failed `systemctl`
+included, except a lost unit file: that also breaks the helper sockets, which the
+merge does not repair ([below](#the-system-extension-image)), so the agent keeps
+the answer in memory until it is restarted, and its log says what to do. It is not immediate: with the collection every 60 seconds and the
 manager's own interval, the Host can stay Ready for about two minutes, and the
 agent does not refuse an operation for this reason. It also does not see an unmerge
 of which systemd was not told (`--no-reload`).
@@ -7808,12 +7811,15 @@ it is still created. As a second line the agent reports itself unhealthy
 the `vrtg-helper-*.socket` units, and systemd closes their descriptors ("no open
 socket file descriptor left. The socket unit is not functional until restarted"
 in the journal). The merge does not open them again, and `systemctl` still shows
-the units as active. Helpers that run keep the socket they were given, so the Host
-becomes Ready again after the merge, but the next start of a helper fails with "no
-listening socket from systemd" or is never triggered, and an agent that is
-restarted cannot reach it. After any unmerge, restart every helper socket the host
-uses, with its service stopped (systemd refuses to start a socket whose service is
-active), also when the Host shows Ready. The agent does not detect this state. An
+the units as active. Helpers that run keep the socket they were given, but the next
+start of a helper fails with "no listening socket from systemd" or is never
+triggered, and an agent that is restarted cannot reach it. After any unmerge,
+restart every helper socket the host uses, with its service stopped (systemd
+refuses to start a socket whose service is active), and then the agent, whatever
+the Host shows. An agent that has seen the units without their files stays
+unhealthy until it is restarted, also after the merge. Two limits: an unmerge and
+a merge between two collections are missed, and any restart of the agent clears
+the state, whether or not the sockets were restarted. An
 upgrade with `systemd-sysext refresh` does not cause it: on systemd 255.4 that
 reloads once, after the new image is merged. A refresh that finds no usable image
 unmerges, and does cause it.

@@ -19,9 +19,11 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/systemd"
@@ -56,5 +58,38 @@ func TestVMStopCheckOnlyForRealVMs(t *testing.T) {
 		if check != nil && check(ctx) {
 			t.Error("units that cannot be read count as good")
 		}
+	}
+}
+
+// lostOnce is a service manager that lost the shutdown unit's file at the first
+// reading and has it again after that.
+type lostOnce struct{ reads int }
+
+func (l *lostOnce) UnitState(context.Context, string) (systemd.UnitState, error) {
+	l.reads++
+	if l.reads == 1 {
+		return systemd.UnitState{Load: "not-found", Active: "active"}, nil
+	}
+	return systemd.UnitState{Load: "loaded", Active: "active"}, nil
+}
+
+// The daemon's check stays no for the life of the agent once the unit's file was
+// gone, and the log says what to do.
+func TestVMStopCheckStaysNoAfterAnUnmerge(t *testing.T) {
+	var lines []string
+	log := funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{})
+	units := &lostOnce{}
+	cfg, service := &config.Config{Executor: config.ExecutorCloudHypervisor}, systemd.SocketNotifier{Addr: "/run/systemd/notify"}
+	check := daemonOptions(cfg, service, units, log).VMStop
+	for i := range 3 {
+		if check(context.Background()) {
+			t.Errorf("collection %d after the unmerge is good", i+1)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "unmerge recovery") || !strings.Contains(lines[0], "until it is restarted") {
+		t.Errorf("log: %q", lines)
+	}
+	if !daemonOptions(cfg, service, units, log).VMStop(context.Background()) {
+		t.Error("a restarted agent does not start clean")
 	}
 }

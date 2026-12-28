@@ -106,7 +106,7 @@ func vmStopCheck(cfg *config.Config, n systemd.SocketNotifier, r systemd.UnitRea
 	}
 	return systemd.NewVMStopCheck(r, func(err error) {
 		if err != nil {
-			log.Error(err, "the host is reported not ready until the unit that stops the VMs at a host shutdown is loaded and active", "unit", systemd.VMShutdownUnit)
+			log.Error(err, "the host is reported not ready: the unit that stops the VMs at a host shutdown is not known to be loaded and active", "unit", systemd.VMShutdownUnit)
 			return
 		}
 		log.Info("the unit that stops the VMs at a host shutdown is loaded and active", "unit", systemd.VMShutdownUnit)

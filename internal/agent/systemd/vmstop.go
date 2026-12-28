@@ -86,6 +86,13 @@ func (s Systemctl) UnitState(ctx context.Context, unit string) (UnitState, error
 // cleanly.
 var ErrShutdownUnit = errors.New("a host shutdown would not stop the VMs cleanly")
 
+// ErrUnitsLost means that the service manager lost the files of units that run,
+// as after systemd-sysext unmerge. It comes with ErrShutdownUnit. The files
+// coming back does not repair the host: systemd closed the helpers' sockets.
+var ErrUnitsLost = errors.New("systemd has lost the files of running units, which also breaks the helper sockets: " +
+	"follow the unmerge recovery in /usr/share/doc/virtrigaud-host-dev/README (\"Install an image\"), which restarts the sockets and this agent; " +
+	"this agent stays unhealthy until it is restarted")
+
 // ShutdownUnitArmed returns nil when the shutdown unit is loaded and active, so
 // that systemd runs its stop action when the host shuts down, and an error
 // that says why otherwise. It does not look at what the stop action does: with
@@ -107,7 +114,9 @@ func ShutdownUnitArmed(ctx context.Context, r UnitReader) error {
 	switch {
 	case u.Load == loadLoaded && u.Active == activeActive:
 		return nil
-	case u.Load != loadNotFound || u.gone():
+	case u.gone():
+		return fmt.Errorf("%w: %s is %s: %w", ErrShutdownUnit, VMShutdownUnit, u, ErrUnitsLost)
+	case u.Load != loadNotFound:
 		return fmt.Errorf("%w: %s is %s, not %s/%s", ErrShutdownUnit, VMShutdownUnit, u, loadLoaded, activeActive)
 	}
 	a, err := r.UnitState(ctx, AgentUnit)
@@ -115,7 +124,7 @@ func ShutdownUnitArmed(ctx context.Context, r UnitReader) error {
 		return err
 	}
 	if a.gone() {
-		return fmt.Errorf("%w: %s is %s and %s is %s", ErrShutdownUnit, VMShutdownUnit, u, AgentUnit, a)
+		return fmt.Errorf("%w: %s is %s and %s is %s: %w", ErrShutdownUnit, VMShutdownUnit, u, AgentUnit, a, ErrUnitsLost)
 	}
 	return nil
 }
@@ -131,6 +140,11 @@ const (
 // VMStopCheck tells the host inventory whether the unit that stops the VMs at a
 // host shutdown is loaded and active (ShutdownUnitArmed). Unlike ShutdownWatch, it fails closed: a
 // state that cannot be read counts as no.
+//
+// A no holds for one call, with one exception: once the units' files were seen
+// to be lost (ErrUnitsLost), every later answer of this check is no, even when
+// the files are back, because the helper sockets are not. A restart of the
+// agent makes a new check, which starts without that.
 type VMStopCheck struct {
 	r     UnitReader
 	pause time.Duration
@@ -139,6 +153,8 @@ type VMStopCheck struct {
 
 	mu   sync.Mutex
 	last string
+	// lost is the ErrUnitsLost seen, for good.
+	lost error
 }
 
 // NewVMStopCheck returns a check that reads r and tells log when the outcome
@@ -148,12 +164,12 @@ func NewVMStopCheck(r UnitReader, log func(error)) *VMStopCheck {
 }
 
 // Armed reports whether the unit is loaded and active. It reads again
-// while the answer is no, a few seconds at most.
+// while the answer is no, a few seconds at most, unless the units' files are lost.
 func (c *VMStopCheck) Armed(ctx context.Context) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var err error
-	for i := range vmStopAttempts {
+	err := c.lost
+	for i := 0; i < vmStopAttempts && c.lost == nil; i++ {
 		if i > 0 {
 			t := time.NewTimer(c.pause)
 			select {
@@ -165,6 +181,9 @@ func (c *VMStopCheck) Armed(ctx context.Context) bool {
 		}
 		if err = c.read(ctx); err == nil {
 			break
+		}
+		if errors.Is(err, ErrUnitsLost) {
+			c.lost = err
 		}
 	}
 	if ctx.Err() != nil {

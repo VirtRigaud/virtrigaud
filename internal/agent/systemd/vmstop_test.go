@@ -21,6 +21,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -75,9 +77,13 @@ func TestShutdownUnitArmed(t *testing.T) {
 		if (err == nil) != tc.ok || (err != nil && !errors.Is(err, ErrShutdownUnit)) {
 			t.Errorf("%s: %v", name, err)
 		}
+		// Only a unit that runs without its file says that files were lost.
+		if lost := strings.HasPrefix(name, "unmerged"); errors.Is(err, ErrUnitsLost) != lost {
+			t.Errorf("%s: units lost %v: %v", name, !lost, err)
+		}
 	}
 	boom := errors.New("boom")
-	if err := ShutdownUnitArmed(context.Background(), &fakeUnits{err: boom}); !errors.Is(err, boom) {
+	if err := ShutdownUnitArmed(context.Background(), &fakeUnits{err: boom}); !errors.Is(err, boom) || errors.Is(err, ErrUnitsLost) {
 		t.Errorf("an unreadable state: %v", err)
 	}
 }
@@ -86,7 +92,7 @@ func TestShutdownUnitArmed(t *testing.T) {
 // tells of a change once.
 func TestVMStopCheck(t *testing.T) {
 	good := map[string]UnitState{VMShutdownUnit: {"loaded", "active"}}
-	bad := map[string]UnitState{VMShutdownUnit: {"not-found", "active"}}
+	bad := map[string]UnitState{VMShutdownUnit: {"loaded", "inactive"}}
 	var logged []error
 	check := func(f *fakeUnits) *VMStopCheck {
 		logged = nil
@@ -106,15 +112,15 @@ func TestVMStopCheck(t *testing.T) {
 	c := check(f)
 	for range 2 {
 		if c.Armed(context.Background()) {
-			t.Error("an unmerged host is armed")
+			t.Error("a host with an inactive unit is armed")
 		}
 	}
 	if f.reads != 2*vmStopAttempts || len(logged) != 1 || !errors.Is(logged[0], ErrShutdownUnit) {
-		t.Errorf("an unmerged host: %d reads, logged %v", f.reads, logged)
+		t.Errorf("an inactive unit: %d reads, logged %v", f.reads, logged)
 	}
 	f.steps = []map[string]UnitState{good}
 	if !c.Armed(context.Background()) || len(logged) != 2 || logged[1] != nil {
-		t.Errorf("merged again: logged %v", logged)
+		t.Errorf("active again: logged %v", logged)
 	}
 	if check(&fakeUnits{err: errors.New("no bus")}).Armed(context.Background()) || len(logged) != 1 {
 		t.Errorf("an unreadable state counts as armed, or is not logged: %v", logged)
@@ -123,6 +129,77 @@ func TestVMStopCheck(t *testing.T) {
 	cancel()
 	if check(&fakeUnits{steps: []map[string]UnitState{bad}}).Armed(ctx) || len(logged) != 0 {
 		t.Errorf("a stopping agent: logged %v", logged)
+	}
+}
+
+// An answer that a unit's file is gone lasts as long as the check: the merge
+// brings the file back, not the helper sockets. Every other no ends with its
+// cause.
+func TestVMStopCheckLatch(t *testing.T) {
+	good := map[string]UnitState{VMShutdownUnit: {"loaded", "active"}, AgentUnit: {"loaded", "active"}}
+	ctx := context.Background()
+	for name, gone := range map[string]map[string]UnitState{
+		"the shutdown unit":        {VMShutdownUnit: {"not-found", "active"}, AgentUnit: {"not-found", "active"}},
+		"the agent's unit, active": {AgentUnit: {"not-found", "active"}},
+	} {
+		var logged []error
+		f := &fakeUnits{steps: []map[string]UnitState{gone, good}}
+		c := NewVMStopCheck(f, func(err error) { logged = append(logged, err) })
+		c.pause = time.Millisecond
+		for i := range 3 {
+			if c.Armed(ctx) {
+				t.Errorf("%s: call %d after the file was gone is armed", name, i+1)
+			}
+		}
+		if len(logged) != 1 || !errors.Is(logged[0], ErrUnitsLost) || !strings.Contains(logged[0].Error(), "/usr/share/doc/virtrigaud-host-dev/README") {
+			t.Errorf("%s: logged %v", name, logged)
+		}
+		// A restarted agent has a new check.
+		if !NewVMStopCheck(f, func(error) {}).Armed(ctx) {
+			t.Errorf("%s: a new check does not start clean", name)
+		}
+	}
+	for name, f := range map[string]*fakeUnits{
+		"an error":          {err: errors.New("timeout")},
+		"an inactive unit":  {steps: []map[string]UnitState{{VMShutdownUnit: {"loaded", "inactive"}}}},
+		"a masked unit":     {steps: []map[string]UnitState{{VMShutdownUnit: {"masked", "inactive"}}}},
+		"a bad unit file":   {steps: []map[string]UnitState{{VMShutdownUnit: {"error", "active"}}}},
+		"a deactivated one": {steps: []map[string]UnitState{{VMShutdownUnit: {"loaded", "deactivating"}}}},
+	} {
+		c := NewVMStopCheck(f, func(error) {})
+		c.pause = time.Millisecond
+		if c.Armed(ctx) {
+			t.Errorf("%s is armed", name)
+		}
+		f.err, f.steps = nil, []map[string]UnitState{good}
+		if !c.Armed(ctx) {
+			t.Errorf("%s does not clear by itself", name)
+		}
+	}
+}
+
+// Calls at the same time share the state (run with -race): once one of them
+// saw the file gone, no later one is armed.
+func TestVMStopCheckConcurrent(t *testing.T) {
+	good := map[string]UnitState{VMShutdownUnit: {"loaded", "active"}}
+	f := &fakeUnits{steps: []map[string]UnitState{good, good, {VMShutdownUnit: {"not-found", "active"}}, good}}
+	var mu sync.Mutex
+	armed, logged := 0, 0
+	c := NewVMStopCheck(f, func(error) { logged++ })
+	c.pause = time.Millisecond
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if c.Armed(context.Background()) {
+				mu.Lock()
+				armed++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if armed != 2 || logged != 1 || c.Armed(context.Background()) {
+		t.Errorf("%d of 16 calls armed, logged %d times", armed, logged)
 	}
 }
 
