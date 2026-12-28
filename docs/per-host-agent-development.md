@@ -1958,6 +1958,8 @@ host. Do not back up the host key.
 
    With the old certificate the agent refuses to start (`StoreSetAside`). If it
    was started too often meanwhile, `systemctl reset-failed vrtg-agent` first.
+   If the agent runs with `--dev-enrolment-file`, remove that flag first: the file is
+   for the old enrolment, and the fresh store would not enrol.
 9. **Give the storage pools to the fresh store.** This discards everything on them.
    For each pool, as root:
 
