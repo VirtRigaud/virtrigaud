@@ -306,6 +306,10 @@ type Options struct {
 	// the agent takes on no new operation (see server.Options.ShuttingDown).
 	// Nil means never (tests).
 	ShuttingDown func(ctx context.Context) bool
+	// VMStop reports whether a shutdown of the host would stop its VMs; the
+	// host inventory reports the agent unhealthy while it does not (see
+	// inventory.Options.VMStop). Nil means it is not checked.
+	VMStop func(ctx context.Context) bool
 	// Log is the agent's logger: one structured line per start-up step,
 	// refusal, quarantine and operation event; never request bytes, keys or
 	// secrets.
@@ -1230,7 +1234,7 @@ func (d *daemon) newInventory() (*inventory.Collector, error) {
 		FS: inventory.OSFS{Root: d.o.InventoryRoot}, Host: inventory.SystemHost{}, Boot: boot, Layout: layout,
 		AgentVersion: d.o.Version, Log: d.log.WithName("inventory"), Interval: interval,
 		AllowShortTimings: d.o.InventoryRoot != "", WatchRoot: d.o.InventoryRoot, MaxVMs: d.stor.maxVMs(),
-		Runtime: d.runtime,
+		Runtime: d.runtime, VMStop: d.o.VMStop,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("host inventory: %w", err)

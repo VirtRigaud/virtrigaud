@@ -36,6 +36,13 @@
 # the signer, which require it, do not start. The files stay owned by the old
 # uid, which another account may now hold: reserve the ids (see the
 # sysusers.d fragment).
+#
+# systemd-sysusers succeeds also when it could not create a user. For each of
+# the four users that does not exist this unit therefore logs an error
+# (systemctl status shows it). It does not fail for that alone: the users that
+# own directories make the systemd-tmpfiles run fail, and without the VM
+# scope's anchor user everything runs, while a failed setup unit would also
+# switch off the graceful stop of the VMs at a host shutdown.
 [Unit]
 Description=VirtRigaud: create the per-host agent's users and directories (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
@@ -61,6 +68,7 @@ StartLimitIntervalSec=0
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/systemd-sysusers virtrigaud-agent.conf
+ExecStart=/bin/sh -c 'for u in virtrigaud-agent virtrigaud-signer virtrigaud-anchor virtrigaud-answer-signer; do id -u "$$u" >/dev/null 2>&1 || echo "<3>the user $$u does not exist: systemd-sysusers did not create it (see its messages above)" >&2; done'
 ExecStart=/bin/sh -c 'check() { [ -d "$$1" ] || return 0; w=$$(id -u "$$2") || return 1; bad=$$(find "$$1" -xdev -mindepth 1 ! -path "$$1/pki" ! -type b ! -type c ! -type p ! -type s ! -uid "$$w" -print) || return 1; [ -z "$$bad" ] && return 0; n=$$(printf "%%s\n" "$$bad" | wc -l); echo "$$n entries under $$1 are not owned by $$2 (uid $$w): its uid changed; refusing to start the agent. The first:" >&2; printf "%%s\n" "$$bad" | head -n 10 >&2; return 1; }; check /var/lib/virtrigaud-agent virtrigaud-agent && check /var/lib/virtrigaud-signer virtrigaud-signer && check /var/lib/virtrigaud-answer-signer virtrigaud-answer-signer'
 ExecStart=/usr/bin/systemd-tmpfiles --create virtrigaud-agent.conf
 UMask=0022

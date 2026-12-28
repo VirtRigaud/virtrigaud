@@ -19,6 +19,7 @@ limitations under the License.
 package daemon
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -82,5 +83,20 @@ func TestNewInventoryReportsMaxVMs(t *testing.T) {
 	}
 	if got := c.Inventory(inventory.MaxVMsVersion).GetMaxVms(); got != 0 {
 		t.Fatalf("no storage: max_vms = %d, want 0", got)
+	}
+}
+
+// The inventory asks whether a host shutdown would stop the VMs.
+func TestInventoryAsksForTheVMStop(t *testing.T) {
+	asked := 0
+	d := &daemon{o: Options{Config: &config.Config{}, InventoryRoot: t.TempDir(),
+		VMStop: func(context.Context) bool { asked++; return false }}, log: logr.Discard()}
+	c, err := d.newInventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.CollectNow(context.Background())
+	if asked != 1 {
+		t.Errorf("asked %d times", asked)
 	}
 }

@@ -110,7 +110,8 @@ const (
 	// is known about them.
 	ReasonSocketUnanswered = "socket_unanswered"
 	// ReasonSelfTestFailed: UNHEALTHY, the host helper checked a file and
-	// refuses it, as the launcher would. There is no other self-test.
+	// refuses it, as the launcher would; or, for the agent, a shutdown of the
+	// host would not stop its VMs (Options.VMStop).
 	ReasonSelfTestFailed = "self_test_failed"
 	// ReasonDigestLimitExceeded: UNHEALTHY, hashing would read more than the
 	// per-file or per-collection limit.

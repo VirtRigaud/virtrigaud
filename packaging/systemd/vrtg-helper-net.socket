@@ -14,11 +14,19 @@
 # in: a host gets VM networking only when its administrator enables it
 # (systemctl enable --now vrtg-helper-net.socket) together with the network
 # sections of helper.json and the agent's storage configuration.
+#
+# Enabling it makes sockets.target want it, and vrtg-agent.service too: on a
+# host where the units arrive in a system extension merged during the boot,
+# sockets.target was started before the merge, and only the start of the agent
+# brings this socket up. The link is made by enabling only, so a host that
+# does not enable VM networking does not get the socket. A host that enabled
+# it with an older unit has the first link alone: enable it again.
 [Unit]
 Description=VirtRigaud host helper socket (net) (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
 Requires=vrtg-agent-setup.service
 After=vrtg-agent-setup.service systemd-tmpfiles-setup.service
+Before=vrtg-agent.service
 
 [Socket]
 ListenSequentialPacket=/run/virtrigaud-helper/net.sock
@@ -28,4 +36,4 @@ SocketMode=0660
 Accept=no
 
 [Install]
-WantedBy=sockets.target
+WantedBy=sockets.target vrtg-agent.service

@@ -101,6 +101,8 @@ type env struct {
 	// shorten them).
 	runtime                     RuntimeSource
 	runtimeWindow, runtimePause time.Duration
+	// vmStop is Options.VMStop.
+	vmStop func(ctx context.Context) bool
 }
 
 // claim is one manifest that was read.
@@ -248,6 +250,7 @@ func (e *env) collect(ctx context.Context) (*collected, error) {
 		comps = append(comps, resolveInvalid(key, g))
 	}
 	e.markOverlays(ctx, comps, exts, declared)
+	e.checkVMStop(ctx, comps)
 	unexpected, err := e.unexpectedExtensions(ctx, h, exts, declared)
 	if err != nil {
 		return nil, err
@@ -769,6 +772,21 @@ func (e *env) markOverlays(ctx context.Context, comps []*providerv1.HostComponen
 					c.State, c.StateReason = providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY, ReasonUnexpectedExtension
 				}
 			}
+		}
+	}
+}
+
+// checkVMStop makes the agent component UNHEALTHY (self_test_failed) when a
+// shutdown of the host would not stop its VMs (Options.VMStop): the agent runs
+// VMs, and it cannot do that well on such a host. A component that is not ready
+// for another reason keeps that reason.
+func (e *env) checkVMStop(ctx context.Context, comps []*providerv1.HostComponent) {
+	if e.vmStop == nil || e.vmStop(ctx) {
+		return
+	}
+	for _, c := range comps {
+		if entry := e.byName[c.Name]; entry != nil && entry.SelfVersion && c.State == providerv1.ComponentState_COMPONENT_STATE_READY {
+			c.State, c.StateReason = providerv1.ComponentState_COMPONENT_STATE_UNHEALTHY, ReasonSelfTestFailed
 		}
 	}
 }

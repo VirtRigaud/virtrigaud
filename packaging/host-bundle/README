@@ -14,7 +14,7 @@ write, or as a systemd system extension image (.raw) that systemd-sysext merges
 over /usr. USE ONE OF THE TWO ON A HOST, NEVER BOTH (see "One form per host").
 Both hold the same files; the image has one more, its extension-release file,
 and its component manifests name the image. Where the steps differ, this file
-says "tarball" or "image". The image has not been tested on any host.
+says "tarball" or "image". "What was tested" says what ran on a host.
 
 What is inside
 --------------
@@ -221,7 +221,17 @@ Then follow "After installing".
 Install an image
 ----------------
 
-As root. The installed name must be exactly virtrigaud-host-dev.raw: systemd
+As root. While any extension is merged, all of /usr is read-only by default,
+also for the host's package manager. So put these in the host's own /usr now,
+before you merge the image:
+
+  - the trust configuration, in /usr/share/virtrigaud/trust/ (the files are in
+    docs/per-host-agent-development.md). Or give the agent another directory
+    with its --dev-trust-dir flag;
+  - the two upstream files, for a without-upstream image. An image-based host,
+    whose /usr you cannot write, needs the with-upstream form.
+
+The installed name must be exactly virtrigaud-host-dev.raw: systemd
 matches it with the extension-release file, and the manifests name it. Copy the
 image under a hidden name, which systemd and the agent skip, and rename it:
 
@@ -235,23 +245,49 @@ image under a hidden name, which systemd and the agent skip, and rename it:
   cd / && sha256sum --check --strict \
       usr/share/doc/virtrigaud-host-dev/SHA256SUMS
 
-The file must stay readable by every user (0644), because the agent hashes it as
-its own user. The enabled service merges the image at every boot, and systemd
-then loads the image's units and starts what the drop-in for multi-user.target
-names. See "After installing" for the check after a reboot. While any
-extension is merged, all of /usr is read-only by default, also for the host's
-package manager. So these must be in the host's own /usr before the merge:
+The file must stay readable by every user (0644), because the agent hashes it
+as its own user. The enabled service merges the image at every boot, and
+systemd then loads the image's units and starts what the drop-in for
+multi-user.target names. See "After installing" for the check after a reboot.
 
-  - the two upstream files, for a without-upstream image. An image-based host,
-    whose /usr you cannot write, needs the with-upstream form;
-  - the trust configuration, /usr/share/virtrigaud/trust/. Or give the agent
-    another directory with its --dev-trust-dir flag.
+To change the host's own /usr later, take the image away for a while. Do this
+only with no VMs on the host and with the agent stopped:
+vrtg-vm-shutdown.service and the program it runs to stop the VMs
+(/usr/lib/virtrigaud/vrtg-agent) are both in the image, so if the host shuts
+down while the image is unmerged, nothing stops the VMs cleanly. The running
+agent and helpers keep the old /usr and could still start a VM. Setting
+spec.schedulable to false on the Host is not enough: it keeps new VMs off the
+host, but not one that is already placed on it. As root:
 
-To put them there later, "systemd-sysext unmerge" takes the image away for a
-while, and "systemd-sysext merge" brings it back. Do this only when no VMs are
-on the host. vrtg-vm-shutdown.service and the program it runs to stop the VMs
-(/usr/lib/virtrigaud/vrtg-agent) are both in the image: if the host shuts down
-while the image is unmerged, nothing stops the VMs cleanly.
+  1. Move or delete the host's VMs, then stop the agent. Nothing starts it
+     again before the next boot:
+
+       systemctl stop vrtg-agent.service
+
+  2. A VM may have been created just before. This must print nothing; if it
+     prints a number, start the agent and begin again:
+
+       cat /sys/fs/cgroup/vrtg.slice/vrtg-vms.scope/vms/*/cgroup.procs \
+           2>/dev/null
+
+  3. Unmerge, change /usr, and merge:
+
+       systemd-sysext unmerge
+       systemd-sysext merge
+
+  4. Restart the helpers, which still see the old /usr, check that the second
+     command prints "active", and start the agent:
+
+       systemctl restart vrtg-helper-scope.service vrtg-helper-vmm.service \
+           vrtg-helper-fs.service
+       systemctl is-active vrtg-vm-shutdown.service
+       systemctl start vrtg-agent.service
+
+     and restart vrtg-helper-net.service where you use it.
+
+Do not reboot in between. If the agent runs all the same, it notices that
+systemd has lost the units, and the host becomes not Ready, but only after up
+to about two minutes.
 
 Everything else the host needs goes in /etc, as with a tarball: helper.json, the
 drop-ins of the units and the links that enable them.
@@ -266,20 +302,24 @@ next boot (skip this if you masked the fragments and units above):
   systemctl start vrtg-agent-setup.service
 
 Without these two commands and without a reboot, the first enrolment command
-fails because the user virtrigaud-signer does not exist ("unknown user").
+fails because the user virtrigaud-signer does not exist ("unknown user"). If
+one of the four users could not be created, "systemctl status
+vrtg-agent-setup.service" says which.
 
 The drop-in for multi-user.target makes it start vrtg-vm-shutdown.service and
 vrtg-agent-boot-start.service at the next boot. The second one starts the agent
 only while vrtg-agent.service is enabled, which it is not until you enable it.
 
-Image: this depends on the reload after the merge (see "Requirements"), and no
-boot of a host with this image has been tested. After every reboot, before VMs
-run on the host, check that this prints "active":
+Image: this depends on the reload after the merge (see "Requirements"). It
+worked on systemd 255.4, the only version tested. After a reboot, check that
+this prints "active":
 
   systemctl is-active vrtg-vm-shutdown.service
 
 If it does not, run "systemctl daemon-reload" and "systemctl start
-vrtg-vm-shutdown.service", check again, and only then start the agent.
+vrtg-vm-shutdown.service", and check again. While the unit is not loaded and
+active, an agent that runs Cloud Hypervisor VMs reports itself unhealthy, and
+the host is not Ready.
 
 Then follow docs/per-host-agent-development.md of the same commit for the
 helper configuration, the trust configuration, enrolment and the units. The
@@ -289,9 +329,18 @@ vrtg-vm-shutdown.service, which otherwise stops no VM gracefully at a host
 shutdown (it runs the agent with no executor). The section "Cloud Hypervisor
 executor" of that document gives both, with their flags and directories.
 vrtg-vm-shutdown.service must be active before VMs run: after the drop-in, run
-systemctl daemon-reload and systemctl start vrtg-vm-shutdown.service, then check
-systemctl is-active vrtg-vm-shutdown.service. This has not been tested on a host
-installed from a bundle.
+systemctl daemon-reload and systemctl start vrtg-vm-shutdown.service, then
+check systemctl is-active vrtg-vm-shutdown.service.
+
+Last, once the host is enrolled, enable the agent. Without this no boot starts
+it:
+
+  systemctl enable --now vrtg-agent.service
+
+It starts the scope, vmm and fs helpers through their sockets.
+Only on a host with VM networking, also:
+
+  systemctl enable --now vrtg-helper-net.socket
 
 Power-off and delete of a running VM go through the vmm helper, so they need it
 to be running. A delete issued while it is stopped waits, and completes once it
@@ -321,6 +370,17 @@ and vrtg-helper-net.service where you use it. A helper whose own file changed
 refuses to start a VM until it is restarted, and the running agent is still the
 old program.
 
+From a bundle older than this one, also:
+
+  - run "systemctl restart vrtg-agent-setup.service". It creates the user
+    virtrigaud-anchor, which older bundles did not create (the next boot does
+    the same). It restarts the agent. A copy of the older
+    /usr/lib/sysusers.d/virtrigaud-agent.conf in /etc/sysusers.d/ must be
+    corrected first: write 566, not 566:566;
+  - if vrtg-helper-net.socket is enabled, run "systemctl reenable
+    vrtg-helper-net.socket". Otherwise a host with an image does not get it at
+    boot.
+
 Removal
 -------
 
@@ -328,7 +388,7 @@ Move or delete the host's VMs first. As root, disable what you enabled, then
 remove the files:
 
   systemctl disable --now vrtg-agent.service vrtg-helper-scope.socket \
-      vrtg-helper-vmm.socket vrtg-helper-fs.socket
+      vrtg-helper-vmm.socket vrtg-helper-fs.socket vrtg-helper-net.socket
 
 (and every other vrtg unit you enabled). Tarball:
 
@@ -343,27 +403,59 @@ Image:
   rm /var/lib/extensions/virtrigaud-host-dev.raw
   systemd-sysext refresh
 
+  and, if the host has no other extension,
+
+  systemctl disable systemd-sysext.service
+
 Then, for both, so that the removed drop-in no longer starts two of the units
 (the refresh already reloads systemd, and doing it twice is harmless):
 
   systemctl daemon-reload
-  systemctl stop 'vrtg-*'
+  systemctl stop 'vrtg-*.service' 'vrtg-*.socket'
+
+One small process of the user virtrigaud-anchor stays until the next reboot, in
+vrtg-vms.scope, with some files under /run. systemd refuses to stop that scope
+by hand, because that would kill VMs.
 
 What you made stays: the upstream files of a without-upstream bundle, the trust
 configuration, /etc/virtrigaud/, your drop-ins and links under
 /etc/systemd/system/, and the masks above. So do the four users and their
 directories under /var/lib/, with the host's private key and the agent's
-operation store. Delete them only when the host will not be used again as this
-Host. The removal steps have not been run on a host.
+operation store, and /var/lib/virtrigaud-helper-vmm/, the vmm helper's record
+of the VMs' user ids. Delete them only when the host will not be used again as
+this Host.
 
 What was tested
 ---------------
 
-The image has not been installed on any host: that systemd merges it, that its
-units start at boot, and that a host becomes Ready with it are not shown yet.
-The build checks its files, and reads them with the agent's collector and the
-manager's readiness check in a directory. The rest of this section is about the
-tarball.
+The image, once, on one nested virtual machine (Ubuntu 24.04, Linux 6.8,
+systemd 255.4), with the with-upstream form and the allow-list this bundle's
+verifier prints:
+
+  - install, and the host became Ready with exactly the image's digest;
+  - the lifecycle of a VM: create, power off, power on, delete;
+  - two boots: the units and the agent started by themselves, and the host was
+    Ready again after less than three minutes;
+  - the shutdowns before them: every VM was stopped cleanly, before the image
+    was unmerged;
+  - an upgrade with a VM running, to an image with another agent and helper:
+    the VM kept running, and the host was Ready after the restarts;
+  - one byte of the image changed, the image under another name, without its
+    suffix, or removed: each made the host not Ready;
+  - removal.
+
+That run found faults that this bundle corrects: the user virtrigaud-anchor was
+not created, vrtg-helper-net.socket did not start at boot, the host stayed
+Ready and took a VM while the image was unmerged under a running agent, and the
+last command of the removal failed. The corrections, and the steps above that
+they changed, have not been run on a host.
+
+Not tested with the image: physical hardware; more than one host; VM
+networking; the without-upstream form; any other version of systemd; a host
+shutdown while the image is unmerged; an upgrade that changes the launcher or
+Cloud Hypervisor.
+
+The rest of this section is about the tarball.
 
 In a first run, on one nested virtual machine (Ubuntu 24.04, Linux 6.8, systemd
 255), with a tarball of the with-upstream form, the allow-list this bundle's
@@ -390,9 +482,9 @@ tarball:
   - VMs with one NIC (untagged, strict anti-spoofing) were created, answered
     pings from the host and were deleted with their TAPs.
 
-Not tested: the graceful stop of VMs at a host shutdown; physical hardware;
-more than one host; VM networking beyond the above; the without-upstream form;
-the image in any form; an upgrade that changes the launcher or Cloud Hypervisor;
-the removal; a reboot of the host; qcow2 images (this bundle supports raw only).
-This is a development build: nothing here is a claim of production readiness or
-of compliance with any standard.
+Not tested with the tarball: the graceful stop of VMs at a host shutdown;
+physical hardware; more than one host; VM networking beyond the above; the
+without-upstream form; an upgrade that changes the launcher or Cloud
+Hypervisor; the removal; a reboot of the host. qcow2 images are not supported
+(raw only). This is a development build: nothing here is a claim of production
+readiness or of compliance with any standard.

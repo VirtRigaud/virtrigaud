@@ -78,10 +78,11 @@ func runCommand(args []string, log logr.Logger, stderr io.Writer) int {
 	watch.OnReadError(func(err error) {
 		log.Error(err, "cannot read systemd's state: the agent's refusal of new operations at a host shutdown is off until it can")
 	})
+	notifier := systemd.NewNotifier()
 	err = daemon.Run(context.Background(), daemon.Options{
-		Config: cfg, Executor: exec, DevEnrolment: dev, Notifier: systemd.NewNotifier(), HeldFDs: held,
-		ShuttingDown: watch.ShuttingDown,
-		Log:          log, Version: version.Version,
+		Config: cfg, Executor: exec, DevEnrolment: dev, Notifier: notifier, HeldFDs: held,
+		ShuttingDown: watch.ShuttingDown, VMStop: vmStopCheck(cfg, notifier, systemd.Systemctl{}, log),
+		Log: log, Version: version.Version,
 	}, signals)
 	if err != nil {
 		if !errors.Is(err, daemon.ErrStartRefused) {
@@ -90,4 +91,21 @@ func runCommand(args []string, log logr.Logger, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// vmStopCheck returns the check that a shutdown of the host would stop the
+// agent's VMs, or nil when there is nothing to check: an executor that runs no
+// real VMs, or an agent that systemd does not run (it passes no notification
+// socket), whose host's units say nothing about it.
+func vmStopCheck(cfg *config.Config, n systemd.SocketNotifier, r systemd.UnitReader, log logr.Logger) func(context.Context) bool {
+	if cfg.Executor != config.ExecutorCloudHypervisor || n.Addr == "" {
+		return nil
+	}
+	return systemd.NewVMStopCheck(r, func(err error) {
+		if err != nil {
+			log.Error(err, "the host is reported not ready: it takes no new VM until systemd would stop the VMs at a host shutdown", "unit", systemd.VMShutdownUnit)
+			return
+		}
+		log.Info("systemd stops the VMs at a host shutdown", "unit", systemd.VMShutdownUnit)
+	}).Armed
 }
