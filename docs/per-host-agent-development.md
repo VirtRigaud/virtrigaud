@@ -1917,10 +1917,12 @@ operation runs never fires. The agent's own unit tests are in
 
 ### Recovering a quarantined host
 
-> **Not yet run as a whole on a host.** The steps below use existing commands.
-> `vrtg-agent store set-aside`, the refusals around it and the start of a fresh
-> store under the new enrolment are covered by automated tests. The whole
-> sequence, with real VMs, pools and a manager, has not been run yet.
+> **Run once as a whole, on one nested host.** That host was in fencing mode, with
+> real VMs, one storage pool and a manager. The run started from a full state
+> filesystem and ended with new VMs on the fresh store. Not run: physical hardware,
+> identity mode, several pools, a host answer key, `--accept-unreadable-store` and a
+> replaced disk. Automated tests cover `vrtg-agent store set-aside`, the refusals
+> around it and the start of a fresh store under the new enrolment.
 
 A quarantined host has one supported way back: stop every VM on it, set its
 operation store aside, and start a fresh store under a new enrolment. The
@@ -1956,6 +1958,11 @@ host. Do not back up the host key.
    remove the `quarantine` file by hand. If the agent does not start and logs
    `StoreUnreadable`, the disk fails to read the store: see
    [Damaged pages](#damaged-pages) first.
+
+   The Host does not show the disk any more: once the host is quarantined,
+   `AgentStateDiskPressure` is `Unknown`, also when a full disk was the cause. Look for
+   an earlier `StateDiskLow` event of the Host, and at `df` and `df -i` on the host. A VM
+   may be shown as `Failed` with an unknown power state while its guest still runs.
 2. **Cordon the Host, move the workloads and back up the data.**
 
    ```sh
@@ -1970,7 +1977,9 @@ host. Do not back up the host key.
    guest's power button and does not need the operation store, but it needs its
    drop-in ([Cloud Hypervisor executor](#cloud-hypervisor-executor-development-builds)).
    Shutting the guests down from inside first is safer. After the reboot nothing
-   starts the VMs again.
+   starts the VMs again. `journalctl -b -1 -u vrtg-vm-shutdown` then shows `every VM
+   stopped for the host shutdown`. If it shows an error instead, guests were killed: check
+   the disks you copy in step 4.
 4. **Copy the disks you need out of the storage pool.** Step 9 discards them. Use a
    plain `cp`, which does not keep the access entries of the old VMs' users: a new VM
    may get the same user id.
@@ -2004,15 +2013,33 @@ host. Do not back up the host key.
       [Re-keying an enrolled Host](host-agent-enrolment.md#re-keying-an-enrolled-host).
       The old `host.key` must be removed first. A host with a
       [host answer key](#host-answer-signer-development-builds) must bind one again.
-   4. Put the request, the certificate and the request URIs in the hand-off
-      directory, not in the state directory. **Do not install the certificate
-      yet:** `enroll install` refuses it on a quarantined store.
+   4. Put the request, the certificate and the request URIs in a hand-off
+      directory, not in the state directory. Use one that a reboot keeps, as root:
+      `install -d -m 0755 -o root -g root /var/lib/vrtg-enrol`. A directory in `/run` is
+      gone after a reboot, and the Host stops publishing the request URIs once the
+      re-key is complete. Make the certificate readable for the agent's user:
+      `chmod 0644 /var/lib/vrtg-enrol/host-cert.pem` (`vrtg host enroll` writes it with
+      mode `0600`; it is not secret). **Do not install the certificate yet:**
+      `enroll install` refuses it on a quarantined store.
+
+      If the files are lost, make them again. Fetch the certificate with the same
+      `vrtg host enroll --request <CertificateRequest> --certificate-out <file>` as
+      before, and copy it into the directory. The URIs are in the certificate, and the
+      same key signs the request again, as root:
+
+      ```sh
+      chmod 0644 /var/lib/vrtg-enrol/host-cert.pem
+      openssl x509 -in /var/lib/vrtg-enrol/host-cert.pem -noout -ext subjectAltName |
+          grep -o 'spiffe://[^, ]*' > /var/lib/vrtg-enrol/request-uris
+      sudo -u virtrigaud-signer /usr/lib/virtrigaud/vrtg-agent enroll csr \
+          --uris-file /var/lib/vrtg-enrol/request-uris --out - > /var/lib/vrtg-enrol/host.csr
+      ```
 7. **Set the old store aside,** as the agent's user, first as a dry run:
 
    ```sh
    sudo -u virtrigaud-agent /usr/lib/virtrigaud/vrtg-agent store set-aside --dry-run \
-       --csr /run/vrtg-enrol/host.csr --certificate /run/vrtg-enrol/host-cert.pem \
-       --uris-file /run/vrtg-enrol/request-uris
+       --csr /var/lib/vrtg-enrol/host.csr --certificate /var/lib/vrtg-enrol/host-cert.pem \
+       --uris-file /var/lib/vrtg-enrol/request-uris
    ```
 
    For a store without a quarantine record that the disk still fails to read
@@ -2025,12 +2052,14 @@ host. Do not back up the host key.
 
    ```sh
    sudo -u virtrigaud-agent /usr/lib/virtrigaud/vrtg-agent enroll install --replace \
-       --csr /run/vrtg-enrol/host.csr --certificate /run/vrtg-enrol/host-cert.pem \
-       --uris-file /run/vrtg-enrol/request-uris
+       --csr /var/lib/vrtg-enrol/host.csr --certificate /var/lib/vrtg-enrol/host-cert.pem \
+       --uris-file /var/lib/vrtg-enrol/request-uris
    systemctl start vrtg-agent
    ```
 
-   With the old certificate the agent refuses to start (`StoreSetAside`). If it
+   With the old certificate the agent refuses to start (`IdentityInvalid`: it does
+   not certify the new host key). With the new one it refuses (`StoreSetAside`) while the
+   set-aside of step 7 is not finished. If it
    was started too often meanwhile, `systemctl reset-failed vrtg-agent` first.
    If the agent runs with `--dev-enrolment-file`, remove that flag first: the file is
    for the old enrolment, and the fresh store would not enrol.
@@ -8628,7 +8657,9 @@ manager side (see [`host-agent-enrolment.md`](host-agent-enrolment.md)):
    `/var/tmp`. The steps read these files only when each is a regular file
    owned by root or by the user running the step and not writable by group or
    others (not reached through a symbolic link), so a file planted or replaced
-   by another user is refused; neither file is secret.
+   by another user is refused; neither file is secret. `vrtg host enroll
+   --certificate-out` writes the certificate with mode `0600`: run `chmod 0644` on it, or
+   the agent's user cannot read it.
 4. **The signer is (re)started**, so it loads the key (`systemctl restart
    vrtg-agent-signer`); the signer serves only a key that exists.
 5. **`vrtg-agent enroll install`, as the agent's user:**

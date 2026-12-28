@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `docs/per-host-agent-development.md`, `docs/clustered-agent-provider-development.md`: a quarantine after a full disk normally survives a restart; what the refusal of a question says.
+- `docs/per-host-agent-development.md`: the guide to recover a quarantined host was run once as a whole on a test host, and is corrected. The certificate must be made readable for the agent's user (without that, setting the store aside failed), the hand-off directory must outlast a reboot, lost hand-off files can be made again, and the reasons an agent refuses to start with are the right ones.
 
 ### Why
 Found when a host's state disk was really filled: the wrong reason stayed for good, and the quarantine reached the Host's status late.
