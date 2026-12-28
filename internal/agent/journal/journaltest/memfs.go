@@ -131,6 +131,19 @@ func (m *MemFS) Heal() {
 	m.faults, m.full = nil, nil
 }
 
+// Pending returns how many injected faults have not fired yet.
+func (m *MemFS) Pending() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, f := range m.faults {
+		if f.err != nil {
+			n++
+		}
+	}
+	return n
+}
+
 // Calls returns how many times op was called on paths for which match is
 // true (nil matches all), faulted calls included.
 func (m *MemFS) Calls(op Op, match func(path string) bool) int {

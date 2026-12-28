@@ -52,6 +52,7 @@ func TestMemFS_InjectChoosesTheError(t *testing.T) {
 	assert.Zero(t, n)
 	_, err = f.Write([]byte("three"))
 	require.NoError(t, err, "a fault fires once")
+	assert.Zero(t, m.Pending())
 	assert.Equal(t, 3, m.Calls(journaltest.OpWrite, journaltest.HasSuffix("/a")))
 	assert.Equal(t, []string{"/d/a"}, m.Paths(journaltest.OpWrite))
 	got, err := m.ReadFile("/d/a")
