@@ -207,6 +207,11 @@ snapshots
 check 0 "assets: a published prerelease" assets release "${v}" "${b}/release.json" "${b}/latest.json"
 check 0 "assets: before a correct upload" assets before "${v}" "${b}" "${d}"
 check 0 "assets: after a correct upload" assets after "${v}" "${b}" "${a}" "${d}"
+check 0 "assets: the ids to read" bash -c '[[ "$(bash "$1" release-id "$2/release.json") $(bash "$1" checksums-id "$2/assets.json")" == "7 $(jq "add | .[] | select(.name == \"checksums.txt\") | .id" "$2/assets.json")" ]]' \
+    _ "${here}/release-dev-assets.sh" "${b}"
+check 1 "assets: no release id" assets release-id "${b}/assets.json"
+printf '[[]]\n' >"${work}/none.json"
+refused "no checksums.txt" "assets: no checksums.txt to read" assets checksums-id "${work}/none.json"
 refused "already an asset" "assets: a second upload" assets before "${v}" "${a}" "${d}"
 for c in '.prerelease = false' '.draft = true' '.tag_name = "v0.6.0"' '.immutable = true' '.published_at = null'; do
     snapshots

@@ -19,6 +19,7 @@ package devgate
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -244,6 +245,13 @@ var dockerBuildFlags = []string{"--builder", "--platform", "--no-cache", "--prov
 // dockerBuildOutput is the one output it may have: a local archive.
 const dockerBuildOutput = `--output "type=oci,dest=${archive},rewrite-timestamp=true" `
 
+// buildKitPinRE matches the builder image pinned by digest; BuildKit decides
+// the bytes of a layer.
+var buildKitPinRE = regexp.MustCompile(`(?m)^BUILDKIT_IMAGE="moby/buildkit:[^@"\s]+@sha256:[0-9a-f]{64}"$`)
+
+// dockerBuilderImage makes the builder run that image.
+const dockerBuilderImage = `--driver docker-container --driver-opt "image=${BUILDKIT_IMAGE}" `
+
 // checkDevImagesScript checks the docker commands of the build script
 // against dockerCommands, and the options and output of the build against
 // dockerBuildFlags and dockerBuildOutput. It reads the text of the script:
@@ -260,6 +268,9 @@ func checkDevImagesScript(text string) error {
 		}
 	}
 	body := strings.ReplaceAll(strings.Join(code, "\n"), "\\\n", " ")
+	if !buildKitPinRE.MatchString(body) || strings.Count(body, "BUILDKIT_IMAGE=") != 1 {
+		return errors.New("the builder image BUILDKIT_IMAGE is not set once, to an image pinned by digest")
+	}
 	builds := 0
 	for _, l := range strings.Split(body, "\n") {
 		l = strings.Join(strings.Fields(l), " ") + " "
@@ -273,6 +284,9 @@ func checkDevImagesScript(text string) error {
 			}
 			if !slices.ContainsFunc(dockerCommands, func(c string) bool { return strings.HasPrefix(rest, c) }) {
 				return fmt.Errorf("%q is not an allowed docker command", rest)
+			}
+			if strings.HasPrefix(rest, "docker buildx create ") && !strings.Contains(rest, dockerBuilderImage) {
+				return fmt.Errorf("the builder is not made with %s", dockerBuilderImage)
 			}
 			if !strings.HasPrefix(rest, "docker buildx build ") {
 				continue
@@ -323,6 +337,10 @@ func TestDevImagesScriptRunsOnlyAllowedDockerCommands(t *testing.T) {
 		"a second output":   {"--no-cache ", "--no-cache --output type=registry "},
 		"a registry output": {"type=oci,dest=${archive}", "type=image,push=true"},
 		"no build":          {"docker buildx build", "echo"},
+		"a builder by tag":  {"moby/buildkit:v0.35.2@sha256:", "moby/buildkit:v0.35.2 # "},
+		"another builder":   {"image=${BUILDKIT_IMAGE}", "image=moby/buildkit:latest"},
+		"no builder image":  {`--driver-opt "image=${BUILDKIT_IMAGE}" `, ""},
+		"a second value":    {"\nBUILDKIT_IMAGE=", "\nBUILDKIT_IMAGE=x\nBUILDKIT_IMAGE="},
 	} {
 		if !strings.Contains(text, change[0]) {
 			t.Fatalf("%s: %q is not in the script", name, change[0])
