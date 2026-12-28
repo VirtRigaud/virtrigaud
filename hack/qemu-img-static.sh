@@ -12,13 +12,15 @@
 #                                     static PIE); install
 #                                     bin/qemu-img/<version>/qemu-img
 #                                     mode 0711 with its host-components
-#                                     manifest
+#                                     manifest; a binary that contains the
+#                                     build or checkout path is refused
 #   hack/qemu-img-static.sh check     build, then run the artefact check: the
 #                                     binary is a static PIE (ET_DYN, no
 #                                     interpreter, no NEEDED entry), mode 0711, and its
 #                                     SHA-256 is the manifest's; the check must
-#                                     also refuse a dynamic ELF, so a broken
-#                                     check cannot pass
+#                                     also refuse a dynamic ELF, and the path
+#                                     check a build path, so a broken check
+#                                     cannot pass
 #   hack/qemu-img-static.sh path      print the artefact's path
 #   hack/qemu-img-static.sh manifest  print the artefact's manifest path
 #
@@ -38,13 +40,15 @@
 # Reproducibility and caching (a local concern; CI builds from scratch,
 # from cached verified source tarballs):
 # each stage is skipped when its stamp is current. A stamp is the digest of
-# the pins, the toolchain path, the stage's own code and the previous
+# the pins, the toolchain and build paths, the stage's own code and the previous
 # stage's stamp; it does not re-hash the stage's outputs, so a hand-edited
 # file under bin/qemu-img-build survives until a stamp changes (remove that
 # directory to rebuild from scratch). The source tarballs are pinned; the
 # host tools are not: g++ and python3 build ninja and meson and run the
 # builds, and the host's ar, make, pkg-config, flex and bison take part, so
-# two hosts with different tool versions can produce different binaries.
+# two hosts with different tool versions can produce different binaries. On
+# one host with the same tools, the directory of the checkout does not change
+# the binary.
 #
 # Release builds never build or ship this artefact: no release workflow,
 # Dockerfile or goreleaser config calls this script, and
@@ -54,7 +58,9 @@ set -euo pipefail
 # failed or mismatched download stops the stage at once.
 shopt -s inherit_errexit
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The physical path: the build tools resolve symlinks, and the prefix map
+# below must match the names they give the compiler.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "${REPO_ROOT}"
 
 # The pins: name|version|url|sha256. QEMU's tarball was checked against its
@@ -97,6 +103,9 @@ mirrors() {
 WORK="${REPO_ROOT}/bin/qemu-img-build"
 OUT="${REPO_ROOT}/bin/qemu-img/${QEMU_VERSION}"
 ARTEFACT="${OUT}/qemu-img"
+# The name the binary carries in place of the build directory. Nothing is
+# ever created there.
+NEUTRAL_ROOT="/virtrigaud-build"
 MANIFEST="${OUT}/qemu-img.json"
 CC_MUSL="$("${REPO_ROOT}/hack/launcher-toolchain.sh" --path)"
 DEV_TAG=virtrigaud_dev
@@ -157,13 +166,13 @@ unpack() {
 }
 
 # stage <name> <function>: run a build stage unless its stamp is current. A
-# stamp is the digest of the pins, the toolchain, the stage's own code and
-# the previous stage's stamp, so a change reruns that stage and every later
-# one.
+# stamp is the digest of the pins, the toolchain, the build directory and its
+# neutral name, the stage's own code and the previous stage's stamp, so a
+# change reruns that stage and every later one.
 PREV_STAMP=""
 stage() {
 	local name="$1" fn="$2" want
-	want="$(printf '%s\n' "${PINS[@]}" "${CC_MUSL}" "${PREV_STAMP}" "$(declare -f "${fn}" musl_cflags meson_native meson_env)" |
+	want="$(printf '%s\n' "${PINS[@]}" "${CC_MUSL}" "${WORK}" "${NEUTRAL_ROOT}" "${PREV_STAMP}" "$(declare -f "${fn}" musl_cflags meson_native meson_env)" |
 		sha256sum | cut -d' ' -f1)"
 	PREV_STAMP="${want}"
 	if [ -f "${WORK}/stamp/${name}" ] && [ "$(cat "${WORK}/stamp/${name}")" = "${want}" ]; then
@@ -194,12 +203,15 @@ TOOLS="${WORK}/tools"
 PREFIX="${WORK}/prefix"
 HDRS="${WORK}/headers"
 
-# The flags every static library and the program are built with. The source
-# prefix maps keep build paths out of the binary.
+# The flags every static library and the program are built with. The prefix
+# map renames the build directory in the file names the compiler writes
+# (__FILE__). It does not touch strings a build system defines: GLib compiles
+# its --prefix in, so build_glib configures a neutral one. path_check fails
+# the build if a path remains.
 musl_cflags() {
 	# musl has no fortified headers, so no _FORTIFY_SOURCE: it would add
 	# nothing.
-	echo "-O2 -fstack-protector-strong -fno-ident -g0 -ffile-prefix-map=${WORK}=/build -isystem ${HDRS}/include -I${PREFIX}/include"
+	echo "-O2 -fstack-protector-strong -fno-ident -g0 -ffile-prefix-map=${WORK}=${NEUTRAL_ROOT} -isystem ${HDRS}/include -I${PREFIX}/include"
 }
 
 build_ninja() {
@@ -282,17 +294,25 @@ meson_env() {
 	export CXX=false
 }
 
+# GLib compiles its installation directories into the library, so it is
+# configured with a neutral prefix, installed below a staging directory and
+# copied to ${PREFIX}; its pkg-config files are relocatable, so qemu finds it
+# there.
 build_glib() {
-	local src native
+	local src native dest="${WORK}/glib-dest"
 	src="$(unpack glib)"
 	native="$(meson_native)"
 	meson_env
-	meson setup "${src}/_build" "${src}" --native-file "${native}" --prefix="${PREFIX}" --libdir=lib \
+	meson setup "${src}/_build" "${src}" --native-file "${native}" --prefix="${NEUTRAL_ROOT}/prefix" --libdir=lib \
+		-Dpkgconfig.relocatable=true \
 		--buildtype=release -Dtests=false -Dintrospection=disabled -Dnls=disabled -Dselinux=disabled \
 		-Dxattr=false -Dlibmount=disabled -Dman-pages=disabled -Ddocumentation=false -Dsysprof=disabled \
 		-Dglib_debug=disabled -Dbsymbolic_functions=false -Dlibelf=disabled --wrap-mode=nodownload
 	ninja -C "${src}/_build"
-	ninja -C "${src}/_build" install
+	rm -rf "${dest}"
+	DESTDIR="${dest}" ninja -C "${src}/_build" install
+	cp -a "${dest}${NEUTRAL_ROOT}/prefix/." "${PREFIX}/"
+	rm -rf "${dest}"
 }
 
 build_qemu() {
@@ -316,6 +336,27 @@ artefact_check() {
 	go run -tags "${DEV_TAG}" ./internal/agent/launcher/artefact/artefactcheck -file "$1" -manifest "$2"
 }
 
+# path_check <file>: fails if the file contains the build directory's or the
+# checkout's path. A checkout directly below / (/src, say) is looked for only
+# as part of the build directory's path: its own name is too short to tell
+# from the end of another path.
+path_check() {
+	local p rc paths=("${WORK}")
+	if [[ "${REPO_ROOT}" == /*/* ]]; then paths+=("${REPO_ROOT}"); fi
+	for p in "${paths[@]}"; do
+		rc=0
+		LC_ALL=C grep -aqF -e "${p}" -- "$1" || rc=$?
+		case "${rc}" in
+		0)
+			echo "qemu-img: $1 contains the path ${p}" >&2
+			return 1
+			;;
+		1) ;;
+		*) die "cannot search $1 for build paths" ;;
+		esac
+	done
+}
+
 cmd_build() {
 	[ -x "${CC_MUSL}" ] || die "${CC_MUSL} is missing; run hack/launcher-toolchain.sh (make launcher-toolchain)"
 	command -v python3 >/dev/null || die "python3 is required"
@@ -328,6 +369,7 @@ cmd_build() {
 	stage libffi build_libffi
 	stage glib build_glib
 	stage qemu build_qemu
+	path_check "${WORK}/out/qemu-img" || die "the binary depends on the directory it was built in"
 	rm -rf "${OUT}"
 	mkdir -p "${OUT}"
 	install -m 0711 "${WORK}/out/qemu-img" "${ARTEFACT}"
@@ -361,6 +403,18 @@ cmd_check() {
 		die "the artefact check accepts a static ELF that is not a PIE"
 	fi
 	log "the artefact check refuses a static ELF that is not a PIE"
+	# The path check must refuse a binary with the build directory's or the
+	# checkout's path in it.
+	local p
+	for p in "${WORK}/prefix/share/locale" "${REPO_ROOT}/hack"; do
+		[[ "${REPO_ROOT}" == /*/* || "${p}" == "${WORK}"/* ]] || continue
+		cp "${WORK}/out/qemu-img" "${tmp}/path"
+		printf '\0%s\0' "${p}" >>"${tmp}/path"
+		if path_check "${tmp}/path" 2>/dev/null; then
+			die "the path check accepts a binary that contains ${p}"
+		fi
+	done
+	log "the path check refuses a binary with a build path"
 	# A real run on a scratch image, as this user: create, convert, compare.
 	"${ARTEFACT}" create -q -f qcow2 "${tmp}/a.qcow2" 4M
 	"${ARTEFACT}" convert -O raw "${tmp}/a.qcow2" "${tmp}/a.raw"
