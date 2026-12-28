@@ -441,6 +441,11 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	// What the store remembers of itself once it can no longer be read
 	// (AnswerHostView).
 	jo.Summary = func(tx *journal.Tx) (any, error) { return fullHostViewTx(tx, 0, opts.Fencing) }
+	// What an answer about the host itself reads (fullHostViewTx).
+	jo.HostBuckets = []string{bucketMeta, bucketEnrolments}
+	if opts.Fencing {
+		jo.HostBuckets = append(jo.HostBuckets, bucketFencing)
+	}
 	j, err := journal.Open(ctx, jo)
 	if err != nil {
 		return nil, fmt.Errorf("open operation store: %w", err)

@@ -118,6 +118,8 @@ func TestInspectHealthyStore(t *testing.T) {
 	}
 }
 
+var ne = binary.NativeEndian
+
 // Offsets of the bbolt page layout, for the crafted pages.
 const (
 	pgHeader, pgFlags, pgCount, pgOverflow = 16, 8, 10, 12
@@ -155,7 +157,6 @@ func TestInspectDamagedPageTree(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ne := binary.NativeEndian
 	page := func(b []byte, id uint64) []byte { return b[id*size : (id+1)*size] }
 	if ne.Uint16(page(healthy, a)[pgFlags:]) != branchFlag {
 		t.Fatal("bucket a has no branch page")

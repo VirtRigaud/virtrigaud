@@ -119,6 +119,15 @@ limitations under the License.
 //     detected: on read through its trailer, and at open and by Store.Scrub
 //     through the live-state digest, which also catches a record that was lost,
 //     restored to an older version, or deleted and brought back.
+//   - Before anything is read through bbolt, Open walks the pages of the store
+//     file (pageCheck), and the free list, which a writable open loads: bbolt
+//     trusts the page references of a file and follows a damaged one for ever,
+//     or allocates without limit, which no recover ends. A file that is not
+//     whole is lost{journal_corrupt}: it is not opened for writing, the loss is
+//     recorded beside it only, and reads are served from the buckets that are
+//     whole while the journal's own buckets and Options.HostBuckets are. A store
+//     of a newer agent is refused before its other buckets are looked at; a disk
+//     that cannot be read refuses the open and records nothing.
 //   - bbolt is never opened without fsync; a corrupt store surfaces as
 //     journal_corrupt, never as a panic of the caller. A memory fault on
 //     bbolt's mapping (unreadable blocks, a truncated file) is turned into such

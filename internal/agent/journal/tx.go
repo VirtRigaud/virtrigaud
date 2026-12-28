@@ -50,6 +50,10 @@ type Tx struct {
 
 	// storeID binds every record digest to this store.
 	storeID [16]byte
+	// damaged names the buckets whose pages are not whole; wholeOnly refuses
+	// every read of one (Options.HostBuckets).
+	damaged   map[string]bucketPages
+	wholeOnly bool
 	// bound and boundSet cache the committed position of a read snapshot.
 	bound    uint64
 	boundSet bool
@@ -78,6 +82,21 @@ func (t *Tx) lookup(name string) *bolt.Bucket {
 		t.buckets[name] = b
 	}
 	return b
+}
+
+// damagedPagesWhy is the reason of a read refused for its bucket's pages.
+const damagedPagesWhy = "pages of the bucket are damaged"
+
+// pagesOf returns what may be read of bucket, or the error of one that nothing
+// may be read of: one whose pages a cursor might follow for ever and, with
+// wholeOnly, any that is not whole. The error wraps ErrCorruptRecord. The store
+// is lost already.
+func (t *Tx) pagesOf(bucket string) (bucketPages, error) {
+	p := t.damaged[bucket]
+	if p == pagesUnsafe || p != pagesWhole && t.wholeOnly {
+		return p, &recordError{bucket: bucket, why: damagedPagesWhy}
+	}
+	return p, nil
 }
 
 // errReadOnly is returned by a write in a read transaction.
@@ -131,11 +150,18 @@ func (t *Tx) Get(bucket string, key []byte) ([]byte, error) {
 	if err := checkClientBucket(bucket); err != nil {
 		return nil, err
 	}
+	pages, err := t.pagesOf(bucket)
+	if err != nil {
+		return nil, err
+	}
 	b := t.lookup(bucket)
 	if b == nil {
 		return nil, nil
 	}
 	v, found, err := t.record(b, bucket, key)
+	if err == nil && !found && pages != pagesWhole {
+		err = &recordError{bucket: bucket, key: append([]byte(nil), key...), why: "not found, and pages of the bucket are damaged"}
+	}
 	if err != nil || !found {
 		return nil, err
 	}
@@ -241,6 +267,9 @@ func (t *Tx) ForEachAfter(bucket string, prefix, after []byte, fn func(k, v []by
 	if err := checkClientBucket(bucket); err != nil {
 		return err
 	}
+	if pages, err := t.pagesOf(bucket); err != nil || pages != pagesWhole {
+		return &recordError{bucket: bucket, why: damagedPagesWhy}
+	}
 	b := t.lookup(bucket)
 	if b == nil {
 		return nil
@@ -270,9 +299,9 @@ func (t *Tx) ForEachAfter(bucket string, prefix, after []byte, fn func(k, v []by
 }
 
 // Last returns a copy of the last key of bucket, or nil (also for a reserved
-// bucket name).
+// bucket name, and for a bucket whose pages are damaged).
 func (t *Tx) Last(bucket string) []byte {
-	if checkClientBucket(bucket) != nil {
+	if checkClientBucket(bucket) != nil || t.damaged[bucket] != pagesWhole {
 		return nil
 	}
 	b := t.lookup(bucket)

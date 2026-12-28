@@ -19,9 +19,11 @@ limitations under the License.
 package daemon_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,6 +36,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
 	"github.com/projectbeskar/virtrigaud/internal/agent/executor/fake"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/setaside"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
@@ -174,5 +177,92 @@ func TestQuarantinedHostRecovers(t *testing.T) {
 	}
 	if s, why := st.Journal().State(); s != journal.StateLost || why != journal.LostIOError {
 		t.Fatalf("the archived store is %v (%s)", s, why)
+	}
+}
+
+// TestDamagedPageTreeIsQuarantinedAndRecovers: an agent that starts on a store
+// file with a page that refers to itself does not crash. The host is
+// quarantined, and says so while its answer about itself can be read; the store
+// can be set aside, and a fresh one reaches READY.
+func TestDamagedPageTreeIsQuarantinedAndRecovers(t *testing.T) {
+	if !journaltest.InChild(t, 3*time.Minute) {
+		return
+	}
+	for _, tc := range []struct {
+		name, bucket string
+		answers      bool
+	}{{"a record bucket", "ops", true}, {"the root", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			exec, err := fake.New(filepath.Join(h.stateDir, config.FakeExecutorDirName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.exec = exec
+			r, _ := h.run()
+			if err := r.stop(); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			st, err := opstore.Open(ctx, opstore.Options{Journal: journal.Options{Dir: h.stateDir}, Executor: exec})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(st.EstablishContinuity(ctx), func() error { _, err := st.Recover(ctx); return err }()); err != nil {
+				t.Fatal(err)
+			}
+			var ref opstore.OpRef
+			for i := range 40 {
+				d := sha256.Sum256(randID())
+				req := opstore.Request{ProviderUID: trusttest.ProviderUID, EnrolmentID: h.pki.Record.EnrolmentID, OpID: randID(), VMUID: fmt.Sprintf("vm-%d", i),
+					BindingID: randID(), Kind: providerv1.OperationKind_OPERATION_KIND_CREATE, Attempt: 1, IntentDigest: d[:],
+					MintEpoch: opstore.Epoch{Counter: h.dev.StartEpoch, Holder: randID()}, Actor: "test"}
+				if a, err := st.Admit(ctx, req); err != nil || a.Outcome != opstore.OutcomeAccepted {
+					t.Fatalf("admit: %+v %v", a, err)
+				}
+				ref = opstore.OpRef{EnrolmentID: req.EnrolmentID, OpID: req.OpID}
+				if _, err := st.Execute(ctx, ref, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = st.Close()
+			journaltest.SelfReference(t, filepath.Join(h.stateDir, journal.StoreFile), tc.bucket)
+
+			r, state := h.run()
+			if state != providerv1.AgentState_AGENT_STATE_QUARANTINED {
+				t.Fatalf("the agent starts %v", state)
+			}
+			v, ok := r.managerAnswer(hostidentity.StoreRecord{})
+			if ok != tc.answers || ok && (v.Context.GetAgentState() != providerv1.AgentState_AGENT_STATE_QUARANTINED ||
+				v.Context.GetStateReason() != string(journal.LostJournalCorrupt)) {
+				t.Errorf("the host answers %v (signed: %v)", v.Context, ok)
+			}
+			ts, err := providerv1.NewProviderClient(r.conn()).TaskStatus(callCtx(t), &providerv1.TaskStatusRequest{AnswerNonce: randID(), OpId: ref.OpID,
+				OpEnrolmentId: ref.EnrolmentID, TargetHostId: trusttest.HostName})
+			if ts != nil || status.Code(err) != codes.Unavailable {
+				t.Errorf("an operation of the damaged bucket is answered %v, %v", ts, err)
+			}
+			if err := r.stop(); err != nil {
+				t.Fatal(err)
+			}
+
+			newRecord := h.pki.Record
+			newRecord.EnrolmentID, newRecord.StartEpoch = bytes.Repeat([]byte{0x55}, hostidentity.IDLen), 0x55
+			newCert := certWithEnrolment(h, 0x55)
+			if _, err := h.setAside(newRecord); err != nil {
+				t.Fatalf("set-aside: %v", err)
+			}
+			h.dev = nil
+			if h.exec, err = fake.New(filepath.Join(h.stateDir, config.FakeExecutorDirName)); err != nil {
+				t.Fatal(err)
+			}
+			h.installCert(newCert)
+			h.pki.Record = newRecord
+			r, state = h.run()
+			if v, ok := r.managerAnswer(hostidentity.StoreRecord{}); state != providerv1.AgentState_AGENT_STATE_READY || !ok ||
+				v.Context.GetAgentState() != providerv1.AgentState_AGENT_STATE_READY {
+				t.Fatalf("the fresh store starts %v and answers %v", state, v.Context)
+			}
+		})
 	}
 }

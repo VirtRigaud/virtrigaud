@@ -2349,6 +2349,9 @@ const (
 	// SetAsideStoreVerified: the old store proves its enrolments only when it
 	// passes the checks the agent makes when it opens it.
 	SetAsideStoreVerified Name = "set-aside-store-verified"
+	// OpenPagesChecked: Open walks the store file's pages before anything is read
+	// through bbolt, whose cursors never end on a damaged tree.
+	OpenPagesChecked Name = "open-pages-checked"
 	// OfflinePagesChecked: the offline look at a store walks its pages before
 	// anything is read through bbolt, whose cursors never end on a damaged tree.
 	OfflinePagesChecked Name = "offline-pages-checked"
@@ -2642,7 +2645,7 @@ func All() []Name {
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
 		StepRetryNotReadyDurable, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
 		SetAsideLock, SetAsideQuarantinedOnly, SetAsideScopeEmpty, SetAsideScopeReadable, SetAsideNewEnrolment,
-		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideIDsKnown, SetAsideStoreVerified, OfflinePagesChecked, SetAsideScopeTwice, EnrolEpochRecordedFirst, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
+		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideIDsKnown, SetAsideStoreVerified, OpenPagesChecked, OfflinePagesChecked, SetAsideScopeTwice, EnrolEpochRecordedFirst, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
 		SetAsideStartFinished, SetAsideStartNewEnrolment, SetAsideInstallQuarantined,
 	}
 }
