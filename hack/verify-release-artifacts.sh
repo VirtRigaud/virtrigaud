@@ -49,9 +49,10 @@
 #     the version in the host bundle's name and a tree without changes;
 #   - no qemu-img, by file name or by its version banner, is in any file or
 #     inside the host bundle. unsquashfs is required to look inside the image;
-#   - no Cloud Hypervisor or firmware file is in any file or inside the host
-#     bundle: by path, and by the pinned SHA-256 of the two upstream files
-#     (hack/third-party-notices/host-components.json);
+#   - no file, here or inside the host bundle, has a usual name or place of the
+#     upstream Cloud Hypervisor binary or firmware, or the pinned SHA-256 of
+#     either (hack/third-party-notices/host-components.json). A changed copy
+#     under another name is not found here;
 #   - the Go binaries are checked against third-party-components-dev.json.
 # hack/verify-host-bundle.sh checks the content of the host bundle in full.
 #
@@ -213,8 +214,8 @@ check_no_qemu_img() {
     esac
 }
 
-# check_no_upstream: no file, and nothing inside the host bundle, is the
-# upstream Cloud Hypervisor binary or firmware. UPSTREAM_PINS names another
+# check_no_upstream: no file, here or inside the host bundle, has a usual name
+# or place, or the pinned digest, of an upstream file. UPSTREAM_PINS names another
 # record of the pins, for the tests.
 check_no_upstream() {
     local record="${UPSTREAM_PINS:-${root}/hack/third-party-notices/host-components.json}" pins hits

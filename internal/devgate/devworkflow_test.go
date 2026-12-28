@@ -43,29 +43,32 @@ import (
 // says that the workflow is the reviewed one, not that the reviewed one is
 // right.
 //
-// checkDevRules states a few rules that hold for any version of the workflow,
-// so that changing both files together still fails when it would
+// checkDevRules states rules that hold for any version of the workflow, so that
+// changing both files together still fails when it would
 //
 //   - start the workflow by anything but workflow_dispatch, or publish by
 //     default;
 //   - drop or change the check that the run was started from the tag, or the
 //     step that runs classify and classify-dev, or run another job without
 //     classify-dev's answer, or a publishing job without the publish input;
-//   - give a write scope to another job than devWriteScopes, or let a job with
-//     a write scope or an OIDC token check the repository out or run anything
-//     but the shell's own and the installed commands, or give a token to a step
-//     that runs repository code;
+//   - give a write scope to another job than devWriteScopes;
+//   - change, add, remove or reorder a step of a job that signs, pushes or
+//     uploads: they are exactly devWriterSteps (the commit an action is pinned
+//     to excepted), and the generator for the images gets exactly its inputs;
+//   - use an expression that is not on devExpressionRE's list, or put the token
+//     anywhere but in devTokenKeys;
+//   - use a runner not in devRunners, an action not in devActions or not pinned
+//     by commit SHA (the SLSA generator excepted, which its README wants by
+//     release tag), or fetch an artefact of another run or replace one;
+//   - set another shell, or an environment for the workflow or a job;
 //   - put an expression in a shell line, condition a step, continue on error or
-//     hide a failure inside an echo;
-//   - use an action that is not pinned by commit SHA (the SLSA generator for
-//     images excepted, which its README wants by release tag), or fetch an
-//     artefact of another run or replace one;
-//   - push, copy or sign an image outside devImagePrefix or with another tag
-//     than <tag>-dev, or name one of the texts of devBannedRE.
+//     hide a failure inside an echo.
 //
-// The rules read text. They catch a plain change, not one made to get past
-// them (a command built from pieces, say): the comparison and the review of
-// both files are what covers that.
+// The remaining rules look for texts in the steps of the read-only jobs too
+// (devBannedRE, runsCode beside a token, checkImages). They only help a
+// reviewer: a command that is spelled another way passes them. What those jobs
+// do rests on the comparison, on the review of both files, and on their token,
+// which can only read.
 
 // devWorkflowExpected is the expected workflow.
 const devWorkflowExpected = "testdata/release-dev-workflow.yml"
@@ -167,6 +170,8 @@ var devAllowedSecrets = []string{"GITHUB_TOKEN"}
 type devWorkflow struct {
 	On          yaml.Node         `yaml:"on"`
 	Permissions yaml.Node         `yaml:"permissions"`
+	Env         yaml.Node         `yaml:"env"`
+	Defaults    yaml.Node         `yaml:"defaults"`
 	Jobs        map[string]devJob `yaml:"jobs"`
 }
 
@@ -181,6 +186,9 @@ type devJob struct {
 	Services    yaml.Node         `yaml:"services"`
 	Uses        string            `yaml:"uses"`
 	With        map[string]string `yaml:"with"`
+	Secrets     yaml.Node         `yaml:"secrets"`
+	RunsOn      yaml.Node         `yaml:"runs-on"`
+	Defaults    yaml.Node         `yaml:"defaults"`
 	Steps       []devStep         `yaml:"steps"`
 }
 
@@ -422,6 +430,79 @@ func devGated(jobs map[string]devJob, job string, seen map[string]bool) bool {
 	return false
 }
 
+// devRunners are the runner images the jobs may use.
+var devRunners = []string{"ubuntu-22.04", "ubuntu-24.04"}
+
+// devActions are the actions the steps may use.
+var devActions = []string{"actions/checkout", "actions/setup-go", "actions/upload-artifact", "actions/download-artifact",
+	"anchore/sbom-action/download-syft", "docker/login-action", "sigstore/cosign-installer"}
+
+// expressionRE matches an expression; devExpressionRE the ones the workflow may
+// use. Conditions are held to conjuncts and devGate besides.
+var (
+	expressionRE    = regexp.MustCompile(`(?s)\$\{\{(.*?)\}\}`)
+	devExpressionRE = regexp.MustCompile(`^(inputs\.(tag|publish)|runner\.temp|matrix\.component|github\.(token|actor|repository)|secrets\.GITHUB_TOKEN|` +
+		`(needs|steps)\.[a-z-]+\.outputs\.[a-z_]+|fromJSON\(needs\.compare\.outputs\.images\)\[matrix\.component\]|` +
+		`needs\.prepare\.outputs\.dev_artefacts == 'true'( && inputs\.publish)?)$`)
+)
+
+// devTokenKeys are the only keys whose value may be the token.
+var devTokenKeys = []string{"GH_TOKEN", "password", "registry-password"}
+
+// checkExpressions checks every expression of the workflow.
+func checkExpressions(scalars []devScalar, bad func(string, ...any)) {
+	for _, s := range scalars {
+		all := expressionRE.FindAllStringSubmatch(s.value, -1)
+		if strings.Count(s.value, "${{") != len(all) || s.key == "if" && len(all) != 1 {
+			bad("%q is not a plain expression", s.value)
+		}
+		for _, m := range all {
+			e := strings.TrimSpace(m[1])
+			if !devExpressionRE.MatchString(e) {
+				bad("the expression %q is not one the workflow may use", e)
+			}
+			if (e == "github.token" || e == "secrets.GITHUB_TOKEN") && !slices.Contains(devTokenKeys, s.key) {
+				bad("%s holds the token", s.key)
+			}
+		}
+	}
+}
+
+// checkWriter checks that a job that signs, pushes or uploads has exactly the
+// steps of devWriterSteps.
+func checkWriter(name string, job devJob, want []devStep, bad func(string, ...any)) {
+	for i := 0; i < max(len(want), len(job.Steps)); i++ {
+		if i >= len(want) {
+			bad("job %s has a step more: %q", name, job.Steps[i].Name)
+			continue
+		}
+		if i >= len(job.Steps) {
+			bad("job %s has no step %q", name, want[i].Name)
+			continue
+		}
+		got := job.Steps[i]
+		got.Uses, _, _ = strings.Cut(got.Uses, "@")
+		if !reflect.DeepEqual(got, want[i]) {
+			bad("job %s: step %d (%q) is not exactly the one of devWriterSteps (%q)", name, i+1, got.Name, want[i].Name)
+		}
+	}
+}
+
+// devGeneratorInputs are the inputs of the generator for the images.
+var devGeneratorInputs = map[string]string{
+	"image":             devImagePrefix + "${{ matrix.component }}",
+	"digest":            "${{ fromJSON(needs.compare.outputs.images)[matrix.component] }}",
+	"registry-username": "${{ github.actor }}",
+}
+
+// checkGenerator checks the job that calls the generator.
+func checkGenerator(job devJob, bad func(string, ...any)) {
+	secrets := map[string]string{}
+	if err := job.Secrets.Decode(&secrets); err != nil || !maps.Equal(secrets, map[string]string{"registry-password": "${{ secrets.GITHUB_TOKEN }}"}) || !maps.Equal(job.With, devGeneratorInputs) || len(job.Steps) != 0 {
+		bad("job %s gives the generator other inputs or secrets than devGeneratorInputs and the registry password", devImageProvenanceJob)
+	}
+}
+
 // repoCodeRE matches a shell line that runs, or fetches, code: the
 // repository's, an interpreter, or a download.
 var repoCodeRE = regexp.MustCompile(`\bhack/|\bgo\s+(run|build|test|install|generate)\b|\b(make|git|curl|wget|bash|sh|python3?|perl|ruby|node|source|eval|exec|chmod|xargs|env|command|sudo)\s`)
@@ -536,14 +617,25 @@ func checkDevJob(name string, job devJob, bad func(string, ...any)) {
 			}
 		}
 	}
+	if job.Defaults.Kind != 0 {
+		bad("job %s sets defaults for its steps", name)
+	}
 	if job.Container.Kind != 0 || job.Services.Kind != 0 {
 		bad("job %s runs in or beside a container", name)
 	}
 	if job.Uses != "" && (name != devImageProvenanceJob || !slsaGeneratorRE.MatchString(job.Uses)) {
 		bad("job %s calls the workflow %s", name, job.Uses)
 	}
-	if name == devImageProvenanceJob && job.With["image"] != devImagePrefix+"${{ matrix.component }}" {
-		bad("job %s attests another image than %s<component>", name, devImagePrefix)
+	if job.Uses == "" && !slices.Contains(devRunners, job.RunsOn.Value) {
+		bad("job %s runs on %q, want one of %v", name, job.RunsOn.Value, devRunners)
+	}
+	if name == devImageProvenanceJob {
+		checkGenerator(job, bad)
+	} else if job.Secrets.Kind != 0 {
+		bad("job %s passes secrets on", name)
+	}
+	if want, ok := devWriterSteps[name]; ok {
+		checkWriter(name, job, want, bad)
 	}
 	for _, s := range job.Steps {
 		if s.If != "" {
@@ -561,6 +653,9 @@ func checkDevJob(name string, job devJob, bad func(string, ...any)) {
 		action, _, _ := strings.Cut(s.Uses, "@")
 		if s.Uses != "" && !shaPinnedRE.MatchString(s.Uses) {
 			bad("job %s uses %s: actions must be pinned by commit SHA", name, s.Uses)
+		}
+		if s.Uses != "" && !slices.Contains(devActions, action) {
+			bad("job %s uses %s, which is not one of %v", name, action, devActions)
 		}
 		if allowed, ok := devArtifactInputs[action]; ok {
 			for in := range s.With {
@@ -624,6 +719,19 @@ func checkDevRules(text string) []string {
 		bad("the top-level permissions must be exactly contents: read (got %v)", top)
 	}
 
+	if wf.Env.Kind != 0 {
+		bad("the workflow sets an environment for every job")
+	}
+	var defaults map[string]map[string]string
+	if err := wf.Defaults.Decode(&defaults); err != nil || !reflect.DeepEqual(defaults, map[string]map[string]string{"run": {"shell": "bash"}}) {
+		bad("the default shell must be bash, and nothing else a default")
+	}
+	checkExpressions(devScalars(&root), bad)
+	for name := range devWriteScopes {
+		if _, ok := wf.Jobs[name]; !ok {
+			bad("there is no job %s", name)
+		}
+	}
 	names := slices.Sorted(maps.Keys(wf.Jobs))
 	for _, name := range names {
 		job := wf.Jobs[name]
@@ -688,8 +796,32 @@ func readExpectedWorkflow(t *testing.T) string {
 	return string(data)
 }
 
+// checkUpdateAllowed refuses to rewrite the expected workflow in CI, where the
+// comparison would then compare the workflow with itself.
+func checkUpdateAllowed(update bool, ci string) error {
+	if update && ci != "" {
+		return errors.New("-update-dev-workflow is set in CI: the comparison would check nothing")
+	}
+	return nil
+}
+
+func TestDevWorkflowIsNotUpdatedInCI(t *testing.T) {
+	for _, c := range []struct {
+		update  bool
+		ci      string
+		refused bool
+	}{{false, "", false}, {false, "true", false}, {true, "", false}, {true, "true", true}, {true, "false", true}} {
+		if err := checkUpdateAllowed(c.update, c.ci); (err != nil) != c.refused {
+			t.Errorf("update %v with CI=%q: refused %v, want %v", c.update, c.ci, err != nil, c.refused)
+		}
+	}
+}
+
 // The workflow is the expected one, in every value.
 func TestDevWorkflowIsTheExpectedOne(t *testing.T) {
+	if err := checkUpdateAllowed(*updateDevWorkflow, os.Getenv("CI")); err != nil {
+		t.Fatal(err)
+	}
 	text := readDevWorkflow(t)
 	if *updateDevWorkflow {
 		var parsed map[string]any

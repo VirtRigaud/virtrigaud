@@ -199,6 +199,17 @@ too: its files are public artefacts of the run, and its signatures stay in the
 public transparency log. The tag must be in `hack/release-dev-artefacts.txt`
 before it is created, because the workflow reads the list at the tag.
 
+Before the first tag is listed, settle how the registry answers for the two
+image packages, `virtrigaud-dev/manager` and
+`virtrigaud-dev/provider-cloudhypervisor`, which do not exist yet. The
+workflow accepts only "manifest unknown" and "name unknown" as "no such tag" and
+stops on anything else, and an anonymous request for them is answered with
+"denied". If a workflow's token gets the same answer, the first publication stops
+before it pushes anything, and the tag's workflow cannot be corrected. A rehearsal
+does not reach this check. So either find out what an Actions token of this
+repository with `packages: write` gets for a package that does not exist, or have
+the maintainer create both packages and give this repository write access to them.
+
 The files are signed with one identity, exactly:
 
 ```text

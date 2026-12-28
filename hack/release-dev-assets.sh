@@ -18,18 +18,18 @@
 # (.github/workflows/release-dev.yml). It reads files only: the workflow
 # fetches them from the GitHub API, and this script needs no token.
 #
-#   hack/release-dev-assets.sh release TAG RELEASE_JSON LATEST_JSON
+#   hack/release-dev-assets.sh release TAG RELEASE_JSON LATEST_JSON ASSETS_JSON
 #       RELEASE_JSON is the release of TAG, LATEST_JSON the repository's latest
-#       release. TAG's release must be published, a prerelease, not immutable,
-#       and not the latest one.
+#       release and ASSETS_JSON the asset list of TAG's release, as
+#       `gh api --paginate --slurp` writes it. TAG's release must be published, a
+#       prerelease, not immutable, and not the latest one; it must have a
+#       checksums.txt and no development file.
 #   hack/release-dev-assets.sh before TAG SNAPSHOT FILES
-#       SNAPSHOT is a directory with release.json, latest.json, assets.json
-#       (the asset list, as `gh api --paginate --slurp` writes it) and the
-#       release's checksums.txt; FILES holds the files to upload. As release,
+#       SNAPSHOT is a directory with release.json, latest.json, assets.json (as
+#       above) and the release's checksums.txt; FILES holds the files to upload. As release,
 #       and: FILES is exactly what checksums-dev.txt lists and matches it, with
 #       the signature bundle and the provenance; no name of FILES is an asset
-#       already or is listed in checksums.txt; no development file is there yet;
-#       checksums.txt is the release's asset.
+#       already or is listed in checksums.txt; checksums.txt is the release's asset.
 #   hack/release-dev-assets.sh after TAG BEFORE AFTER FILES
 #       BEFORE and AFTER are two such snapshots. The release and the latest
 #       release did not change, and neither did any earlier asset (same id,
@@ -74,11 +74,21 @@ check_release() {
         die "the GitHub release of $1 is the latest one"
 }
 
-# assets SNAPSHOT: the asset list, flattened from its pages, by name.
+# assets ASSETS_JSON: the asset list, flattened from its pages, by name.
 assets() {
     jq -e -S 'if type == "array" and all(.[]; type == "array") then add // [] else error("not pages") end
         | sort_by(.name) | map({id, name, size, digest, state, label, content_type, created_at, updated_at})' \
-        "$1/assets.json" || die "$1/assets.json is not a list of asset pages"
+        "$1" || die "$1 is not a list of asset pages"
+}
+
+# check_assets TAG: the assets in ${tmp}/assets have a checksums.txt, so the
+# release is complete, and no development file.
+check_assets() {
+    local there
+    jq -e 'map(select(.name == "checksums.txt")) | length == 1' "${tmp}/assets" >/dev/null ||
+        die "the release of $1 has no checksums.txt; is it complete?"
+    there="$(jq -r '.[].name | select(test("-dev([.-]|$)"))' "${tmp}/assets")"
+    [[ -z "${there}" ]] || die "$1 already has development files: ${there//$'\n'/ }"
 }
 
 # check_files FILES: a flat directory with exactly the files checksums-dev.txt
@@ -112,12 +122,11 @@ before() {
     check_files "${files}"
     [[ -s "${snap}/checksums.txt" ]] || die "the release of ${tag} has no checksums.txt"
     check_disjoint "${snap}"
-    assets "${snap}" >"${tmp}/assets"
+    assets "${snap}/assets.json" >"${tmp}/assets"
     jq -r '.[].name' "${tmp}/assets" | sort >"${tmp}/names"
     there="$(comm -12 "${tmp}/names" "${tmp}/want")"
     [[ -z "${there}" ]] || die "already an asset of ${tag}: ${there//$'\n'/ }; no asset is ever replaced"
-    there="$(grep -E -- '-dev([.-]|$)' "${tmp}/names" || true)"
-    [[ -z "${there}" ]] || die "${tag} already has development files: ${there//$'\n'/ }"
+    check_assets "${tag}"
     jq -e --arg d "sha256:$(sha256sum "${snap}/checksums.txt" | cut -d' ' -f1)" \
         'any(.[]; .name == "checksums.txt" and .digest == $d)' "${tmp}/assets" >/dev/null ||
         die "the checksums.txt read is not the asset of ${tag}"
@@ -135,7 +144,7 @@ after() {
     [[ "$(jq .id "${old}/latest.json")" == "$(jq .id "${new}/latest.json")" ]] ||
         die "the latest GitHub release changed"
     cmp -s "${old}/checksums.txt" "${new}/checksums.txt" || die "checksums.txt changed"
-    assets "${new}" >"${tmp}/assets-new"
+    assets "${new}/assets.json" >"${tmp}/assets-new"
     jq --slurpfile old "${tmp}/assets" '($old[0] | map(.name)) as $n | map(select(.name | IN($n[])))' \
         "${tmp}/assets-new" >"${tmp}/kept"
     diff "${tmp}/assets" <(jq -S . "${tmp}/kept") >&2 || die "an earlier asset of ${tag} was changed or removed"
@@ -153,9 +162,11 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 case "${1:-}" in
 release)
-    [[ $# -eq 4 ]] || usage
+    [[ $# -eq 5 ]] || usage
     check_release "$2" "$3" "$4"
-    echo "release-dev-assets: the release of $2 is a published prerelease and not the latest release"
+    assets "$5" >"${tmp}/assets"
+    check_assets "$2"
+    echo "release-dev-assets: the release of $2 is a complete, published prerelease, not the latest release, and has no development file"
     ;;
 before)
     [[ $# -eq 4 ]] || usage

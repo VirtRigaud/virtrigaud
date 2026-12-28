@@ -222,27 +222,36 @@ change() {
 }
 
 snapshots
-check 0 "assets: a published prerelease" assets release "${v}" "${b}/release.json" "${b}/latest.json"
+check 0 "assets: a published prerelease" assets release "${v}" "${b}/release.json" "${b}/latest.json" "${b}/assets.json"
 check 0 "assets: before a correct upload" assets before "${v}" "${b}" "${d}"
 check 0 "assets: after a correct upload" assets after "${v}" "${b}" "${a}" "${d}"
 refused "already an asset" "assets: a second upload" assets before "${v}" "${a}" "${d}"
 for c in '.prerelease = false' '.draft = true' '.tag_name = "v0.6.0"' '.immutable = true' '.published_at = null'; do
     snapshots
     change "${b}/release.json" "${c}"
-    check 1 "assets: release: ${c}" assets release "${v}" "${b}/release.json" "${b}/latest.json"
+    check 1 "assets: release: ${c}" assets release "${v}" "${b}/release.json" "${b}/latest.json" "${b}/assets.json"
     check 1 "assets: before: ${c}" assets before "${v}" "${b}" "${d}"
 done
 snapshots
 printf '{"message":"Not Found"}\n' >"${b}/latest.json"
-refused "cannot be read" "assets: no latest release" assets release "${v}" "${b}/release.json" "${b}/latest.json"
+refused "cannot be read" "assets: no latest release" assets release "${v}" "${b}/release.json" "${b}/latest.json" "${b}/assets.json"
 cp "${b}/release.json" "${b}/latest.json"
-refused "is the latest one" "assets: the release is the latest" assets release "${v}" "${b}/release.json" "${b}/latest.json"
+refused "is the latest one" "assets: the release is the latest" assets release "${v}" "${b}/release.json" "${b}/latest.json" "${b}/assets.json"
 snapshots
 change "${b}/assets.json" '.[0] += [{id: 1, name: "vrtg-dev-linux-amd64"}]'
 refused "already an asset" "assets: a name to upload exists" assets before "${v}" "${b}" "${d}"
 snapshots
 change "${b}/assets.json" '.[0] += [{id: 1, name: "old-dev.txt"}]'
+refused "already has development files" "assets: release: a leftover development file" \
+    assets release "${v}" "${b}/release.json" "${b}/latest.json" "${b}/assets.json"
 refused "already has development files" "assets: another development file exists" assets before "${v}" "${b}" "${d}"
+snapshots
+change "${b}/assets.json" 'map(map(select(.name != "checksums.txt")))'
+refused "has no checksums.txt" "assets: release: an incomplete release" \
+    assets release "${v}" "${b}/release.json" "${b}/latest.json" "${b}/assets.json"
+printf '{}\n' >"${b}/assets.json"
+refused "is not a list" "assets: release: an unreadable asset list" \
+    assets release "${v}" "${b}/release.json" "${b}/latest.json" "${b}/assets.json"
 snapshots
 printf '%064d  vrtg-dev-linux-amd64\n' 0 >>"${b}/checksums.txt"
 refused "in both checksums.txt" "assets: a file in both checksum lists" assets before "${v}" "${b}" "${d}"

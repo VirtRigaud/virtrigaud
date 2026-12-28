@@ -131,7 +131,8 @@ rehearse_dev() {
     done >"${run}/assets"
     jq -s '[.[:1]]' "${run}/assets" >"${before}/assets.json"
     jq -s '[.]' "${run}/assets" >"${after}/assets.json"
-    bash hack/release-dev-assets.sh release "${version}" "${before}/release.json" "${before}/latest.json"
+    bash hack/release-dev-assets.sh release "${version}" "${before}/release.json" "${before}/latest.json" \
+        "${before}/assets.json"
     bash hack/release-dev-assets.sh before "${version}" "${before}" "${files}"
     bash hack/release-dev-assets.sh after "${version}" "${before}" "${after}" "${files}"
 

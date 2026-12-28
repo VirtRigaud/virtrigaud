@@ -99,12 +99,16 @@ jobs:
         run: |
           gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > "${RUNNER_TEMP}/release.json"
           gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > "${RUNNER_TEMP}/latest.json"
+          ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq .id)"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases/${ID}/assets?per_page=100" > "${RUNNER_TEMP}/assets.json"
 
-      - name: Check that it is a published prerelease and not the latest release
+      # Now, and not only before the upload: by then the images are public.
+      - name: Check that the release can take development files
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          bash hack/release-dev-assets.sh release "${TAG}" "${RUNNER_TEMP}/release.json" "${RUNNER_TEMP}/latest.json"
+          bash hack/release-dev-assets.sh release "${TAG}" "${RUNNER_TEMP}/release.json" "${RUNNER_TEMP}/latest.json" \
+            "${RUNNER_TEMP}/assets.json"
 
   # Two builds, on two runners and in two directories, without any cache. Both
   # use the same runner image: the host bundle records gcc's version, so
