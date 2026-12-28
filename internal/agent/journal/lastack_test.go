@@ -204,6 +204,8 @@ func TestViewWaitsForTheAcknowledgement(t *testing.T) {
 			}()
 			select {
 			case err := <-read:
+				close(release) // the store cannot be closed while the commit hangs
+				<-done
 				t.Fatalf("the read returned (%v) before the commit was acknowledged", err)
 			case <-time.After(100 * time.Millisecond):
 			}

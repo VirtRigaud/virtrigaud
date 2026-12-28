@@ -230,7 +230,9 @@ func TestLostStoreIsShownInTheServiceStatus(t *testing.T) {
 	if n := count(); n != 1 {
 		t.Fatalf("the status was written %d times", n)
 	}
-	if strings.Contains(h.logs.text(), "the host accepts operations again") {
+	// A development build may say it before the loss, once it is attested.
+	_, after, _ := strings.Cut(h.logs.text(), `"reason"="io_error"`)
+	if strings.Contains(after, "the host accepts operations again") {
 		t.Fatal("the log says that a quarantined host accepts operations")
 	}
 }
