@@ -291,6 +291,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 	isDelete := a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete
 	switch poll.verdict {
 	case answerRegressed:
+		r.attemptAnswers.forgetNotTaken(a.OpID)
 		return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationHostStoreRegressed, msgHostStoreRegressed, operationHoldRecheckInterval), nil
 	case answerNone:
 		if isDelete {
@@ -303,6 +304,7 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 	ctxState := poll.v.Context.GetAgentState()
 	if !poll.v.Ready() {
 		if ctxState == providerv1.AgentState_AGENT_STATE_QUARANTINED {
+			r.attemptAnswers.forgetNotTaken(a.OpID)
 			forceHoldOf(ctx).settle(evidenceSignedQuarantine)
 			return stepHeld, r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf(
 				"the host's agent is quarantined (%s): nothing it answers is definite; %s", poll.v.Context.GetStateReason(),
@@ -315,7 +317,8 @@ func (r *VirtualMachineReconciler) driveSigned(ctx context.Context, vm *infravir
 		// A NO_RECORD right after a delivery does not count: the delivery may
 		// still be on its way.
 		r.attemptAnswers.answered(a.OpID, r.now(), !sent && poll.state() == providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD)
-		r.attemptAnswers.holdsRecord(a.OpID, poll.state() != providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD)
+		// A predecessor enrolment's NO_RECORD is not definite.
+		r.attemptAnswers.holdsRecord(a.OpID, pre || poll.state() != providerv1.OperationRecordState_OPERATION_RECORD_STATE_NO_RECORD)
 	}
 	switch st := poll.state(); st {
 	case providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED, providerv1.OperationRecordState_OPERATION_RECORD_STATE_EXECUTING:

@@ -440,6 +440,89 @@ func TestFencingManager_RetireSiteRestoredHeld(t *testing.T) {
 	assert.Equal(t, opstore.ReasonSiteRestored, hostidentity.AuthorityReasonSiteRestored, "the agent's reason is the manager's")
 }
 
+// TestUnended_NotTakenRetirement: what the host signs about a retirement
+// settles what the message may still say about its operation. An answer that
+// shows a record or a trace of it, or a quarantine, ends "the host holds no
+// record of it"; store_busy keeps it, and so does a refusal that says nothing
+// about the operation.
+func TestUnended_NotTakenRetirement(t *testing.T) {
+	const (
+		refused = providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_REFUSED
+		noState = providerv1.OperationRecordState_OPERATION_RECORD_STATE_UNSPECIFIED
+	)
+	for name, tc := range map[string]struct {
+		outcome    providerv1.AuthorityOutcome
+		reason     string
+		state      providerv1.OperationRecordState
+		quarantine bool
+		kept       bool
+	}{
+		"the host holds a record now": {outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE,
+			state: providerv1.OperationRecordState_OPERATION_RECORD_STATE_ACCEPTED},
+		"retired": {outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_APPLIED,
+			state: providerv1.OperationRecordState_OPERATION_RECORD_STATE_RETIRED},
+		"quarantined":              {outcome: providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED, quarantine: true},
+		"a trace of the operation": {outcome: refused, reason: hostidentity.AuthorityReasonOpTraceFound, quarantine: true},
+		"known with other fields":  {outcome: refused, reason: hostidentity.AuthorityReasonOpKnown},
+		"the site was restored":    {outcome: refused, reason: hostidentity.AuthorityReasonSiteRestored},
+		"store_busy":               {outcome: refused, reason: hostidentity.AuthorityReasonStoreBusy, state: noState, kept: true},
+		"another session":          {outcome: refused, reason: hostidentity.AuthorityReasonStaleAttestation, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newActivationFixture(t)
+			f.h.Trust = &staticTrust{trusts: map[string]HostTrust{trusttest.HostName: f.tr}, stores: map[string]HostStoreState{
+				trusttest.HostName: {Current: hostidentity.StoreRecord{StoreID: [16]byte{1}, Seq: 7}}}}
+			vm := &infravirtrigaudiov1beta1.VirtualMachine{}
+			require.NoError(t, f.h.VMs.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "vm"}, vm))
+			c, ok := f.h.VMs.(client.Client)
+			require.True(t, ok)
+			if tc.quarantine {
+				f.h.Ledger = &HostLedger{APIReader: c} // it finds no Host to hold
+			}
+			r := &VirtualMachineReconciler{Client: c, HostAnswers: f.h}
+			// The step that covers a retirement is not under test.
+			r.operationCrashHook = func(_ context.Context, p operationCrashPoint) bool { return p == crashBeforeRetireCover }
+			a := &vm.Status.OperationAttempts[0]
+			a.HostID = trusttest.HostName
+			p := contracts.PreparedOperation{Kind: contracts.OperationKindCreate,
+				Identity: contracts.OperationAttemptIdentity{OpID: f.opOpen, EnrolmentID: f.p.Record.EnrolmentID}}
+			r.attemptAnswers.answered(a.OpID, time.Now(), true)
+			r.attemptAnswers.holdsRecord(a.OpID, false)
+			r.attemptAnswers.refusedBusy(a.OpID)
+			since := r.attemptAnswers.of(a.OpID).noRecordSince
+
+			nonce := make([]byte, 16)
+			_, _ = rand.Read(nonce)
+			v := opstore.HostView{Enrolment: &opstore.ActiveEnrolment{ProviderUID: trusttest.ProviderUID, HostID: trusttest.HostName,
+				StartEpoch: 1, ID: f.p.Record.EnrolmentID, InstallID: f.p.Record.InstallID}, Position: journal.Position{Seq: 7}}
+			v.Position.StoreID[0], v.Position.Head[0] = 1, 2
+			h := answer.Host{Nonce: nonce, View: v, HostID: trusttest.HostName, Record: f.p.Record, State: providerv1.AgentState_AGENT_STATE_READY,
+				AgentVersion: "test", JournalSchemaVersion: 4, ClockFloor: time.Unix(1700000000, 0), Now: time.Now(),
+				Attested: true, Attestation: opstore.Attestation{Session: f.rec.AttestationID[:], Mark: v.Position}}
+			if tc.quarantine {
+				h.State, h.StateReason = providerv1.AgentState_AGENT_STATE_QUARANTINED, "io_error"
+			}
+			digest := bytes.Repeat([]byte{7}, 32)
+			ans, err := answer.AuthorityAnswer(answer.Authority{Host: h, GrantKind: providerv1.GrantKind_GRANT_KIND_RETIRE_IF_UNKNOWN,
+				GrantDigest: digest, Outcome: tc.outcome, Reason: tc.reason, OpID: f.opOpen, OpState: tc.state})
+			require.NoError(t, err)
+			blob, err := answer.SignAs(f.p.HostKey, f.cert, f.p.Record, ans)
+			require.NoError(t, err)
+			read := contracts.AuthorityRead{SignedRead: contracts.SignedRead{Nonce: nonce, Answer: &contracts.SignedAnswer{BodyType: blob.GetBodyType(),
+				Body: blob.GetBody(), Signature: blob.GetSignature(), SignerCertificate: blob.GetSignerCertificate()}}, GrantDigest: digest}
+			_ = r.retireAnswer(ctx, vm, identityAttempt{providerCR: f.provider}, a, p, read, f.rec.AttestationID)
+			got := &infravirtrigaudiov1beta1.VirtualMachine{}
+			require.NoError(t, f.h.VMs.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "vm"}, got))
+			assert.NotContains(t, readyMessage(got), "did not verify")
+			last := r.attemptAnswers.of(a.OpID)
+			assert.Equal(t, tc.kept, last.noRecord, "noRecord")
+			assert.Equal(t, tc.kept, last.storeBusy, "storeBusy")
+			assert.Equal(t, since, last.noRecordSince, "what a release may rest on is untouched")
+		})
+	}
+}
+
 // checkDuring is an activator that runs during, once, while its first page is
 // on its way: after the host listed its operations.
 type checkDuring struct {

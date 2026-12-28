@@ -216,6 +216,12 @@ func (t *attemptAnswers) holdsRecord(opID string, record bool) {
 	}
 }
 
+// forgetNotTaken drops what the message about an operation its host has not
+// taken rests on (notTaken): the host signed something that ends it, such as a
+// quarantine, which proves nothing about opID any more. It changes nothing a
+// release rests on.
+func (t *attemptAnswers) forgetNotTaken(opID string) { t.holdsRecord(opID, true) }
+
 // refusedBusy records that the host signed that it does not retire opID,
 // store_busy.
 func (t *attemptAnswers) refusedBusy(opID string) {

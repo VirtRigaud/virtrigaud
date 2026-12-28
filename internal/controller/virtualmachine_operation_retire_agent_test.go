@@ -554,7 +554,7 @@ func TestUnended_NotTakenAgent(t *testing.T) {
 	sentAgo(3 * time.Minute)
 
 	msg := waitMessage("store_busy")
-	assert.Contains(t, msg, "Its host has not taken it")
+	assert.Contains(t, msg, "Its host had not taken it when it last answered")
 	assert.Contains(t, msg, "Do not set "+forceDeleteAnnotation+"=true")
 	assert.NotContains(t, msg, "To release the VirtualMachine without waiting")
 
@@ -571,7 +571,7 @@ func TestUnended_NotTakenAgent(t *testing.T) {
 	vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 	require.NoError(t, e.r.Update(ctx, vm))
 	msg = waitMessage("is set; it is honoured at ")
-	assert.Contains(t, msg, "Its host has not taken it")
+	assert.Contains(t, msg, "Its host had not taken it when it last answered")
 	assert.Contains(t, msg, "to keep it managed, remove "+forceDeleteAnnotation)
 
 	// Past the bound the force-delete is honoured as ever.

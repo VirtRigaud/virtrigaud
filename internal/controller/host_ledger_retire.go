@@ -342,6 +342,7 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 		if (va.Position.StoreID != hr.snapshot.StoreID || va.Position.Seq < hr.snapshot.Seq) && !mutationOff(guardRetireAnswerPosition) {
 			return decided(r.noSignedAnswer(ctx, vm, ia, a, "the host's answer to its retirement is behind its store's known position"))
 		}
+		r.attemptAnswers.forgetNotTaken(a.OpID)
 		if r.operationCrashed(ctx, crashBeforeRetireCover) {
 			return attemptDecision{step: stepWaiting, err: errOperationCrashed}
 		}
@@ -353,8 +354,10 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_NOT_APPLICABLE:
 		// The host holds a record of the operation now (a delivery won the
 		// race): its own answers decide the attempt.
+		r.attemptAnswers.forgetNotTaken(a.OpID)
 		return attemptDecision{step: stepWaiting, res: r.operationInProgress(ctx, vm, a, operationPollInterval)}
 	case providerv1.AuthorityOutcome_AUTHORITY_OUTCOME_QUARANTINED:
+		r.attemptAnswers.forgetNotTaken(a.OpID)
 		h.holdQuarantined(ctx, ia.providerCR, a.HostID, va.Position.StoreID)
 		forceHoldOf(ctx).settle(evidenceSignedQuarantine)
 		return held(r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msgRetireQuarantined+operationHoldRecovery,
@@ -362,6 +365,7 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 	}
 	switch reason := au.GetOutcomeReason(); reason {
 	case hostidentity.AuthorityReasonOpTraceFound:
+		r.attemptAnswers.forgetNotTaken(a.OpID)
 		h.holdQuarantined(ctx, ia.providerCR, a.HostID, va.Position.StoreID)
 		forceHoldOf(ctx).settle(evidenceSignedQuarantine)
 		return held(r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, msgRetireQuarantined+operationHoldRecovery,
@@ -375,6 +379,7 @@ func (r *VirtualMachineReconciler) retireAnswer(ctx context.Context, vm *infravi
 		if msg, hold := retireRefusalHold(reason); hold {
 			// A refusal that asking again does not change: held, and asked
 			// again only at the hold re-check, never in a short re-sign loop.
+			r.attemptAnswers.forgetNotTaken(a.OpID)
 			return held(r.holdOperation(ctx, vm, k8s.ReasonOperationOutcomeUnknown, fmt.Sprintf("%s attempt %d: %s (%s); %s",
 				a.Kind, a.Attempt, msg, reason, operationHoldRecovery), operationHoldRecheckInterval))
 		}

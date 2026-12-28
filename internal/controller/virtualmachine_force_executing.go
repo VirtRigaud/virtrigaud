@@ -129,7 +129,7 @@ func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infrav
 		}
 	}
 	bound := forceBound(in)
-	if cause := r.notTaken(a, in, h); cause != "" && bound.never == "" {
+	if cause := r.notTaken(a, in, h); cause != (refusalCause{}) && bound.never == "" {
 		msg += notTakenMessage(cause, bound, f.force)
 	} else {
 		msg += bound.message(f.force)
@@ -155,8 +155,9 @@ func unendedMessage(a *infravirtrigaudiov1beta1.OperationAttempt) string {
 		a.Kind, a.Attempt, at)
 }
 
-// notTaken is why a's host has not taken a, when the manager can say so from
-// what the host signed: its last answer about a holds no record of it, no
+// notTaken is why a's host had not taken a when it last answered, and what
+// cures it, when the manager can say so from what the host signed: its last
+// answer about a holds no record of it, no
 // receipt of a is recorded, and the host refuses new operations by its last
 // verified answer (the Host's conditions) or signed that it does not retire a
 // because its store takes nothing now. It is empty otherwise: an unsigned
@@ -166,41 +167,54 @@ func unendedMessage(a *infravirtrigaudiov1beta1.OperationAttempt) string {
 //
 // It is for the Ready message only: when a VM is released does not depend on it.
 func (r *VirtualMachineReconciler) notTaken(a *infravirtrigaudiov1beta1.OperationAttempt, in forceFacts,
-	h *infravirtrigaudiov1beta1.Host) string {
+	h *infravirtrigaudiov1beta1.Host) refusalCause {
 	if h == nil || !in.silentSince.IsZero() || a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate ||
 		a.Phase != infravirtrigaudiov1beta1.OperationAttemptPhaseSent || a.Receipt != nil {
-		return ""
+		return refusalCause{}
 	}
 	last := r.attemptAnswers.of(a.OpID)
 	if !last.noRecord && !mutationOff(guardNotTakenVerified) {
-		return ""
+		return refusalCause{}
 	}
+	const (
+		refuses = "it refuses new operations because "
+		of      = " (Host condition "
+	)
 	store := meta.FindStatusCondition(h.Status.Conditions, HostConditionAgentStorePressure)
 	disk := meta.FindStatusCondition(h.Status.Conditions, HostConditionAgentStateDiskPressure)
 	switch {
 	case store != nil && store.Reason == reasonStoreFull:
-		return "it refuses new operations because its operation store is above its size threshold (Host condition " +
-			HostConditionAgentStorePressure + ")"
+		return refusalCause{why: refuses + "its operation store is above its size threshold" + of + HostConditionAgentStorePressure + ")",
+			cure: "Resolve the operations that are open on the host, then re-key the Host (" + storeRecoveryDoc + ")"}
 	case disk != nil && disk.Reason == reasonStateDiskLow:
-		return "it refuses new operations because the filesystem of its agent's state directory is low on free space (Host condition " +
-			HostConditionAgentStateDiskPressure + ")"
-	case disk != nil && disk.Reason == reasonStateDiskNotMeasured:
-		return "it accepts no new operation because the free space of its agent's state directory was not measured (Host condition " +
-			HostConditionAgentStateDiskPressure + ")"
+		return refusalCause{why: refuses + "the filesystem of its agent's state directory is low on free space" + of +
+			HostConditionAgentStateDiskPressure + ")", cure: "Free or add space on that filesystem (" + stateDiskDoc + ")"}
+	case stateDiskMeasurementFailed(disk):
+		return refusalCause{why: refuses + "it cannot measure the free space of its agent's state directory" + of +
+			HostConditionAgentStateDiskPressure + ")", cure: "Repair what the agent's log on the host names (" + stateDiskDoc + ")"}
+	case store != nil && store.Reason == reasonStoreCapacityNotMeasured, disk != nil && disk.Reason == reasonStateDiskNotMeasured:
+		// The agent takes nothing for another reason, such as a quarantine,
+		// which no cure below ends.
+		return refusalCause{}
 	case last.storeBusy:
-		return "its operation store takes nothing now (store_busy); the likely cause is a full operation store or too little free " +
-			"space on the filesystem of the agent's state directory (see the Host's conditions and the agent's log)"
+		return refusalCause{why: "its operation store takes nothing now (store_busy)", cure: "Look at the Host's conditions " +
+			HostConditionAgentStorePressure + " and " + HostConditionAgentStateDiskPressure + ", and at the agent's log on the host, for the cause"}
 	}
-	return ""
+	return refusalCause{}
 }
 
-// notTakenMessage is the end of a Ready message about an attempt its host has
-// not taken (cause: notTaken). It does not offer the annotations that release
-// the VirtualMachine: nothing at the host would delete the VM then.
-func notTakenMessage(cause string, bound forceTime, force bool) string {
+// refusalCause is why a host takes no new operation, and what an operator does
+// about it; empty when neither is known.
+type refusalCause struct{ why, cure string }
+
+// notTakenMessage is the end of a Ready message about an attempt its host had
+// not taken (c: notTaken). It does not offer the annotations that release the
+// VirtualMachine: nothing at the host would delete the VM then. It speaks of
+// the host's last answer, because a delivery may still be on its way.
+func notTakenMessage(c refusalCause, bound forceTime, force bool) string {
 	orphan := infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation
-	msg := ". Its host has not taken it: the host signed that it holds no record of it, and " + cause +
-		". Free space there (" + stateDiskDoc + "); the deletion then goes on by itself"
+	msg := ". Its host had not taken it when it last answered: it signed that it holds no record of it, and " + c.why + ". " + c.cure +
+		"; the deletion goes on by itself once the host takes operations again"
 	if force {
 		return msg + bound.message(true) + ". Either release leaves the VM on its host, running if it runs now and managed by nobody; " +
 			"to keep it managed, remove " + forceDeleteAnnotation
