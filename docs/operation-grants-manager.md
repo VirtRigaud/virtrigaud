@@ -779,9 +779,8 @@ the new process.
   | a power operation or a Reconfigure | 1 hour | about 20 minutes |
   | any of these, in fencing mode, while the manager's term does not cover it | no time limit | about 20 minutes |
 
-  A Create, power operation or Reconfigure is given up sooner when the Host's
-  `ComponentsReady` is `False/ComponentUnhealthy` for 20 minutes, as above, but not in the last
-  row. The term does not cover an operation when the manager restarted, or another replica
+  Such a Host's `ComponentsReady` is `False/AgentNotReady`, so the shorter wait for an unhealthy
+  component, above, does not apply. The term does not cover an operation when the manager restarted, or another replica
   leads, after the operation was sent: the quarantined host activates no new term.
 
   The times for a silent host also count from when it became silent, if that is later.
