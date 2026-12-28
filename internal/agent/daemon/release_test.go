@@ -47,6 +47,7 @@ func TestReleaseBuildRefusesTestOverrides(t *testing.T) {
 		{"Hooks", daemon.Options{Hooks: daemon.Hooks{BeforeRecover: func(context.Context) {}}}},
 		{"Hooks", daemon.Options{Hooks: daemon.Hooks{JournalPoint: func(journal.Point) {}}}},
 		{"Now", daemon.Options{Now: time.Now}},
+		{"StateDisk", daemon.Options{StateDisk: largeDisk{}}},
 	} {
 		name, o := c.name, c.o
 		o.Config, o.Executor = cfg, none.Executor{}

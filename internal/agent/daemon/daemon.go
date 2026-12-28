@@ -382,6 +382,9 @@ type Options struct {
 	// MaxStoreBytes replaces opstore.DefaultMaxStoreBytes, the store size
 	// above which new operations are refused (test override).
 	MaxStoreBytes int64
+	// StateDisk replaces the measurement of the state directory's
+	// filesystem (test override); nil measures it with statfs.
+	StateDisk opstore.StateDiskSource
 }
 
 // agentState is what the server reads about the agent.
@@ -693,6 +696,7 @@ func (o Options) testOverrides() []string {
 		"TrustFileOwner": o.TrustFileOwner != nil, "InventoryRoot": o.InventoryRoot != "", "Listener": o.Listener != nil, "Now": o.Now != nil,
 		"Floor": o.Floor.Wall != nil || o.Floor.Boot != nil || o.Floor.BootID != nil || o.Floor.TimeNS != nil || o.Floor.Raw != nil, "Hooks": o.Hooks.BeforeRecover != nil || o.Hooks.Started != nil || o.Hooks.RenewalStep != nil || o.Hooks.HealConnected != nil || o.Hooks.AwaitingAttestation != nil || o.Hooks.JournalPoint != nil,
 		"StepDeadlines": o.StepDeadlines != nil, "InspectRetry": o.InspectAttempts != 0 || o.InspectBackoff != 0 || o.InspectBudget != 0, "CompactEvery": o.CompactEvery != 0, "MaxStoreBytes": o.MaxStoreBytes != 0,
+		"StateDisk": o.StateDisk != nil,
 	} {
 		if on {
 			set = append(set, name)
@@ -885,8 +889,12 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		StepTrace:       d.stepEvent,
 		StepDeadlines:   deadlines,
 		InspectAttempts: d.o.InspectAttempts, InspectBackoff: d.o.InspectBackoff, InspectBudget: d.o.InspectBudget,
-		MaxStoreBytes: d.o.MaxStoreBytes,
-		ReplayAudit:   config.DevBuild,
+		MaxStoreBytes:          d.o.MaxStoreBytes,
+		StateDisk:              d.o.StateDisk,
+		StateDiskReserveBytes:  d.o.Config.StateDiskReserveBytes,
+		StateDiskReserveInodes: d.o.Config.StateDiskReserveInodes,
+		OnStateDisk:            d.stateDiskChanged,
+		ReplayAudit:            config.DevBuild,
 		// A development build speaks the host ledger protocol: no accepted
 		// operation starts before the ledger mark covers its acceptance.
 		LedgerGate: config.DevBuild,
@@ -919,6 +927,7 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 		return fmt.Errorf("open the operation store: %w", err)
 	}
 	opened = st
+	d.checkStateDiskSize(st.MeasureStateDisk(), st.MaxStoreBytes())
 	// The executor is part of the store's recorded state: another one is
 	// refused while it could answer wrongly for effects the first one made.
 	if err := d.checkExecutor(ctx, st); err != nil {
