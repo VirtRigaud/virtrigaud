@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
@@ -166,6 +167,7 @@ func (a *ageing) rekey() {
 	for _, o := range prev.ops {
 		if o.state == ageAccepted {
 			o.state, o.reason = ageRetired, opstore.ReasonProviderChanged
+			a.fresh++
 			if vm := a.vms[o.r.VMUID]; vm != nil && vm.held == o {
 				vm.held = nil
 				if !vm.present {
@@ -421,21 +423,111 @@ func (a *ageing) verify(tag string) {
 	a.bounds(tag)
 }
 
-// bounds checks what must stay constant however long the store ages.
+// The linear bound of the live size: bytes of page per record of each kind (a
+// record's key and value, rounded up generously), and a base for the buckets
+// that hold a few records for good.
+const (
+	ageingBaseBytes      = 64 << 10
+	ageingBytesAudit     = 220
+	ageingBytesChain     = 160
+	ageingBytesCheckpt   = 120
+	ageingBytesVMTomb    = 200
+	ageingBytesVM        = 200
+	ageingBytesTombstone = 350
+	ageingBytesAttempt   = 150
+	ageingBytesOp        = 1600
+	ageingBytesRetired   = 40
+	ageingSlack          = 2 // page overhead and a day's records since the last trim
+)
+
+// bounds checks what must stay constant however long the store ages: the
+// audit window, the chain (two checkpoint intervals, and above the ledger
+// mark whatever the manager has not seen), the enrolments and the discard
+// marker; what may grow, grows with the oracle's own counts only (VM
+// tombstones, checkpoints, retired ids, and the tombstones and attempt marks
+// of enrolments not discarded); and the live size stays within a linear bound
+// of those counts.
 func (a *ageing) bounds(tag string) {
-	st := a.h.s.Journal().BucketStats()
+	ctx := context.Background()
+	s := a.h.s
+	if s.Discarding() {
+		return
+	}
+	st := s.Journal().BucketStats()
+	keys := func(b string) int { return st[b].Keys }
+	seq := s.Position().Seq
+	tombs, open, attempts, kept := 0, 0, 0, 0
+	discarded := map[string]bool{}
+	for _, e := range a.enrols {
+		if e.discarded {
+			discarded[fmt.Sprintf("%x", e.id)] = true
+			continue
+		}
+		kept++
+		for _, o := range e.ops {
+			if o.state == ageAccepted || o.state == ageUnknown {
+				open++
+			}
+			if o.state != ageAccepted && o.state != ageUnknown { // those two are open: no tombstone yet
+				tombs++
+			}
+		}
+	}
+	for k := range a.attempts {
+		if !discarded[k[:32]] {
+			attempts++
+		}
+	}
+	chainBound := 2*ageingCheckpointEach + ageingCheckpointEach
+	if a.cfg.gate && a.haveMark && seq > a.ledger.Seq {
+		chainBound += int(seq - a.ledger.Seq)
+	}
+	check := func(what string, got, lo, hi int) {
+		if got < lo || got > hi {
+			a.fatalf("%s: %s has %d records, want %d to %d (%v)", tag, what, got, lo, hi, a.dump(st))
+		}
+	}
+	check("audit", keys("audit"), 0, ageingAuditWindow+200)
+	check("chain", keys("journal.chain"), 0, chainBound)
+	check("enrolments", keys("enrolments"), kept, kept)
+	check("vm tombstones", keys("vm_tombstones"), len(a.deleted), len(a.deleted))
+	check("tombstones", keys("tombstones"), tombs, tombs)
+	check("attempt marks", keys("attempts"), attempts, attempts)
+	check("operation records", keys("ops"), 0, open+a.fresh+ageingCompactBatch)
+	check("checkpoints", keys("journal.checkpoints"), int(seq/ageingCheckpointEach)-3, int(seq/ageingCheckpointEach)+1)
+	check("meta", keys("meta"), 0, 4)
+	if err := s.Journal().View(ctx, func(tx *journal.Tx) error {
+		b, err := tx.Get("meta", []byte("discard"))
+		if err == nil && b != nil {
+			err = errors.New("the discard marker is still there")
+		}
+		return err
+	}); err != nil {
+		a.fatalf("%s: %v", tag, err)
+	}
+	est := ageingBaseBytes + ageingSlack*(ageingAuditWindow*ageingBytesAudit+chainBound*ageingBytesChain+
+		int(seq/ageingCheckpointEach)*ageingBytesCheckpt+len(a.deleted)*ageingBytesVMTomb+len(a.vms)*ageingBytesVM+
+		tombs*ageingBytesTombstone+attempts*ageingBytesAttempt+open*ageingBytesOp+a.retired*ageingBytesRetired)
+	if live := s.Journal().LiveSize(); live > int64(est) {
+		a.fatalf("%s: live size %d above its linear bound %d (%v)", tag, live, est, a.dump(st))
+	}
+	if testing.Verbose() {
+		a.t.Logf("day %d %s: live %d (bound %d), size %d, retired %d:%s", a.day, tag, s.Journal().LiveSize(), est, s.Journal().Size(), a.retired, a.dump(st))
+	}
+}
+
+// dump lists the buckets and their record counts.
+func (a *ageing) dump(st map[string]journal.BucketStat) string {
 	names := make([]string, 0, len(st))
 	for k := range st {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	a.t.Logf("day %d %s: live %d size %d, retired %d, buckets %v", a.day, tag, a.h.s.Journal().LiveSize(), a.h.s.Journal().Size(), a.retired, func() string {
-		out := ""
-		for _, k := range names {
-			out += fmt.Sprintf(" %s=%d", k, st[k].Keys)
-		}
-		return out
-	}())
+	out := ""
+	for _, k := range names {
+		out += fmt.Sprintf(" %s=%d", k, st[k].Keys)
+	}
+	return out
 }
 
 // finish confirms what is left, asks the store everything once more, proves

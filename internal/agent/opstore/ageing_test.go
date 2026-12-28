@@ -136,6 +136,7 @@ func TestAgeing(t *testing.T) {
 	}
 	for _, c := range runs {
 		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
 			start := time.Now()
 			a := newAgeing(t, c, days, lifecycles)
 			a.age()
@@ -152,12 +153,12 @@ type ageTB struct {
 }
 
 func (t *ageTB) Fatalf(format string, args ...any) {
-	t.TB.Helper()
+	t.Helper()
 	t.TB.Fatalf("seed %d day %d: %s", t.a.cfg.seed, t.a.day, fmt.Sprintf(format, args...))
 }
 
 func (t *ageTB) Fatal(args ...any) {
-	t.TB.Helper()
+	t.Helper()
 	t.Fatalf("%s", fmt.Sprint(args...))
 }
 
@@ -273,6 +274,7 @@ type ageing struct {
 	floorMaybe uint64
 	retired    int // enrolments confirmed discarded
 	minGen     uint64
+	fresh      int // operations finished since the last compaction that compaction may drop
 
 	// ledger and fencing
 	session  []byte
@@ -883,6 +885,7 @@ func (a *ageing) maintain() {
 		a.fatalf("compact: %v", err)
 	}
 	a.cov["compacted"] += n
+	a.fresh = 0
 	n, err = h.s.TrimAudit(ctx, 0)
 	if err != nil {
 		a.fatalf("trim audit: %v", err)
