@@ -189,6 +189,10 @@ type Options struct {
 	// not be changed afterwards. An error leaves nothing to remember and does
 	// not fail the commit.
 	Summary func(tx *Tx) (any, error)
+	// BeforeOpen, when set, is called by Open once the single-writer lock is
+	// held and before any file of the store is looked at or created. Its
+	// error refuses the open: nothing in the state directory is changed.
+	BeforeOpen func() error
 }
 
 // State is the trust state of an open store.
@@ -358,6 +362,12 @@ func Open(ctx context.Context, opts Options) (st *Store, err error) {
 			return nil, fmt.Errorf("open journal: %w", err)
 		}
 		s.lock = l
+	}
+	if opts.BeforeOpen != nil {
+		if err := opts.BeforeOpen(); err != nil {
+			_ = s.lock.release()
+			return nil, fmt.Errorf("open journal: %w", err)
+		}
 	}
 	if err := s.fsys.MkdirAll(opts.Dir, 0o700); err != nil {
 		_ = s.lock.release()

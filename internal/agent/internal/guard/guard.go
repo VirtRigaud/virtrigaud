@@ -2322,6 +2322,43 @@ const (
 	// AdminDeleteRunningAudited: a placement delete refused vm_running is
 	// recorded durably in the store's audit bucket.
 	AdminDeleteRunningAudited Name = "admin-delete-running-audited"
+	// SetAsideLock: the store set-aside holds the state directory's
+	// single-writer lock from its first check to its last write.
+	SetAsideLock Name = "set-aside-lock"
+	// SetAsideQuarantinedOnly: only a store with a durable quarantine record is
+	// set aside.
+	SetAsideQuarantinedOnly Name = "set-aside-quarantined-only"
+	// SetAsideScopeEmpty: a store is not set aside while a process lives in the
+	// VM scope.
+	SetAsideScopeEmpty Name = "set-aside-scope-empty"
+	// SetAsideScopeReadable: a VM scope that cannot be read refuses the
+	// set-aside; only a scope shown to be absent counts as empty.
+	SetAsideScopeReadable Name = "set-aside-scope-readable"
+	// SetAsideNewEnrolment: the staged certificate names no enrolment the old
+	// store had.
+	SetAsideNewEnrolment Name = "set-aside-new-enrolment"
+	// SetAsideEpochAhead: the staged certificate starts after every start epoch
+	// the host has used.
+	SetAsideEpochAhead Name = "set-aside-epoch-ahead"
+	// SetAsideEpochKnown: a set-aside is refused when nothing readable says
+	// which enrolments and start epochs the host has used.
+	SetAsideEpochKnown Name = "set-aside-epoch-known"
+	// SetAsideRecordFirst: the set-aside record is durable before the first
+	// file moves.
+	SetAsideRecordFirst Name = "set-aside-record-first"
+	// SetAsideStoreFilesLast: the store's own files move last, in the order in
+	// which what is left never opens as a fresh store.
+	SetAsideStoreFilesLast Name = "set-aside-store-files-last"
+	// SetAsideNoReplace: a move never replaces an entry of the archive.
+	SetAsideNoReplace Name = "set-aside-no-replace"
+	// SetAsideStartFinished: the agent does not start while a set-aside is not
+	// finished.
+	SetAsideStartFinished Name = "set-aside-start-finished"
+	// SetAsideStartNewEnrolment: after a set-aside the agent starts only with
+	// a later enrolment than the old store's.
+	SetAsideStartNewEnrolment Name = "set-aside-start-new-enrolment"
+	// SetAsideInstallQuarantined: enroll install refuses a quarantined store.
+	SetAsideInstallQuarantined Name = "set-aside-install-quarantined"
 )
 
 // All lists every guard, in a fixed order.
@@ -2590,5 +2627,8 @@ func All() []Name {
 		HelperNetForwardingConfiguredBridge, HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
 		StepRetryNotReadyDurable, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
+		SetAsideLock, SetAsideQuarantinedOnly, SetAsideScopeEmpty, SetAsideScopeReadable, SetAsideNewEnrolment,
+		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
+		SetAsideStartFinished, SetAsideStartNewEnrolment, SetAsideInstallQuarantined,
 	}
 }
