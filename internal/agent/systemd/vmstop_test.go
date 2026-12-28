@@ -151,7 +151,7 @@ func TestVMStopCheckLatch(t *testing.T) {
 				t.Errorf("%s: call %d after the file was gone is armed", name, i+1)
 			}
 		}
-		if len(logged) != 1 || !errors.Is(logged[0], ErrUnitsLost) || !strings.Contains(logged[0].Error(), "/usr/share/doc/virtrigaud-host-dev/README") {
+		if len(logged) != 1 || !errors.Is(logged[0], ErrUnitsLost) || !mergeThenReadme(logged[0].Error()) {
 			t.Errorf("%s: logged %v", name, logged)
 		}
 		// A restarted agent has a new check.
@@ -176,6 +176,13 @@ func TestVMStopCheckLatch(t *testing.T) {
 			t.Errorf("%s does not clear by itself", name)
 		}
 	}
+}
+
+// mergeThenReadme reports whether text tells to merge the image before it names
+// the README, which is in the image.
+func mergeThenReadme(text string) bool {
+	merge, readme := strings.Index(text, "merge the image first"), strings.Index(text, "/usr/share/doc/virtrigaud-host-dev/README")
+	return merge >= 0 && merge < readme
 }
 
 // Calls at the same time share the state (run with -race): once one of them

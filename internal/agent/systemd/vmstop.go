@@ -90,7 +90,8 @@ var ErrShutdownUnit = errors.New("a host shutdown would not stop the VMs cleanly
 // as after systemd-sysext unmerge. It comes with ErrShutdownUnit. The files
 // coming back does not repair the host: systemd closed the helpers' sockets.
 var ErrUnitsLost = errors.New("systemd has lost the files of running units, which also breaks the helper sockets: " +
-	"follow the unmerge recovery in /usr/share/doc/virtrigaud-host-dev/README (\"Install an image\"), which restarts the sockets and this agent; " +
+	"merge the image first (systemd-sysext merge), because its README is not on the host before that; then follow the unmerge recovery in " +
+	"/usr/share/doc/virtrigaud-host-dev/README (\"Install an image\"), which restarts the sockets and this agent; " +
 	"this agent stays unhealthy until it is restarted")
 
 // ShutdownUnitArmed returns nil when the shutdown unit is loaded and active, so

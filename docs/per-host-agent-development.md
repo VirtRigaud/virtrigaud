@@ -3365,14 +3365,13 @@ systemctl start vrtg-vm-shutdown.service
 ```
 
 Check, before you start a VM and after every change of the storage
-configuration, that the unit is active and carries the flags:
+configuration, that the unit is loaded and active and carries the flags:
 
 ```bash
-systemctl is-active vrtg-vm-shutdown.service
-systemctl show -p ExecStop --value vrtg-vm-shutdown.service
+systemctl show -p LoadState,ActiveState,ExecStop vrtg-vm-shutdown.service
 ```
 
-`active`, and an `ExecStop` line whose `argv[]` has `--executor
+`LoadState=loaded`, `ActiveState=active`, and an `ExecStop` line whose `argv[]` has `--executor
 cloudhypervisor`, is what to expect. Neither starting the unit nor a
 maintenance stop of it stops a VM (the unit has no `ExecStart=`, and
 `shutdown-vms` stops VMs only while the host is shutting down). The log line `every VM stopped for the host shutdown`
@@ -7795,7 +7794,9 @@ WITH 255"). systemd 252 to 254 merge the image too, because they accept
 and the agent stay stopped, and if only the agent is then started by hand, the
 next shutdown kills the VMs. Nothing refuses the image there, so these versions
 are ruled out rather than documented with a manual step after every boot. Only
-255.4 was tested: after a reboot, check that `vrtg-vm-shutdown.service` is active.
+255.4 was tested: after a reboot, check that `vrtg-vm-shutdown.service` is loaded
+and active (`systemctl show -p LoadState,ActiveState`; `systemctl is-active` says
+`active` also for a unit whose file is gone).
 
 **Never unmerge under a running agent.** `systemd-sysext unmerge` removes the
 image's files from the host, but the agent and the helpers have mount namespaces
@@ -7816,7 +7817,9 @@ start of a helper fails with "no listening socket from systemd" or is never
 triggered, and an agent that is restarted cannot reach it. After any unmerge,
 restart every helper socket the host uses, with its service stopped (systemd
 refuses to start a socket whose service is active), and then the agent, whatever
-the Host shows. An agent that has seen the units without their files stays
+the Host shows. After many restarts the agent or a helper can be at its start
+limit; `systemctl reset-failed` sets the counter back. The `README` has the exact
+commands ("Unmerge recovery"). An agent that has seen the units without their files stays
 unhealthy until it is restarted, also after the merge. Two limits: an unmerge and
 a merge between two collections are missed, and any restart of the agent clears
 the state, whether or not the sockets were restarted. An
