@@ -2035,7 +2035,7 @@ It refuses, and changes nothing, when:
 - `enroll install` would refuse the certificate, or its enrolment is one this host
   had before, or its start epoch is not later than every one before. It reads those
   from the old store, its marker, `pki/start-epoch` and the installed certificate;
-- nothing proves which enrolments this host had
+- nothing on the host says which enrolments it had
   ([below](#when-nothing-proves-the-hosts-enrolments));
 - it does not run as the agent's user, or the host fails the agent's checks of the
   state directory;
@@ -2057,10 +2057,10 @@ check does not know the file: do not roll the agent back during the recovery.
 
 #### When nothing proves the host's enrolments
 
-A fresh store must never start under an enrolment the old store had. The old store
-proves which ones it had only when it passes every check the agent makes when it
-opens it (the marker, the chain, the anchor log and each record), apart from its
-quarantine. A store lost to a failed write (`io_error`) normally passes. For a store
+A fresh store must never start under an enrolment the old store had. The files on the
+host say which ones it had only when the old store passes every check the agent makes
+when it opens it (the marker, the chain, the anchor log and each record), apart from
+its quarantine, and when the pages of its file are whole. A store lost to a failed write (`io_error`) normally passes. For a store
 that does not pass, the command needs both of these, and refuses otherwise:
 
 - the store's marker (`store.marker`), which names the last enrolment;
@@ -2069,6 +2069,13 @@ that does not pass, the command needs both of these, and refuses otherwise:
   behind the store.
 
 A store that names no enrolment proves nothing either.
+
+**A restored copy looks sound.** When the whole state directory was put back from an
+older copy, all its files agree, and none of them knows an enrolment made after the
+copy. Only the manager can tell, and the quarantine then has a reason such as
+`rolled_back`, `inconsistent_store` or `ledger_ahead`. For these reasons the command
+prints a note: go on only with a certificate from a re-key made **after** the
+quarantine, as in step 6. The manager draws every new enrolment after all earlier ones.
 
 If the command says *it cannot be shown that the new certificate is later*, look first
 whether one of the two files is there but cannot be read (it must belong to the agent's
@@ -2083,13 +2090,25 @@ This has not been tried as a whole:
 2. Revoke the old Host (`spec.revoked: true`), which cannot be undone.
 3. As root, move the whole directory `/var/lib/virtrigaud-agent` to another name on
    persistent storage and keep it. It is the evidence now. Do not start the agent on it
-   again.
+   again. If the directory is a mount of its own, `mv` fails (`Device or resource
+   busy`). Then unmount it and, for a volume, mount that volume somewhere else and a
+   new, empty persistent volume in its place. For a bind mount, rename the source
+   directory, make a new empty one under the old name and mount it again. Change
+   `/etc/fstab` or the mount unit to match.
+   Then run `systemctl restart vrtg-agent-setup.service`: it creates the state directory
+   and its `pki/` again, with the right owner and mode.
 4. Provision the machine as a new host: a new Host object **with another name** and a
    new `spec.identity`, a new `host-id`, a new host key and a first enrolment
    ([Enrolment](#enrolment)). With another name no old certificate fits the new
    `host-id`.
-5. Adopt each pool with `--take-over-from-host <old host> --confirm-host-down`
-   ([Storage pools](#storage-pools-development-builds)), then go on with step 10 above.
+5. Adopt each pool, as root ([Storage pools](#storage-pools-development-builds)):
+
+   ```sh
+   /usr/lib/virtrigaud/vrtg-agent pool adopt --name <pool> --purge \
+       --take-over-from-host <old host> --confirm-host-down
+   ```
+
+   Then go on with step 10 above.
 
 #### When the record cannot be used
 
