@@ -37,6 +37,9 @@ limitations under the License.
 //	pool          development builds only: local storage pool administration
 //	              (register, reregister, adopt, ack-fault, status) through the
 //	              running agent's root-only admin socket
+//	store         development builds only: set a quarantined operation store
+//	              aside, whole, on a host that runs no VM, for a fresh one
+//	              under a new enrolment (store set-aside, as the agent's user)
 //	version       print the version
 package main
 
@@ -63,6 +66,8 @@ commands:
   enroll        enrol the host (development builds only): enroll csr, enroll install
   pool          administer local storage pools (development builds only):
                 pool register|reregister|adopt|ack-fault|status
+  store         set a quarantined operation store aside for a fresh one under a
+                new enrolment (development builds only): store set-aside
   version       print the version
 `
 
@@ -92,6 +97,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return enrollCommand(args[1:], log, stdout, stderr)
 	case "pool":
 		return poolCommand(args[1:], stdout, stderr)
+	case "store":
+		return storeCommand(args[1:], log, stdout, stderr)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version.String())
 		return 0
