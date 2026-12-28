@@ -1697,7 +1697,7 @@ Two tests in `internal/agent/opstore` run the store through histories that its u
   to produce (each crash point, each re-key style, the full store, a retirement) did not happen. A
   failure names the seed and the simulated day.
 
-The default run is 24 simulated days per seed (10 with `-short`; `VIRTRIGAUD_AGEING_DAYS`,
+The default run is 24 simulated days per seed (also with `-short`, since fewer days do not reach every event; `VIRTRIGAUD_AGEING_DAYS`,
 `VIRTRIGAUD_AGEING_SEED` and `VIRTRIGAUD_AGEING_LIFECYCLES` change it). `make test-agent-ageing`
 runs 360 days on each seed, then the model with 1,000 events per history.
 

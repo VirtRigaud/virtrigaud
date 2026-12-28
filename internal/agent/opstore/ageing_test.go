@@ -63,7 +63,6 @@ const (
 	ageingSeedEnv           = "VIRTRIGAUD_AGEING_SEED"
 	ageingLifecyclesEnv     = "VIRTRIGAUD_AGEING_LIFECYCLES"
 	ageingDefaultDays       = 24
-	ageingShortDays         = 10
 	ageingLongDays          = 100 // from this many days the re-key gap and the no-mark window are the long ones
 	ageingDefaultLifecycles = 25
 
@@ -116,11 +115,7 @@ func ageingEnvInt(name string, def int) int {
 
 // TestAgeing ages a store through simulated days on each fixed seed.
 func TestAgeing(t *testing.T) {
-	days := ageingDefaultDays
-	if testing.Short() {
-		days = ageingShortDays
-	}
-	days = ageingEnvInt(ageingDaysEnv, days)
+	days := ageingEnvInt(ageingDaysEnv, ageingDefaultDays)
 	lifecycles := ageingEnvInt(ageingLifecyclesEnv, ageingDefaultLifecycles)
 	runs := ageingRuns
 	if v, err := strconv.ParseUint(os.Getenv(ageingSeedEnv), 10, 64); err == nil {
