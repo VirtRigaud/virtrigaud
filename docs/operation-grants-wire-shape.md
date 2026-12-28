@@ -807,7 +807,8 @@ with attestation but without receipts, ledger marks or the ledger gate.
   tombstone an earlier retirement committed), with other identity fields `REFUSED`
   `op_known`; a witness file of the operation, or a VM record naming it busy, without
   its record quarantines the store (`inconsistent_store`, `QUARANTINED`); a store above
-  its size threshold writes nothing (`REFUSED` `store_busy`), as admission; otherwise a
+  its size threshold, or whose filesystem is low on free space or cannot be measured,
+  writes nothing (`REFUSED` `store_busy`), as admission; otherwise a
   `RETIRED` tombstone with reason `never_received` is committed and anchored, the
   attempt mark of the operation's VM and kind is raised to its attempt, and the answer
   is `APPLIED` with `op_state` `RETIRED`. A later delivery of the op_id meets the

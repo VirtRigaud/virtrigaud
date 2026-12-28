@@ -1629,10 +1629,31 @@ step. Do not mount another filesystem inside the state directory's `witness/`.
 - **What is still written.** The steps, witnesses and results of accepted
   operations, recovery, a re-enrolment's freeze and activation, confirmed
   discards, compaction, attestation, the clock floor and quarantine records.
-- **What the manager does.** It treats the refusal as no decision: it asks the
-  host about the `op_id` and sends the same operation again until the host
-  accepts it. Nothing has to be repeated by hand. No Host condition shows this
-  state yet; the manager's log quotes the refusal.
+- **What the manager does.** It treats the refusal as no decision and asks the
+  host about the `op_id`. The host signs that it has no record of it. What
+  follows depends on the [host ledger](operation-grants-manager.md):
+  - with the ledger, the normal case for this agent, the manager asks the host to
+    retire the operation. The host refuses that too while space is low
+    (`store_busy`), and the manager asks again about every 15 seconds. Once space
+    is free, the host retires the operation, the attempt closes `Retired`, and
+    after the retry backoff a new attempt with a new `op_id` does the work;
+  - without the ledger, or for an attempt the ledger does not retire, the manager
+    sends the same `op_id` again until the host accepts it.
+
+  Nothing has to be repeated by hand in either case.
+- **What a VirtualMachine shows.** With the ledger, `Ready=False`, reason
+  `OperationAnswerUnverified`, and a message with "the host refused its retirement
+  (store_busy)". A VM that has been waiting for its deletion for two minutes shows
+  `OperationStillExecuting` instead, although the host runs nothing. `store_busy`
+  has other causes too, so check the free space on the host. No Host condition
+  shows this state yet. The manager's log quotes the refusal of the operation.
+- **Do not force-delete or orphan a VM in this state.** A refused Delete counts as
+  sent, so `virtrigaud.io/force-delete=true` releases the VirtualMachine about 20
+  minutes after that, and `virtrigaud.io/orphan-on-delete=true` at once. The host
+  never took the Delete: the guest keeps running, nobody manages it, and its
+  address claims stay `Orphaned`. The message of `OperationStillExecuting` names
+  both annotations; do not use them here. Free space, and the Delete goes on by
+  itself.
 - **What the host's log says.** One line when the state changes, not one for each
   refusal: an error when space is low or cannot be measured (with the numbers,
   or the error), and a line when new operations are accepted again. The state is
@@ -1651,7 +1672,14 @@ free space only. A user quota is not seen: do not set one on the agent's user.
 This is a check, not a guarantee. Another program that writes to the same
 filesystem can use up the rest at any time, and a write that then fails
 quarantines the store as before. Give the state directory a filesystem of its
-own. This is recommended, not required. At start the agent logs a warning when
+own. This is recommended, not required.
+
+Do not put a storage pool on the state directory's filesystem. Guests write to
+thin disks whenever they want, so one guest that fills its disk could take the
+free space below the limit and block new operations, Deletes included, for every
+VM on the host. The agent does not check this.
+
+At start the agent logs a warning when
 the filesystem is smaller than the store's size threshold plus twice the reserve
 (512 MiB by default), or has fewer inodes than twice the reserve.
 
@@ -1704,6 +1732,11 @@ What holds through it, tested at a reduced threshold with thousands of lifecycle
   host and its VMs keep running as they are. A re-delivery of a finished operation
   is still answered from its tombstone (and one with other identity fields refused
   `OP_ID_CONFLICT`). Compaction never brings a store filled by that evidence below the threshold.
+- Do not force-delete or orphan a VM whose Delete is refused `STORE_FULL`: the
+  refused Delete counts as sent, so a force-delete releases the VirtualMachine about
+  20 minutes later although its guest keeps running, unmanaged, with its address
+  claims `Orphaned`. Once the store has room, the Delete goes on by itself. See
+  [Free space on the state filesystem](#free-space-on-the-state-filesystem).
 - A crash at any step (between the freeze and the activation, after the first
   discard transaction, between discard chunks) resumes at the next start or call:
   every step is idempotent, and a confirmed discard is finished by the next
@@ -1815,7 +1848,7 @@ Two tests in `internal/agent/opstore` run the store through histories that its u
   descriptor of the store file or the anchor log is replaced by `/dev/full`, and a child process
   lowers `RLIMIT_FSIZE` so that an append is cut short. The volume that stays full is run
   with the free space measured as enough and as none, and `TestMaintenanceBelowReserve` runs every
-  operation with no space free, no inode free and a failed measurement: only the acceptance of a
+  operation with too few and with no bytes or inodes free and with a failed measurement: only the acceptance of a
   new operation is refused, without one file call. The cells that cannot exist are listed in
   the test with their reasons, and the test fails when a cell is neither run nor listed, when a
   listed operation stops writing to a target, or when an injected fault never fires. Asserted: a

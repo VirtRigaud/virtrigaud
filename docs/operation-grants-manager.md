@@ -733,7 +733,11 @@ out:
     whose Create still finishes, as a running guest nobody manages. Look at the Host's
     `ComponentsReady` message first.
   - A Delete released early is at the host already, which finishes it. The VM's address
-    claims stay `Orphaned` until a `claim_release`.
+    claims stay `Orphaned` until a `claim_release`. This does not hold for a Delete the
+    host refused because its store is full or its state filesystem is low on space
+    (`STORE_FULL`, `STATE_DISK_LOW`): it counts as delivered too, but the host never took
+    it, so a force-delete leaves the guest running. Free space instead
+    ([Free space on the state filesystem](per-host-agent-development.md#free-space-on-the-state-filesystem)).
 
   After the manager restarts or another replica leads (host-scoped fencing), a force-delete
   is not honoured until the new term has taken the operation over, as long as the host
