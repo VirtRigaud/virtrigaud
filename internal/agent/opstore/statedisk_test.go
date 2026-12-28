@@ -77,8 +77,10 @@ var diskShort = []struct {
 	refusal opstore.Refusal
 	level   opstore.StateDiskLevel
 }{
-	{"bytes", func(d *fakeDisk) { d.free(diskBytes-1, 1<<25) }, opstore.RefusalStateDiskLow, opstore.StateDiskLow},
-	{"inodes", func(d *fakeDisk) { d.free(1<<39, diskInodes-1) }, opstore.RefusalStateDiskLow, opstore.StateDiskLow},
+	{"too few bytes", func(d *fakeDisk) { d.free(diskBytes-1, 1<<25) }, opstore.RefusalStateDiskLow, opstore.StateDiskLow},
+	{"too few inodes", func(d *fakeDisk) { d.free(1<<39, diskInodes-1) }, opstore.RefusalStateDiskLow, opstore.StateDiskLow},
+	{"no bytes", func(d *fakeDisk) { d.free(0, 1<<25) }, opstore.RefusalStateDiskLow, opstore.StateDiskLow},
+	{"no inodes", func(d *fakeDisk) { d.free(1<<39, 0) }, opstore.RefusalStateDiskLow, opstore.StateDiskLow},
 	{"not measured", func(d *fakeDisk) { d.fail(errors.New("statfs: input/output error")) },
 		opstore.RefusalStateDiskUnmeasured, opstore.StateDiskUnmeasured},
 }

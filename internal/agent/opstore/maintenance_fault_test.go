@@ -776,8 +776,8 @@ func (c *fcCase) check(s cellSpec, st *opstore.Store) {
 	}
 }
 
-// TestMaintenanceBelowReserve: with no space free, or the free space not
-// measurable, every maintenance operation of the matrix still does its work,
+// TestMaintenanceBelowReserve: with too few or no bytes or inodes free, or
+// the free space not measurable, every maintenance operation of the matrix still does its work,
 // and only the acceptance of a new operation is refused, without one file
 // call.
 func TestMaintenanceBelowReserve(t *testing.T) {
