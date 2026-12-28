@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/setaside`, `cmd/vrtg-agent/store.go`: `vrtg-agent store set-aside --accept-unreadable-store` also sets a store aside that has no quarantine record, if the disk fails to read it at that moment. All other checks stay. Without the flag the command refuses and names it.
 
 ### Changed
-- `internal/agent/journal/store.go`, `internal/agent/daemon/daemon.go`: a disk that fails to read a file of the store, three times in a row, no longer counts as a damaged store. A store that is quarantined already comes up with its reason. Any other refuses the agent's start (`StoreUnreadable`) and records nothing, so an error that goes away costs nothing.
+- `internal/agent/journal/store.go`, `internal/agent/daemon/daemon.go`: a disk that fails to read a file of the store, three times in a row, no longer counts as a damaged store. A store that is quarantined already comes up with its reason. Any other refuses the agent's start (`StoreUnreadable`) and records nothing, so an error that goes away costs nothing. A store file that cannot be opened for its owner or mode, or for a limit of the unit or the host, refuses the start too (`StoreNotAccessible`). Before, it quarantined a sound host for good.
 - `docs/per-host-agent-development.md`: the start-up order, a new section on damaged pages and disks that fail to read, and what to do when the disk must be replaced.
 
 ### Why

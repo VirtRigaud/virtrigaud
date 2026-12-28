@@ -188,7 +188,7 @@ the host's URI identity and, under the same trust domain,
 |------|--------------|------------|
 | 0 | Host checks (below); the signer is reached and its public key fetched (if the signer is not there yet, the agent waits for it without a time limit, serving nothing (no listener, no store opened), and sends `READY=1` with `STATUS=waiting for the host key signer`, so that a signer that is down for minutes neither holds up the boot (`multi-user.target`) nor `systemctl start`, nor uses up the agent's start rate limit; here "ready" means started and waiting, and every call fails until the signer arrives; `READY=1` follows again, with the trust state, when start-up ends; a stop during the wait exits 0); then the trust configuration and the host identity are loaded, the host certificate must certify the signer's key, and the provisioning marker must name the host. | The start is refused (exit 1) with a reason; nothing on the host changes. |
 | 1 | The store's single-writer lock. Then, before any file of the store is looked at, the record of a [store set-aside](#recovering-a-quarantined-host), if there is one. | A second agent on the same state directory exits. A set-aside that is not finished, or a certificate that is not later than the store that was set aside, refuses the start (reason `StoreSetAside`). |
-| 2 | The pages of the store file are checked before anything is read from it ([Damaged pages](#damaged-pages)). The store opens with full fsync and checks its schema. Every build refuses a store that holds a storage bucket it did not enable, and a store that holds storage records while its executor does not keep them; a development build also checks the executor it was started with against the one the store remembers (see [Storage records](#storage-records-development-builds)). | A store written for a newer agent, or one that holds the buckets of a feature this agent does not enable, refuses the start, naming what it needs. A store that holds storage records, or an operation that is not terminal under another executor, refuses the start (exit 1, reason `ExecutorChanged`). A check that cannot read the store refuses it too (reason `ExecutorUnverified`) and records nothing. A file with damaged pages is quarantined (`journal_corrupt`). A disk that fails to read the store refuses the start (`StoreUnreadable`) and records nothing, unless the store is quarantined already. |
+| 2 | The pages of the store file are checked before anything is read from it ([Damaged pages](#damaged-pages)). The store opens with full fsync and checks its schema. Every build refuses a store that holds a storage bucket it did not enable, and a store that holds storage records while its executor does not keep them; a development build also checks the executor it was started with against the one the store remembers (see [Storage records](#storage-records-development-builds)). | A store written for a newer agent, or one that holds the buckets of a feature this agent does not enable, refuses the start, naming what it needs. A store that holds storage records, or an operation that is not terminal under another executor, refuses the start (exit 1, reason `ExecutorChanged`). A check that cannot read the store refuses it too (reason `ExecutorUnverified`) and records nothing. A file with damaged pages is quarantined (`journal_corrupt`). A disk that fails to read the store refuses the start (`StoreUnreadable`) and records nothing, unless the store is quarantined already. So does a store file that cannot be opened (`StoreNotAccessible`). |
 | 3 | Local continuity checks: chain, anchor log, store marker, quarantine record. | The store is quarantined: every mutation is refused. Reads still answer when the store file can be opened and read, from the parts of it that are not damaged. |
 | 4 | The clock floor record is read from the store and raised in memory from the host's own clocks. Nothing is written. | A missing floor for an enrolled store, or an unreadable one, quarantines the store (`inconsistent_store`); clocks the floor cannot use refuse the start. |
 | 5 | The server starts serving, unattested. Nothing is committed before step 6. A development build then awaits its first attestation by the manager's host ledger (`HostAuthority` `Challenge` and `Attest`, see [Host ledger attestation](#host-ledger-attestation)): it sends `READY=1` with `STATUS=awaiting attestation by the manager; operations are refused until then`, refuses every mutation `UNATTESTED` (cause `awaiting_attestation`), and runs steps 6 to 8 only after the first attestation. The commits before it are those of an enrolment change (step 6 for a store whose active enrolment is not the certificate's), without which no answer could be signed, and from then on the clock floor's own, about once a minute, so the store's position keeps moving while the agent waits; recovery still waits. The first attestation a store ever receives also commits, once its ledger position has passed the checks: the store's attestation record (see [Host ledger attestation](#host-ledger-attestation)) and, when the store has not established continuity yet, steps 6 up to recovery before it. A release build goes on at once. | An attestation that quarantines the store ends the start-up as a quarantine. |
@@ -274,7 +274,13 @@ does not quarantine it. The agent tries each read three times. If the error stay
 - any other store refuses the start (`StoreUnreadable`), and nothing is recorded. If the
   disk reads again at a later start, the store is used.
 
-Look at the kernel log and the disk first (`dmesg`, `smartctl`), then start the agent once
+The same holds for a store file that the agent cannot open at all
+(`StoreNotAccessible`): a wrong owner or mode, for example after a copy by hand, or a
+limit of the unit or the host (open files, memory). The log names the cause. The file must
+belong to the agent's user, mode `0600`. Correct that and start the agent; there is
+nothing to recover, and `--accept-unreadable-store` does not apply.
+
+For `StoreUnreadable`, look at the kernel log and the disk first (`dmesg`, `smartctl`), then start the agent once
 more. If the error stays, the store is lost to this host, although it may have been
 sound: follow [Recovering a quarantined host](#recovering-a-quarantined-host), and in
 step 7 add `--accept-unreadable-store`.
@@ -2115,8 +2121,11 @@ check does not know the file: do not roll the agent back during the recovery.
 #### When the disk must be replaced
 
 The archive and the fresh store lie on the same disk. A disk with one unreadable block
-often gets more: plan to replace it. The best time is before step 7, while the VMs are
-stopped and the agent is too:
+often gets more: plan to replace it. The best time is in step 6, once the agent is
+stopped and **before** you make the new key (step 6.3): `/var/lib/virtrigaud-signer`,
+with the host key, is usually on the same disk. If the new key was made already, it is
+lost with the disk: do step 6 again for a new key and certificate, and open the window
+with `vrtg host rekey`, since the host signs nothing now.
 
 1. Copy what can still be read of `/var/lib/virtrigaud-agent` to other storage, owners
    and modes included, and keep the old disk or an image of it. It is the evidence.
@@ -2128,6 +2137,11 @@ stopped and the agent is too:
    start. Without the old store nothing on the host refuses an older certificate, except
    `pki/start-epoch`: check that the certificate is the one from this re-key. A fresh
    store under the old enrolment is held by the manager (`ledger_store_mismatch`).
+4. `/var/lib/virtrigaud-helper-vmm/vm-uids.json` is usually gone with the disk too, so
+   step 10 has nothing left to move. **Its conditions still hold:** a storage pool on
+   another disk survived, with files that are open to the old VMs' user ids, and a new VM
+   may get one of these. Do not uncordon the Host before every pool is adopted and its
+   trash is empty.
 
 If the state directory was already set aside, copy it whole to the new disk instead,
 archives included, with the agent stopped. This has not been tried on a real disk.
