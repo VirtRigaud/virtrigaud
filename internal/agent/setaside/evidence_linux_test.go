@@ -239,6 +239,19 @@ func TestSetAsideNotesARestoredStore(t *testing.T) {
 	}
 }
 
+// TestSetAsideNotesAnUnrecordedReason: an empty quarantine file does not say why
+// the store was lost, so it may be a restored one.
+func TestSetAsideNotesAnUnrecordedReason(t *testing.T) {
+	e := newEnv(t)
+	must(t, os.WriteFile(filepath.Join(e.dir, journal.QuarantineFile), nil, 0o600))
+	e.o.DryRun = true
+	res, err := Run(e.o)
+	must(t, err)
+	if res.Reason != string(journal.LostIOError) || !slices.Contains(res.Notes, restoredNote) {
+		t.Errorf("reason %q, notes %q", res.Reason, res.Notes)
+	}
+}
+
 // TestSetAsideUnreadableStore: a store without a quarantine record that the
 // disk fails to read is set aside only when that is asked for, with every other
 // check, and without reading it. The flag is worth nothing for a store that

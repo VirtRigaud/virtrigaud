@@ -265,8 +265,8 @@ type Store struct {
 	faultPending atomic.Bool
 	// lossDetail is what Open found, for the quarantine event.
 	lossDetail string
-	// lossUnnamed is set during Open while lost stands in for a reason that
-	// was never recorded (applyUnnamedQuarantine).
+	// lossUnnamed is set while lost stands in for a reason that was never
+	// recorded (applyUnnamedQuarantine). It stays set until a reason is found.
 	lossUnnamed bool
 
 	storeID [16]byte
@@ -439,12 +439,20 @@ func (s *Store) recordOpenLoss() {
 	if guard.Off(guard.QuarantineRewrite) && s.had.any() {
 		return
 	}
-	reason, unnamed := s.lost, s.lossUnnamed
-	s.lossUnnamed = false
+	reason := s.lost
 	var errs []error
-	persist := !guard.Off(guard.QuarantinePersist)
+	// A stand-in is never recorded: the next start would take it for the reason,
+	// and could write into a store that must stay as it is. The empty quarantine
+	// file is the record. It is made durable, and every start looks for the
+	// reason again.
+	persist := !guard.Off(guard.QuarantinePersist) && !s.lossUnnamed
+	if s.lossUnnamed {
+		if err := s.fsys.SyncDir(s.opts.Dir); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if persist && !s.had.file {
-		if err := WriteFileDurable(s.fsys, s.opts.Dir, s.path(QuarantineFile), []byte(reason)); err != nil {
+		if err := s.writeQuarantineFile(reason); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -453,7 +461,7 @@ func (s *Store) recordOpenLoss() {
 			errs = append(errs, err)
 		}
 	}
-	if persist && !s.had.store && s.db != nil && !s.readOnly && storeWriteSafe(reason) && !unnamed {
+	if persist && !s.had.store && s.db != nil && !s.readOnly && storeWriteSafe(reason) {
 		if err := s.writeStoreQuarantine(reason, "recorded when the store was opened"); err != nil {
 			errs = append(errs, err)
 		}
@@ -468,6 +476,18 @@ func (s *Store) recordOpenLoss() {
 		}
 		s.opts.Events(Event{Kind: EventQuarantine, Reason: reason, Seq: s.seq, Detail: d})
 	}
+}
+
+// writeQuarantineFile writes the quarantine marker file. A write that fails, on
+// a full disk for example, normally leaves the file empty, which still keeps
+// the quarantine (readQuarantineFile), so its directory entry is made durable
+// all the same, as far as the disk allows.
+func (s *Store) writeQuarantineFile(reason LostReason) error {
+	err := WriteFileDurable(s.fsys, s.opts.Dir, s.path(QuarantineFile), []byte(reason))
+	if err != nil {
+		_ = s.fsys.SyncDir(s.opts.Dir)
+	}
+	return err
 }
 
 // recordOpenLossSafe is recordOpenLoss on the panic path of Open.
@@ -1365,7 +1385,8 @@ func (s *Store) readMeta() (meta *journalpb.StoreMeta, pos Position, q *journalp
 // applyQuarantineFile applies the quarantine marker file to the state. It
 // reports whether the file is there without a reason (readQuarantineFile): the
 // caller then looks at the anchor log for one and calls applyUnnamedQuarantine.
-// Such a file counts as missing (had.file), so that it is written again.
+// Such a file counts as missing (had.file), so that it is written again once
+// the reason is known.
 func (s *Store) applyQuarantineFile() (unnamed bool) {
 	q, ok := s.readQuarantineFile()
 	if !ok {
@@ -1383,7 +1404,7 @@ func (s *Store) applyQuarantineFile() (unnamed bool) {
 // (unnamed) when the anchor log named none either. The write of the file did
 // not complete, which is an io_error, but the loss that was to be recorded may
 // have been another: a reason that the rest of the open finds replaces this
-// one, and nothing is written into the store for it (recordOpenLoss).
+// one, and it is not recorded (recordOpenLoss).
 func (s *Store) applyUnnamedQuarantine(unnamed bool) {
 	if unnamed && s.state != StateLost {
 		s.setLost(LostIOError)
@@ -1779,14 +1800,19 @@ func (s *Store) Quarantine(reason LostReason, detail string) {
 
 func (s *Store) quarantineLocked(reason LostReason, detail string) {
 	ioFailure := reason == LostIOError
-	if s.state == StateLost && s.lost != reason {
+	// What a store with an unnamed loss turns out to have now need not be why
+	// it was lost, so nothing is written into it, now or at the next open: only
+	// a reason that forbids that too (storeWriteSafe) replaces the stand-in.
+	wasUnnamed := s.lossUnnamed
+	unnamed := wasUnnamed && storeWriteSafe(reason)
+	if s.state == StateLost && s.lost != reason && (!wasUnnamed || unnamed) {
 		reason = s.lost
 	}
-	s.state, s.lost = StateLost, reason
+	s.state, s.lost, s.lossUnnamed = StateLost, reason, unnamed
 	var errs []error
-	if !guard.Off(guard.QuarantinePersist) {
+	if !guard.Off(guard.QuarantinePersist) && !unnamed {
 		fileFailed, anchorFailed := false, s.anchor == nil
-		if err := WriteFileDurable(s.fsys, s.opts.Dir, s.path(QuarantineFile), []byte(reason)); err != nil {
+		if err := s.writeQuarantineFile(reason); err != nil {
 			errs = append(errs, err)
 			fileFailed = true
 		}
@@ -1799,7 +1825,7 @@ func (s *Store) quarantineLocked(reason LostReason, detail string) {
 		// The same policy as at open: no write into a store kept as evidence,
 		// unless neither the marker file nor the anchor log took the record:
 		// then the store record is the only one that can keep the loss.
-		if s.db != nil && !s.readOnly && reason != LostIOError && (storeWriteSafe(reason) || fileFailed && anchorFailed) {
+		if s.db != nil && !s.readOnly && !wasUnnamed && reason != LostIOError && (storeWriteSafe(reason) || fileFailed && anchorFailed) {
 			if err := s.writeStoreQuarantine(reason, detail); err != nil {
 				errs = append(errs, err)
 			}

@@ -53,8 +53,9 @@ func inspectReason(t *testing.T, e *env) journal.LostReason {
 }
 
 // A full disk lets the quarantine file be created and fails its write. The
-// empty file keeps the store quarantined after the restart, with the reason of
-// the loss and not as a corrupt store, and the file is written again.
+// empty file keeps the store quarantined, not as a corrupt store, over any
+// number of restarts and a power cut. The stand-in for the reason is never
+// recorded, and nothing is written into the store.
 func TestUnnamedQuarantine_FullDiskKeepsTheReason(t *testing.T) {
 	e := newEnv(t)
 	s := e.ready()
@@ -63,19 +64,77 @@ func TestUnnamedQuarantine_FullDiskKeepsTheReason(t *testing.T) {
 		e.mem.Inject(journaltest.Fault{Op: journaltest.OpWrite, Match: journaltest.HasSuffix(f), Err: syscall.ENOSPC})
 	}
 	s.Quarantine(journal.LostIOError, "test")
-	require.NoError(t, s.Close())
+	e.powerCut(s)
 	require.Zero(t, e.mem.Pending(), "a fault did not fire")
 	require.Empty(t, quarantineFile(t, e))
 	require.False(t, hasAnchorRecord(t, e))
 
 	assert.Equal(t, journal.LostIOError, inspectReason(t, e))
+	for range 3 {
+		s = e.open()
+		wantLost(t, s, journal.LostIOError)
+		require.NoError(t, s.Close())
+		assert.Empty(t, quarantineFile(t, e), "the stand-in was recorded")
+		assert.False(t, hasAnchorRecord(t, e), "the stand-in was recorded")
+		assert.False(t, hasStoreRecord(t, e), "written into a store whose loss is not known")
+	}
+}
+
+// A loss found later in a store whose quarantine names no reason never leads to
+// a write into the store, then or at the next start. It names the quarantine
+// only when it forbids such a write itself.
+func TestUnnamedQuarantine_LaterLoss(t *testing.T) {
+	for later, want := range map[journal.LostReason]journal.LostReason{
+		journal.LostJournalCorrupt:  journal.LostJournalCorrupt,
+		journal.LostUnknownOpTrace:  journal.LostIOError,
+		journal.LostAdminQuarantine: journal.LostIOError,
+		journal.LostIOError:         journal.LostIOError,
+	} {
+		t.Run(string(later), func(t *testing.T) { laterLoss(t, later, want) })
+	}
+}
+
+func laterLoss(t *testing.T, later, want journal.LostReason) {
+	e := newEnv(t)
+	s := e.ready()
+	put(t, s, "a", "1")
+	require.NoError(t, s.Close())
+	e.mem.Put(filepath.Join(e.dir, journal.QuarantineFile), nil)
 	s = e.open()
 	wantLost(t, s, journal.LostIOError)
+	s.Quarantine(later, "test")
+	for range 3 {
+		wantLost(t, s, want)
+		require.NoError(t, s.Close())
+		assert.False(t, hasStoreRecord(t, e))
+		s = e.open()
+	}
+}
+
+// One start on which the disk fails to read the anchor log does not replace the
+// reason the anchor log names.
+func TestUnnamedQuarantine_UnreadableAnchorKeepsItsReason(t *testing.T) {
+	dir := journaltest.FastTempDir(t)
+	disk, name := &journaltest.FailingDisk{}, journal.AnchorFile
+	open := func() *journal.Store {
+		s, err := journal.Open(t.Context(), journal.Options{Dir: dir, Buckets: []string{testBucket}, FS: disk})
+		require.NoError(t, err)
+		return s
+	}
+	s := open()
+	require.NoError(t, s.EstablishContinuity(t.Context()))
+	s.Quarantine(journal.LostRolledBack, "test")
 	require.NoError(t, s.Close())
-	assert.Equal(t, string(journal.LostIOError), quarantineFile(t, e))
-	assert.True(t, hasAnchorRecord(t, e))
-	assert.False(t, hasStoreRecord(t, e), "written into a store whose loss is not known")
-	wantLost(t, e.open(), journal.LostIOError)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, journal.QuarantineFile), nil, 0o600))
+
+	disk.File.Store(&name)
+	s = open()
+	wantLost(t, s, journal.LostIOError)
+	require.NoError(t, s.Close())
+	disk.File.Store(nil)
+	s = open()
+	wantLost(t, s, journal.LostRolledBack)
+	require.NoError(t, s.Close())
 }
 
 // The anchor log's reason is used when the quarantine file is empty.

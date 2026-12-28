@@ -131,7 +131,7 @@ func Run(o Options) (Result, error) {
 	if o.AcceptUnreadable && res.Reason != ReasonUnreadable {
 		res.Notes = append(res.Notes, UnreadableFlag+" changed nothing: it is only for a store without a quarantine record that the disk fails to read")
 	}
-	if mayBeRestored(journal.LostReason(res.Reason)) {
+	if st.ReasonUnrecorded || mayBeRestored(journal.LostReason(res.Reason)) {
 		res.Notes = append(res.Notes, restoredNote)
 	}
 	check("the new certificate is of a later enrolment", fmt.Sprintf("enrolment %x, start epoch %d; the last one before: %d",

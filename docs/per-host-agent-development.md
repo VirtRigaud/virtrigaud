@@ -214,11 +214,13 @@ normally holds the reason too, and the next start writes the file again.
 
 On a full disk the `quarantine` file is usually created and stays empty, because only
 its content needs space. An empty file is enough: the store stays quarantined after a
-restart. The reason is then taken from the anchor log or from the store's own record,
-or is what the start-up checks find, and otherwise `io_error`; the file is written again
-once there is space. Only a quarantine of which nothing at all could be recorded (the
-file could not even be created, and the anchor log took no record) does not survive a
-restart: the store's checks then decide again, and a store that passes them is used.
+restart. Each start then takes the reason from the anchor log or from the store's own
+record, or it is what the start-up checks find, and it is recorded. If none of them
+names one, the agent shows `io_error`, records nothing and leaves the file empty. Only a
+quarantine of which nothing at all reached the disk does not survive: the file could
+not even be created, or the host lost power before it was durable, and the anchor log
+took no record. The store's checks then decide again, and a store that passes them is
+used.
 
 **After a failed write in a running agent** (`io_error`) the store is closed, and
 nothing is read from it until the agent is restarted. Until then:

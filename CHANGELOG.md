@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Fixed
-- `internal/agent/journal/store.go`, `internal/agent/journal/offline.go`: an empty `quarantine` file, which a full disk leaves behind, no longer turns the reason into `journal_corrupt`. The store stays quarantined. The reason comes from the anchor log, the store's own record or the start-up checks, and is `io_error` otherwise. The file is written again once there is space, and nothing is written into the store file while the reason is not known.
+- `internal/agent/journal/store.go`, `internal/agent/journal/offline.go`: an empty `quarantine` file, which a full disk leaves behind, no longer turns the reason into `journal_corrupt`. The store stays quarantined. The reason comes from the anchor log, the store's own record or the start-up checks, and is then recorded. Without any of them the host shows `io_error`; that is not recorded, and nothing is written into the store file. The empty file is made durable, as far as the disk allows.
+- `internal/agent/setaside/run_linux.go`: `vrtg-agent store set-aside` also says that the store may be a restored copy when no reason was recorded.
 - `internal/agent/server/reads.go`: while the operation store is quarantined, `Describe` and `TaskStatus` that cannot read it are still refused `Unavailable`, now with the reason `QUARANTINED`. Before, the Provider counted these answers as a host that cannot be reached: after five of them its breaker also held back the host's signed answer, and the Host showed `ProviderUnavailable` for more than a minute instead of the quarantine. The manager counted them toward its breaker for the whole Provider, so one such host could also hold back calls for the others.
 
 ### Changed
