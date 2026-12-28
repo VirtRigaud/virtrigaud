@@ -21,7 +21,10 @@ make target builds `vrtg-agent` (a test in `cmd/vrtg-agent` checks the
 release workflow, the CI workflow and the `Makefile`).
 `hack/build-dev-preview.sh` builds it, with the other development-build
 programs of a technology preview, on your own machine and publishes nothing
-(see [Releasing: prereleases](../RELEASING.md#prereleases)); the same commit
+(see [Releasing: prereleases](../RELEASING.md#prereleases)); a separate
+workflow can build, sign and publish them for a listed prerelease, but it has
+never run and lists no tag (see
+[Development preview files](dev-preview-artefacts.md)); the same commit
 gives the same bytes in any directory, and `--compare` checks two builds. The Provider that
 routes to it, also for development builds only, is described in
 [`clustered-agent-provider-development.md`](clustered-agent-provider-development.md).
@@ -7545,8 +7548,11 @@ that runs `vrtg-agent boot-start` with a preserved runtime directory. The CI lin
 `hack/build-host-bundle.sh` builds one tarball of the agent's host components,
 on your own machine, and with `--sysext` also the same files as a
 [system extension image](#the-system-extension-image). It is a development
-build, not for production use. Nothing publishes it, and CI builds it only to
-check it.
+build, not for production use. The script publishes nothing, and CI builds it
+only to check it. The workflow `release-dev.yml` can attach it, unsigned inside
+and without the upstream files, to a listed prerelease; it has never run, and
+no tag is listed. See [Development preview files](dev-preview-artefacts.md)
+for how a user verifies, installs and removes such a file.
 
 ```bash
 # in a clean checkout of the commit

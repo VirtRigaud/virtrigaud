@@ -205,9 +205,11 @@ The development builds of a technology preview (built with
 helper build) are not release artefacts, and nothing above changes for the
 release. They have their own attribution, which covers both the Go code
 compiled into them and the components of the per-host agent's host bundle
-that are not Go modules. No workflow publishes development artefacts yet;
-the attribution is generated and checked so that it exists before any of them
-is distributed.
+that are not Go modules. A workflow
+([`release-dev.yml`](../.github/workflows/release-dev.yml)) can publish them
+for a listed prerelease, with this attribution, but it has never run and no
+tag is listed, so nothing is distributed yet. How a user checks the files is in
+[Development preview files](dev-preview-artefacts.md).
 
 ### Development components
 
@@ -235,9 +237,9 @@ No make target runs these: the Makefile never builds a development program.
 [host bundle](per-host-agent-development.md#host-bundle-development-builds)
 ships them under `/usr/share/doc/virtrigaud-host-dev/`, and its verifier
 requires them to be what the source tree generates and to cover every program,
-Go module and upstream file in the bundle. A development pipeline, which does
-not exist yet, is meant to publish them as `THIRD_PARTY_NOTICES-dev` and
-`third-party-components-dev.json`.
+Go module and upstream file in the bundle. The development workflow publishes
+them as `THIRD_PARTY_NOTICES-dev`, `third-party-components-dev.json` and
+`LICENSE-dev`.
 
 Go modules of the development builds go through the same review record
 (`licenses.json`) as the release ones. `make verify-notices` runs go-licenses
@@ -254,8 +256,10 @@ programs itself.
 [`packaging/dev-images/`](../packaging/dev-images) holds one Dockerfile per
 development image: the manager and the Cloud Hypervisor Provider, for
 `linux/amd64`. They are **not for production use** and are not release
-artefacts. Nothing publishes them: CI builds them on its runner, checks them
-and deletes them.
+artefacts. CI builds them on its runner, checks them and deletes them. Only
+the development workflow (`release-dev.yml`) can push them, to
+`ghcr.io/virtrigaud/virtrigaud-dev/`, for a listed prerelease; it has never
+run.
 
 A development image is the prebuilt program and its three attribution files in
 `/usr/share/licenses/virtrigaud/` (the ones of `manager-dev` or

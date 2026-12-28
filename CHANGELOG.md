@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 08:43] - User guide for the development preview files
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `docs/dev-preview-artefacts.md`: how to verify (cosign, `checksums-dev.txt`, provenance, the two images), rebuild, install, upgrade and remove the development files of a prerelease, what they leave out (qemu-img; the upstream Cloud Hypervisor binary and firmware, which you fetch), and their limits. It says that the workflow has never run, that no tag is listed, and that v0.5.0-beta.1 is source-only and has none of these files. It lists the commands that were run and those that were not.
+
+### Changed
+- `RELEASING.md`: names how the images are signed and where their provenance comes from, and links the guide.
+- `docs/per-host-agent-development.md`, `docs/licensing.md`: replace "nothing publishes it" and "the pipeline does not exist yet" with what the workflow does and that it has never run.
+- `packaging/dev-images/manager.Dockerfile`, `packaging/dev-images/provider-cloudhypervisor.Dockerfile`: comments only; they said that nothing publishes the image.
+- `docs/README.md`: index entry for the guide.
+- `packaging/host-bundle/README`: points to the signed list of checksums for a downloaded bundle.
+
+### Why
+Files made by the new workflow would have no instructions for the person who downloads them, and several documents still said that no such workflow existed.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-28 04:20] - Workflow for development artefacts, rehearsal by default (development builds)
 **Author:** @wrkode (William Rizzo)
 

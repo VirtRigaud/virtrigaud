@@ -155,7 +155,8 @@ Release builds never include development-build programs (the `virtrigaud_dev`
 build tag). A technology preview that needs them is built by its users from
 the tag with `hack/build-dev-preview.sh`, or published by a separate workflow
 (see [Development artefacts](#development-artefacts)), which has published
-nothing yet. `hack/release-dev-artefacts.txt` is the list of prerelease tags
+nothing yet and has never run. The guide for users of its files is
+[Development preview files](docs/dev-preview-artefacts.md). `hack/release-dev-artefacts.txt` is the list of prerelease tags
 that workflow accepts; it lists no tag. `hack/release-tag.sh classify-dev`
 refuses a stable tag, a tag that is not listed and a tag that is also
 source-only, and the release workflow never reads the list. The `internal/devgate` tests check that no
@@ -223,6 +224,12 @@ slsaprovenance1 --bundle provenance-dev.sigstore.json`, both with
 `--certificate-identity` and `--certificate-oidc-issuer`. The provenance of the
 files is a statement this workflow writes and signs itself: it is not SLSA
 Build L3, and `slsa-verifier` does not accept it.
+
+The two images are signed by digest with the same identity, and carry an SPDX
+SBOM attestation signed with it. Their provenance is made by the SLSA container
+generator (`generator_container_slsa3.yml` v2.1.0), so `slsa-verifier
+verify-image` checks it. The commands, for a user, are in
+[Development preview files](docs/dev-preview-artefacts.md#verify).
 
 The workflow never deletes or replaces anything, so a publishing run that fails
 part-way is finished by hand:
