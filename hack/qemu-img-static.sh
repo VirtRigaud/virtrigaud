@@ -208,7 +208,7 @@ HDRS="${WORK}/headers"
 # map renames the build directory in the file names the compiler writes
 # (__FILE__). It does not touch strings a build system defines: GLib compiles
 # its --prefix in, so build_glib configures a neutral one. path_check fails
-# the build if a path remains.
+# the build if it finds a path that remains.
 musl_cflags() {
 	# musl has no fortified headers, so no _FORTIFY_SOURCE: it would add
 	# nothing.
@@ -340,7 +340,9 @@ artefact_check() {
 # path_check <file>: fails if the file contains the build directory's or the
 # checkout's path. A checkout directly below / (/src, say) is looked for only
 # as part of the build directory's path: its own name is too short to tell
-# from the end of another path.
+# from the end of another path. Only whole strings are found: a constant that
+# the compiler splits over several instructions is missed, and only a
+# comparison of two builds shows that.
 path_check() {
 	local p rc paths=("${WORK}")
 	if [[ "${REPO_ROOT}" == /*/* ]]; then paths+=("${REPO_ROOT}"); fi
