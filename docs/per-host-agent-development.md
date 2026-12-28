@@ -6311,12 +6311,13 @@ checkout.
 Each build stage is skipped when its stamp is current; a stamp is a digest of
 the pins, the toolchain and build paths, the stage's code and the previous
 stamp, and does not re-hash the stage's outputs (remove `bin/qemu-img-build`
-to rebuild from scratch). The sources are pinned, the host tools are not (`g++`, `python3`,
-`make`, `ar`, `pkg-config` and so on), so two hosts with different tools may
-produce different binaries; CI builds from scratch. Two builds from scratch of
-the same commit on the same host, in directories with paths of
-different length, were byte-identical. That was a comparison by hand: CI checks that no build path is
-in the binary, but does not build it twice.
+to rebuild from scratch). The sources are pinned, the host tools are not
+(`g++`, `python3`, `make`, `ar`, `pkg-config` and so on), so two hosts with
+different tools may produce different binaries; CI builds from scratch. Two
+builds from scratch of the same commit on the same host, in directories with
+paths of different length, were byte-identical. That was a comparison by
+hand: CI checks that no build path is in the binary, but does not build it
+twice.
 
 ```bash
 make build-qemu-img    # bin/qemu-img/10.1.0/qemu-img and qemu-img.json
