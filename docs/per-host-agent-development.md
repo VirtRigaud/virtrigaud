@@ -216,7 +216,9 @@ On a full disk the `quarantine` file is usually created and stays empty, because
 its content needs space. An empty file is enough: the store stays quarantined after a
 restart. Each start then takes the reason from the anchor log or from the store's own
 record, or it is what the start-up checks find, and it is recorded. If none of them
-names one, the agent shows `io_error`, records nothing and leaves the file empty. Only a
+names one, the agent shows `io_error`, records nothing and leaves the file empty. The
+empty file is then the only record: **do not remove it as if it were debris, that lifts
+the quarantine** of a store that nobody has shown to be sound. Only a
 quarantine of which nothing at all reached the disk does not survive: the file could
 not even be created, or the host lost power before it was durable, and the anchor log
 took no record. The store's checks then decide again, and a store that passes them is

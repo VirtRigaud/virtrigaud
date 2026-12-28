@@ -268,6 +268,10 @@ type Store struct {
 	// lossUnnamed is set while lost stands in for a reason that was never
 	// recorded (applyUnnamedQuarantine). It stays set until a reason is found.
 	lossUnnamed bool
+	// evidenceOnly is set for good once lossUnnamed was: whatever reason is
+	// found later need not be why the store was lost, so no quarantine record
+	// is written into it.
+	evidenceOnly bool
 
 	storeID [16]byte
 	seq     uint64
@@ -461,7 +465,7 @@ func (s *Store) recordOpenLoss() {
 			errs = append(errs, err)
 		}
 	}
-	if persist && !s.had.store && s.db != nil && !s.readOnly && storeWriteSafe(reason) {
+	if persist && !s.had.store && s.db != nil && !s.readOnly && !s.evidenceOnly && storeWriteSafe(reason) {
 		if err := s.writeStoreQuarantine(reason, "recorded when the store was opened"); err != nil {
 			errs = append(errs, err)
 		}
@@ -1385,55 +1389,57 @@ func (s *Store) readMeta() (meta *journalpb.StoreMeta, pos Position, q *journalp
 // applyQuarantineFile applies the quarantine marker file to the state. It
 // reports whether the file is there without a reason (readQuarantineFile): the
 // caller then looks at the anchor log for one and calls applyUnnamedQuarantine.
-// Such a file counts as missing (had.file), so that it is written again once
-// the reason is known.
+// An empty file counts as missing (had.file), so that it is written again once
+// the reason is known; one that cannot be read now is left alone.
 func (s *Store) applyQuarantineFile() (unnamed bool) {
-	q, ok := s.readQuarantineFile()
+	q, ok, err := s.readQuarantineFile()
 	if !ok {
 		return false
 	}
+	s.had.file = q != "" || err != nil
 	if q == "" {
 		return true
 	}
 	s.setLost(q)
-	s.had.file = true
 	return false
 }
 
 // applyUnnamedQuarantine keeps a store lost whose marker file names no reason
 // (unnamed) when the anchor log named none either. The write of the file did
-// not complete, which is an io_error, but the loss that was to be recorded may
+// not complete, or it cannot be read, which is an io_error, but the loss that was to be recorded may
 // have been another: a reason that the rest of the open finds replaces this
 // one, and it is not recorded (recordOpenLoss).
 func (s *Store) applyUnnamedQuarantine(unnamed bool) {
 	if unnamed && s.state != StateLost {
 		s.setLost(LostIOError)
-		s.lossUnnamed = true
-		s.lossDetail = "the quarantine file is empty: its write did not complete"
+		s.lossUnnamed, s.evidenceOnly = true, true
+		s.lossDetail = "the quarantine file is empty or cannot be read, and no other record names the reason"
 	}
 }
 
-// readQuarantineFile returns the reason of the quarantine marker file. The
-// reason is empty when the file is: a full disk lets the file be created and
-// then fails its write, and a power loss can leave the same. The store is
-// quarantined all the same, only the reason is not in this file.
-func (s *Store) readQuarantineFile() (LostReason, bool) {
+// readQuarantineFile returns the reason of the quarantine marker file, and
+// whether the store is quarantined by it. The reason is empty when the file is:
+// a full disk lets the file be created and then fails its write, and a power
+// loss can leave the same. It is empty with an error when the file cannot be
+// read. The store is quarantined all the same, only the reason is not known
+// from this file.
+func (s *Store) readQuarantineFile() (LostReason, bool, error) {
 	ok, err := s.fsys.Exists(s.path(QuarantineFile))
 	if err != nil {
-		return LostIOError, true
+		return "", true, err
 	}
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	b, err := s.fsys.ReadFile(s.path(QuarantineFile))
 	if err != nil {
-		return LostIOError, true
+		return "", true, err
 	}
 	text := strings.TrimSpace(string(b))
 	if text == "" {
-		return "", true
+		return "", true, nil
 	}
-	return parseReason(text), true
+	return parseReason(text), true, nil
 }
 
 // setLost moves the store to StateLost. The first reason wins, except over the
@@ -1800,12 +1806,11 @@ func (s *Store) Quarantine(reason LostReason, detail string) {
 
 func (s *Store) quarantineLocked(reason LostReason, detail string) {
 	ioFailure := reason == LostIOError
-	// What a store with an unnamed loss turns out to have now need not be why
-	// it was lost, so nothing is written into it, now or at the next open: only
-	// a reason that forbids that too (storeWriteSafe) replaces the stand-in.
-	wasUnnamed := s.lossUnnamed
-	unnamed := wasUnnamed && storeWriteSafe(reason)
-	if s.state == StateLost && s.lost != reason && (!wasUnnamed || unnamed) {
+	// Nothing is written into a store whose loss began unnamed (evidenceOnly),
+	// now or at the next open, which no longer knows that: only a reason that
+	// forbids the write too (storeWriteSafe) replaces the stand-in.
+	unnamed := s.lossUnnamed && storeWriteSafe(reason)
+	if s.state == StateLost && s.lost != reason && (!s.lossUnnamed || unnamed) {
 		reason = s.lost
 	}
 	s.state, s.lost, s.lossUnnamed = StateLost, reason, unnamed
@@ -1825,7 +1830,7 @@ func (s *Store) quarantineLocked(reason LostReason, detail string) {
 		// The same policy as at open: no write into a store kept as evidence,
 		// unless neither the marker file nor the anchor log took the record:
 		// then the store record is the only one that can keep the loss.
-		if s.db != nil && !s.readOnly && !wasUnnamed && reason != LostIOError && (storeWriteSafe(reason) || fileFailed && anchorFailed) {
+		if s.db != nil && !s.readOnly && !s.evidenceOnly && reason != LostIOError && (storeWriteSafe(reason) || fileFailed && anchorFailed) {
 			if err := s.writeStoreQuarantine(reason, detail); err != nil {
 				errs = append(errs, err)
 			}
