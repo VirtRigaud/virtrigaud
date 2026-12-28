@@ -39,7 +39,8 @@ var errUnacknowledgedRead = errors.New("journal: the read saw a commit that was 
 // commit is acknowledged (database and anchor log both durable), and never
 // from a database whose commit failed. Guarded by Store.mu.
 type lastAck struct {
-	// valid is set for a store whose open found no loss.
+	// valid is set once there is something to remember: at an open that found
+	// no loss, or at the next acknowledged commit.
 	valid bool
 	// pos is the last acknowledged position.
 	pos Position
@@ -53,7 +54,7 @@ type lastAck struct {
 // push records the head of the next acknowledged commit, pos, and forgets
 // heads beyond rememberedHeads (in blocks, so that a commit rarely copies).
 func (l *lastAck) push(pos Position, summary any) {
-	l.pos, l.summary = pos, summary
+	l.valid, l.pos, l.summary = true, pos, summary
 	if len(l.heads) == 0 {
 		l.firstHead = pos.Seq
 	}
@@ -78,14 +79,22 @@ func (s *Store) summarise(btx *bolt.Tx) any {
 	return v
 }
 
+// rememberNothing leaves nothing to remember, and lets every read through: a
+// store lost at open commits nothing that a read could see too early.
+func (s *Store) rememberNothing() {
+	s.acked.Store(math.MaxUint64)
+	s.last = lastAck{}
+}
+
 // rememberOpened starts what the store remembers from the position Open
 // verified, with the newest heads the chain still holds. A store that open
-// found lost remembers nothing, and commits nothing its reads could see too
-// early.
-func (s *Store) rememberOpened() error {
+// found lost remembers nothing. Nor does one whose heads cannot be read now: it
+// is used as it is, and remembers from its next acknowledged commit on. A panic
+// in bbolt is Open's to handle.
+func (s *Store) rememberOpened() {
 	if s.state == StateLost || s.db == nil {
-		s.acked.Store(math.MaxUint64)
-		return nil
+		s.rememberNothing()
+		return
 	}
 	s.acked.Store(s.seq)
 	l := lastAck{valid: true, pos: Position{StoreID: s.storeID, Seq: s.seq, Head: s.head}, firstHead: s.seq}
@@ -105,10 +114,9 @@ func (s *Store) rememberOpened() error {
 		}
 		return nil
 	}); err != nil {
-		return err
+		return
 	}
 	s.last = l
-	return nil
 }
 
 // settleRead returns once every commit up to seq, the position a read saw,

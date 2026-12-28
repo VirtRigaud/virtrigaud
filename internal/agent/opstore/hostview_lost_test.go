@@ -18,6 +18,8 @@ package opstore_test
 
 import (
 	"errors"
+	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
@@ -122,5 +124,34 @@ func TestAnswerHostView_LostAtOpen(t *testing.T) {
 	}
 	if v.Position.Seq < lost.Position.Seq || string(v.ContinuityHead) != string(lost.Position.Head[:]) {
 		t.Fatalf("reopened at %+v, answered before %+v", v.Position, lost.Position)
+	}
+}
+
+// TestAnswerHostView_DamagedAtOpen: a store with one damaged page is
+// quarantined at open and still answers about the host.
+func TestAnswerHostView_DamagedAtOpen(t *testing.T) {
+	h := newHarness(t)
+	h.fresh()
+	for i := 0; i < 40; i++ {
+		h.do(h.req(fmt.Sprintf("vm-%02d", i), rid(), kCreate, 1))
+	}
+	want, err := h.s.HostView(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.s.Close()
+	journaltest.ZeroLeafPage(t, filepath.Join(h.dir, journal.StoreFile), "vms")
+	h.s = h.open()
+	if st, r := h.s.Journal().State(); st != journal.StateLost || r != journal.LostJournalCorrupt {
+		t.Fatalf("state %v (%s)", st, r)
+	}
+	for name, read := range map[string]func() (opstore.HostView, error){
+		"HostView":       func() (opstore.HostView, error) { return h.s.HostView(t.Context(), 1) },
+		"AnswerHostView": func() (opstore.HostView, error) { return h.s.AnswerHostView(t.Context(), 1) },
+	} {
+		v, err := read()
+		if err != nil || v.Position != want.Position || v.Lost != "" || len(v.ContinuityHead) != 32 {
+			t.Errorf("%s of a store damaged on one page: %+v, %v", name, v, err)
+		}
 	}
 }

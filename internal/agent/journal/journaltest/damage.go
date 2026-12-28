@@ -1,0 +1,69 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package journaltest
+
+import (
+	"encoding/binary"
+	"os"
+	"testing"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// Layout of a bbolt page: a header of 16 bytes (flags at 8), then, on a branch
+// page, elements of 16 bytes with the child's page at 8.
+const (
+	pageHeaderSize  = 16
+	pageFlagsOffset = 8
+	branchPageFlag  = 0x01
+	branchElemChild = 8
+)
+
+// ZeroLeafPage overwrites the first leaf page of bucket, in the closed store
+// file at path, with zeros. The file still opens, and bbolt panics when it reads
+// the page. The bucket must be too large to be stored inline in its parent.
+func ZeroLeafPage(t testing.TB, path, bucket string) {
+	t.Helper()
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root uint64
+	size := uint64(db.Info().PageSize) // #nosec G115 -- a page size is positive
+	err = db.View(func(tx *bolt.Tx) error {
+		root = uint64(tx.Bucket([]byte(bucket)).Root())
+		return nil
+	})
+	if cerr := db.Close(); err != nil || cerr != nil {
+		t.Fatal(err, cerr)
+	}
+	if root == 0 {
+		t.Fatalf("bucket %s has no page of its own: write more records", bucket)
+	}
+	raw, err := os.ReadFile(path) // #nosec G304 -- a test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := root // the only page of a small bucket
+	for binary.LittleEndian.Uint16(raw[page*size+pageFlagsOffset:])&branchPageFlag != 0 {
+		page = binary.LittleEndian.Uint64(raw[page*size+pageHeaderSize+branchElemChild:])
+	}
+	clear(raw[page*size : (page+1)*size])
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

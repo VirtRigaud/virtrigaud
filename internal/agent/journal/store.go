@@ -377,19 +377,19 @@ func Open(ctx context.Context, opts Options) (st *Store, err error) {
 				s.abandonLocked()
 			}
 			s.setLost(LostJournalCorrupt)
+			// rememberOpened did not run, or did not finish. Reads of what is
+			// not damaged are served, as for every store lost at open.
+			s.rememberNothing()
 			s.recordOpenLossSafe()
 			st, err = s, nil
 		}
 	}()
-	err = s.open(ctx)
-	if err == nil {
-		err = s.rememberOpened()
-	}
-	if err != nil {
+	if err := s.open(ctx); err != nil {
 		_ = s.closeFiles()
 		_ = s.lock.release()
 		return nil, err
 	}
+	s.rememberOpened()
 	s.recordOpenLoss()
 	return s, nil
 }

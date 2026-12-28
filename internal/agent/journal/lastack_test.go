@@ -19,7 +19,9 @@ package journal_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -221,5 +223,54 @@ func TestViewWaitsForTheAcknowledgement(t *testing.T) {
 				t.Fatalf("update %v, read %v, want both lost", uerr, rerr)
 			}
 		})
+	}
+}
+
+// A damaged page that makes bbolt panic while Open scans the store: the store
+// is journal_corrupt, and what is not on that page is still read.
+func TestOpen_DamagedPageStillServesReads(t *testing.T) {
+	e := newEnv(t)
+	s := e.ready()
+	for i := 0; i < 200; i++ {
+		put(t, s, fmt.Sprintf("k%03d", i), strings.Repeat("v", 100))
+	}
+	want := s.Position()
+	_ = s.Close()
+	journaltest.ZeroLeafPage(t, filepath.Join(e.dir, journal.StoreFile), testBucket)
+
+	s = e.open()
+	wantLost(t, s, journal.LostJournalCorrupt)
+	err := s.View(context.Background(), func(tx *journal.Tx) error {
+		if p, ok := tx.CommittedPosition(); !ok || p != want {
+			t.Errorf("position %+v (%v), want %+v", p, ok, want)
+		}
+		if v, err := tx.Get(testBucket, []byte("k199")); err != nil || len(v) != 100 {
+			t.Errorf("a record on another page: %q, %v", v, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("a store damaged on one page serves no read: %v", err)
+	}
+	if _, ok := s.AfterLoss(); ok {
+		t.Error("a store lost at open remembers")
+	}
+}
+
+// Reading the summary at open panics, as a damaged page makes it: the store is
+// lost like any other store that open finds damaged, and still serves reads.
+func TestOpen_PanicInSummaryStillServesReads(t *testing.T) {
+	e := newEnv(t)
+	s := e.ready()
+	put(t, s, "k", "1")
+	_ = s.Close()
+	e.opts.Summary = func(*journal.Tx) (any, error) { panic("damaged page") }
+	s = e.open()
+	wantLost(t, s, journal.LostJournalCorrupt)
+	if err := s.View(context.Background(), func(*journal.Tx) error { return nil }); err != nil {
+		t.Fatalf("no read is served: %v", err)
+	}
+	if _, ok := s.AfterLoss(); ok {
+		t.Error("a store lost at open remembers")
 	}
 }
