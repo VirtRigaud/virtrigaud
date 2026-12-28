@@ -1977,9 +1977,10 @@ host. Do not back up the host key.
    guest's power button and does not need the operation store, but it needs its
    drop-in ([Cloud Hypervisor executor](#cloud-hypervisor-executor-development-builds)).
    Shutting the guests down from inside first is safer. After the reboot nothing
-   starts the VMs again. `journalctl -b -1 -u vrtg-vm-shutdown` then shows `every VM
-   stopped for the host shutdown`. If it shows an error instead, guests were killed: check
-   the disks you copy in step 4.
+   starts the VMs again. With a persistent journal, `journalctl -b -1 -u
+   vrtg-vm-shutdown` then shows `every VM stopped for the host shutdown`, or an error if
+   guests may have been killed. The line does not prove that every guest shut down cleanly:
+   one that ignored the power button is switched off. Check the disks you copy in step 4.
 4. **Copy the disks you need out of the storage pool.** Step 9 discards them. Use a
    plain `cp`, which does not keep the access entries of the old VMs' users: a new VM
    may get the same user id.
@@ -2034,6 +2035,11 @@ host. Do not back up the host key.
       sudo -u virtrigaud-signer /usr/lib/virtrigaud/vrtg-agent enroll csr \
           --uris-file /var/lib/vrtg-enrol/request-uris --out - > /var/lib/vrtg-enrol/host.csr
       ```
+
+      On a host with a [host answer key](#host-answer-signer-development-builds) the
+      certificate also names that key. After the last command, remove the line with
+      `/record/answerkey/` from `request-uris`: it is not one of the Host's request URIs, and
+      steps 7 and 8 refuse it. This variant has not been run.
 7. **Set the old store aside,** as the agent's user, first as a dry run:
 
    ```sh
