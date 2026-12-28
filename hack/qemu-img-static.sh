@@ -40,15 +40,16 @@
 # Reproducibility and caching (a local concern; CI builds from scratch,
 # from cached verified source tarballs):
 # each stage is skipped when its stamp is current. A stamp is the digest of
-# the pins, the toolchain and build paths, the stage's own code and the previous
-# stage's stamp; it does not re-hash the stage's outputs, so a hand-edited
+# the pins, the toolchain and build paths, the stage's own code and the
+# previous stage's stamp; it does not re-hash the stage's outputs, so a hand-edited
 # file under bin/qemu-img-build survives until a stamp changes (remove that
 # directory to rebuild from scratch). The source tarballs are pinned; the
 # host tools are not: g++ and python3 build ninja and meson and run the
 # builds, and the host's ar, make, pkg-config, flex and bison take part, so
-# two hosts with different tool versions can produce different binaries. On
-# one host with the same tools, the directory of the checkout does not change
-# the binary.
+# two hosts with different tool versions can produce different binaries.
+# The directory of the checkout is not meant to change the binary: two builds
+# from scratch on one host, in directories with paths of different length,
+# gave the same bytes.
 #
 # Release builds never build or ship this artefact: no release workflow,
 # Dockerfile or goreleaser config calls this script, and
