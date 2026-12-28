@@ -123,7 +123,8 @@ description of every field.
 | `VMAnswer` | message | The answer about one VM placement: `context` (1), the `vm_uid` and `binding_id` asked about (2, 3), `presence` (4), and for a completed Delete `delete_op_id`, `delete_enrolment_id`, `delete_seq` (5–7). |
 | `HostAnswer` | message | The answer about the host itself: `context` (1), `agent_version` (2, informational), `agent_api_version` (3), `grant_versions` (4, ascending), `mode` (5), `journal_schema_version` (6), `clock_floor` (7, informational), `staged_certificate_sha256` (8), `inventory` (9, see [Host inventory](#host-inventory)), `pending_renewal` (10, see [Certificate renewal](#certificate-renewal)), `store_capacity` (11, see [Store capacity](#store-capacity)), `storage` (14, see [Storage state](#storage-state)), `network` (15, see [Network state](#network-state)). |
 | `RenewalRequest` | message | A host's request to renew its identity certificate for a new key, carried as a host-signed `SignedBlob` in `HostAnswer.pending_renewal`: `renewal_version` (1), `provider_uid`, `host_id`, `install_id`, `enrolment_id` (2–5), `current_certificate_sha256` (6), `certificate_request` (7, DER PKCS #10 for the new key). |
-| `StoreCapacity` | message | How full the host's operation store is, in `HostAnswer.store_capacity`: `live_bytes` (1), `threshold_bytes` (2), `level` (3), `requested_version` (4, the request's `store_capacity_version`, echoed), `version` (5, the content version the agent used). |
+| `StoreCapacity` | message | How full the host's operation store is, in `HostAnswer.store_capacity`: `live_bytes` (1), `threshold_bytes` (2), `level` (3), `requested_version` (4, the request's `store_capacity_version`, echoed), `version` (5, the content version the agent used), `state_disk` (6, from version 2). |
+| `StateDisk` | message | The free space of the filesystem that holds the agent's state directory, in `StoreCapacity.state_disk`: `free_bytes`, `total_bytes`, `reserve_bytes` (1–3), `free_inodes`, `total_inodes`, `reserve_inodes` (4–6), `level` (7). |
 | `HostStorage` | message | The state of the host's local storage pools, in `HostAnswer.storage`: `requested_version` (1, the request's `storage_version`, echoed), `version` (2, the content version the agent used), `pools` (3, the default pool first). |
 | `HostNetwork` | message | The state of the host's physical networks for VM NICs, in `HostAnswer.network`: `requested_version` (1, the request's `network_version`, echoed), `version` (2, the content version the agent used), `physnets` (3, configuration order). |
 | `PhysnetState` | message | One physical network: `name` (1, the configured name), `ready` (2), `reason` (3, empty when ready, otherwise one of a closed set), `mtu` (4), `untagged` (5, the bridge does not filter VLANs), `access_vlans` (6, `VLANRange`s), `capabilities` (7, a closed set). |
@@ -134,6 +135,7 @@ description of every field.
 | `VMPresence` | enum | `CREATING`, `PRESENT`, `DELETED`, `OTHER_BINDING`, `NO_RECORD` (values 0–5, 0 is `UNSPECIFIED`). `NO_RECORD` never means that the VM was deleted. |
 | `AgentMode` | enum | `IDENTITY` (values 0–1, 0 is `UNSPECIFIED`). |
 | `StoreLevel` | enum | `OK`, `WARNING`, `FULL`, `NOT_MEASURED` (values 0–4, 0 is `UNSPECIFIED`): the level of a `StoreCapacity`. |
+| `StateDiskLevel` | enum | `OK`, `NEARLY_LOW`, `LOW`, `NOT_MEASURED` (values 0–4, 0 is `UNSPECIFIED`): the level of a `StateDisk`. |
 | `StoragePoolReadiness` | enum | `READY`, `NOT_READY` (values 0–2, 0 is `UNSPECIFIED`): whether storage operations may run on a pool. |
 
 ### Where each answer travels
@@ -447,7 +449,7 @@ threshold. It reports how full the store is in the signed answer of a `GetHostIn
 that asks for it, so a manager can warn before that happens:
 
 - **Asking.** `GetHostInfoRequest.store_capacity_version` is the highest version of
-  `StoreCapacity` the caller implements (1), or 0 for none, set only together with
+  `StoreCapacity` the caller implements (1 or 2), or 0 for none, set only together with
   `answer_nonce`. `HostAnswer.store_capacity` is set only in the answer to such a
   request; a verifier refuses an answer that carries one the request did not ask for.
   A manager refuses unknown fields in a signed answer, so an agent never sends the
@@ -479,6 +481,29 @@ that asks for it, so a manager can warn before that happens:
   accepts). A verifier refuses an answer whose level breaks this rule. A manager may
   apply its own hysteresis when it reports the level (VirtRigaud's keeps a warning
   until the store is below 70% of the threshold); the signed rule does not change.
+- **State filesystem (version 2).** `state_disk` is what the agent's admission makes of the
+  free space on the filesystem of its state directory
+  ([Free space on the state filesystem](per-host-agent-development.md#free-space-on-the-state-filesystem)):
+  the bytes an unprivileged user can still write, the free inodes, the size, and the
+  reserve below which it refuses new operations (`RESOURCE_EXHAUSTED`, reason
+  `STATE_DISK_LOW`). It is set exactly when `version` is 2 or later; a version 1 answer
+  encodes as before. `level` is `LOW` while the agent refuses, which starts below the
+  reserve and ends at twice the reserve; otherwise `NEARLY_LOW` below four times the
+  reserve, otherwise `OK`. Bytes and inodes are judged alike; inodes only when
+  `total_inodes` is not 0 (0: the filesystem has no fixed number). `NOT_MEASURED` comes
+  with no numbers: the measurement failed, the store is quarantined, or the build runs no
+  operation, and the agent then accepts no new operation. A verifier refuses numbers out
+  of range (no size, more free than the size, a reserve that is not between 1 and 2^50),
+  numbers beside `NOT_MEASURED`, and a level that does not fit them; between the reserve
+  and twice the reserve it takes both `LOW` and `NEARLY_LOW`. An agent whose
+  `agent_api_version` is 13 or later answers version 2 to a request of 2 or more, so a
+  verifier refuses version 1 from it then. The report carries no path, and is for
+  operators only: no decision may rest on it.
+
+  | The manager asks for | An agent before version 13 | An agent of version 13 |
+  |---|---|---|
+  | 1 (an older manager) | version 1 | version 1 |
+  | 2 | version 1, no `state_disk` | version 2 |
 - **Signature.** `store_capacity` is a field of the `HostAnswer` body, so the answer's
   signature covers it like every other field: altering, adding or stripping it after
   signing fails verification. It adds no `body_type` and changes no framing.
@@ -1353,7 +1378,10 @@ without renumbering anything above.
 - The store capacity (`GetHostInfoRequest.store_capacity_version`,
   `HostAnswer.store_capacity`, `StoreCapacity`, `StoreLevel`) is additive in the same
   way. It adds no `body_type` and changes no framing or existing field. Agent API
-  version 4 marks an agent that always answers it when asked.
+  version 4 marks an agent that always answers it when asked. Its version 2
+  (`StoreCapacity.state_disk`, `StateDisk`, `StateDiskLevel`) is additive too, and is sent
+  only to a manager that asks for version 2 or later. Agent API version 13 marks an agent
+  that then always answers it.
 - The storage state (`GetHostInfoRequest.storage_version`, `HostAnswer.storage`,
   `HostStorage`, `StoragePoolState`, `StoragePoolReadiness`) is additive in the same
   way, at field numbers above those the host-scoped fencing reservation uses. It adds no
@@ -1376,7 +1404,7 @@ without renumbering anything above.
   retry. Agent API version 12 marks an agent that, in a development build on a host in
   fencing mode, accepts an `operation_release` that carries a host action record and can end
   a stopped operation on it (below). The Cloud Hypervisor Provider speaks
-  agent API version 12 and routes agents of versions 12 and 11; update Providers before
+  agent API version 13 and routes agents of versions 13 and 12; update Providers before
   agents.
 - The placement delete (`HostAction.placement_delete`, `HostActionPlacementDelete`,
   the `placement_delete` action of a version 3 `ADMIN` grant) is additive in the same

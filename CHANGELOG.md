@@ -5,6 +5,31 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 14:25] - A Host shows the free space of its agent's state filesystem (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `proto/provider/v1/host_answer.proto`: version 2 of `StoreCapacity` adds `state_disk` (`StateDisk`, `StateDiskLevel`): free, total and reserve in bytes and in inodes, and a level. It is additive and sent only to a manager that asks for version 2; a version 1 answer is unchanged.
+- `internal/agent/answer/answer.go`, `internal/agent/server/server.go`, `internal/agent/daemon/daemon.go`: the agent measures its state filesystem for each heartbeat that asks for it, as an admission does, and signs the result. It reports "not measured" when the measurement fails, when the store is quarantined, and in a release build. Agent API version 13.
+- `internal/hostidentity/state_disk.go`: the manager checks the range of every number and that the level fits them, and refuses an answer that breaks a rule.
+- `internal/controller/host_state_disk.go`: the Host condition `AgentStateDiskPressure` (`StateDiskOK`, `StateDiskNearlyLow` below four times the reserve, `StateDiskLow` while the agent refuses new operations, `StateDiskNotMeasured`, `StateDiskNotReported`, `StateDiskStale`), with a Warning event at each rise in severity. It is separate from `AgentStorePressure`, and both can show at once.
+- `internal/obs/metrics/host_store.go`: five gauges `virtrigaud_host_agent_state_disk_*`. `charts/virtrigaud/templates/prometheusrule.yaml`: the alerts `VirtRigaudHostAgentStateDiskLow` and `VirtRigaudHostAgentStateDiskNearlyLow`.
+- `internal/agent/internal/guard/guard.go`, `internal/hostidentity/mutation_guard.go`, `internal/controller/mutation_guard.go`, `hack/agent-mutation.sh`: eight mutation guards for the report, the condition and the message below.
+
+### Changed
+- `internal/controller/virtualmachine_force_executing.go`, `internal/controller/virtualmachine_force_hold.go`, `internal/controller/host_ledger_retire.go`: the `OperationStillExecuting` message of a VM being deleted says that its host has not taken the operation, and why, when the host's signed answers show it. It then warns against `virtrigaud.io/force-delete` and `virtrigaud.io/orphan-on-delete` instead of offering them. Only the message changed: when a VM is released did not.
+- `internal/providers/cloudhypervisor/hello.go`: the Cloud Hypervisor Provider speaks agent API version 13 and routes agents of versions 13 and 12.
+- `docs/per-host-agent-development.md`, `docs/clustered-observability.md`, `docs/operation-grants-wire-shape.md`, `docs/operation-grants-manager.md`, `docs/host-agent-enrolment.md`, `docs/README.md`: the report, the condition, the metrics, the alerts, the message and the upgrade order.
+
+### Why
+A host that is low on disk space refuses every new operation, a Delete included, and only its own log said so. The VM waiting for its deletion then named two annotations that would have left its guest running with nobody managing it. Operators now see the shortage on the Host before the agent refuses anything. Update the Providers before the agents: a Provider of the version before does not route the new agents.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 12:43] - A host refuses new operations while its state filesystem is low on free space (development builds)
 **Author:** @wrkode (William Rizzo)
 

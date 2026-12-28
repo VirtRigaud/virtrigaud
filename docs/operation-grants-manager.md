@@ -574,6 +574,15 @@ admission refuses work when the store is full. See
 [`per-host-agent-development.md`](per-host-agent-development.md#store-size) for the levels,
 the recovery and an alert recipe.
 
+**State filesystem.** From agent API version 13 the same report also carries the free space
+of the filesystem that holds the agent's state directory, and sets a condition of its own,
+`AgentStateDiskPressure`: `False/StateDiskOK`, `True/StateDiskNearlyLow` below four times the
+agent's reserve, `True/StateDiskLow` while the agent refuses new operations for it
+(`STATE_DISK_LOW`), and `Unknown/StateDiskNotMeasured` when it is not known and the agent
+accepts no new operation. The event, stale and removal rules are those above, with
+`StateDiskNotReported` and `StateDiskStale`, and it gates nothing either. See
+[Free space on the state filesystem](per-host-agent-development.md#free-space-on-the-state-filesystem).
+
 **What an answer about an attempt decides.** Only a verified answer from a `READY` agent
 that binds to the attempt's verified intent (its `op_id` and enrolment, and for an answer
 from a record its kind, attempt number, VM UID, binding and the digest of its exact request
@@ -704,7 +713,13 @@ Two minutes after the delivery, a VM being deleted reports
 `Ready=False/OperationStillExecuting`. The message says when the attempt was sent and whether
 its host's receipt is recorded (`Accepted`; a `Sent` attempt may never have reached the host),
 why the VM's Host is not
-Ready if it is not (condition reasons only), and when a force-delete is honoured. The ways
+Ready if it is not (condition reasons only), and when a force-delete is honoured. The same
+reason is used for an operation the host refused and never took. When the host has signed
+that it holds no record of it, and either its last verified report shows a full store or a
+state filesystem that is low or not measured, or it signed that it does not retire the
+operation (`store_busy`), the message says that the host has not taken it and why, and
+warns against a release instead of offering one. The message never rests on the refusal
+itself, which is not signed, and it changes nothing about when a VM is released. The ways
 out:
 
 - **Repair the host.** The operation goes on by itself; nothing needs to be sent again.

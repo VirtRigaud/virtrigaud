@@ -24,6 +24,11 @@ a uid.
 | `virtrigaud_host_residue_items` | gauge | `provider`, `class` | Items the Provider's hosts hold for VM placements, summed over its hosts, by residue class (`Owned`, `Tombstoned`, `Unrecorded`, `Inconsistent`), from each host's last verified residue report ([Host residue](#host-residue)). A host without a current measured report (none, not measured, or stale) is not counted. |
 | `virtrigaud_host_agent_store_live_bytes` | gauge | `namespace`, `host` | Live size in bytes of the Host's per-host agent operation store, from the agent's last verified answer: the size admission compares with the threshold ([Store size](per-host-agent-development.md#store-size)). |
 | `virtrigaud_host_agent_store_threshold_bytes` | gauge | `namespace`, `host` | The store's size threshold from the same answer: above it the agent refuses new operations (`STORE_FULL`). Both series exist only while the Host's last verified answer measured the store ([Host store capacity](#host-store-capacity)). |
+| `virtrigaud_host_agent_state_disk_free_bytes` | gauge | `namespace`, `host` | Free space of the filesystem that holds the state directory of the Host's per-host agent, from the agent's last verified answer ([Host state filesystem](#host-state-filesystem)). |
+| `virtrigaud_host_agent_state_disk_reserve_bytes` | gauge | `namespace`, `host` | The free space below which the agent refuses new operations (`STATE_DISK_LOW`), until twice as much is free, from the same answer. |
+| `virtrigaud_host_agent_state_disk_free_inodes` | gauge | `namespace`, `host` | Free inodes of that filesystem, from the same answer. No series for a filesystem without a fixed number of inodes. |
+| `virtrigaud_host_agent_state_disk_reserve_inodes` | gauge | `namespace`, `host` | The number of free inodes below which the agent refuses new operations. Exists with the series above. |
+| `virtrigaud_host_agent_state_disk_refusing` | gauge | `namespace`, `host` | `1` while the agent refuses new operations for that filesystem, otherwise `0`. The agent refuses until twice its reserve is free again, so the other gauges alone do not tell. |
 | `virtrigaud_fencing_recovery_action_outcomes_total` | counter | `provider`, `action`, `outcome` | [FencingRecoveryRequests](per-host-agent-development.md) that reached a final phase, once per request when the phase becomes final: `outcome` is `Completed`, `Failed`, `Expired` or `Rejected`; `action` is the request's action (`operation_reinspect`, `operation_release`, `claim_release`, `placement_delete`, and so on). |
 | `virtrigaud_fencing_placement_delete_total` | counter | `provider`, `outcome` | The `placement_delete` requests of the metric above, on their own, by final phase. |
 | `virtrigaud_fencing_recovery_requests` | gauge | `provider`, `action`, `phase` | FencingRecoveryRequests that exist, by phase (`None` while a request has none yet). Requests in a final phase are kept by design, so the final-phase series only grow until an operator deletes requests. Computed at scrape time from the manager's cache. |
@@ -123,6 +128,29 @@ has three alerts on them, in the group `virtrigaud.agent-store.rules`:
 
 Each points at the procedure in
 [Store pressure](per-host-agent-development.md#store-pressure-procedure).
+
+### Host state filesystem
+
+The `virtrigaud_host_agent_state_disk_*` gauges carry the free space of the
+filesystem that holds each agent's state directory, the same report the Host
+condition `AgentStateDiskPressure` is set from. They exist only while the Host's
+last verified answer measured the filesystem, and go in the cases the store
+gauges above go in, so their alerts resolve too when the heartbeats stop getting
+verified answers: check the condition then. A failed measurement removes them as
+well, although the agent then refuses new operations: the condition says so
+(`Unknown`, reason `StateDiskNotMeasured`), and no alert does.
+
+The same `PrometheusRule` has two alerts on them, in the group
+`virtrigaud.agent-state-disk.rules`:
+
+| Alert | Fires when | Severity |
+|-------|------------|----------|
+| `VirtRigaudHostAgentStateDiskLow` | the agent has refused new operations for low free space or inodes for 1 minute, a Delete included | critical |
+| `VirtRigaudHostAgentStateDiskNearlyLow` | less than four times the reserve has been free, in bytes or in inodes, for 15 minutes | warning |
+
+What to do is in
+[Free space on the state filesystem](per-host-agent-development.md#free-space-on-the-state-filesystem).
+A re-key does not give disk space back.
 
 ### Limits
 
