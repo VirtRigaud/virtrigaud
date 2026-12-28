@@ -30,6 +30,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journaltest"
 )
 
 // storeFD returns this process's descriptor of path, found in /proc/self/fd.
@@ -91,4 +92,57 @@ func TestCommit_BoltFdatasyncFailureQuarantines(t *testing.T) {
 	wantLost(t, s, journal.LostIOError)
 	e.powerCut(s)
 	wantLost(t, e.open(), journal.LostIOError)
+}
+
+// A real ENOSPC behind the store file and behind the anchor log, on real
+// files: the descriptor is replaced by /dev/full, so every write fails with
+// ENOSPC and no file system is filled. The failed commit quarantines the
+// store with io_error and is not acknowledged; the records acknowledged
+// before it read back; after a restart with the descriptor healthy again the
+// quarantine is still there and the store holds at most the one commit that
+// was not acknowledged. Whether the returned error carries the errno is not
+// asserted: it differs between the two files today.
+func TestCommit_DevFullQuarantines(t *testing.T) {
+	for _, file := range []string{journal.StoreFile, journal.AnchorFile} {
+		t.Run(file, func(t *testing.T) {
+			dir := journaltest.FastTempDir(t)
+			open := func() *journal.Store {
+				s, err := journal.Open(context.Background(), journal.Options{Dir: dir, Buckets: []string{testBucket}})
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				return s
+			}
+			s := open()
+			if err := s.EstablishContinuity(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			acked := put(t, s, "a", "1")
+			journaltest.ReplaceFDWith(t, filepath.Join(dir, file), "/dev/full")
+			_, err := s.Update(context.Background(), func(tx *journal.Tx) error {
+				return tx.Put(testBucket, []byte("b"), []byte("2"))
+			})
+			if !errors.Is(err, journal.ErrLost) {
+				t.Fatalf("a commit onto a full disk: err = %v, want ErrLost", err)
+			}
+			wantLost(t, s, journal.LostIOError)
+			if err := s.Close(); err != nil {
+				t.Logf("close: %v", err)
+			}
+
+			s = open()
+			wantLost(t, s, journal.LostIOError)
+			if v, err := get(t, s, testBucket, "a"); err != nil || string(v) != "1" {
+				t.Fatalf("the acknowledged record: %q, %v", v, err)
+			}
+			seq := s.Position().Seq
+			if seq < acked.Seq || seq > acked.Seq+1 {
+				t.Fatalf("store at %d after a failed commit, acknowledged %d", seq, acked.Seq)
+			}
+			if v, _ := get(t, s, testBucket, "b"); (seq == acked.Seq) != (v == nil) {
+				t.Fatalf("the failed commit: store at %d, record %q", seq, v)
+			}
+		})
+	}
 }
