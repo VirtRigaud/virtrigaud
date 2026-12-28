@@ -25,7 +25,9 @@ import (
 	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/daemon"
+	"github.com/projectbeskar/virtrigaud/internal/agent/enrol"
 	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
+	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/setaside"
 )
 
@@ -66,5 +68,37 @@ func TestStartRefusedWhileAStoreIsSetAside(t *testing.T) {
 			}
 			h.refusedStart(name, daemon.ReasonStoreSetAside)
 		})
+	}
+}
+
+// TestEnrolmentNeedsItsStartEpochRecorded: the agent records an enrolment's
+// start epoch beside the certificate before the store starts it. When that
+// cannot be written the store is not enrolled, so the recorded epoch is never
+// behind the store's.
+func TestEnrolmentNeedsItsStartEpochRecorded(t *testing.T) {
+	h := newHost(t)
+	h.noAttest = true
+	block := filepath.Join(h.cfg.PKIDir(), enrol.FileStartEpoch)
+	if err := os.MkdirAll(filepath.Join(block, "x"), 0o700); err != nil { // a write is refused
+		t.Fatal(err)
+	}
+	r := h.start()
+	pollUntil(t, "the refused enrolment", func() bool {
+		return strings.Contains(h.logs.text(), "enrolment from the host certificate failed")
+	})
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	_, hist, err := opstore.InspectOffline(h.stateDir)
+	if err != nil || hist.LastStartEpoch != 0 || len(hist.IDs) != 0 {
+		t.Fatalf("the store was enrolled at an epoch that is not recorded: %+v %v", hist, err)
+	}
+	if err := os.RemoveAll(block); err != nil {
+		t.Fatal(err)
+	}
+	h.noAttest = false
+	r, _ = h.run()
+	if answerEnrolment(r) == nil {
+		t.Fatal("the next start did not enrol")
 	}
 }

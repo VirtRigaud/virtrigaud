@@ -2343,6 +2343,17 @@ const (
 	// SetAsideEpochKnown: a set-aside is refused when nothing readable says
 	// which enrolments and start epochs the host has used.
 	SetAsideEpochKnown Name = "set-aside-epoch-known"
+	// SetAsideIDsKnown: a set-aside is refused when neither the verified store
+	// nor its marker names the enrolments the store had.
+	SetAsideIDsKnown Name = "set-aside-ids-known"
+	// SetAsideStoreVerified: the old store proves its enrolments only when it
+	// passes the checks the agent makes when it opens it.
+	SetAsideStoreVerified Name = "set-aside-store-verified"
+	// SetAsideScopeTwice: the VM scope is checked again right before the move.
+	SetAsideScopeTwice Name = "set-aside-scope-twice"
+	// EnrolEpochRecordedFirst: the start epoch of an enrolment is recorded
+	// beside the certificate before the store starts it.
+	EnrolEpochRecordedFirst Name = "enrol-epoch-recorded-first"
 	// SetAsideRecordFirst: the set-aside record is durable before the first
 	// file moves.
 	SetAsideRecordFirst Name = "set-aside-record-first"
@@ -2628,7 +2639,7 @@ func All() []Name {
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
 		StepRetryNotReadyDurable, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
 		SetAsideLock, SetAsideQuarantinedOnly, SetAsideScopeEmpty, SetAsideScopeReadable, SetAsideNewEnrolment,
-		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
+		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideIDsKnown, SetAsideStoreVerified, SetAsideScopeTwice, EnrolEpochRecordedFirst, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
 		SetAsideStartFinished, SetAsideStartNewEnrolment, SetAsideInstallQuarantined,
 	}
 }

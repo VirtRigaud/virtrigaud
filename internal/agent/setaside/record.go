@@ -106,6 +106,11 @@ const (
 	phaseMoved = "moved"
 )
 
+// copyName is the name in ArchiveRoot of the copy of the record that set the
+// archive aside. Nothing reads it: it is there for an operator whose record
+// is damaged.
+func copyName(archive string) string { return archive + ".json" }
+
 // Record is the content of RecordFile.
 type Record struct {
 	Version int    `json:"version"`
@@ -143,21 +148,24 @@ func ReadRecord(stateDir string, uid uint32) (rec Record, found bool, err error)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return Record{}, false, nil
 	}
+	unusable := func(err error) (Record, bool, error) {
+		return Record{}, false, fmt.Errorf("%w: %s: %w; do not delete it, see \"When the record cannot be used\" in %s", ErrRecord, path, err, Guide)
+	}
 	b, err := trust.KeyFileReader(uid)(path)
 	if err != nil {
-		return Record{}, false, fmt.Errorf("%w: read %s: %w", ErrRecord, path, err)
+		return unusable(err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&rec); err != nil {
-		return Record{}, false, fmt.Errorf("%w: %s: %w", ErrRecord, path, err)
+		return unusable(err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return Record{}, false, fmt.Errorf("%w: %s holds data after it", ErrRecord, path)
+		return unusable(errors.New("data after the record"))
 	}
 	if rec.Version != recordVersion || (rec.Phase != phaseMoving && rec.Phase != phaseMoved) ||
 		rec.Archive == "" || rec.Archive == "." || rec.Archive == ".." || filepath.Base(rec.Archive) != rec.Archive {
-		return Record{}, false, fmt.Errorf("%w: %s is not one this agent understands", ErrRecord, path)
+		return unusable(errors.New("this agent does not understand it"))
 	}
 	return rec, true, nil
 }

@@ -20,7 +20,6 @@ package setaside
 
 import (
 	"encoding/hex"
-	"errors"
 	"fmt"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/enrol"
@@ -33,13 +32,13 @@ import (
 
 // evidence is what the host still knows of its enrolments so far.
 type evidence struct {
-	// used holds the enrolment ids and the highest start epoch found, in the
-	// form the record keeps them.
+	// used holds every enrolment id and the highest start epoch found, in the
+	// form the record keeps them, from a damaged store too.
 	used Record
-	// epochKnown is set when a source that follows the store's own last start
-	// epoch was read: the store itself, or the file the agent keeps beside
-	// the certificate. idsKnown is set when the store or its marker named
-	// its enrolments.
+	// epochKnown is set when a source that is never behind the store's last
+	// start epoch was read: the verified store, or the file the agent writes
+	// before the store starts an epoch. idsKnown is set when the verified
+	// store or the store's marker named the enrolment it had last.
 	epochKnown, idsKnown bool
 	// installed is set when the staged certificate is installed already.
 	installed bool
@@ -50,42 +49,58 @@ type evidence struct {
 // raise raises the highest start epoch found.
 func (e *evidence) raise(epoch uint64) { e.used.LastStartEpoch = max(e.used.LastStartEpoch, epoch) }
 
+// note adds a note for the operator.
+func (e *evidence) note(format string, args ...any) {
+	e.notes = append(e.notes, fmt.Sprintf(format, args...))
+}
+
 // gather collects the enrolments this host has used from every source that is
 // still readable: the old store and its marker, the start epoch the agent
 // recorded, the installed certificate (unless it is the staged one) and the
-// record of an earlier set-aside. A damaged store does not stop it: the other
-// sources then have to do.
+// record of an earlier set-aside. Everything found is refused later, but only
+// a source that is complete makes an epoch or the ids known: a store that
+// still opens may have lost records, so it counts only once it passed the
+// checks the agent makes when it opens it. No id, and epoch 0, is unknown.
 func gather(o Options, st journal.OfflineState, h opstore.EnrolmentHistory, earlier *Record) (evidence, error) {
 	var e evidence
 	if earlier != nil {
 		e.used.Enrolments = append(e.used.Enrolments, earlier.Enrolments...)
 		e.raise(earlier.LastStartEpoch)
 		if earlier.Phase == phaseMoving {
-			// The store this record was written for: what is left of it adds
-			// nothing.
-			e.epochKnown, e.idsKnown = true, true
+			// The run that wrote it had shown both, for this store: what is
+			// left of the store adds nothing.
+			e.epochKnown, e.idsKnown = earlier.LastStartEpoch != 0, len(earlier.Enrolments) != 0
 		}
 	}
+	for _, id := range h.IDs {
+		e.used.add(id)
+	}
+	e.raise(h.LastStartEpoch)
 	switch {
-	case st.StoreRead:
-		for _, id := range h.IDs {
-			e.used.add(id)
+	case st.Verified || guard.Off(guard.SetAsideStoreVerified) && st.StoreRead:
+		// All the store had is found. Nothing at all, from it or from the store
+		// set aside before it, still proves nothing.
+		e.epochKnown, e.idsKnown = e.used.LastStartEpoch != 0, len(e.used.Enrolments) != 0
+		if !e.idsKnown {
+			e.note("the old store names no enrolment")
 		}
-		e.raise(h.LastStartEpoch)
-		e.epochKnown, e.idsKnown = true, true
 	case st.StoreErr != nil:
-		e.notes = append(e.notes, fmt.Sprintf("the old store's enrolments cannot be read from it (%v)", st.StoreErr))
+		e.note("the old store's enrolments cannot be read from it (%v)", st.StoreErr)
+	default:
+		e.note("the old store is damaged and does not prove which enrolments it had (%v)", st.VerifyErr)
 	}
 	if st.MarkerRead {
 		e.used.add(st.Marker.EnrolmentID)
 		e.used.add(st.Marker.PendingEnrolmentID)
-		e.idsKnown = true
+		if len(st.Marker.EnrolmentID)+len(st.Marker.PendingEnrolmentID) != 0 {
+			e.idsKnown = true
+		}
 	}
 	epoch, found, err := enrol.ReadStartEpoch(o.PKIDir, trust.KeyFileReader(o.UID))
-	if err != nil {
-		return e, err
-	}
-	if found {
+	switch {
+	case err != nil:
+		e.note("the recorded start epoch cannot be read (%v)", err)
+	case found && epoch != 0:
 		e.raise(epoch)
 		e.epochKnown = true
 	}
@@ -95,7 +110,7 @@ func gather(o Options, st journal.OfflineState, h opstore.EnrolmentHistory, earl
 		return e, err
 	case !present:
 	case !readable:
-		e.notes = append(e.notes, "the installed host certificate cannot be read")
+		e.note("the installed host certificate cannot be read")
 	case rec.Equal(o.Staged):
 		e.installed = true
 	default:
@@ -108,14 +123,16 @@ func gather(o Options, st journal.OfflineState, h opstore.EnrolmentHistory, earl
 // checkStaged refuses a staged certificate whose enrolment the old store had,
 // or whose start epoch is not later, or for which neither can be shown.
 func (e evidence) checkStaged(staged hostidentity.Record) error {
+	unknown := func(what string) error {
+		return fmt.Errorf("it cannot be shown that the new certificate is later than the old store: %s. No certificate can change that; see \"When nothing proves the host's enrolments\" in %s", what, Guide)
+	}
 	switch {
 	case e.used.has(staged.EnrolmentID) && !guard.Off(guard.SetAsideNewEnrolment):
 		return fmt.Errorf("the new certificate names enrolment %x, which this host has used before; re-key the Host and use the certificate issued for it", staged.EnrolmentID)
 	case !e.epochKnown && !guard.Off(guard.SetAsideEpochKnown):
-		return errors.New("it cannot be shown that the new certificate is later than the old store: neither the store nor pki/" +
-			enrol.FileStartEpoch + " says at which start epoch the host was last enrolled")
-	case e.installed && !e.idsKnown && !guard.Off(guard.SetAsideEpochKnown):
-		return errors.New("the new certificate is installed already, and neither the old store nor its marker can be read to show that the store never used it; re-key the Host again")
+		return unknown("the store does not prove its last start epoch, and pki/" + enrol.FileStartEpoch + " does not say it")
+	case !e.idsKnown && !guard.Off(guard.SetAsideIDsKnown):
+		return unknown("the store does not prove which enrolments it had, and its marker names none")
 	case staged.Epoch() <= e.used.LastStartEpoch && !guard.Off(guard.SetAsideEpochAhead):
 		return fmt.Errorf("the new certificate starts at epoch %d and this host's last start epoch is %d; re-key the Host (see the Host annotation %s if the manager draws an earlier epoch)",
 			staged.Epoch(), e.used.LastStartEpoch, hostidentity.AnnotationStartEpochFloor)

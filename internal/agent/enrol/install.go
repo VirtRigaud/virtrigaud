@@ -83,7 +83,8 @@ type InstallOptions struct {
 // FileStartEpoch is the file in the agent's key material directory where
 // the daemon records its store's last start epoch (decimal), so that Install
 // can refuse a certificate the daemon would refuse, without opening the
-// store.
+// store. The daemon records an epoch before the store starts it, so the file
+// is never behind the store; it may be ahead of it, when an enrolment failed.
 const FileStartEpoch = "start-epoch"
 
 // ErrEpoch is wrapped by the refusal of a certificate whose start epoch is
@@ -94,6 +95,16 @@ var ErrEpoch = errors.New("the certificate's start epoch is not after this host'
 // (mode 0600, written atomically).
 func WriteStartEpoch(pkiDir string, epoch uint64) error {
 	return writeAtomic(filepath.Join(pkiDir, FileStartEpoch), []byte(strconv.FormatUint(epoch, 10)+"\n"))
+}
+
+// RaiseStartEpoch records epoch as the host's last start epoch unless pkiDir
+// holds the same or a later one already, read with read. A recorded epoch that
+// cannot be read is replaced.
+func RaiseStartEpoch(pkiDir string, epoch uint64, read func(string) ([]byte, error)) error {
+	if have, found, err := ReadStartEpoch(pkiDir, read); err == nil && found && have >= epoch {
+		return nil
+	}
+	return WriteStartEpoch(pkiDir, epoch)
 }
 
 // ReadStartEpoch reads the host's last start epoch from pkiDir, read with

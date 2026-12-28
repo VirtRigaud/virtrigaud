@@ -185,7 +185,9 @@ func (e *env) archives() []string {
 	}
 	var out []string
 	for _, en := range entries {
-		out = append(out, en.Name())
+		if en.IsDir() { // the rest are copies of the record
+			out = append(out, en.Name())
+		}
 	}
 	return out
 }
@@ -261,6 +263,12 @@ func TestSetAsideMovesTheWholeStore(t *testing.T) {
 		t.Errorf("a link's target was touched: %q %v", b, err)
 	}
 	// Again, before the agent started: nothing to do.
+	name := filepath.Base(res.Archive)
+	rec, err := os.ReadFile(filepath.Join(e.dir, RecordFile))
+	must(t, err)
+	if b, err := os.ReadFile(filepath.Join(e.dir, ArchiveRoot, copyName(name))); err != nil || string(b) != string(rec) {
+		t.Errorf("the copy of the record: %q %v, want %q", b, err, rec)
+	}
 	again, err := Run(e.o)
 	if err != nil || !again.AlreadyDone || again.Archive != res.Archive {
 		t.Errorf("a second run: %+v %v", again, err)
@@ -329,6 +337,10 @@ func TestSetAsideRefusals(t *testing.T) {
 			corrupt(e, journal.StoreFile)
 			e.o.Staged = record(1, oldEpoch+1)
 		}, want: "used before"},
+		"an unreadable store without a marker": {edit: func(e *env) {
+			corrupt(e, journal.StoreFile)
+			must(e.t, os.Remove(filepath.Join(e.dir, journal.MarkerFile)))
+		}, want: "cannot be shown"},
 		"no epoch is known": {edit: func(e *env) {
 			corrupt(e, journal.StoreFile)
 			must(e.t, os.Remove(filepath.Join(e.o.PKIDir, enrol.FileStartEpoch)))
@@ -429,7 +441,7 @@ func TestSetAsideAfterTheCertificateWasInstalled(t *testing.T) {
 	ev, err := gather(e.o, st, opstore.EnrolmentHistory{}, nil)
 	must(t, err)
 	ev.installed = true
-	if err := ev.checkStaged(e.o.Staged); err == nil || !strings.Contains(err.Error(), "installed already") {
+	if err := ev.checkStaged(e.o.Staged); err == nil || !strings.Contains(err.Error(), "cannot be shown") {
 		t.Errorf("an installed certificate without evidence: %v", err)
 	}
 	st.MarkerRead, st.Marker.EnrolmentID = true, id(1)
@@ -668,8 +680,8 @@ func TestSetAsideNeverReplacesInTheArchive(t *testing.T) {
 	e := newEnv(t).quarantine()
 	e.write("aaa-file", "first", 0o600)
 	want := e.old()
-	// 15 steps in: past the record, a few entries have moved.
-	f := &faultFS{at: 15}
+	// 18 steps in: past the record, a few entries have moved.
+	f := &faultFS{at: 18}
 	if crashed, err := runCrashing(e.o, f); !crashed {
 		t.Fatalf("no crash: %v", err)
 	}
@@ -720,7 +732,7 @@ func TestCheckInstall(t *testing.T) {
 	if err := CheckInstall(e.dir, uid); !errors.Is(err, ErrQuarantined) {
 		t.Errorf("a quarantined store: %v", err)
 	}
-	if crashed, err := runCrashing(e.o, &faultFS{at: 15}); !crashed {
+	if crashed, err := runCrashing(e.o, &faultFS{at: 18}); !crashed {
 		t.Fatal(err)
 	}
 	if err := CheckInstall(e.dir, uid); !errors.Is(err, ErrIncomplete) {

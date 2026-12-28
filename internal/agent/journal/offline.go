@@ -17,6 +17,8 @@ limitations under the License.
 package journal
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -25,6 +27,8 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	berrors "go.etcd.io/bbolt/errors"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal/journalpb"
 )
 
 // This file looks at a store that no agent runs, without opening it: nothing
@@ -69,19 +73,30 @@ type OfflineState struct {
 	// Marker is the store marker's binding, when MarkerRead.
 	Marker     MarkerBinding
 	MarkerRead bool
-	// StoreRead is set when the store file could be opened and read; StoreID
-	// is its identity then, or the marker's.
+	// StoreID is the store's identity: the store file's when it could be
+	// read, or the marker's.
+	StoreID [16]byte
+	// StoreRead is set when the store file could be opened and its meta
+	// read. That alone proves nothing: a damaged store may still open.
+	// StoreErr says why it could not be read: ErrLocked while an agent runs
+	// it, fs.ErrNotExist when there is none.
 	StoreRead bool
-	StoreID   [16]byte
-	// StoreErr says why the store file could not be read: ErrLocked while an
-	// agent runs it, fs.ErrNotExist when there is none.
-	StoreErr error
+	StoreErr  error
+	// Verified is set when the store passed the checks Open makes, whatever
+	// its quarantine says: the marker, the chain, the anchor log and every
+	// record against the live-state digest. Only then are the records fn
+	// read all there and as they were committed. VerifyErr says which check
+	// failed. Both are set only when fn was given.
+	Verified  bool
+	VerifyErr error
 }
 
 // Inspect reads what the files in dir say about the store there. It changes
-// nothing. fn, when not nil, is run in a read transaction of the store file if
-// that can be read; its error is returned in OfflineState.StoreErr with
-// StoreRead false. An error is returned only when a file that could hold a
+// nothing. When fn is not nil and the store file can be read, the store is
+// verified (OfflineState.Verified) and fn run, in one read transaction. fn runs
+// for a store that fails too: what it reads is then a hint, never a proof. Its
+// error, or a panic on a damaged page, leaves Verified false. An error is
+// returned only when a file that could hold a
 // quarantine record cannot be read, so that it is unknown whether there is
 // one.
 func Inspect(dir string, fn func(tx *Tx) error) (OfflineState, error) {
@@ -119,12 +134,7 @@ func Inspect(dir string, fn func(tx *Tx) error) (OfflineState, error) {
 		out.StoreErr = os.ErrNotExist
 		return out, nil
 	}
-	q, err := s.readOffline(&out, fn)
-	if err != nil {
-		out.StoreErr = err
-		return out, nil
-	}
-	out.StoreRead = true
+	q := s.readOffline(&out, fn)
 	if q != nil && !out.Quarantined {
 		out.Quarantined, out.Reason = true, *q
 	}
@@ -140,10 +150,11 @@ func StoreFiles() []string {
 	return []string{StoreFile, MarkerFile, anchorNextFile, AnchorFile, QuarantineFile}
 }
 
-// readOffline opens the store file read-only and runs fn in a read
-// transaction. It returns the store's own quarantine reason, if it has one.
-// A panic on a damaged page is an error, and releases the file.
-func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostReason, err error) {
+// readOffline opens the store file read-only, reads its meta and, with fn,
+// verifies it and runs fn, all in read transactions. It fills out's fields of
+// the store file and returns the store's own quarantine reason, if it has
+// one. A panic on a damaged page is an error, and releases the file.
+func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostReason) {
 	defer panicOnFault()()
 	var f *os.File
 	defer func() {
@@ -152,7 +163,11 @@ func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostRe
 				unlockFile(f)
 				_ = f.Close()
 			}
-			q, err = nil, errors.New("the store file is damaged: reading it failed")
+			err := errors.New("the store file is damaged: reading it failed")
+			if !out.StoreRead {
+				out.StoreErr = err
+			}
+			out.Verified, out.VerifyErr = false, err
 		}
 	}()
 	db, err := bolt.Open(s.path(StoreFile), 0o600, &bolt.Options{Timeout: s.opts.OpenTimeout, ReadOnly: true,
@@ -165,36 +180,61 @@ func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostRe
 		}})
 	if err != nil {
 		if errors.Is(err, berrors.ErrTimeout) {
-			return nil, ErrLocked
+			err = ErrLocked
 		}
-		return nil, fmt.Errorf("open the store file: %w", err)
+		out.StoreErr = fmt.Errorf("open the store file: %w", err)
+		return nil
 	}
+	defer func() { _ = db.Close() }()
 	s.db = db
-	meta, _, quarantine, _, err := s.readMeta()
+	meta, pos, quarantine, hasState, err := s.readMeta()
 	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("read the store file: %w", err)
+		out.StoreErr = fmt.Errorf("read the store file: %w", err)
+		return nil
 	}
 	copy(s.storeID[:], meta.GetStoreId())
-	if fn != nil {
-		if err := s.dbView(db, func(btx *bolt.Tx) error {
-			tx := &Tx{btx: btx, storeID: s.storeID}
-			if err := fn(tx); err != nil {
-				return err
-			}
-			return tx.bad
-		}); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("read the store file: %w", err)
-		}
-	}
-	if err := db.Close(); err != nil {
-		return nil, fmt.Errorf("close the store file: %w", err)
-	}
-	out.StoreID = s.storeID
+	out.StoreRead, out.StoreID = true, s.storeID
 	if quarantine != nil {
 		r := parseReason(quarantine.GetReason())
 		q = &r
 	}
-	return q, nil
+	if fn == nil {
+		return q
+	}
+	err = s.dbView(db, func(btx *bolt.Tx) error {
+		tx := &Tx{btx: btx, storeID: s.storeID}
+		ferr := fn(tx)
+		verr := s.verifyOffline(tx, meta, pos, hasState)
+		return errors.Join(verr, ferr, tx.bad)
+	})
+	out.Verified, out.VerifyErr = err == nil, err
+	return q
+}
+
+// verifyOffline makes the checks of open on the store of tx, in the same
+// order: the schema, the marker, the chain, the anchor log, and every record
+// against the live-state digest. The quarantine records do not count.
+func (s *Store) verifyOffline(tx *Tx, meta *journalpb.StoreMeta, pos Position, hasState bool) error {
+	switch {
+	case meta.GetSchemaVersion() < recordSchema || !hasState:
+		return errors.New("the store cannot be verified: it has no live-state digest")
+	case s.marker == nil || !bytes.Equal(s.marker.GetStoreId(), s.storeID[:]):
+		return errors.New("the store marker is missing or of another store")
+	}
+	prevHead, err := verifyChain(tx.btx, pos)
+	if err != nil {
+		return fmt.Errorf("the chain does not verify: %w", err)
+	}
+	raw, bounded, err := s.readAnchor()
+	if err != nil {
+		return err
+	}
+	l, err := ParseAnchorLog(raw)
+	if err != nil || !bounded {
+		return errors.New("the anchor log cannot be read")
+	}
+	if _, _, reason := compareAnchor(l.Records, s.storeID, pos, prevHead); reason != "" {
+		return fmt.Errorf("the store and its anchor log do not agree: %s", reason)
+	}
+	return tx.scan(context.Background())
 }

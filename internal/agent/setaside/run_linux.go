@@ -121,7 +121,7 @@ func Run(o Options) (Result, error) {
 	if err == nil {
 		err = ev.checkStaged(o.Staged)
 	}
-	res.Installed, res.Notes = ev.installed, ev.notes
+	res.Installed, res.Notes = ev.installed, append(ev.notes, unitNote)
 	check("the new certificate is of a later enrolment", fmt.Sprintf("enrolment %x, start epoch %d; the last one before: %d",
 		o.Staged.EnrolmentID, o.Staged.Epoch(), ev.used.LastStartEpoch), err)
 
@@ -153,6 +153,14 @@ func Run(o Options) (Result, error) {
 	if o.DryRun {
 		return res, nil
 	}
+	// The checks took a while (a large store is read whole): look again just
+	// before the first write.
+	if err := o.ScopeEmpty(); err != nil && !guard.Off(guard.SetAsideScopeTwice) {
+		check("no VM process runs on this host, just before the move", "", err)
+		return res, refused(res)
+	}
+	// Whatever this run found counts from now on, in a resumed one too.
+	rec.Enrolments, rec.LastStartEpoch = ev.used.Enrolments, ev.used.LastStartEpoch
 	archive, err := o.begin(dir, rec, resume)
 	if err != nil {
 		return res, err
@@ -163,7 +171,11 @@ func Run(o Options) (Result, error) {
 			ErrIncomplete, len(res.Moved), res.Archive, err, o.StateDir, Command)
 	}
 	rec.Phase = phaseMoved
-	if err := o.writeRecord(dir, rec); err != nil {
+	err = o.writeCopy(dir, rec)
+	if err == nil {
+		err = o.writeRecord(dir, RecordFile, rec)
+	}
+	if err != nil {
 		return res, fmt.Errorf("%w: every entry is in %s, but the record could not be finished: %w. Run %q again",
 			ErrIncomplete, res.Archive, err, Command)
 	}
@@ -186,6 +198,9 @@ func (o Options) syncDone() error {
 	}
 	return nil
 }
+
+// unitNote reminds of what the lock does not show.
+const unitNote = "check that the agent's unit is stopped: systemctl is-active vrtg-agent must not say active or activating. An agent that still waits for its signer does not hold the lock, and is not seen here"
 
 // refused joins the refusals of res, or returns nil.
 func refused(res Result) error {
@@ -332,9 +347,12 @@ func (o Options) begin(dir int, rec Record, resume bool) (int, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if !resume && !guard.Off(guard.SetAsideRecordFirst) {
-		if err := o.writeRecord(dir, rec); err != nil {
+	if !guard.Off(guard.SetAsideRecordFirst) {
+		if err := o.writeRecord(dir, RecordFile, rec); err != nil {
 			_ = unix.Close(archive)
+			if resume {
+				return fail(fmt.Errorf("write the record: %w", err))
+			}
 			// The record may have replaced the old one and only its sync
 			// have failed: the archive directory is then in use.
 			if cur, ok, rerr := ReadRecord(o.StateDir, o.UID); rerr != nil || (ok && cur.Archive == rec.Archive) {
@@ -342,8 +360,22 @@ func (o Options) begin(dir int, rec Record, resume bool) (int, error) {
 			}
 			return fail(errors.Join(fmt.Errorf("write the record: %w", err), o.fs.Rmdir(root, rec.Archive)))
 		}
+		if err := o.writeCopy(dir, rec); err != nil {
+			_ = unix.Close(archive)
+			return -1, fmt.Errorf("%w: write the copy of the record: %w. Run %q again", ErrIncomplete, err, Command)
+		}
 	}
 	return archive, nil
+}
+
+// writeCopy writes the record beside its archive too.
+func (o Options) writeCopy(dir int, rec Record) error {
+	root, err := openDir(dir, ArchiveRoot)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(root) }()
+	return o.writeRecord(root, copyName(rec.Archive), rec)
 }
 
 // moveAll moves every entry that does not stay into the archive, one rename
@@ -394,9 +426,9 @@ func (o Options) moveOne(dir, archive int, name string) error {
 	return nil
 }
 
-// writeRecord replaces the record: a new file, synced, renamed over it, and
-// the directory synced.
-func (o Options) writeRecord(dir int, rec Record) error {
+// writeRecord replaces the file name of dir by the record: a new file, synced,
+// renamed over it, and the directory synced.
+func (o Options) writeRecord(dir int, name string, rec Record) error {
 	b, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode the record: %w", err)
@@ -405,7 +437,7 @@ func (o Options) writeRecord(dir int, rec Record) error {
 	if err := o.fs.WriteFile(dir, tmp, append(b, '\n')); err != nil {
 		return err
 	}
-	if err := o.fs.Replace(dir, tmp, RecordFile); err != nil {
+	if err := o.fs.Replace(dir, tmp, name); err != nil {
 		return err
 	}
 	return o.fs.SyncDir(dir)
