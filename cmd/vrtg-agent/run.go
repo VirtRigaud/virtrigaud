@@ -78,12 +78,9 @@ func runCommand(args []string, log logr.Logger, stderr io.Writer) int {
 	watch.OnReadError(func(err error) {
 		log.Error(err, "cannot read systemd's state: the agent's refusal of new operations at a host shutdown is off until it can")
 	})
-	notifier := systemd.NewNotifier()
-	err = daemon.Run(context.Background(), daemon.Options{
-		Config: cfg, Executor: exec, DevEnrolment: dev, Notifier: notifier, HeldFDs: held,
-		ShuttingDown: watch.ShuttingDown, VMStop: vmStopCheck(cfg, notifier, systemd.Systemctl{}, log),
-		Log: log, Version: version.Version,
-	}, signals)
+	o := daemonOptions(cfg, systemd.NewNotifier(), systemd.Systemctl{}, log)
+	o.Executor, o.DevEnrolment, o.HeldFDs, o.ShuttingDown = exec, dev, held, watch.ShuttingDown
+	err = daemon.Run(context.Background(), o, signals)
 	if err != nil {
 		if !errors.Is(err, daemon.ErrStartRefused) {
 			log.Error(err, "the agent stopped")
@@ -93,8 +90,14 @@ func runCommand(args []string, log logr.Logger, stderr io.Writer) int {
 	return 0
 }
 
-// vmStopCheck returns the check that a shutdown of the host would stop the
-// agent's VMs, or nil when there is nothing to check: an executor that runs no
+// daemonOptions returns the daemon's options that follow from the
+// configuration and from how systemd runs the agent.
+func daemonOptions(cfg *config.Config, n systemd.SocketNotifier, r systemd.UnitReader, log logr.Logger) daemon.Options {
+	return daemon.Options{Config: cfg, Notifier: n, VMStop: vmStopCheck(cfg, n, r, log), Log: log, Version: version.Version}
+}
+
+// vmStopCheck returns the check that the unit that stops the agent's VMs at a
+// host shutdown is loaded and active, or nil when there is nothing to check: an executor that runs no
 // real VMs, or an agent that systemd does not run (it passes no notification
 // socket), whose host's units say nothing about it.
 func vmStopCheck(cfg *config.Config, n systemd.SocketNotifier, r systemd.UnitReader, log logr.Logger) func(context.Context) bool {
@@ -103,9 +106,9 @@ func vmStopCheck(cfg *config.Config, n systemd.SocketNotifier, r systemd.UnitRea
 	}
 	return systemd.NewVMStopCheck(r, func(err error) {
 		if err != nil {
-			log.Error(err, "the host is reported not ready: it takes no new VM until systemd would stop the VMs at a host shutdown", "unit", systemd.VMShutdownUnit)
+			log.Error(err, "the host is reported not ready until the unit that stops the VMs at a host shutdown is loaded and active", "unit", systemd.VMShutdownUnit)
 			return
 		}
-		log.Info("systemd stops the VMs at a host shutdown", "unit", systemd.VMShutdownUnit)
+		log.Info("the unit that stops the VMs at a host shutdown is loaded and active", "unit", systemd.VMShutdownUnit)
 	}).Armed
 }

@@ -34,8 +34,8 @@ func (noUnits) UnitState(context.Context, string) (systemd.UnitState, error) {
 	return systemd.UnitState{}, errors.New("no bus")
 }
 
-// The check runs for an agent that systemd runs and that runs real VMs, and
-// says no when it cannot read the units; no other agent is judged by them.
+// The daemon gets the check for an agent that systemd runs and that runs real VMs, and
+// it says no when it cannot read the units; no other agent is judged by them.
 func TestVMStopCheckOnlyForRealVMs(t *testing.T) {
 	service := systemd.SocketNotifier{Addr: "/run/systemd/notify"}
 	for _, tc := range []struct {
@@ -47,7 +47,7 @@ func TestVMStopCheckOnlyForRealVMs(t *testing.T) {
 		{config.ExecutorCloudHypervisor, systemd.SocketNotifier{}, false},
 		{config.ExecutorNone, service, false},
 	} {
-		check := vmStopCheck(&config.Config{Executor: tc.executor}, tc.n, noUnits{}, logr.Discard())
+		check := daemonOptions(&config.Config{Executor: tc.executor}, tc.n, noUnits{}, logr.Discard()).VMStop
 		if (check != nil) != tc.checked {
 			t.Fatalf("%s, socket %q: checked %v", tc.executor, tc.n.Addr, check != nil)
 		}

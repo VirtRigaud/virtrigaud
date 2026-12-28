@@ -3385,10 +3385,9 @@ With executor `none`, which a unit without the agent's executor flags uses, the
 command does not log that line: a development build logs a warning that no
 executor is configured, so it stopped nothing and did not look for VMs, and a
 release build logs plain information that it has no executor. Neither says
-anything about guests. This drop-in has not been tested on a host installed from a bundle;
-the same unit and flags are used by the lab's multi-host scripts. A shutdown
-of the host with a VM running, to see the guest stop before the VM scope does,
-is the check that has not been made.
+anything about guests. With this drop-in, two shutdowns of one nested host
+installed from the system extension image stopped every VM cleanly before the VM
+scope stopped. It has not been tested on a host installed from the tarball.
 
 **The VMM interface.** The executor never starts or signals a process
 itself. It calls a narrow interface, which the agent wires to the host
@@ -4861,9 +4860,10 @@ collection; a file above a limit makes its component `UNHEALTHY`
 (`digest_limit_exceeded`). The helper reads its files within its own bounds.
 
 **Clean stop of the VMs (development builds).** An agent that systemd runs, with
-the `cloudhypervisor` executor, asks the service manager at every collection whether a shutdown of the host would stop its VMs
-(`systemctl show`, which needs no privilege): `vrtg-vm-shutdown.service` must be
-loaded and active. It asks the manager and not the file system, because the
+the `cloudhypervisor` executor, asks the service manager at every collection for
+the state of the unit that stops its VMs at a host shutdown (`systemctl show`,
+which needs no privilege): `vrtg-vm-shutdown.service` must be loaded and active.
+It asks the manager and not the file system, because the
 agent's mount namespace can show files the host no longer has. While the answer is
 no, or cannot be read, the `virtrigaud-agent` component is `UNHEALTHY`
 (`self_test_failed`), so the Host is not Ready and the manager places and starts
@@ -4872,7 +4872,7 @@ the answer changes.
 
 | `vrtg-vm-shutdown.service` | Answer |
 |----------------------------|--------|
-| loaded and active | yes |
+| loaded and active | yes, even when its stop action has no executor and would stop nothing (below) |
 | loaded and not active, or masked | no |
 | not found, but still active: its file is gone, as after an unmerge | no |
 | not found and inactive | yes, a host that is not set up from the packaged units; no, when `vrtg-agent.service` itself runs without its file |
@@ -4882,6 +4882,13 @@ not count. It is not immediate: with the collection every 60 seconds and the
 manager's own interval, the Host can stay Ready for about two minutes, and the
 agent does not refuse an operation for this reason. It also does not see an unmerge
 of which systemd was not told (`--no-reload`).
+
+**A yes does not prove that the VMs would be stopped.** The agent does not look at
+the unit's stop action. The packaged one runs `shutdown-vms` with no flags, so with
+the executor `none`, which stops nothing. When only `vrtg-agent.service` has the
+drop-in for Cloud Hypervisor, the shutdown unit is active, the Host can be Ready,
+and a host shutdown kills the VMs. Give both units their drop-in and check it as
+[Cloud Hypervisor executor](#cloud-hypervisor-executor-development-builds) says.
 
 **Unexpected extensions.** Every entry of the system extension directories
 (`/etc/extensions`, `/run/extensions`, `/var/lib/extensions`,

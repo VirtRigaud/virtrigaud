@@ -264,8 +264,14 @@ host, but not one that is already placed on it. As root:
 
        systemctl stop vrtg-agent.service
 
-  2. A VM may have been created just before. This must print nothing; if it
-     prints a number, start the agent and begin again:
+  2. Stop the vmm helper and its socket. The helper may still be starting a VM
+     the agent asked for; it finishes that before it stops, and after it nothing
+     on the host can start one:
+
+       systemctl stop vrtg-helper-vmm.socket vrtg-helper-vmm.service
+
+     Then this must print nothing. If it prints a number, a VM is on the host:
+     start the agent, which starts the helper again, and begin again:
 
        cat /sys/fs/cgroup/vrtg.slice/vrtg-vms.scope/vms/*/cgroup.procs \
            2>/dev/null
@@ -319,7 +325,9 @@ this prints "active":
 If it does not, run "systemctl daemon-reload" and "systemctl start
 vrtg-vm-shutdown.service", and check again. While the unit is not loaded and
 active, an agent that runs Cloud Hypervisor VMs reports itself unhealthy, and
-the host is not Ready.
+the host is not Ready. "Active" does not prove that VMs would be stopped:
+without its drop-in (below) the unit stops nothing, and the host can be Ready
+all the same.
 
 Then follow docs/per-host-agent-development.md of the same commit for the
 helper configuration, the trust configuration, enrolment and the units. The

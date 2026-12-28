@@ -88,7 +88,8 @@ var ErrShutdownUnit = errors.New("a host shutdown would not stop the VMs cleanly
 
 // ShutdownUnitArmed returns nil when the shutdown unit is loaded and active, so
 // that systemd runs its stop action when the host shuts down, and an error
-// that says why otherwise.
+// that says why otherwise. It does not look at what the stop action does: with
+// no executor in the unit's flags it stops nothing.
 //
 // It asks the service manager, not the file system: the agent has its own
 // mount namespace, which keeps a system extension that was unmerged from the
@@ -127,8 +128,8 @@ const (
 	vmStopPause    = 2 * time.Second
 )
 
-// VMStopCheck tells the host inventory whether a shutdown of the host would
-// stop its VMs (ShutdownUnitArmed). Unlike ShutdownWatch, it fails closed: a
+// VMStopCheck tells the host inventory whether the unit that stops the VMs at a
+// host shutdown is loaded and active (ShutdownUnitArmed). Unlike ShutdownWatch, it fails closed: a
 // state that cannot be read counts as no.
 type VMStopCheck struct {
 	r     UnitReader
@@ -146,7 +147,7 @@ func NewVMStopCheck(r UnitReader, log func(error)) *VMStopCheck {
 	return &VMStopCheck{r: r, pause: vmStopPause, log: log}
 }
 
-// Armed reports whether a host shutdown would stop the VMs. It reads again
+// Armed reports whether the unit is loaded and active. It reads again
 // while the answer is no, a few seconds at most.
 func (c *VMStopCheck) Armed(ctx context.Context) bool {
 	c.mu.Lock()
