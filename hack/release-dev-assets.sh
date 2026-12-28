@@ -77,7 +77,7 @@ check_release() {
 # assets ASSETS_JSON: the asset list, flattened from its pages, by name.
 assets() {
     jq -e -S 'if type == "array" and all(.[]; type == "array") then add // [] else error("not pages") end
-        | sort_by(.name) | map({id, name, size, digest, state, label, content_type, created_at, updated_at})' \
+        | sort_by(.name) | map({id, name, size, digest, state, label: .label, content_type, created_at, updated_at})' \
         "$1" || die "$1 is not a list of asset pages"
 }
 
