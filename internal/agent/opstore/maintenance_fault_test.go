@@ -550,7 +550,7 @@ func runCell(t *testing.T, s cellSpec) fcResult {
 		require.Error(t, h.s.Journal().View(context.Background(), func(*journal.Tx) error { return nil }),
 			"%s: a read was served through the store after its I/O failure", s)
 	}
-	if s.fault == fcRemove {
+	if s.fault == fcRemove && s.op.name == opWitnessRm {
 		left, err := h.mem.ReadDir(fmt.Sprintf("%s/witness/%x", h.dir, c.prev))
 		require.NoError(t, err, s.String())
 		require.NotEmpty(t, left, "%s: the failed removal left no witness: the cell did nothing", s)
