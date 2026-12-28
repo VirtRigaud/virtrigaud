@@ -3365,14 +3365,13 @@ systemctl start vrtg-vm-shutdown.service
 ```
 
 Check, before you start a VM and after every change of the storage
-configuration, that the unit is active and carries the flags:
+configuration, that the unit is loaded and active and carries the flags:
 
 ```bash
-systemctl is-active vrtg-vm-shutdown.service
-systemctl show -p ExecStop --value vrtg-vm-shutdown.service
+systemctl show -p LoadState,ActiveState,ExecStop vrtg-vm-shutdown.service
 ```
 
-`active`, and an `ExecStop` line whose `argv[]` has `--executor
+`LoadState=loaded`, `ActiveState=active`, and an `ExecStop` line whose `argv[]` has `--executor
 cloudhypervisor`, is what to expect. Neither starting the unit nor a
 maintenance stop of it stops a VM (the unit has no `ExecStart=`, and
 `shutdown-vms` stops VMs only while the host is shutting down). The log line `every VM stopped for the host shutdown`
@@ -3385,10 +3384,9 @@ With executor `none`, which a unit without the agent's executor flags uses, the
 command does not log that line: a development build logs a warning that no
 executor is configured, so it stopped nothing and did not look for VMs, and a
 release build logs plain information that it has no executor. Neither says
-anything about guests. This drop-in has not been tested on a host installed from a bundle;
-the same unit and flags are used by the lab's multi-host scripts. A shutdown
-of the host with a VM running, to see the guest stop before the VM scope does,
-is the check that has not been made.
+anything about guests. With this drop-in, two shutdowns of one nested host
+installed from the system extension image stopped every VM cleanly before the VM
+scope stopped. It has not been tested on a host installed from the tarball.
 
 **The VMM interface.** The executor never starts or signals a process
 itself. It calls a narrow interface, which the agent wires to the host
@@ -3981,7 +3979,10 @@ bridges must be isolated development networks.
    may have a smaller one.
 2. Name it in the helper configuration and enable the `net` helper's socket
    (`systemctl enable --now vrtg-helper-net.socket`; the agent's unit does
-   not pull it in):
+   not pull it in by itself. Enabling it links it to `sockets.target` and to
+   `vrtg-agent.service`, so the agent's start brings it up also where the units
+   come from a system extension merged during the boot. If it was enabled with an
+   older unit, run `systemctl reenable vrtg-helper-net.socket`):
 
    ```json
    { "network": { "bridges": ["vrtgbr0"] } }
@@ -4842,6 +4843,8 @@ version or the version has no numeric part, such as `dev`), `UNHEALTHY`
 (present, no manifest declares it), else `READY`. `socket_unanswered` and `self_test_failed` come before
 `INCOMPATIBLE`: without a digest there is no version to judge. A component without a manifest is `UNMANIFESTED` when present and
 `MISSING` when required and absent; its version and digests are still reported.
+`self_test_failed` on the `virtrigaud-agent` component means that a host shutdown
+would not stop the VMs cleanly ("Clean stop of the VMs" below).
 The reason `not_content_addressed` is in the closed set but not produced yet,
 and a release build produces neither `socket_unanswered` nor
 `self_test_failed`.
@@ -4854,6 +4857,40 @@ link of that name leaves the component `MISSING` (`not_installed`). `files` are 
 agent computed. Hashing reads at most 1 GiB of a file and 4 GiB per
 collection; a file above a limit makes its component `UNHEALTHY`
 (`digest_limit_exceeded`). The helper reads its files within its own bounds.
+
+**Clean stop of the VMs (development builds).** An agent that systemd runs, with
+the `cloudhypervisor` executor, asks the service manager at every collection for
+the state of the unit that stops its VMs at a host shutdown (`systemctl show`,
+which needs no privilege): `vrtg-vm-shutdown.service` must be loaded and active.
+It asks the manager and not the file system, because the
+agent's mount namespace can show files the host no longer has. While the answer is
+no, or cannot be read, the `virtrigaud-agent` component is `UNHEALTHY`
+(`self_test_failed`), so the Host is not Ready and the manager places and starts
+no VM there; power-off and delete go on. The agent logs the state of the unit when
+the answer changes.
+
+| `vrtg-vm-shutdown.service` | Answer |
+|----------------------------|--------|
+| loaded and active | yes, even when its stop action has no executor and would stop nothing (below) |
+| loaded and not active, or masked | no |
+| not found, but still active: its file is gone, as after an unmerge | no, until the agent is restarted |
+| not found and inactive | yes, a host that is not set up from the packaged units; no, until the agent is restarted, when `vrtg-agent.service` itself runs without its file |
+
+It reads up to three times, two seconds apart, so that a restart of the unit does
+not count. Every no ends by itself once its cause does, a failed `systemctl`
+included, except a lost unit file: that also breaks the helper sockets, which the
+merge does not repair ([below](#the-system-extension-image)), so the agent keeps
+the answer in memory until it is restarted, and its log says what to do. It is not immediate: with the collection every 60 seconds and the
+manager's own interval, the Host can stay Ready for about two minutes, and the
+agent does not refuse an operation for this reason. It also does not see an unmerge
+of which systemd was not told (`--no-reload`).
+
+**A yes does not prove that the VMs would be stopped.** The agent does not look at
+the unit's stop action. The packaged one runs `shutdown-vms` with no flags, so with
+the executor `none`, which stops nothing. When only `vrtg-agent.service` has the
+drop-in for Cloud Hypervisor, the shutdown unit is active, the Host can be Ready,
+and a host shutdown kills the VMs. Give both units their drop-in and check it as
+[Cloud Hypervisor executor](#cloud-hypervisor-executor-development-builds) says.
 
 **Unexpected extensions.** Every entry of the system extension directories
 (`/etc/extensions`, `/run/extensions`, `/var/lib/extensions`,
@@ -7278,7 +7315,9 @@ whose `/etc` is rebuilt at every boot the users would be missing at every
 boot. The units would then fail with `217/USER`, and the shutdown unit would
 look active while its stop action could not run. The fragments are named by
 file name, so a fragment of the same name in `/etc/sysusers.d` or
-`/etc/tmpfiles.d` takes precedence. It runs as root with only what the two
+`/etc/tmpfiles.d` takes precedence. `systemd-sysusers` succeeds even when it could not create a
+user, so the unit then looks for all four and logs an error for each one that is
+missing; it does not fail for that alone. It runs as root with only what the two
 tools need: `ProtectSystem=strict` with `/etc` (sysusers rewrites `passwd`,
 `group`, `shadow`, `gshadow` through temporary, backup and lock files there),
 `/var/lib` and `/run` (tmpfiles creates the state and socket directories)
@@ -7613,8 +7652,9 @@ tarball:
 
 Not tested: the graceful stop of VMs at a host shutdown; physical hardware; more than one host; VM networking
 beyond the above; the
-without-upstream form; the system extension image, on any host; an upgrade that changes the
-launcher or Cloud Hypervisor; a reboot of the host. The numbers are from one
+without-upstream form; an upgrade that changes the
+launcher or Cloud Hypervisor; a reboot of the host. For the image, see
+[The system extension image](#the-system-extension-image). The numbers are from one
 run and are not limits or promises. This is a development build and makes no
 claim of production readiness or of compliance.
 
@@ -7720,8 +7760,32 @@ hack/build-host-bundle.sh --upstream include --sysext v0.6.0-beta.1 ./dist/host-
 hack/verify-host-bundle.sh --allow-list ./dist/host-bundle/virtrigaud-host-dev-v0.6.0-beta.1-x86-64.raw >allow-list.json
 ```
 
-**It has not been tested on a host.** Neither the merge by systemd, nor the
-start of its units at boot, nor a Ready host with an image has been shown. It is not signed and has no verity data, and
+**What was tested on a host.** Two runs, always on one nested virtual machine
+(Ubuntu 24.04, Linux 6.8, systemd 255.4), with the form that includes upstream.
+The first, with an older bundle: install
+and Ready; create, power off, power on and delete of a VM; two boots, after which
+the units and the agent started by themselves; a clean stop of every VM at the
+shutdowns before them; an upgrade with a VM running, in which only the agent and
+the helper changed; the refusals in the table below, except a directory or
+dangling link; and removal. The second tested the corrections of the faults the
+first one found (the `README` lists them), with two builds of that change:
+
+- `732b9ff8` only: the upgrade from the older bundle, a clean install, boots,
+  host shutdowns, a VM with one NIC, and an unmerge under a running agent (not
+  Ready after 29 and 50 seconds, and a VM created then was not placed).
+- `c980870a`, the later one: the upgrade from `732b9ff8`, the change of `/usr`, the
+  Host staying not Ready after the merge until the agent was restarted, the
+  unmerge recovery with and without VM networking and after the start limit had
+  been reached, and removal.
+
+Only text changed after `c980870a`; the result has not run on a host itself. Not
+tested: an unmerge and a merge between two collections, an agent restart that
+clears the state while the sockets are broken, a host shutdown while the image is
+unmerged, the corrections on a host installed from the tarball, the form without
+upstream, any other systemd version, several hosts, physical hardware, and an
+upgrade that changes the launcher or Cloud Hypervisor.
+
+The image is not signed and has no verity data, and
 no host checks where it comes from; a host whose system extension image policy
 asks for a signature or verity refuses it.
 
@@ -7742,10 +7806,39 @@ WITH 255"). systemd 252 to 254 merge the image too, because they accept
 `ID=_any`, but ignore the setting: after every boot `vrtg-vm-shutdown.service`
 and the agent stay stopped, and if only the agent is then started by hand, the
 next shutdown kills the VMs. Nothing refuses the image there, so these versions
-are ruled out rather than documented with a manual step after every boot. The
-boot of a host with the image has not been tested on any version: after a reboot,
-check that `vrtg-vm-shutdown.service` is active before VMs run. The `README` has
-the steps.
+are ruled out rather than documented with a manual step after every boot. Only
+255.4 was tested: after a reboot, check that `vrtg-vm-shutdown.service` is loaded
+and active (`systemctl show -p LoadState,ActiveState`; `systemctl is-active` says
+`active` also for a unit whose file is gone).
+
+**Never unmerge under a running agent.** `systemd-sysext unmerge` removes the
+image's files from the host, but the agent and the helpers have mount namespaces
+of their own and keep the old `/usr`. They go on working, their inventory hashes
+files the host no longer has, and a VM can be created, while
+`vrtg-vm-shutdown.service` has lost its file and its program. The `README` has the
+steps: no VMs on the host, stop the agent and the `vmm` helper, unmerge, merge,
+stop the helpers, restart their sockets, start the agent. Cordoning the Host is not enough, because a VM already placed on
+it is still created. As a second line the agent reports itself unhealthy
+("Clean stop of the VMs" in [What is collected](#what-is-collected)).
+
+**An unmerge breaks the helper sockets.** The reload after it finds no file for
+the `vrtg-helper-*.socket` units, and systemd closes their descriptors ("no open
+socket file descriptor left. The socket unit is not functional until restarted"
+in the journal). The merge does not open them again, and `systemctl` still shows
+the units as active. Helpers that run keep the socket they were given, but the next
+start of a helper fails with "no listening socket from systemd" or is never
+triggered, and an agent that is restarted cannot reach it. After any unmerge,
+restart every helper socket the host uses, with its service stopped (systemd
+refuses to start a socket whose service is active), and then the agent, whatever
+the Host shows. After many restarts the agent or a helper can be at its start
+limit; `systemctl reset-failed` sets the counter back. The `README` has the exact
+commands ("Unmerge recovery"). An agent that has seen the units without their files stays
+unhealthy until it is restarted, also after the merge. Two limits: an unmerge and
+a merge between two collections are missed, and any restart of the agent clears
+the state, whether or not the sockets were restarted. An
+upgrade with `systemd-sysext refresh` does not cause it: on systemd 255.4 that
+reloads once, after the new image is merged. A refresh that finds no usable image
+unmerges, and does cause it.
 
 **The installed name is `virtrigaud-host-dev.raw`, exactly.** Rename the
 versioned file. systemd compares the name with the extension-release file, and

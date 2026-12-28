@@ -453,7 +453,7 @@ func TestSetupUnitRefusesMovedIDs(t *testing.T) {
 	if me.Uid == "0" {
 		t.Skip("needs a user other than root")
 	}
-	script := unitShell(t, parseUnit(t, setupUnit)["Service"]["ExecStart"][1])
+	script := unitShell(t, parseUnit(t, setupUnit)["Service"]["ExecStart"][2])
 	run := func(agentUser, signerUser string, mk ...string) (string, error) {
 		t.Helper()
 		root := t.TempDir()
@@ -545,9 +545,10 @@ func TestSetupUnitProperties(t *testing.T) {
 			t.Errorf("[Service] %s = %q, want %q", key, got, want)
 		}
 	}
-	if got := u["Service"]["ExecStart"]; len(got) != 3 || got[0] != "/usr/bin/systemd-sysusers virtrigaud-agent.conf" ||
-		!strings.HasPrefix(got[1], "/bin/sh -c 'check() ") || got[2] != "/usr/bin/systemd-tmpfiles --create virtrigaud-agent.conf" {
-		t.Errorf("ExecStart = %v: sysusers, the owner check, then tmpfiles", got)
+	if got := u["Service"]["ExecStart"]; len(got) != 4 || got[0] != "/usr/bin/systemd-sysusers virtrigaud-agent.conf" ||
+		!strings.HasPrefix(got[1], "/bin/sh -c 'for u in ") || !strings.HasPrefix(got[2], "/bin/sh -c 'check() ") ||
+		got[3] != "/usr/bin/systemd-tmpfiles --create virtrigaud-agent.conf" {
+		t.Errorf("ExecStart = %v: sysusers, the check that the users exist, the owner check, then tmpfiles", got)
 	}
 	// Writable: /etc for sysusers, the state and socket parents for tmpfiles;
 	// the capabilities those two need; nothing else.
@@ -669,14 +670,13 @@ func TestSysusersFixedIDs(t *testing.T) {
 		if len(f) < 3 || f[0] != "u" {
 			continue
 		}
-		uidPart, gidPart, hasGID := strings.Cut(f[2], ":")
-		if hasGID && gidPart != uidPart {
-			t.Errorf("user %s: group id %s differs from its user id", f[1], gidPart)
+		// One id pins the user and the group made with it. With "uid:gid" no
+		// group is made: unless one of that id exists, the user is not created
+		// either, and systemd-sysusers succeeds all the same.
+		if strings.Contains(f[2], ":") {
+			t.Errorf("user %s: %q needs a group that exists already", f[1], f[2])
 		}
-		if f[1] == "virtrigaud-anchor" && !hasGID {
-			t.Errorf("user %s: the group id is not pinned (the helper starts it with gid = uid)", f[1])
-		}
-		id, err := strconv.Atoi(uidPart)
+		id, err := strconv.Atoi(f[2])
 		if err != nil {
 			t.Errorf("user %s: id %q is not a fixed number", f[1], f[2])
 			continue

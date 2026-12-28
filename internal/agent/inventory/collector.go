@@ -100,6 +100,11 @@ type Options struct {
 	// RuntimeWindow replaces how long Runtime is asked again while it gives no
 	// usable answer (tests); zero uses the default of 10 seconds.
 	RuntimeWindow time.Duration
+	// VMStop reports whether a shutdown of the host would stop its VMs
+	// cleanly; it is asked once per collection and fails closed. While it says
+	// no, the agent component is UNHEALTHY (self_test_failed). Nil: not
+	// checked (an agent that runs no VMs, or that systemd does not run).
+	VMStop func(ctx context.Context) bool
 	// runtimePause replaces the pause between two requests (tests).
 	runtimePause time.Duration
 	// probes replaces the feature probes (tests).
@@ -172,6 +177,7 @@ func New(o Options) (*Collector, error) {
 		agentVersion: o.AgentVersion, maxBytes: o.MaxInventoryBytes, probes: o.probes,
 		hashFile: o.hashFile, hashTotal: o.hashTotal,
 		runtime: o.Runtime, runtimeWindow: o.RuntimeWindow, runtimePause: o.runtimePause,
+		vmStop: o.VMStop,
 	}
 	if e.runtimeWindow == 0 {
 		e.runtimeWindow = runtimeRetryWindow

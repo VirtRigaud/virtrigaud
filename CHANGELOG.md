@@ -5,6 +5,28 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 00:30] - Host bundle: faults found in a first run of the image on a nested host (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/systemd/vmstop.go`, `internal/agent/inventory/collect.go`, `cmd/vrtg-agent/run.go`: an agent that runs Cloud Hypervisor VMs asks systemd at every inventory collection whether `vrtg-vm-shutdown.service` is loaded and active, and reports itself unhealthy while it is not or cannot be read, so the Host is not Ready. It does not check what that unit would do: without its drop-in it stops no VM. Once it has seen running units without their files, as after an unmerge, it stays unhealthy until it is restarted, because the unmerge also breaks the helper sockets and the merge does not repair them. An unmerge and a merge between two collections are missed, and any restart of the agent clears the state. After `systemd-sysext unmerge` under a running agent the Host stayed Ready and took a new VM, although nothing would have stopped it cleanly at a host shutdown. The report format does not change, and a host without the unit is not affected.
+- `packaging/systemd/virtrigaud-agent.sysusers.conf`: the user `virtrigaud-anchor` (566) is created. The old line needed a group 566 that existed already. A host set up before gets the user when `vrtg-agent-setup.service` next runs.
+- `packaging/systemd/vrtg-agent-setup.service`: logs an error for each of its four users that does not exist. `systemd-sysusers` reports success then.
+- `packaging/systemd/vrtg-helper-net.socket`: when enabled, it is also started by the agent's start, so it comes up at boot on a host with the image. Where it is enabled already, run `systemctl reenable vrtg-helper-net.socket`.
+- `packaging/host-bundle/README`: a safe procedure to unmerge the image; the trust configuration goes in before the merge; the command that enables the agent; a removal whose commands succeed, and what it leaves.
+
+### Changed
+- `packaging/host-bundle/README`, `docs/per-host-agent-development.md`: what one run of the image on a nested host showed, and what was not tested.
+
+### Why
+The image form of the host bundle ran on a host for the first time, and these faults showed.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-27 20:00] - The host bundle as a system extension image (development builds)
 **Author:** @wrkode (William Rizzo)
 

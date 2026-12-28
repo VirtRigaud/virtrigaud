@@ -633,3 +633,23 @@ func TestRedactionCanary(t *testing.T) {
 }
 
 var _ = syscall.ENOENT
+
+// A host whose shutdown would not stop its VMs has an unhealthy agent, and no
+// other component changes. It is asked once per collection.
+func TestVMStop(t *testing.T) {
+	for _, stops := range []bool{true, false} {
+		asked := 0
+		inv := collectInventory(t, healthyTree(t), func(o *Options) {
+			o.VMStop = func(context.Context) bool { asked++; return stops }
+		})
+		agent, ch := component(t, inv, "virtrigaud-agent"), component(t, inv, "cloud-hypervisor")
+		state, reason := stReady, ""
+		if !stops {
+			state, reason = stUnhealthy, ReasonSelfTestFailed
+		}
+		assert.Equal(t, state, agent.GetState())
+		assert.Equal(t, reason, agent.GetStateReason())
+		assert.Equal(t, stReady, ch.GetState())
+		assert.Equal(t, 1, asked)
+	}
+}

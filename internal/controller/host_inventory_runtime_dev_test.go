@@ -392,6 +392,19 @@ func TestDevInventory_RuntimeFiles(t *testing.T) {
 			h.manifest(compQemuImg, profile.QemuImgVersion, "", map[string][]byte{"qemu-img": sha("qemu-img")})
 		}, component: compQemuImg, state: unhealthy, reason: inventory.ReasonSelfTestFailed},
 
+		// A shutdown of the host would not stop its VMs: only the agent
+		// component says so, and one that is not ready keeps its reason.
+		"no clean stop of the VMs": {edit: func(h *devHost) {
+			h.options = func(o *inventory.Options) { o.VMStop = func(context.Context) bool { return false } }
+		}, component: "virtrigaud-agent", state: unhealthy, version: devVersion, reason: inventory.ReasonSelfTestFailed},
+		"a clean stop of the VMs": {edit: func(h *devHost) {
+			h.options = func(o *inventory.Options) { o.VMStop = func(context.Context) bool { return true } }
+		}, component: "virtrigaud-agent", state: ready, version: devVersion, ready: true},
+		"no clean stop, an undeclared agent": {edit: func(h *devHost) {
+			h.options = func(o *inventory.Options) { o.VMStop = func(context.Context) bool { return false } }
+			h.remove(h.manifestPath("virtrigaud-agent"))
+		}, component: "virtrigaud-agent", state: unmanifested, version: devVersion, reason: inventory.ReasonPresentUndeclared},
+
 		// Nothing is known: a silent, busy or old helper, or none.
 		"a silent helper": {edit: func(h *devHost) { h.err = errSilent }, state: unhealthy, reason: inventory.ReasonSocketUnanswered},
 		"a silent helper, the launcher": {edit: func(h *devHost) { h.err = errSilent },

@@ -74,6 +74,23 @@ func TestNetHelperUnitProperties(t *testing.T) {
 			t.Errorf("net socket: [Socket] %s = %q, want %q", key, got, want)
 		}
 	}
+	// Enabling the socket makes the agent's start pull it in, also where
+	// sockets.target was started before the unit existed (a system extension
+	// merged during the boot); it is up before the agent.
+	if got := sock.unitNames("Install", "WantedBy"); !slices.Equal(got, []string{"sockets.target", agentUnit}) {
+		t.Errorf("net socket: [Install] WantedBy = %v", got)
+	}
+	if !slices.Contains(sock.unitNames("Unit", "Before"), agentUnit) {
+		t.Errorf("net socket: not ordered before %s", agentUnit)
+	}
+	dropIn := parseUnit(t, upholdsDropIn)
+	for section, keys := range dropIn {
+		for k := range keys {
+			if slices.Contains(dropIn.unitNames(section, k), "vrtg-helper-net.socket") {
+				t.Errorf("%s: [%s] %s starts the net socket on every host", upholdsDropIn, section, k)
+			}
+		}
+	}
 	agent := parseUnit(t, agentUnit)
 	for _, key := range []string{"Wants", "Requires", "After"} {
 		for _, n := range agent.unitNames("Unit", key) {
