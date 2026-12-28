@@ -366,8 +366,15 @@ var fcOps = []fcOp{
 		prep: func(c *fcCase) { c.finish(3) },
 		act:  func(c *fcCase) error { return c.h.s.PersistAuditCursor(context.Background()) }},
 	{name: opFreeze, hits: "both", touches: []string{tgAnchor, tgRotation, tgMarker},
-		prep: func(c *fcCase) { c.finish(6); c.discarded = true },
-		act:  func(c *fcCase) error { return c.reenrol() }},
+		prep: func(c *fcCase) {
+			c.finish(3)
+			c.discarded = true
+			// open operations, which the freeze takes in chunks
+			for i := 0; i < 5; i++ {
+				c.open(fmt.Sprintf("vm-open-%d", i), kCreate)
+			}
+		},
+		act: func(c *fcCase) error { return c.reenrol() }},
 	{name: opActivate, hits: "both", fenced: true, touches: []string{tgAnchor, tgRotation},
 		prep: func(c *fcCase) {},
 		act: func(c *fcCase) error {
