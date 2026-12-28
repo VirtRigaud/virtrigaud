@@ -182,6 +182,13 @@ type Options struct {
 	// While no floor is set, nothing is pruned. False prunes as before:
 	// entries older than the previous checkpoint.
 	LedgerRetention bool
+	// Summary, when set, reads what the store should remember of itself
+	// after each commit (and once at open): it runs in the commit's own
+	// transaction, after its writes, and must only read. Its result is kept in
+	// memory once the commit is acknowledged and returned by AfterLoss; it must
+	// not be changed afterwards. An error leaves nothing to remember and does
+	// not fail the commit.
+	Summary func(tx *Tx) (any, error)
 }
 
 // State is the trust state of an open store.
@@ -253,6 +260,11 @@ type Store struct {
 	// retainFrom is the retention floor of Options.LedgerRetention: no chain
 	// entry at or above it is pruned. Zero (no floor) prunes nothing.
 	retainFrom atomic.Uint64
+	// acked is the last acknowledged position (math.MaxUint64 for a store
+	// lost at open, which commits nothing); see settleRead.
+	acked atomic.Uint64
+	// last is what the store remembers of that position; see AfterLoss.
+	last lastAck
 	// prevHead is the head before the newest step, as verifyChain recomputed
 	// it at open: what the anchor tail rule compares with the anchor log.
 	prevHead   [32]byte
@@ -369,7 +381,11 @@ func Open(ctx context.Context, opts Options) (st *Store, err error) {
 			st, err = s, nil
 		}
 	}()
-	if err := s.open(ctx); err != nil {
+	err = s.open(ctx)
+	if err == nil {
+		err = s.rememberOpened()
+	}
+	if err != nil {
 		_ = s.closeFiles()
 		_ = s.lock.release()
 		return nil, err
@@ -804,7 +820,7 @@ func (s *Store) BindMarker(b MarkerBinding) error {
 	s.marker = &journalpb.StoreMarker{StoreId: s.storeID[:], HostId: b.HostID,
 		EnrolmentId: append([]byte(nil), b.EnrolmentID...), PendingEnrolmentId: append([]byte(nil), b.PendingEnrolmentID...)}
 	if err := s.writeMarker(); err != nil {
-		s.quarantineLocked(LostIOError, "store marker write failed")
+		s.quarantineLocked(LostIOError, fmt.Sprintf("store marker write failed: %v", err))
 		return fmt.Errorf("bind store marker: %w", errors.Join(err, &LostError{Reason: LostIOError}))
 	}
 	return nil
@@ -1285,6 +1301,7 @@ func (s *Store) updateLocked(fn func(tx *Tx) error, migrating bool) (pos Positio
 	seq := s.seq + 1
 	var txRef *Tx
 	var head [32]byte
+	var summary any
 	empty := false
 	errEmpty := errors.New("empty transaction")
 	berr := s.dbUpdate(s.db, func(btx *bolt.Tx) error {
@@ -1321,6 +1338,7 @@ func (s *Store) updateLocked(fn func(tx *Tx) error, migrating bool) (pos Positio
 		if err := btx.Bucket([]byte(bucketMeta)).Put(keyPosition, encodePosition(seq, head)); err != nil {
 			return &txFuncError{err: fmt.Errorf("write position: %w", err)}
 		}
+		summary = s.summarise(btx)
 		if s.opts.Hooks.StoreCommitError != nil {
 			if err := s.opts.Hooks.StoreCommitError(); err != nil {
 				// Not a txFuncError: treated as a failed commit.
@@ -1359,7 +1377,7 @@ func (s *Store) updateLocked(fn func(tx *Tx) error, migrating bool) (pos Positio
 		if guard.Off(guard.CommitErrorQuarantine) {
 			return Position{}, berr
 		}
-		s.quarantineLocked(LostIOError, "store commit failed")
+		s.quarantineLocked(LostIOError, fmt.Sprintf("store commit failed: %v", berr))
 		return Position{}, fmt.Errorf("journal commit: %w", errors.Join(berr, &LostError{Reason: LostIOError}))
 	}
 	s.seq, s.head = seq, head
@@ -1370,8 +1388,8 @@ func (s *Store) updateLocked(fn func(tx *Tx) error, migrating bool) (pos Positio
 	if guard.Off(guard.AnchorBeforeAck) {
 		s.pendingAnchor = rec.Encode()
 	} else if err := s.appendAnchor(rec); err != nil {
-		s.quarantineLocked(LostIOError, "anchor append failed")
-		return Position{}, fmt.Errorf("journal commit: %w", &LostError{Reason: LostIOError})
+		s.quarantineLocked(LostIOError, fmt.Sprintf("anchor append failed: %v", err))
+		return Position{}, fmt.Errorf("journal commit: %w", errors.Join(err, &LostError{Reason: LostIOError}))
 	}
 	if s.anchorSize >= s.opts.AnchorRotateBytes {
 		if err := s.rotateLocked(rec); err != nil {
@@ -1381,7 +1399,10 @@ func (s *Store) updateLocked(fn func(tx *Tx) error, migrating bool) (pos Positio
 	if err := s.crashLocked(PointAfterAnchor); err != nil {
 		return Position{}, err
 	}
-	return Position{StoreID: s.storeID, Seq: seq, Head: head}, nil
+	pos = Position{StoreID: s.storeID, Seq: seq, Head: head}
+	s.last.push(pos, summary)
+	s.acked.Store(seq)
+	return pos, nil
 }
 
 // corruptLocked quarantines the store because a record, or the live-state
@@ -1419,7 +1440,7 @@ func (s *Store) rotateLocked(last AnchorRecord) error {
 				s.anchor = a
 			}
 		}
-		s.quarantineLocked(LostIOError, "anchor rotation failed")
+		s.quarantineLocked(LostIOError, fmt.Sprintf("anchor rotation failed: %s: %v", what, err))
 		return fmt.Errorf("journal anchor rotation: %s: %w", what, errors.Join(err, &LostError{Reason: LostIOError}))
 	}
 	next := s.path(anchorNextFile)
@@ -1543,8 +1564,10 @@ func (s *Store) writeStoreQuarantine(reason LostReason, detail string) (err erro
 // View runs fn in a read transaction. Reads are served in every state in
 // which the store could be opened, including StateLost. fn must not call
 // back into the Store: an I/O failure closes the database while the read is
-// in flight, and that close waits for fn to return.
-func (s *Store) View(ctx context.Context, fn func(tx *Tx) error) (err error) {
+// in flight, and that close waits for fn to return. A read that saw a commit
+// still in progress returns only once that commit is acknowledged, and fails
+// when it is not (settleRead): fn's results are then not to be used.
+func (s *Store) View(ctx context.Context, fn func(tx *Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("journal view: %w", err)
 	}
@@ -1564,6 +1587,12 @@ func (s *Store) View(ctx context.Context, fn func(tx *Tx) error) (err error) {
 		}
 		return &LostError{Reason: reason}
 	}
+	return s.viewDB(db, storeID, fn)
+}
+
+// viewDB is View on db, which View took under the store's lock; it does not
+// hold the lock while it reads.
+func (s *Store) viewDB(db *bolt.DB, storeID [16]byte, fn func(tx *Tx) error) (err error) {
 	defer panicOnFault()()
 	defer func() {
 		if r := recover(); r != nil {
@@ -1572,7 +1601,13 @@ func (s *Store) View(ctx context.Context, fn func(tx *Tx) error) (err error) {
 		}
 	}()
 	var tx *Tx
+	var seq uint64
 	err = s.dbView(db, func(btx *bolt.Tx) error {
+		if m := btx.Bucket([]byte(bucketMeta)); m != nil {
+			if p, ok := decodePosition(m.Get(keyPosition)); ok {
+				seq = p.Seq
+			}
+		}
 		tx = &Tx{btx: btx, storeID: storeID}
 		return fn(tx)
 	})
@@ -1583,6 +1618,9 @@ func (s *Store) View(ctx context.Context, fn func(tx *Tx) error) (err error) {
 			err = fmt.Errorf("journal view: %w", tx.bad)
 		}
 		return s.corruptLocked(tx.bad, err)
+	}
+	if err == nil {
+		err = s.settleRead(seq)
 	}
 	return err
 }
