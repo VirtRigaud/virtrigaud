@@ -84,7 +84,9 @@ type pageCheck struct {
 // ErrPages.
 func checkPages(r io.ReaderAt, fileSize int64, tx *bolt.Tx) (int, error) {
 	size := tx.DB().Info().PageSize
-	if size < pageHeaderSize+pageElemSize || tx.Size() > fileSize {
+	// The size comes from a meta page: one with a valid checksum can still
+	// claim any number of pages, and the product may overflow.
+	if size < pageHeaderSize+pageElemSize || tx.Size() < 0 || tx.Size() > fileSize {
 		return 0, fmt.Errorf("%w: %d bytes of %d-byte pages in a file of %d bytes", ErrPages, tx.Size(), size, fileSize)
 	}
 	c := &pageCheck{r: r, pageSize: uint64(size)}

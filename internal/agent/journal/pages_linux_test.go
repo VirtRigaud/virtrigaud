@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -252,5 +253,49 @@ func TestInspectRandomDamage(t *testing.T) {
 	t.Logf("the page check refused %d of 1500 files", refused)
 	if refused < 300 {
 		t.Error("too few files reached the page check")
+	}
+}
+
+// craftMeta sets the page high-water mark of both meta pages of a store file,
+// with the checksum bbolt wants.
+func craftMeta(b []byte, page int, pages uint64) {
+	const highWater, checksum = 40, 56 // in the meta, behind the page's header
+	for i := range 2 {
+		m := b[i*page+pgHeader:]
+		binary.NativeEndian.PutUint64(m[highWater:], pages)
+		h := fnv.New64a()
+		_, _ = h.Write(m[:checksum])
+		binary.NativeEndian.PutUint64(m[checksum:], h.Sum64())
+	}
+}
+
+// TestInspectCraftedSize: a meta page that is valid but claims more pages than
+// the file has, or so many that the size overflows, is refused before
+// anything is allocated for them.
+func TestInspectCraftedSize(t *testing.T) {
+	if !journaltest.InChild(t, time.Minute) {
+		return
+	}
+	dir := pagedStore(t, 100, 20)
+	path := filepath.Join(dir, journal.StoreFile)
+	healthy, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := os.Getpagesize()
+	for name, pages := range map[string]uint64{
+		"negative":          1<<63/uint64(page) + 1,     // #nosec G115 -- positive
+		"below 0 by a page": (1<<63/uint64(page))*2 - 1, // #nosec G115 -- positive
+		"beyond the file":   1 << 40,
+		"none":              0,
+	} {
+		b := append([]byte(nil), healthy...)
+		craftMeta(b, page, pages)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, _ := inspect(t, dir); !errors.Is(st.StoreErr, journal.ErrPages) {
+			t.Errorf("%s: %v, want a refusal by the page check", name, st.StoreErr)
+		}
 	}
 }

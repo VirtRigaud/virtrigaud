@@ -2095,8 +2095,12 @@ This has not been tried as a whole:
    new, empty persistent volume in its place. For a bind mount, rename the source
    directory, make a new empty one under the old name and mount it again. Change
    `/etc/fstab` or the mount unit to match.
+   A new ext4 volume has a `lost+found` directory that belongs to root, and the setup
+   unit then refuses the state directory: remove it first (`rmdir`), or use a
+   subdirectory of the volume.
    Then run `systemctl restart vrtg-agent-setup.service`: it creates the state directory
-   and its `pki/` again, with the right owner and mode.
+   and its `pki/` again, with the right owner and mode. This also restarts the signers
+   and host helpers that are running, because they require that unit.
 4. Provision the machine as a new host: a new Host object **with another name** and a
    new `spec.identity`, a new `host-id`, a new host key and a first enrolment
    ([Enrolment](#enrolment)). With another name no old certificate fits the new
