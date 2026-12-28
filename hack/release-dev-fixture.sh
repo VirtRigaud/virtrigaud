@@ -42,6 +42,7 @@ for form in tarball image; do
     mkdir -p "${work}/${form}/usr/lib/virtrigaud"
     printf 'fake launcher\n' >"${work}/${form}/usr/lib/virtrigaud/vrtg-launcher"
     if [[ -n "${FIXTURE_EXTRA:-}" && "${FIXTURE_EXTRA_IN:-both}" =~ ^(both|${form})$ ]]; then
+        mkdir -p "$(dirname "${work}/${form}/${FIXTURE_EXTRA%%=*}")"
         printf '%s\n' "${FIXTURE_EXTRA#*=}" >"${work}/${form}/${FIXTURE_EXTRA%%=*}"
     fi
 done

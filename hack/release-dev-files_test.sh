@@ -152,6 +152,24 @@ for form in tarball image; do
         FIXTURE_EXTRA='usr/lib/virtrigaud/tool=Fabrice Bellard and the QEMU Project developers' dev
     refused "qemu-img's version banner is in" "qemu-img under another name in the ${form}" verify --dev "${d}"
 done
+# The upstream Cloud Hypervisor files, by path and by digest, in each form.
+for form in tarball image; do
+    for f in usr/lib/virtrigaud/runtimes usr/lib/virtrigaud/cloud-hypervisor usr/lib/virtrigaud/cloudhv.fd; do
+        FIXTURE_EXTRA_IN="${form}" FIXTURE_EXTRA="${f}=x" dev
+        refused "an upstream Cloud Hypervisor file is in" "${f} in the ${form}" verify --dev "${d}"
+    done
+    FIXTURE_EXTRA_IN="${form}" FIXTURE_EXTRA="usr/lib/virtrigaud/tool=upstream" dev
+    pins="${work}/pins-${form}.json"
+    jq -n --arg s "$(printf 'upstream\n' | sha256sum | cut -d' ' -f1)" \
+        '{components: [{name: "cloud-hypervisor", sha256: ("0" * 64)}, {name: "cloud-hypervisor-firmware", sha256: $s}]}' >"${pins}"
+    refused "an upstream Cloud Hypervisor file is in" "the pinned firmware under another name in the ${form}" \
+        env UPSTREAM_PINS="${pins}" bash "${here}/verify-release-artifacts.sh" --dev "${d}"
+done
+FIXTURE_EXTRA=usr/share/virtrigaud/host-components.d/cloud-hypervisor.json=x dev
+check 0 "the manifest that names Cloud Hypervisor may be there" verify --dev "${d}"
+printf '{"components":[]}\n' >"${work}/no-pins.json"
+refused "cannot read the pins" "no pins to look for" \
+    env UPSTREAM_PINS="${work}/no-pins.json" bash "${here}/verify-release-artifacts.sh" --dev "${d}"
 for f in "${tarball}" "${image}"; do
     dev
     printf 'not a bundle\n' >"${d}/${f}"
@@ -160,7 +178,7 @@ for f in "${tarball}" "${image}"; do
 done
 # An image that cannot be looked into is refused, not passed.
 mkdir "${work}/bin"
-for t in bash cat chmod cut dirname find grep gzip head jq mktemp rm mkdir sed sha256sum sort tar; do
+for t in awk bash cat chmod cut dirname find grep gzip head jq mktemp rm mkdir sed sha256sum sort tar; do
     ln -s "$(command -v "${t}")" "${work}/bin/${t}"
 done
 dev
@@ -207,11 +225,6 @@ snapshots
 check 0 "assets: a published prerelease" assets release "${v}" "${b}/release.json" "${b}/latest.json"
 check 0 "assets: before a correct upload" assets before "${v}" "${b}" "${d}"
 check 0 "assets: after a correct upload" assets after "${v}" "${b}" "${a}" "${d}"
-check 0 "assets: the ids to read" bash -c '[[ "$(bash "$1" release-id "$2/release.json") $(bash "$1" checksums-id "$2/assets.json")" == "7 $(jq "add | .[] | select(.name == \"checksums.txt\") | .id" "$2/assets.json")" ]]' \
-    _ "${here}/release-dev-assets.sh" "${b}"
-check 1 "assets: no release id" assets release-id "${b}/assets.json"
-printf '[[]]\n' >"${work}/none.json"
-refused "no checksums.txt" "assets: no checksums.txt to read" assets checksums-id "${work}/none.json"
 refused "already an asset" "assets: a second upload" assets before "${v}" "${a}" "${d}"
 for c in '.prerelease = false' '.draft = true' '.tag_name = "v0.6.0"' '.immutable = true' '.published_at = null'; do
     snapshots

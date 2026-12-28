@@ -1,0 +1,880 @@
+# The expected value of .github/workflows/release-dev.yml, without its comments
+# (internal/devgate/devworkflow_test.go). Review a change of it as a change of the
+# workflow. Rewritten by: go test ./internal/devgate -run IsTheExpectedOne -update-dev-workflow
+concurrency:
+  cancel-in-progress: false
+  group: release-dev-${{ inputs.tag }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  assemble:
+    name: Assemble and check the files
+    needs:
+      - prepare
+      - compare
+      - attribute-and-sbom
+    outputs:
+      checksums: ${{ steps.assemble.outputs.checksums }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          cache: false
+          go-version-file: go.mod
+      - name: Install squashfs-tools (pinned)
+        run: |
+          ./hack/retry.sh sudo apt-get update
+          ./hack/retry.sh sudo apt-get install -y --no-install-recommends squashfs-tools=1:4.5-3build1
+      - name: Get the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-build-a
+          path: ${{ runner.temp }}/a
+      - name: Get the attribution and the SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-attribution
+          path: ${{ runner.temp }}/files
+      - env:
+          ARCHIVES: ${{ needs.compare.outputs.archives }}
+          BUILD_FILES: ${{ needs.compare.outputs.files }}
+        name: Check that this is the build that was compared
+        run: |
+          cd "${RUNNER_TEMP}/a"
+          diff <(printf '%s\n' "${BUILD_FILES}" | sort) \
+            <({ cd preview && sha256sum -- *-dev-linux-amd64 BUILD-INFO-dev.txt; cd ../bundle && sha256sum -- *; } | sort)
+          diff <(printf '%s\n' "${ARCHIVES}" | sort) <(cd images && sha256sum -- * | sort)
+      - env:
+          OTHER_FILES: |-
+            ${{ needs.attribute-and-sbom.outputs.attribution }}
+            ${{ needs.attribute-and-sbom.outputs.sboms }}
+        name: Check the attribution and the SBOMs
+        run: |
+          cd "${RUNNER_TEMP}/files"
+          diff <(printf '%s\n' "${OTHER_FILES}" | sort) <(sha256sum -- * | sort)
+      - id: assemble
+        name: Assemble and verify
+        run: |
+          files="${RUNNER_TEMP}/files"
+          cp "${RUNNER_TEMP}"/a/preview/*-dev-linux-amd64 "${RUNNER_TEMP}/a/preview/BUILD-INFO-dev.txt" \
+            "${RUNNER_TEMP}"/a/bundle/* "${files}/"
+          for f in "${files}"/virtrigaud-host-dev-*; do
+            bash hack/verify-host-bundle.sh "${f}"
+          done
+          bash hack/release-checksums.sh --dev "${files}"
+          CHECK_BINARIES=1 bash hack/verify-release-artifacts.sh --dev "${files}"
+          cat "${files}/checksums-dev.txt"
+          echo "checksums=$(sha256sum "${files}/checksums-dev.txt" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+      - name: Keep the files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: dev-files
+          path: ${{ runner.temp }}/files
+          retention-days: 30
+    timeout-minutes: 20
+  attribute-and-sbom:
+    name: Attribution and SBOMs
+    needs:
+      - prepare
+      - compare
+    outputs:
+      attribution: ${{ steps.attribution.outputs.attribution }}
+      image_sboms: ${{ steps.sboms.outputs.image_sboms }}
+      sboms: ${{ steps.sboms.outputs.sboms }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          cache: false
+          go-version-file: go.mod
+      - name: Install squashfs-tools (pinned)
+        run: |
+          ./hack/retry.sh sudo apt-get update
+          ./hack/retry.sh sudo apt-get install -y --no-install-recommends squashfs-tools=1:4.5-3build1
+      - name: Get the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-build-a
+          path: ${{ runner.temp }}/a
+      - env:
+          ARCHIVES: ${{ needs.compare.outputs.archives }}
+          BUILD_FILES: ${{ needs.compare.outputs.files }}
+        name: Check that this is the build that was compared
+        run: |
+          cd "${RUNNER_TEMP}/a"
+          diff <(printf '%s\n' "${BUILD_FILES}" | sort) \
+            <({ cd preview && sha256sum -- *-dev-linux-amd64 BUILD-INFO-dev.txt; cd ../bundle && sha256sum -- *; } | sort)
+          diff <(printf '%s\n' "${ARCHIVES}" | sort) <(cd images && sha256sum -- * | sort)
+      - name: Verify the host bundles
+        run: |
+          for f in "${RUNNER_TEMP}"/a/bundle/*; do
+            bash hack/verify-host-bundle.sh "${f}"
+          done
+      - id: attribution
+        name: Check and write the attribution
+        run: |
+          PREVIEW_DIR="${RUNNER_TEMP}/a/preview" bash hack/verify-dev-notices.sh
+          go run ./hack/third-party-notices generate -o "${RUNNER_TEMP}/notices" -aggregate dev
+          mkdir "${RUNNER_TEMP}/files" "${RUNNER_TEMP}/image-sboms"
+          for f in LICENSE THIRD_PARTY_NOTICES; do
+            cp "${RUNNER_TEMP}/notices/dev/${f}" "${RUNNER_TEMP}/files/${f}-dev"
+          done
+          cp "${RUNNER_TEMP}/notices/dev/third-party-components.json" "${RUNNER_TEMP}/files/third-party-components-dev.json"
+          {
+            echo 'attribution<<END'
+            (cd "${RUNNER_TEMP}/files" && sha256sum -- *)
+            echo 'END'
+          } >> "${GITHUB_OUTPUT}"
+      - id: syft
+        name: Install syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: v1.57.2
+      - env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        id: sboms
+        name: Write the SBOMs
+        run: |
+          bash hack/release-dev-sboms.sh "${RUNNER_TEMP}/a/preview" "${RUNNER_TEMP}/a/bundle" \
+            "${RUNNER_TEMP}/files/third-party-components-dev.json" "${RUNNER_TEMP}/files"
+          for c in manager provider-cloudhypervisor; do
+            "${SYFT}" scan "oci-archive:${RUNNER_TEMP}/a/images/${c}-dev-image.oci.tar" --source-name "${c}-dev" \
+              --quiet --output spdx-json > "${RUNNER_TEMP}/image-sboms/${c}.spdx.json"
+          done
+          {
+            echo 'sboms<<END'
+            (cd "${RUNNER_TEMP}/files" && sha256sum -- sbom-dev-*.spdx.json)
+            echo 'END'
+            echo 'image_sboms<<END'
+            (cd "${RUNNER_TEMP}/image-sboms" && sha256sum -- *)
+            echo 'END'
+          } >> "${GITHUB_OUTPUT}"
+      - name: Keep the attribution and the SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: dev-attribution
+          path: ${{ runner.temp }}/files
+          retention-days: 7
+      - name: Keep the images' SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: dev-image-sboms
+          path: ${{ runner.temp }}/image-sboms
+          retention-days: 7
+    timeout-minutes: 30
+  build-a:
+    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' }}
+    name: Build (first)
+    needs: prepare
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: a
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          cache: false
+          go-version-file: a/go.mod
+      - name: Install squashfs-tools (pinned)
+        run: |
+          ./hack/retry.sh sudo apt-get update
+          ./hack/retry.sh sudo apt-get install -y --no-install-recommends squashfs-tools=1:4.5-3build1
+        working-directory: a
+      - env:
+          TAG: ${{ inputs.tag }}
+        name: Build
+        run: |
+          out="${RUNNER_TEMP}/out"
+          mkdir "${out}"
+          bash hack/build-dev-preview.sh --require-clean "${TAG}" "${out}/preview"
+          grep -q -x 'at-tag: true' "${out}/preview/BUILD-INFO-dev.txt"
+          bash hack/build-host-bundle.sh --upstream omit --sysext --preview "${out}/preview" "${TAG}" "${out}/bundle"
+          bash hack/build-dev-images.sh "${out}/preview" "${out}/images"
+        working-directory: a
+      - name: Keep the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: dev-build-a
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+    timeout-minutes: 45
+  build-b:
+    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' }}
+    name: Build (second)
+    needs: prepare
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: b/another/path
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          cache: false
+          go-version-file: b/another/path/go.mod
+      - name: Install squashfs-tools (pinned)
+        run: |
+          ./hack/retry.sh sudo apt-get update
+          ./hack/retry.sh sudo apt-get install -y --no-install-recommends squashfs-tools=1:4.5-3build1
+        working-directory: b/another/path
+      - env:
+          TAG: ${{ inputs.tag }}
+        name: Build
+        run: |
+          out="${RUNNER_TEMP}/out"
+          mkdir "${out}"
+          bash hack/build-dev-preview.sh --require-clean "${TAG}" "${out}/preview"
+          grep -q -x 'at-tag: true' "${out}/preview/BUILD-INFO-dev.txt"
+          bash hack/build-host-bundle.sh --upstream omit --sysext --preview "${out}/preview" "${TAG}" "${out}/bundle"
+          bash hack/build-dev-images.sh "${out}/preview" "${out}/images"
+        working-directory: b/another/path
+      - name: Keep the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: dev-build-b
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+    timeout-minutes: 45
+  check-release:
+    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}
+    name: Check the files and the prerelease
+    needs:
+      - prepare
+      - compare
+      - attribute-and-sbom
+      - assemble
+      - sign-checksums
+      - provenance
+      - push-images
+      - provenance-images
+    outputs:
+      files: ${{ steps.files.outputs.files }}
+      latest_id: ${{ steps.state.outputs.latest_id }}
+      release_id: ${{ steps.state.outputs.release_id }}
+      snapshot: ${{ steps.state.outputs.snapshot }}
+      state: ${{ steps.state.outputs.state }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: src
+          persist-credentials: false
+      - name: Get the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-files
+          path: dev-files
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - env:
+          BUILD_FILES: ${{ needs.compare.outputs.files }}
+          CHECKSUMS: ${{ needs.assemble.outputs.checksums }}
+          OTHER_FILES: |-
+            ${{ needs.attribute-and-sbom.outputs.attribution }}
+            ${{ needs.attribute-and-sbom.outputs.sboms }}
+        name: Check the files
+        run: |
+          echo "${CHECKSUMS}  checksums-dev.txt" | sha256sum --check --strict
+          diff <(printf '%s\n%s\n' "${BUILD_FILES}" "${OTHER_FILES}" | sort) <(sort checksums-dev.txt)
+          sha256sum --check --strict --quiet checksums-dev.txt
+          diff <({ echo checksums-dev.txt; cut -c67- checksums-dev.txt; } | sort) <(ls -A | sort)
+        working-directory: dev-files
+      - name: Get the signature
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-checksums-bundle
+          path: signature
+      - name: Get the provenance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-provenance
+          path: provenance
+      - env:
+          BUNDLE: ${{ needs.sign-checksums.outputs.bundle }}
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-dev.yml@refs/tags/${{ inputs.tag }}
+          PROVENANCE: ${{ needs.provenance.outputs.provenance }}
+        name: Verify the signature and the provenance
+        run: |
+          (cd signature && echo "${BUNDLE}  checksums-dev.txt.bundle" | sha256sum --check --strict)
+          (cd provenance && echo "${PROVENANCE}  provenance-dev.sigstore.json" | sha256sum --check --strict)
+          cosign verify-blob --bundle signature/checksums-dev.txt.bundle --certificate-identity "${IDENTITY}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com dev-files/checksums-dev.txt
+          for f in dev-files/*; do
+            cosign verify-blob-attestation --bundle provenance/provenance-dev.sigstore.json --new-bundle-format \
+              --type slsaprovenance1 --certificate-identity "${IDENTITY}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "${f}"
+          done
+          cp signature/checksums-dev.txt.bundle provenance/provenance-dev.sigstore.json dev-files/
+      - id: files
+        name: Record the files to upload
+        run: |
+          {
+            echo 'files<<END'
+            (cd dev-files && sha256sum -- *)
+            echo 'END'
+          } >> "${GITHUB_OUTPUT}"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        name: Read the release
+        run: |
+          mkdir before
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > before/release.json
+          gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > before/latest.json
+          ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq .id)"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases/${ID}/assets?per_page=100" > before/assets.json
+          SUMS="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.assets[] | select(.name == "checksums.txt") | .id')"
+          gh api -H 'Accept: application/octet-stream' "repos/${GITHUB_REPOSITORY}/releases/assets/${SUMS}" > before/checksums.txt
+      - id: state
+        name: Record its state
+        run: |
+          {
+            echo "release_id=$(jq -er .id before/release.json)"
+            echo "latest_id=$(jq -er .id before/latest.json)"
+            echo "state=$(jq -cS 'del(.updated_at, .reactions, .mentions_count, .author) | .assets |= (map({id, name, size, digest, state, updated_at}) | sort_by(.id))' before/release.json | sha256sum | cut -d' ' -f1)"
+            echo 'snapshot<<END'
+            (cd before && sha256sum -- *)
+            echo 'END'
+          } >> "${GITHUB_OUTPUT}"
+      - name: Keep the release as it was
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: dev-release-before
+          path: before
+          retention-days: 30
+      - env:
+          TAG: ${{ inputs.tag }}
+        name: Check the files and the release
+        run: |
+          bash src/hack/release-dev-assets.sh before "${TAG}" before dev-files
+    timeout-minutes: 20
+  compare:
+    name: Compare the two builds
+    needs:
+      - prepare
+      - build-a
+      - build-b
+    outputs:
+      archives: ${{ steps.files.outputs.archives }}
+      files: ${{ steps.files.outputs.files }}
+      images: ${{ steps.images.outputs.images }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Get the first build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-build-a
+          path: ${{ runner.temp }}/a
+      - name: Get the second build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-build-b
+          path: ${{ runner.temp }}/b
+      - name: Compare the programs, the host bundles and the images
+        run: |
+          a="${RUNNER_TEMP}/a" b="${RUNNER_TEMP}/b"
+          bash hack/build-dev-preview.sh --compare "${a}/preview" "${b}/preview"
+          diff -r "${a}/bundle" "${b}/bundle"
+          bash hack/build-dev-images.sh --compare "${a}/images" "${b}/images"
+      - id: files
+        name: Record the digests of the files
+        run: |
+          cd "${RUNNER_TEMP}/a"
+          {
+            echo 'files<<END'
+            (cd preview && sha256sum -- *-dev-linux-amd64 BUILD-INFO-dev.txt)
+            (cd bundle && sha256sum -- *)
+            echo 'END'
+            echo 'archives<<END'
+            (cd images && sha256sum -- *)
+            echo 'END'
+          } >> "${GITHUB_OUTPUT}"
+      - id: images
+        name: Record the images' digests
+        run: |
+          a="${RUNNER_TEMP}/a"
+          digests='{}'
+          for c in manager provider-cloudhypervisor; do
+            program="$(sha256sum "${a}/preview/${c}-dev-linux-amd64" | cut -d' ' -f1)"
+            report="$(python3 -I hack/inspect-image.py --dev --program-sha256 "${program}" "${c}" "${a}/images/${c}-dev-image.oci.tar")"
+            digest="$(sed -n 's/^digest \(sha256:[0-9a-f]\{64\}\)$/\1/p' <<<"${report}")"
+            [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+            digests="$(jq -c --arg c "${c}" --arg d "${digest}" '.[$c] = $d' <<<"${digests}")"
+          done
+          echo "images=${digests}" >> "${GITHUB_OUTPUT}"
+    timeout-minutes: 20
+  prepare:
+    name: Check the tag and its release
+    outputs:
+      dev_artefacts: ${{ steps.classify.outputs.dev_artefacts }}
+      owner: ${{ steps.owner.outputs.owner }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - env:
+          TAG: ${{ inputs.tag }}
+        name: Refuse a run that was not started from the tag
+        run: |
+          if [[ "${GITHUB_REF}" != "refs/tags/${TAG}" ]]; then
+            echo "::error::run this workflow from the tag it is for (--ref)"
+            exit 1
+          fi
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          TAG: ${{ inputs.tag }}
+        name: Check the commit
+        run: |
+          [[ "$(git rev-parse HEAD)" == "${GITHUB_SHA}" ]]
+          [[ "$(git rev-parse "refs/tags/${TAG}^{commit}")" == "${GITHUB_SHA}" ]]
+      - env:
+          TAG: ${{ inputs.tag }}
+        id: classify
+        name: Check that the tag may have development artefacts
+        run: |
+          bash hack/release-tag.sh classify "${TAG}"
+          bash hack/release-tag.sh classify-dev "${TAG}" >> "${GITHUB_OUTPUT}"
+      - id: owner
+        name: Lowercase the owner (GHCR names are lowercase)
+        run: |
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "${GITHUB_OUTPUT}"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        name: Read the tag's release
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > "${RUNNER_TEMP}/release.json"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > "${RUNNER_TEMP}/latest.json"
+      - env:
+          TAG: ${{ inputs.tag }}
+        name: Check that it is a published prerelease and not the latest release
+        run: |
+          bash hack/release-dev-assets.sh release "${TAG}" "${RUNNER_TEMP}/release.json" "${RUNNER_TEMP}/latest.json"
+    timeout-minutes: 10
+  provenance:
+    name: Provenance of the files
+    needs:
+      - prepare
+      - compare
+      - attribute-and-sbom
+      - assemble
+    outputs:
+      provenance: ${{ steps.attest.outputs.provenance }}
+    permissions:
+      id-token: write
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Get the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-files
+          path: dev-files
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - env:
+          BUILD_FILES: ${{ needs.compare.outputs.files }}
+          CHECKSUMS: ${{ needs.assemble.outputs.checksums }}
+          OTHER_FILES: |-
+            ${{ needs.attribute-and-sbom.outputs.attribution }}
+            ${{ needs.attribute-and-sbom.outputs.sboms }}
+        name: Check the files
+        run: |
+          echo "${CHECKSUMS}  checksums-dev.txt" | sha256sum --check --strict
+          diff <(printf '%s\n%s\n' "${BUILD_FILES}" "${OTHER_FILES}" | sort) <(sort checksums-dev.txt)
+          sha256sum --check --strict --quiet checksums-dev.txt
+          diff <({ echo checksums-dev.txt; cut -c67- checksums-dev.txt; } | sort) <(ls -A | sort)
+        working-directory: dev-files
+      - env:
+          PUBLISH: ${{ inputs.publish }}
+          TAG: ${{ inputs.tag }}
+          WORKFLOW: https://github.com/${{ github.repository }}/.github/workflows/release-dev.yml@refs/tags/${{ inputs.tag }}
+        name: Write the statement
+        run: |
+          { cat dev-files/checksums-dev.txt; (cd dev-files && sha256sum checksums-dev.txt); } > subjects
+          jq -R -n --arg workflow "${WORKFLOW}" --arg tag "${TAG}" --arg publish "${PUBLISH}" '
+            ("\(env.GITHUB_SERVER_URL)/\(env.GITHUB_REPOSITORY)") as $repo | {
+              _type: "https://in-toto.io/Statement/v1",
+              subject: [inputs | {name: .[66:], digest: {sha256: .[:64]}}],
+              predicateType: "https://slsa.dev/provenance/v1",
+              predicate: {
+                buildDefinition: {
+                  buildType: "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1",
+                  externalParameters: {
+                    inputs: {tag: $tag, publish: $publish},
+                    workflow: {ref: env.GITHUB_REF, repository: $repo, path: ".github/workflows/release-dev.yml"}
+                  },
+                  internalParameters: {github: {
+                    actor_id: env.GITHUB_ACTOR_ID,
+                    event_name: env.GITHUB_EVENT_NAME,
+                    repository_id: env.GITHUB_REPOSITORY_ID,
+                    repository_owner_id: env.GITHUB_REPOSITORY_OWNER_ID
+                  }},
+                  resolvedDependencies: [{
+                    uri: "git+\($repo)@\(env.GITHUB_REF)", digest: {gitCommit: env.GITHUB_SHA}
+                  }]
+                },
+                runDetails: {
+                  builder: {id: $workflow},
+                  metadata: {invocationId: "\($repo)/actions/runs/\(env.GITHUB_RUN_ID)/attempts/\(env.GITHUB_RUN_ATTEMPT)"}
+                }
+              }
+            }' subjects > statement.json
+      - env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-dev.yml@refs/tags/${{ inputs.tag }}
+        id: attest
+        name: Sign, and verify as a user would
+        run: |
+          cosign attest-blob --yes --statement statement.json --new-bundle-format --bundle provenance-dev.sigstore.json
+          for f in dev-files/*; do
+            cosign verify-blob-attestation --bundle provenance-dev.sigstore.json --new-bundle-format \
+              --type slsaprovenance1 --certificate-identity "${IDENTITY}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "${f}"
+          done
+          echo "provenance=$(sha256sum provenance-dev.sigstore.json | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+      - name: Keep the provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: dev-provenance
+          path: provenance-dev.sigstore.json
+          retention-days: 30
+    timeout-minutes: 10
+  provenance-images:
+    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}
+    name: Provenance of the images
+    needs:
+      - prepare
+      - compare
+      - push-images
+    permissions:
+      actions: read
+      id-token: write
+      packages: write
+    secrets:
+      registry-password: ${{ secrets.GITHUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        component:
+          - manager
+          - provider-cloudhypervisor
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0
+    with:
+      digest: ${{ fromJSON(needs.compare.outputs.images)[matrix.component] }}
+      image: ghcr.io/${{ needs.prepare.outputs.owner }}/virtrigaud-dev/${{ matrix.component }}
+      registry-username: ${{ github.actor }}
+  push-images:
+    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}
+    name: Push and sign the images
+    needs:
+      - prepare
+      - compare
+      - attribute-and-sbom
+      - assemble
+      - sign-checksums
+      - provenance
+    permissions:
+      id-token: write
+      packages: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Get the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-build-a
+          path: a
+      - name: Get the images' SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-image-sboms
+          path: image-sboms
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - name: Log in to the registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+      - env:
+          ARCHIVES: ${{ needs.compare.outputs.archives }}
+          IMAGE_SBOMS: ${{ needs.attribute-and-sbom.outputs.image_sboms }}
+        name: Check the archives and the SBOMs
+        run: |
+          diff <(printf '%s\n' "${ARCHIVES}" | sort) <(cd a/images && sha256sum -- * | sort)
+          diff <(printf '%s\n' "${IMAGE_SBOMS}" | sort) <(cd image-sboms && sha256sum -- * | sort)
+      - env:
+          DEV_IMAGE_PREFIX: ghcr.io/${{ needs.prepare.outputs.owner }}/virtrigaud-dev/
+          IMAGES: ${{ needs.compare.outputs.images }}
+          TAG: ${{ inputs.tag }}
+        name: Check that no tag exists with other content
+        run: |
+          for c in manager provider-cloudhypervisor; do
+            want="$(jq -er --arg c "${c}" '.[$c]' <<<"${IMAGES}")"
+            have="sha256:$(skopeo inspect --raw "oci-archive:a/images/${c}-dev-image.oci.tar" | sha256sum | cut -d' ' -f1)"
+            [[ "${have}" == "${want}" ]]
+            if skopeo inspect --raw "docker://${DEV_IMAGE_PREFIX}${c}:${TAG}-dev" > there 2> error; then
+              if [[ "sha256:$(sha256sum there | cut -d' ' -f1)" != "${want}" ]]; then
+                echo "::error::${c}:${TAG}-dev exists with other content; it is never replaced"
+                exit 1
+              fi
+            elif ! grep -q -E ': (manifest unknown|name unknown)(: |"|$)' error; then
+              cat error
+              exit 1
+            fi
+          done
+      - env:
+          DEV_IMAGE_PREFIX: ghcr.io/${{ needs.prepare.outputs.owner }}/virtrigaud-dev/
+          IMAGES: ${{ needs.compare.outputs.images }}
+          TAG: ${{ inputs.tag }}
+        name: Push the images
+        run: |
+          for c in manager provider-cloudhypervisor; do
+            want="$(jq -er --arg c "${c}" '.[$c]' <<<"${IMAGES}")"
+            skopeo copy --preserve-digests "oci-archive:a/images/${c}-dev-image.oci.tar" "docker://${DEV_IMAGE_PREFIX}${c}:${TAG}-dev"
+            have="sha256:$(skopeo inspect --raw "docker://${DEV_IMAGE_PREFIX}${c}:${TAG}-dev" | sha256sum | cut -d' ' -f1)"
+            [[ "${have}" == "${want}" ]]
+          done
+      - env:
+          DEV_IMAGE_PREFIX: ghcr.io/${{ needs.prepare.outputs.owner }}/virtrigaud-dev/
+          IMAGES: ${{ needs.compare.outputs.images }}
+        name: Sign the images and attest their SBOMs, by digest
+        run: |
+          for c in manager provider-cloudhypervisor; do
+            want="$(jq -er --arg c "${c}" '.[$c]' <<<"${IMAGES}")"
+            cosign sign --yes --recursive "${DEV_IMAGE_PREFIX}${c}@${want}"
+            cosign attest --yes --type spdxjson --predicate "image-sboms/${c}.spdx.json" "${DEV_IMAGE_PREFIX}${c}@${want}"
+          done
+    timeout-minutes: 30
+  sign-checksums:
+    name: Sign the checksums
+    needs:
+      - prepare
+      - compare
+      - attribute-and-sbom
+      - assemble
+    outputs:
+      bundle: ${{ steps.sign.outputs.bundle }}
+    permissions:
+      id-token: write
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Get the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-files
+          path: dev-files
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - env:
+          BUILD_FILES: ${{ needs.compare.outputs.files }}
+          CHECKSUMS: ${{ needs.assemble.outputs.checksums }}
+          OTHER_FILES: |-
+            ${{ needs.attribute-and-sbom.outputs.attribution }}
+            ${{ needs.attribute-and-sbom.outputs.sboms }}
+        name: Check the files
+        run: |
+          echo "${CHECKSUMS}  checksums-dev.txt" | sha256sum --check --strict
+          diff <(printf '%s\n%s\n' "${BUILD_FILES}" "${OTHER_FILES}" | sort) <(sort checksums-dev.txt)
+          sha256sum --check --strict --quiet checksums-dev.txt
+          diff <({ echo checksums-dev.txt; cut -c67- checksums-dev.txt; } | sort) <(ls -A | sort)
+        working-directory: dev-files
+      - env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-dev.yml@refs/tags/${{ inputs.tag }}
+        id: sign
+        name: Sign, and verify as a user would
+        run: |
+          cosign sign-blob --yes --bundle checksums-dev.txt.bundle dev-files/checksums-dev.txt
+          cosign verify-blob --bundle checksums-dev.txt.bundle --certificate-identity "${IDENTITY}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com dev-files/checksums-dev.txt
+          echo "bundle=$(sha256sum checksums-dev.txt.bundle | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+      - name: Keep the signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: dev-checksums-bundle
+          path: checksums-dev.txt.bundle
+          retention-days: 30
+    timeout-minutes: 10
+  upload-assets:
+    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}
+    name: Add the files to the prerelease
+    needs:
+      - prepare
+      - assemble
+      - sign-checksums
+      - provenance
+      - check-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Get the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-files
+          path: dev-files
+      - name: Get the signature
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-checksums-bundle
+          path: dev-files
+      - name: Get the provenance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-provenance
+          path: dev-files
+      - env:
+          BUNDLE: ${{ needs.sign-checksums.outputs.bundle }}
+          CHECKSUMS: ${{ needs.assemble.outputs.checksums }}
+          FILES: ${{ needs.check-release.outputs.files }}
+          PROVENANCE: ${{ needs.provenance.outputs.provenance }}
+        name: Check the files
+        run: |
+          diff <(printf '%s\n' "${FILES}" | sort) <(sha256sum -- * | sort)
+          printf '%s  %s\n' "${CHECKSUMS}" checksums-dev.txt "${BUNDLE}" checksums-dev.txt.bundle \
+            "${PROVENANCE}" provenance-dev.sigstore.json | sha256sum --check --strict
+        working-directory: dev-files
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST_ID: ${{ needs.check-release.outputs.latest_id }}
+          RELEASE_ID: ${{ needs.check-release.outputs.release_id }}
+          STATE: ${{ needs.check-release.outputs.state }}
+          TAG: ${{ inputs.tag }}
+        name: Upload to the release that was checked
+        run: |
+          newest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .id)"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > now.json
+          now="$(jq -cS 'del(.updated_at, .reactions, .mentions_count, .author) | .assets |= (map({id, name, size, digest, state, updated_at}) | sort_by(.id))' now.json | sha256sum | cut -d' ' -f1)"
+          if [[ "${newest} ${now}" != "${LATEST_ID} ${STATE}" ]]; then
+            echo "::error::the release, or which release is the latest, changed since it was checked; nothing was uploaded"
+            exit 1
+          fi
+          gh release upload "${TAG}" dev-files/* --repo "${GITHUB_REPOSITORY}"
+    timeout-minutes: 20
+  verify-upload:
+    if: ${{ needs.prepare.outputs.dev_artefacts == 'true' && inputs.publish }}
+    name: Check what was added
+    needs:
+      - prepare
+      - check-release
+      - upload-assets
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: src
+          persist-credentials: false
+      - name: Get the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-files
+          path: dev-files
+      - name: Get the signature
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-checksums-bundle
+          path: dev-files
+      - name: Get the provenance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-provenance
+          path: dev-files
+      - name: Get the release as it was
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dev-release-before
+          path: before
+      - env:
+          FILES: ${{ needs.check-release.outputs.files }}
+          SNAPSHOT: ${{ needs.check-release.outputs.snapshot }}
+        name: Check that these are the files and the release that were checked
+        run: |
+          diff <(printf '%s\n' "${FILES}" | sort) <(cd dev-files && sha256sum -- * | sort)
+          diff <(printf '%s\n' "${SNAPSHOT}" | sort) <(cd before && sha256sum -- * | sort)
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        name: Read the release
+        run: |
+          mkdir after
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > after/release.json
+          gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > after/latest.json
+          ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq .id)"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases/${ID}/assets?per_page=100" > after/assets.json
+          SUMS="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.assets[] | select(.name == "checksums.txt") | .id')"
+          gh api -H 'Accept: application/octet-stream' "repos/${GITHUB_REPOSITORY}/releases/assets/${SUMS}" > after/checksums.txt
+      - env:
+          TAG: ${{ inputs.tag }}
+        name: Check that only the development files were added
+        run: |
+          bash src/hack/release-dev-assets.sh after "${TAG}" before after dev-files
+    timeout-minutes: 20
+name: Development artefacts
+"on":
+  workflow_dispatch:
+    inputs:
+      publish:
+        default: false
+        description: 'Publish the files and images (false: rehearsal only)'
+        required: false
+        type: boolean
+      tag:
+        description: Prerelease tag; also select it as the ref to run from
+        required: true
+        type: string
+permissions:
+  contents: read

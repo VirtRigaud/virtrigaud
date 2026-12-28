@@ -36,9 +36,6 @@
 #       size, digest and time); the new assets are exactly FILES, with their
 #       SHA-256; no asset is in both checksums lists, and every new one is
 #       covered by checksums-dev.txt or signs it.
-#   hack/release-dev-assets.sh release-id RELEASE_JSON
-#   hack/release-dev-assets.sh checksums-id ASSETS_JSON
-#       Print the id of the release, or of its checksums.txt.
 #
 # Exit status: 0 when every check passes, 1 otherwise, 2 on a usage error.
 set -euo pipefail
@@ -169,15 +166,6 @@ after)
     [[ $# -eq 5 ]] || usage
     after "$2" "$3" "$4" "$5"
     echo "release-dev-assets: $(wc -l <"${tmp}/want") files added to $2; nothing else changed"
-    ;;
-release-id)
-    [[ $# -eq 2 ]] || usage
-    jq -er '.id | numbers' "$2" || die "$2 has no release id"
-    ;;
-checksums-id)
-    [[ $# -eq 2 ]] || usage
-    jq -er 'add | map(select(.name == "checksums.txt")) | if length == 1 then .[0].id else empty end | numbers' "$2" ||
-        die "the release has no checksums.txt"
     ;;
 *) usage ;;
 esac

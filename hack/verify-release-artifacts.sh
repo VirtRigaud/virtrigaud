@@ -49,6 +49,9 @@
 #     the version in the host bundle's name and a tree without changes;
 #   - no qemu-img, by file name or by its version banner, is in any file or
 #     inside the host bundle. unsquashfs is required to look inside the image;
+#   - no Cloud Hypervisor or firmware file is in any file or inside the host
+#     bundle: by path, and by the pinned SHA-256 of the two upstream files
+#     (hack/third-party-notices/host-components.json);
 #   - the Go binaries are checked against third-party-components-dev.json.
 # hack/verify-host-bundle.sh checks the content of the host bundle in full.
 #
@@ -168,13 +171,15 @@ check_dev() {
                 fail "BUILD-INFO-dev.txt has no line \"${p}\""
         done
     fi
-    check_no_qemu_img "${version}"
+    unpack_bundles "${version}"
+    check_no_qemu_img
+    check_no_upstream
 }
 
-# check_no_qemu_img VERSION: no file, and nothing inside the host bundle, is a
-# qemu-img, by name or by content.
-check_no_qemu_img() {
-    local tree="${tmp}/bundle" hits
+# unpack_bundles VERSION: unpack both forms of the host bundle below
+# ${tmp}/bundle.
+unpack_bundles() {
+    local tree="${tmp}/bundle"
     local tarball="${dir}/virtrigaud-host-dev-$1-linux-amd64-without-upstream.tar.gz"
     local image="${dir}/virtrigaud-host-dev-$1-x86-64-without-upstream.raw"
     mkdir -p "${tree}/tarball"
@@ -190,6 +195,12 @@ check_no_qemu_img() {
                 fail "${image##*/} cannot be read"
         fi
     fi
+}
+
+# check_no_qemu_img: no file, and nothing inside the host bundle, is a
+# qemu-img, by name or by content.
+check_no_qemu_img() {
+    local tree="${tmp}/bundle" hits
     # The program may be mode 0711, which its owner can still read.
     hits="$(find "${dir}" "${tree}" -iname '*qemu-img*' -printf '%P\n')" || fail "cannot list the files"
     [[ -z "${hits}" ]] || fail "qemu-img is in the development preview: ${hits//$'\n'/ }"
@@ -200,6 +211,22 @@ check_no_qemu_img() {
     1) ;;
     *) fail "cannot search every file for qemu-img" ;;
     esac
+}
+
+# check_no_upstream: no file, and nothing inside the host bundle, is the
+# upstream Cloud Hypervisor binary or firmware. UPSTREAM_PINS names another
+# record of the pins, for the tests.
+check_no_upstream() {
+    local record="${UPSTREAM_PINS:-${root}/hack/third-party-notices/host-components.json}" pins hits
+    pins="$(jq -er '[.components[] | select(.name | IN("cloud-hypervisor", "cloud-hypervisor-firmware")) | .sha256]
+        | if length == 2 and all(.[]; test("^[0-9a-f]{64}$")) then .[] else empty end' "${record}")" || {
+        fail "cannot read the pins of the upstream Cloud Hypervisor files"
+        return
+    }
+    hits="$(find "${dir}" "${tmp}/bundle" \( -path '*/usr/lib/virtrigaud/runtimes' -o -iname cloud-hypervisor \
+        -o -iname 'cloud-hypervisor-static*' -o -iname '*.fd' \) -printf '%P\n')" || fail "cannot list the files"
+    hits+="$(find "${dir}" "${tmp}/bundle" -type f -exec sha256sum -- {} + | grep -F -- "${pins}" || true)"
+    [[ -z "${hits}" ]] || fail "an upstream Cloud Hypervisor file is in the development preview: ${hits//$'\n'/ }"
 }
 
 if [[ "${dev}" == true ]]; then
