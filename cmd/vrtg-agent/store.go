@@ -40,8 +40,10 @@ quarantine is never lifted in place; this is the only way back, and only on a
 host that runs no VM. Read the guide first: docs/per-host-agent-development.md,
 "Recovering a quarantined host".
 
-Run it as the agent's user, with the agent stopped and the signer running with
-the new host key, and with the re-key's certificate:
+Run it as the agent's user, with the agent's unit stopped and the signer running
+with the new host key, and with the re-key's certificate. Check the unit first
+(systemctl is-active vrtg-agent): an agent that still waits for its signer holds
+no lock, and this command does not see it.
 
   --csr, --certificate, --uri or --uris-file   as for enroll install
   --dry-run                                    make every check, change nothing
@@ -49,7 +51,8 @@ the new host key, and with the re-key's certificate:
 It refuses while an agent runs on the state directory, when the store is not
 quarantined, while a process lives in the VM scope or the scope cannot be read,
 and unless the certificate is one that enroll install would accept, of an
-enrolment this host never had, at a later start epoch.
+enrolment this host never had, at a later start epoch. A damaged store does not
+prove which enrolments it had: its marker and pki/start-epoch then must.
 
 It deletes nothing: every entry of the state directory but host-id, pki/ and the
 lock is renamed into set-aside-stores/<time>-<store> in the same directory. If
@@ -182,4 +185,5 @@ func printSetAside(w io.Writer, res setaside.Result, dryRun bool, err error) {
 		p("  2. start the agent: systemctl start vrtg-agent")
 	}
 	p("  then adopt each storage pool, which discards what is on it: vrtg-agent pool adopt --name <pool> --purge")
+	p("  then clear the old VMs' user ids, only once every pool's trash is empty (see the guide)")
 }

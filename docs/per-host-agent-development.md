@@ -1909,7 +1909,9 @@ host. Do not back up the host key.
    drop-in ([Cloud Hypervisor executor](#cloud-hypervisor-executor-development-builds)).
    Shutting the guests down from inside first is safer. After the reboot nothing
    starts the VMs again.
-4. **Copy the disks you need out of the storage pool.** Step 9 discards them.
+4. **Copy the disks you need out of the storage pool.** Step 9 discards them. Use a
+   plain `cp`, which does not keep the access entries of the old VMs' users: a new VM
+   may get the same user id.
 5. **Delete the VirtualMachine objects of this host, before the re-key.** Note
    their addresses first: they stay reserved. Set
    `virtrigaud.io/force-delete=true` on each and delete it. While the restarted
@@ -1927,7 +1929,9 @@ host. Do not back up the host key.
       carried out only at a signed answer of the host, so it never completes if the
       agent is stopped first. The window stays open for one hour.
    2. Stop the agent: `systemctl stop vrtg-agent`. Do not start it before step 8.
-      If the host reboots meanwhile, stop it again.
+      If the host reboots meanwhile, stop it again. `systemctl is-active vrtg-agent`
+      must not say `active` or `activating`: an agent that still waits for the signer
+      holds no lock on the state directory, so step 7 cannot see it.
    3. Make the new key and the request, restart the signer and have the
       certificate issued, up to `--certificate-out`, as in steps 2 to 4 of
       [Enrolment](#enrolment) and in
@@ -1945,8 +1949,8 @@ host. Do not back up the host key.
        --uris-file /run/vrtg-enrol/request-uris
    ```
 
-   It prints every check, and what would move where. Run it again without
-   `--dry-run`. It prints the archive directory and what to do next.
+   It prints every check, and what would move where. Read the notes too. Run it again
+   without `--dry-run`. It prints the archive directory and what to do next.
 8. **Install the new certificate and start the agent.**
 
    ```sh
@@ -1968,9 +1972,41 @@ host. Do not back up the host key.
    ```
 
    Run it again if it reports skipped bindings ([Storage pools](#storage-pools-development-builds)).
-10. **Check, then uncordon.** On the Host: `status.agent.enrolmentID` is the new
+10. **Clear the user ids of the old VMs,** as root, while the Host is still cordoned.
+    The `vmm` host helper still binds each old VM to its user id, in
+    `/var/lib/virtrigaud-helper-vmm/vm-uids.json`, and nothing in VirtRigaud releases
+    these bindings: only the agent that lost its store could. Each one uses up one of
+    the host's `vmLeaves.maxVMLeaves` for good, so a host that was full takes no new
+    VM, and a new VM that draws a bound user id is refused at every try.
+
+    **Do this only when all of the following hold.** A file of an old VM that is left
+    would be open to a new VM that gets its user id.
+
+    - Every pool this host ever used is adopted (step 9) without skipped bindings.
+    - Their trash is empty. The agent empties it once an hour. For each pool, this must
+      print nothing:
+      `find <pool>/vms <pool>/staging <pool>/trash -mindepth 1 -print -quit`
+    - No VM was placed on the host since step 3, and none runs:
+      `cat /sys/fs/cgroup/vrtg.slice/vrtg-vms.scope/vms/cgroup.events` says
+      `populated 0`.
+
+    Then stop the agent and the helper with its socket, move the file aside (do not
+    delete it), and start them again:
+
+    ```sh
+    systemctl stop vrtg-agent vrtg-helper-vmm.socket vrtg-helper-vmm.service
+    mv -n /var/lib/virtrigaud-helper-vmm/vm-uids.json \
+        /var/lib/virtrigaud-helper-vmm/vm-uids.json.$(date -u +%Y%m%dT%H%M%SZ)
+    systemctl start vrtg-helper-vmm.socket vrtg-agent
+    ```
+
+    Never do this on a host that has VMs: it would let two VMs share a user id. If one
+    of the conditions cannot be met, leave the file: the host then takes fewer VMs.
+11. **Check, then uncordon.** On the Host: `status.agent.enrolmentID` is the new
     enrolment, `status.agentLedger.storeIDPrefix` has changed, `AgentLedgerHeld` is
-    `False` and `StorageReady` is `True`. Then set `spec.schedulable` to `true`.
+    `False` and `StorageReady` is `True`. On the host, `vm-uids.json` is not there, or
+    `jq '.bindings | length'` of it prints `0`. If it prints more, the host has that
+    many places less for VMs (step 10). Then set `spec.schedulable` to `true`.
 
 A VirtualMachine object that you did not delete in step 5 reports that its VM is
 missing on the host; the VM is not created again. Revoking the Host
@@ -1994,12 +2030,13 @@ It refuses, and changes nothing, when:
 - the store has no quarantine record (or there is no store). It is not for a store
   that is only full;
 - a process lives in the VM scope, other than the scope's anchor, or the scope
-  cannot be read. A scope that does not exist holds no process: that is the normal
+  cannot be read. It looks twice, the second time just before the move. A scope that does not exist holds no process: that is the normal
   case after a reboot, since a quarantined agent does not create it;
 - `enroll install` would refuse the certificate, or its enrolment is one this host
   had before, or its start epoch is not later than every one before. It reads those
-  from the old store, its marker, `pki/start-epoch` and the installed certificate.
-  A damaged store does not stop it as long as `pki/start-epoch` is there;
+  from the old store, its marker, `pki/start-epoch` and the installed certificate;
+- nothing proves which enrolments this host had
+  ([below](#when-nothing-proves-the-hosts-enrolments));
 - it does not run as the agent's user, or the host fails the agent's checks of the
   state directory;
 - an entry cannot be moved by a rename (a mount point, another file system, another
@@ -2017,6 +2054,67 @@ hand.
 a certificate that is not later than the old store, so an old certificate put back by
 mistake cannot start the fresh store. Do not remove it. An agent from before this
 check does not know the file: do not roll the agent back during the recovery.
+
+#### When nothing proves the host's enrolments
+
+A fresh store must never start under an enrolment the old store had. The old store
+proves which ones it had only when it passes every check the agent makes when it
+opens it (the marker, the chain, the anchor log and each record), apart from its
+quarantine. A store lost to a failed write (`io_error`) normally passes. For a store
+that does not pass, the command needs both of these, and refuses otherwise:
+
+- the store's marker (`store.marker`), which names the last enrolment;
+- `pki/start-epoch`, which holds the last start epoch. The agent writes it before the
+  store starts an epoch, and refuses the enrolment when it cannot, so it is never
+  behind the store.
+
+A store that names no enrolment proves nothing either.
+
+If the command says *it cannot be shown that the new certificate is later*, look first
+whether one of the two files is there but cannot be read (it must belong to the agent's
+user, mode `0600`), and correct that. Never write, edit or copy in either of them by
+hand: that would switch the check off. Another re-key does not help, because no
+certificate can show what the old store had.
+
+What is left is to give up the host's identity and treat the machine as a replaced one.
+This has not been tried as a whole:
+
+1. Do steps 1 to 5 above, then stop the agent.
+2. Revoke the old Host (`spec.revoked: true`), which cannot be undone.
+3. As root, move the whole directory `/var/lib/virtrigaud-agent` to another name on
+   persistent storage and keep it. It is the evidence now. Do not start the agent on it
+   again.
+4. Provision the machine as a new host: a new Host object **with another name** and a
+   new `spec.identity`, a new `host-id`, a new host key and a first enrolment
+   ([Enrolment](#enrolment)). With another name no old certificate fits the new
+   `host-id`.
+5. Adopt each pool with `--take-over-from-host <old host> --confirm-host-down`
+   ([Storage pools](#storage-pools-development-builds)), then go on with step 10 above.
+
+#### When the record cannot be used
+
+`the record of a store set-aside cannot be used` means that `store-set-aside.json` is
+there but cannot be read or understood. The agent does not start and the command
+refuses, because the record may say that the move is not finished. Do not delete it.
+With the agent stopped:
+
+1. If the message says that the agent does not understand it, a newer agent wrote it:
+   use that agent.
+2. Check that it is a regular file of the agent's user with mode `0600`, and correct
+   that.
+3. If its content is damaged, put a copy in its place. Next to each archive,
+   `set-aside-stores/<archive>.json` is a copy of the record. Take the newest one:
+
+   ```sh
+   cd /var/lib/virtrigaud-agent
+   sudo -u virtrigaud-agent mv -n store-set-aside.json store-set-aside.json.damaged
+   sudo -u virtrigaud-agent install -m 0600 set-aside-stores/<archive>.json store-set-aside.json
+   ```
+
+   If the newest archive directory has no copy, it is empty: nothing had moved yet.
+   Use the newest copy there is, or, if there is none at all, go on without the file.
+4. Run `store set-aside` again, as in step 7, before you start the agent. It finishes
+   the move, or says that there is nothing left to do.
 
 ### Long-history tests of the store
 
@@ -8510,7 +8608,9 @@ store's active enrolment is then brought to it:
   in the state directory (`host-id`) is what ties a disk to a host.
 
 The daemon records its store's last start epoch in the key material
-directory (`pki/start-epoch`, mode 0600), and `vrtg-agent enroll install`
+directory (`pki/start-epoch`, mode 0600). It does so before the store starts the
+epoch, and refuses the enrolment when it cannot, so the file is never behind the
+store. `vrtg-agent enroll install`
 refuses a certificate whose start epoch is not after it, or after the
 installed certificate's, with an error that names the epochs and the Host
 annotation (`enrolment.virtrigaud.io/start-epoch-floor`) that makes the
