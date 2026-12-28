@@ -1669,6 +1669,38 @@ operation runs never fires. The agent's own unit tests are in
 `internal/agent/opstore/stepcrash_test.go` and
 `internal/agent/daemon/devhooks_dev_internal_test.go`.
 
+### Long-history tests of the store
+
+Two tests in `internal/agent/opstore` run the store through histories that its unit tests do not.
+
+- **Reference model** (`model_test.go`): a randomised schedule runs against the store and a small
+  model of the operation state machine, and compares them after every event, with a crash armed at
+  every crash point listed above, including the middle of a compaction, of a confirmed discard
+  and of an anchor rotation (each seed also draws a small anchor rotation size, discard chunk and
+  compaction batch). A history has 14 events unless `VIRTRIGAUD_MODEL_EVENTS` says otherwise;
+  `VIRTRIGAUD_MODEL_RUNS` sets the number of seeds and `VIRTRIGAUD_MODEL_SEED` runs one.
+  For a crash in the middle of a discard the model takes the store's word on whether the point was
+  reached, since it does not count the records a discard removes.
+- **Ageing test** (`ageing_test.go`, `ageing_run_test.go`): one store ages through simulated days
+  of lifecycles, operations left accepted, failed dirty or in doubt, compaction and audit trim
+  with a crash armed inside them, restarts, clock floor commits and re-keys confirmed at once,
+  late, twice and after the next re-key. Three fixed seeds run in identity mode with the ledger
+  gate, in fencing mode with the gate, and in identity mode without it. The runs include a day on
+  which the store is full; the gate runs also include days without a ledger mark and
+  `RetireIfUnknown`. An oracle kept outside the store and the executor records what it issued and
+  checks, at every re-key and at the end, that every operation of a held enrolment is answered
+  with the same result, every discarded one is `UNKNOWN_TO_AGENT` and never definitely not
+  performed, a changed identity is a conflict, old attempts and deleted placements are refused, no
+  once or irreversible step ran more than once, the witness files are there, scrub and chain
+  verify, and the audit, chain, enrolment and discard-marker buckets stay constant while the live
+  size stays within a linear bound of the counts that may grow. The run fails if an event it meant
+  to produce (each crash point, each re-key style, the full store, a retirement) did not happen. A
+  failure names the seed and the simulated day.
+
+The default run is 24 simulated days per seed (also with `-short`, since fewer days do not reach every event; `VIRTRIGAUD_AGEING_DAYS`,
+`VIRTRIGAUD_AGEING_SEED` and `VIRTRIGAUD_AGEING_LIFECYCLES` change it). `make test-agent-ageing`
+runs 360 days on each seed, then the model with 1,000 events per history.
+
 ### Storage records (development builds)
 
 The store has a second set of records for local storage: pools, the image

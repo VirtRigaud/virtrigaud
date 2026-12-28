@@ -186,6 +186,11 @@ test-agent-model: ## Reference-model run of the per-host agent's operation store
 test-agent-model-long: ## Long reference-model run of the per-host agent's operation store (VIRTRIGAUD_MODEL_RUNS, default 10000000)
 	VIRTRIGAUD_MODEL_RUNS=$${VIRTRIGAUD_MODEL_RUNS:-10000000} go test -count=1 -timeout 0 -run '^TestReferenceModel$$' ./internal/agent/opstore/
 
+.PHONY: test-agent-ageing
+test-agent-ageing: ## Long ageing run of the per-host agent's operation store (VIRTRIGAUD_AGEING_DAYS, default 360) and the reference model with long histories (VIRTRIGAUD_MODEL_EVENTS, default 1000)
+	VIRTRIGAUD_AGEING_DAYS=$${VIRTRIGAUD_AGEING_DAYS:-360} go test -count=1 -timeout 0 -run '^TestAgeing$$' ./internal/agent/opstore/
+	VIRTRIGAUD_MODEL_EVENTS=$${VIRTRIGAUD_MODEL_EVENTS:-1000} VIRTRIGAUD_MODEL_RUNS=$${VIRTRIGAUD_MODEL_RUNS:-60} go test -count=1 -timeout 0 -run '^TestReferenceModel$$' ./internal/agent/opstore/
+
 AGENT_FUZZTIME ?= 30s
 
 .PHONY: fuzz-agent

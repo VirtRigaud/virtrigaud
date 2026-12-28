@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 10:16] - Ageing test of the per-host agent's operation store, longer model histories (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/opstore/ageing_test.go`, `internal/agent/opstore/ageing_run_test.go`: `TestAgeing` ages one operation store through simulated days on three fixed seeds (identity mode with the ledger gate, fencing mode with the gate, identity mode without it): lifecycles, operations left accepted, failed dirty and in doubt, compaction and audit trim with a crash armed at a point inside them, restarts, clock floor commits, and re-keys confirmed at once, late, twice and after the next re-key. The gate runs include days without a ledger mark and `RetireIfUnknown`; every run includes a day on which the store is full. An oracle kept outside the store and the executor is checked at every re-key and at the end, and the run fails if an event it meant to produce did not happen. A failure names the seed and the simulated day. The default run is 24 days per seed; `VIRTRIGAUD_AGEING_DAYS`, `VIRTRIGAUD_AGEING_SEED` and `VIRTRIGAUD_AGEING_LIFECYCLES` change it.
+- `Makefile`: `make test-agent-ageing` runs 360 days on each seed, then the reference model with 1,000 events per history.
+- `docs/per-host-agent-development.md`: a short section on the two long-history tests of the store.
+
+### Changed
+- `internal/agent/opstore/model_test.go`: the number of events of a history comes from `VIRTRIGAUD_MODEL_EVENTS` (14 by default, as before). The model walks crashes in the middle of a compaction, of a confirmed discard and of an anchor rotation, with a small anchor rotation size, discard chunk and compaction batch drawn for each seed. The seeded schedules of the default run are therefore not the ones of earlier runs.
+
+### Why
+No committed test aged one store through many restarts, compactions, trims and re-keys, and the model did not reach a crash inside a compaction, a discard or an anchor rotation.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 09:30] - The static qemu-img no longer depends on the build directory (development builds)
 **Author:** @wrkode (William Rizzo)
 
