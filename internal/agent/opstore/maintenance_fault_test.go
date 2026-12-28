@@ -537,12 +537,18 @@ type cellSpec struct {
 	// keep: the restart is a process restart that keeps what the kernel
 	// had in its cache, not a power cut that drops what was not synced.
 	keep bool
+	// low: the free space is measured below the reserve when the fault
+	// comes, as on a volume that fills up.
+	low bool
 }
 
 func (s cellSpec) String() string {
 	restart := "powercut"
 	if s.keep {
 		restart = "processrestart"
+	}
+	if s.low {
+		restart += "/lowdisk"
 	}
 	return fmt.Sprintf("%s/%s/%s/%s/hit%d/%s", s.op.name, s.target, s.fault, s.mode, s.hit, restart)
 }
@@ -561,6 +567,9 @@ func runCell(t *testing.T, s cellSpec) fcResult {
 		h.mem.Inject(journaltest.Fault{Op: call, Match: fcMatcher(tgQuarantine), Err: errno, Partial: partial})
 	default:
 		h.mem.Inject(journaltest.Fault{Op: call, Match: fcMatcher(s.target), Skip: s.hit, Err: errno, Partial: partial, Sticky: s.mode == modeFull})
+	}
+	if s.low {
+		h.disk.free(0, 0)
 	}
 	res := fcResult{}
 	res.err = s.op.act(c)
@@ -594,6 +603,7 @@ func (c *fcCase) verify(s cellSpec, res fcResult, ack uint64) fcResult {
 	t, h := c.t, c.h
 	ctx := context.Background()
 	c.disk.Heal()
+	h.disk.plenty()
 	_ = h.s.Close()
 	c.restartDisk(s)
 	h.crash = nil
@@ -766,6 +776,41 @@ func (c *fcCase) check(s cellSpec, st *opstore.Store) {
 	}
 }
 
+// TestMaintenanceBelowReserve: with no space free, or the free space not
+// measurable, every maintenance operation of the matrix still does its work,
+// and only the acceptance of a new operation is refused, without one file
+// call.
+func TestMaintenanceBelowReserve(t *testing.T) {
+	for _, tc := range diskShort {
+		for _, op := range fcOps {
+			t.Run(tc.name+"/"+op.name, func(t *testing.T) {
+				t.Parallel()
+				c := newFcCase(t, op.fenced)
+				c.build(op, false)
+				tc.set(c.h.disk)
+				before := c.h.s.Position()
+				err := op.act(c)
+				if op.name != opAccept {
+					require.NoError(t, err, "%s below the reserve", op.name)
+					require.Greater(t, c.h.s.Position().Seq, before.Seq, "%s wrote nothing", op.name)
+					if op.name == opFreeze {
+						// the predecessor's evidence is kept until this
+						require.NoError(t, c.h.s.ConfirmFreeze(context.Background(), c.prev), "the discard below the reserve")
+						c.accepted = nil // discarded with the predecessor
+					}
+					c.verify(cellSpec{op: op, target: "none", fault: "none", mode: modeOnce}, fcResult{}, c.baseSeq+uint64(c.afterAnchor))
+					return
+				}
+				require.Error(t, err)
+				require.Equal(t, before, c.h.s.Position(), "a refused operation wrote")
+				for _, call := range []journaltest.Op{journaltest.OpCreate, journaltest.OpWrite, journaltest.OpSync, journaltest.OpRemove, journaltest.OpRename} {
+					require.Zero(t, c.h.mem.Calls(call, func(string) bool { return true }), "a refused operation made a %v call", call)
+				}
+			})
+		}
+	}
+}
+
 // TestMaintenanceWriteFaults is the matrix.
 func TestMaintenanceWriteFaults(t *testing.T) {
 	type key = [3]string
@@ -826,6 +871,9 @@ func TestMaintenanceWriteFaults(t *testing.T) {
 						specs = append(specs, cellSpec{op: op, target: tg, fault: f, mode: modeOnce, hit: hit, keep: keep})
 						if i == 0 && tg != tgQuarantine && f != fcRemove {
 							specs = append(specs, cellSpec{op: op, target: tg, fault: f, mode: modeFull, hit: hit, keep: keep})
+							if op.name != opAccept { // refused below the reserve: TestMaintenanceBelowReserve
+								specs = append(specs, cellSpec{op: op, target: tg, fault: f, mode: modeFull, hit: hit, keep: keep, low: true})
+							}
 						}
 					}
 				}
