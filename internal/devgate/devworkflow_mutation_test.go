@@ -244,6 +244,15 @@ var ruleMutations = map[string]devMutation{
 	"another default shell":           {"", "    shell: bash\n", "    shell: sh\n", "the default shell"},
 	"a top-level environment":         {"", "\njobs:\n", "\nenv:\n  A: b\n\njobs:\n", "for every job"},
 	"a shell for a job":               {"sign-checksums", "    steps:\n", "    defaults:\n      run:\n        shell: bash -c x {0}\n    steps:\n", "sets defaults"},
+	"the last step dropped": {"sign-checksums", `      - name: Keep the signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dev-checksums-bundle
+          path: checksums-dev.txt.bundle
+          if-no-files-found: error
+          retention-days: 30
+`, "", "job sign-checksums has no step"},
+	"secrets passed on elsewhere": {"compare", "    steps:\n", "    secrets: inherit\n    steps:\n", "passes secrets on"},
 	// Tokens, runners and actions anywhere.
 	"the token by index":           after("compare", "      - name: Compare the programs, the host bundles and the images\n", "        env:\n          T: ${{ github['token'] }}", "is not one the workflow may use"),
 	"the token in toJSON":          after("compare", "      - name: Compare the programs, the host bundles and the images\n", "        env:\n          T: ${{ toJSON(github) }}", "is not one the workflow may use"),
