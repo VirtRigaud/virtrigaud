@@ -51,8 +51,11 @@
 #
 # These are development builds (the virtrigaud_dev build tag). They are not
 # release artefacts: no release workflow, Dockerfile or make target builds
-# them, nothing is published, and the release images and binaries of the same
-# version stay release builds that refuse every development-only feature.
+# them, this script publishes nothing, and the release images and binaries of
+# the same version stay release builds that refuse every development-only
+# feature. Only the development-artefact workflow
+# (.github/workflows/release-dev.yml) may publish them, for a listed
+# prerelease (hack/release-dev-artefacts.txt).
 # The script names the build tag so that the Makefile and the workflows never
 # do (internal/devgate.TestNoReleaseBuildUsesTheDevTag).
 #
@@ -311,7 +314,7 @@ check_never "${OUT}"
 
 {
     echo "VirtRigaud ${VERSION} technology preview: development builds (${TAG} build tag)."
-    echo "NOT FOR PRODUCTION USE. These are not release artefacts and are not published."
+    echo "NOT FOR PRODUCTION USE. These are not release artefacts."
     echo "version: ${VERSION}+dev"
     echo "commit: ${COMMIT}"
     echo "at-tag: ${AT_TAG}"
@@ -320,7 +323,7 @@ check_never "${OUT}"
     echo "go: ${HAVE_GO} (go.mod: go ${REQUIRED_GO}; GOTOOLCHAIN=local)"
     echo "platform: ${GOOS_TARGET}/${GOARCH_TARGET} (GOAMD64=v1, CGO_ENABLED=0)"
     echo "build flags: -trimpath -buildvcs=true -tags ${TAG}; GOENV=off, GOFLAGS, GOEXPERIMENT and GOWORK cleared"
-    echo "not included: vrtg-helper, vrtg-launcher, cloud-hypervisor, firmware, qemu-img"
+    echo "not among these programs: vrtg-helper, vrtg-launcher, cloud-hypervisor, firmware, qemu-img"
 } > "${OUT}/${INFO}"
 
 (

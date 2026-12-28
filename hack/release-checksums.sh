@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# release-checksums.sh DIR
+# release-checksums.sh [--dev] DIR
 #
 # Writes DIR/checksums.txt: the SHA-256 of every file in DIR, by file name,
 # in byte order of the names, so that users can run
@@ -21,11 +21,23 @@
 # downloaded release files. DIR must hold the release files exactly as they
 # are published: regular files only, no subdirectories, no hidden files.
 # checksums.txt and its signature bundle are never listed.
+#
+# With --dev, DIR holds the development-preview files of a prerelease and the
+# file written is DIR/checksums-dev.txt. It, its signature bundle and the
+# provenance (provenance-dev.sigstore.json, which names every listed file)
+# are never listed.
 
 set -euo pipefail
 
+sums=checksums.txt
+unlisted=(checksums.txt checksums.txt.bundle)
+if [[ "${1:-}" == --dev ]]; then
+    sums=checksums-dev.txt
+    unlisted=(checksums-dev.txt checksums-dev.txt.bundle provenance-dev.sigstore.json)
+    shift
+fi
 if [[ $# -ne 1 || ! -d "$1" ]]; then
-    echo "usage: $0 DIR" >&2
+    echo "usage: $0 [--dev] DIR" >&2
     exit 2
 fi
 cd "$1"
@@ -35,8 +47,8 @@ files=()
 for f in * .*; do
     case "${f}" in
         . | .. | '*' | '.*') continue ;;
-        checksums.txt | checksums.txt.bundle) continue ;;
     esac
+    [[ " ${unlisted[*]} " != *" ${f} "* ]] || continue
     if [[ "${f}" == .* ]]; then
         echo "error: hidden file '${f}' in the release directory" >&2
         exit 1
@@ -53,5 +65,5 @@ if [[ ${#files[@]} -eq 0 ]]; then
     exit 1
 fi
 
-sha256sum -- "${files[@]}" > checksums.txt
-echo "checksums.txt lists ${#files[@]} files"
+sha256sum -- "${files[@]}" > "${sums}"
+echo "${sums} lists ${#files[@]} files"

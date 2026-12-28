@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# verify-release-artifacts.sh DIR
+# verify-release-artifacts.sh [--dev] DIR
 #
 # Checks a directory of release files before (or after) publication:
 #
@@ -34,17 +34,51 @@
 #     every Go binary is covered by third-party-components.json
 #     (hack/third-party-notices check-binary).
 #
+# With --dev, DIR holds the development-preview files of a prerelease instead
+# (the files of .github/workflows/release-dev.yml). They are checked against
+# checksums-dev.txt as above, and:
+#   - the files are exactly the development set: the five programs, the host
+#     bundle as a tarball and as a system extension image, one SBOM for each of
+#     those, the attribution files, BUILD-INFO-dev.txt and checksums-dev.txt;
+#     only the signature bundle and the provenance may be missing (they are
+#     made later). Every name says "dev", so none can be a release file's;
+#   - the host bundle is the form without the upstream Cloud Hypervisor files:
+#     whether the project redistributes those is not decided;
+#   - every SBOM is an SPDX document that names its file's SHA-256;
+#   - BUILD-INFO-dev.txt says the files are not for production use, and records
+#     the version in the host bundle's name and a tree without changes;
+#   - no qemu-img, by file name or by its version banner, is in any file or
+#     inside the host bundle. unsquashfs is required to look inside the image;
+#   - the Go binaries are checked against third-party-components-dev.json.
+# hack/verify-host-bundle.sh checks the content of the host bundle in full.
+#
 # Exit status: 0 when every check passes, 1 otherwise, 2 on a usage error.
 
 set -euo pipefail
 
+dev=false
+if [[ "${1:-}" == --dev ]]; then
+    dev=true
+    shift
+fi
 if [[ $# -ne 1 || ! -d "$1" ]]; then
-    echo "usage: $0 DIR" >&2
+    echo "usage: $0 [--dev] DIR" >&2
     exit 2
 fi
 dir="$(cd "$1" && pwd)"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export LC_ALL=C
+
+sums=checksums.txt
+inventory=third-party-components.json
+# Files that no checksum line covers: the list itself and what signs it.
+unlisted=(checksums.txt checksums.txt.bundle)
+if [[ "${dev}" == true ]]; then
+    sums=checksums-dev.txt
+    inventory=third-party-components-dev.json
+    unlisted=(checksums-dev.txt checksums-dev.txt.bundle provenance-dev.sigstore.json)
+fi
+is_unlisted() { [[ " ${unlisted[*]} " == *" $1 "* ]]; }
 
 errors=0
 fail() {
@@ -66,17 +100,115 @@ for path in "${dir}"/*; do
 done
 shopt -u dotglob
 
-# Development-only programs; release builds never produce them.
-dev_only_re='^(qemu-img|cloud-hypervisor|vrtg-agent|vrtg-helper|vrtg-launcher|vrtg-authority-signer)([.-]|$)'
-for name in "${names[@]}"; do
-    if [[ "${name}" =~ ${dev_only_re} ]]; then
-        fail "${name} is a development-only artefact and must not be released"
-    fi
-done
+# check_release: the file names of a release.
+check_release() {
+    # Development-only programs; release builds never produce them.
+    dev_only_re='^(qemu-img|cloud-hypervisor|vrtg-agent|vrtg-helper|vrtg-launcher|vrtg-authority-signer)([.-]|$)'
+    for name in "${names[@]}"; do
+        if [[ "${name}" =~ ${dev_only_re} ]]; then
+            fail "${name} is a development-only artefact and must not be released"
+        fi
+    done
 
-for required in THIRD_PARTY_NOTICES third-party-components.json LICENSE checksums.txt; do
-    [[ -f "${dir}/${required}" ]] || fail "missing ${required}"
-done
+    for required in THIRD_PARTY_NOTICES third-party-components.json LICENSE checksums.txt; do
+        [[ -f "${dir}/${required}" ]] || fail "missing ${required}"
+    done
+}
+
+# check_dev: the files of a development preview.
+DEV_PROGRAMS=(manager provider-cloudhypervisor vrtg vrtg-agent vrtg-authority-signer)
+# What qemu-img prints with --version; internal/agent/hostbundle looks for the
+# same texts.
+QEMU_BANNER=(-e 'qemu-img version ' -e 'Fabrice Bellard and the QEMU Project developers')
+
+check_dev() {
+    local name p version='' required=() optional=("${unlisted[@]:1}") artefacts=()
+    local bundle_re='^virtrigaud-host-dev-(v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+)-linux-amd64-without-upstream\.tar\.gz$'
+    for name in "${names[@]}"; do
+        [[ "${name}" =~ ${bundle_re} ]] || continue
+        [[ -z "${version}" ]] || fail "more than one host bundle"
+        version="${BASH_REMATCH[1]}"
+    done
+    [[ -n "${version}" ]] ||
+        fail "no host bundle virtrigaud-host-dev-<version>-linux-amd64-without-upstream.tar.gz"
+    for p in "${DEV_PROGRAMS[@]}"; do
+        artefacts+=("${p}-dev-linux-amd64")
+    done
+    artefacts+=("virtrigaud-host-dev-${version}-linux-amd64-without-upstream.tar.gz"
+        "virtrigaud-host-dev-${version}-x86-64-without-upstream.raw")
+    required=("${artefacts[@]}" THIRD_PARTY_NOTICES-dev third-party-components-dev.json LICENSE-dev
+        BUILD-INFO-dev.txt checksums-dev.txt)
+    for p in "${artefacts[@]}"; do
+        required+=("sbom-dev-${p}.spdx.json")
+    done
+    for name in "${required[@]}"; do
+        if [[ ! -f "${dir}/${name}" ]]; then
+            fail "missing ${name}"
+        elif [[ ! -s "${dir}/${name}" ]]; then
+            fail "${name} is empty"
+        fi
+    done
+    for name in "${names[@]}"; do
+        [[ " ${required[*]} ${optional[*]} " == *" ${name} "* ]] ||
+            fail "${name} is not a file of the development preview"
+    done
+
+    for p in "${artefacts[@]}"; do
+        [[ -f "${dir}/${p}" && -f "${dir}/sbom-dev-${p}.spdx.json" ]] || continue
+        jq -e --arg sha "$(sha256sum "${dir}/${p}" | cut -d' ' -f1)" '
+            (.spdxVersion | startswith("SPDX-")) and
+            any(.packages[].checksums[]?; .algorithm == "SHA256" and .checksumValue == $sha)
+        ' "${dir}/sbom-dev-${p}.spdx.json" >/dev/null 2>&1 ||
+            fail "sbom-dev-${p}.spdx.json is not an SPDX document that names the SHA-256 of ${p}"
+    done
+
+    if [[ -f "${dir}/BUILD-INFO-dev.txt" ]]; then
+        for p in 'NOT FOR PRODUCTION USE\..*' "version: ${version//./\\.}\\+dev" 'dirty: false'; do
+            grep -q -x -E -- "${p}" "${dir}/BUILD-INFO-dev.txt" ||
+                fail "BUILD-INFO-dev.txt has no line \"${p}\""
+        done
+    fi
+    check_no_qemu_img "${version}"
+}
+
+# check_no_qemu_img VERSION: no file, and nothing inside the host bundle, is a
+# qemu-img, by name or by content.
+check_no_qemu_img() {
+    local tree="${tmp}/bundle" hits
+    local tarball="${dir}/virtrigaud-host-dev-$1-linux-amd64-without-upstream.tar.gz"
+    local image="${dir}/virtrigaud-host-dev-$1-x86-64-without-upstream.raw"
+    mkdir -p "${tree}/tarball"
+    if [[ -f "${tarball}" ]]; then
+        tar -xzf "${tarball}" --no-same-owner --no-same-permissions -C "${tree}/tarball" 2>/dev/null ||
+            fail "${tarball##*/} cannot be read"
+    fi
+    if [[ -f "${image}" ]]; then
+        if ! command -v unsquashfs >/dev/null; then
+            fail "unsquashfs is required to look inside ${image##*/} (Debian and Ubuntu: the squashfs-tools package)"
+        else
+            unsquashfs -quiet -no-progress -no-xattrs -dest "${tree}/image" "${image}" >/dev/null 2>&1 ||
+                fail "${image##*/} cannot be read"
+        fi
+    fi
+    # The program may be mode 0711, which its owner can still read.
+    hits="$(find "${dir}" "${tree}" -iname '*qemu-img*' -printf '%P\n')" || fail "cannot list the files"
+    [[ -z "${hits}" ]] || fail "qemu-img is in the development preview: ${hits//$'\n'/ }"
+    local rc=0
+    hits="$(grep -r -l -a -F "${QEMU_BANNER[@]}" -- "${dir}" "${tree}")" || rc=$?
+    case "${rc}" in
+    0) fail "qemu-img's version banner is in: ${hits//$'\n'/ }" ;;
+    1) ;;
+    *) fail "cannot search every file for qemu-img" ;;
+    esac
+}
+
+if [[ "${dev}" == true ]]; then
+    tmp="$(mktemp -d)"
+    trap 'chmod -R u+rwX "${tmp}" 2>/dev/null; rm -rf "${tmp}"' EXIT
+    check_dev
+else
+    check_release
+fi
 
 # Helm chart archives (helm package output, <chart>-<version>.tgz) must carry
 # the chart's LICENSE next to its Chart.yaml (hack/verify-chart-licenses.sh
@@ -99,34 +231,30 @@ for name in "${names[@]}"; do
     fi
 done
 
-manifest="${dir}/checksums.txt"
+manifest="${dir}/${sums}"
 if [[ -f "${manifest}" ]]; then
     declare -A listed=()
     line_no=0
     while IFS= read -r line || [[ -n "${line}" ]]; do
         line_no=$((line_no + 1))
         if [[ ! "${line}" =~ ^[0-9a-f]{64}\ \ ([^/[:space:]\\]+)$ ]]; then
-            fail "checksums.txt line ${line_no} is malformed: ${line}"
+            fail "${sums} line ${line_no} is malformed: ${line}"
             continue
         fi
         name="${BASH_REMATCH[1]}"
-        case "${name}" in
-            checksums.txt | checksums.txt.bundle) fail "checksums.txt lists ${name}" ;;
-        esac
+        ! is_unlisted "${name}" || fail "${sums} lists ${name}"
         if [[ -n "${listed[${name}]:-}" ]]; then
-            fail "checksums.txt lists ${name} twice"
+            fail "${sums} lists ${name} twice"
         fi
         listed[${name}]=1
-        [[ -f "${dir}/${name}" ]] || fail "checksums.txt lists ${name}, which is not in the release"
+        [[ -f "${dir}/${name}" ]] || fail "${sums} lists ${name}, which is not in the release"
     done < "${manifest}"
-    [[ ${line_no} -gt 0 ]] || fail "checksums.txt is empty"
+    [[ ${line_no} -gt 0 ]] || fail "${sums} is empty"
     for name in "${names[@]}"; do
-        case "${name}" in
-            checksums.txt | checksums.txt.bundle) continue ;;
-        esac
-        [[ -n "${listed[${name}]:-}" ]] || fail "${name} has no entry in checksums.txt"
+        ! is_unlisted "${name}" || continue
+        [[ -n "${listed[${name}]:-}" ]] || fail "${name} has no entry in ${sums}"
     done
-    if ! (cd "${dir}" && sha256sum --check --strict --quiet checksums.txt); then
+    if ! (cd "${dir}" && sha256sum --check --strict --quiet "${sums}"); then
         fail "a checksum does not match"
     fi
 fi
@@ -135,7 +263,7 @@ check_binaries="${CHECK_BINARIES:-}"
 if [[ -z "${check_binaries}" ]]; then
     if command -v go >/dev/null; then check_binaries=1; else check_binaries=0; fi
 fi
-if [[ "${check_binaries}" == 1 && -f "${dir}/third-party-components.json" ]]; then
+if [[ "${check_binaries}" == 1 && -f "${dir}/${inventory}" ]]; then
     bins=()
     for name in "${names[@]}"; do
         # go version prints "<file>: go1.x" for a Go binary; it also exits 0
@@ -146,10 +274,10 @@ if [[ "${check_binaries}" == 1 && -f "${dir}/third-party-components.json" ]]; th
     done
     if [[ ${#bins[@]} -gt 0 ]]; then
         if ! (cd "${root}" && go run ./hack/third-party-notices check-binary \
-                -inventory "${dir}/third-party-components.json" "${bins[@]}" >/dev/null); then
+                -inventory "${dir}/${inventory}" "${bins[@]}" >/dev/null); then
             fail "a Go binary contains a module that is not attributed"
         else
-            echo "ok   ${#bins[@]} Go binaries are covered by third-party-components.json"
+            echo "ok   ${#bins[@]} Go binaries are covered by ${inventory}"
         fi
     fi
 fi
@@ -158,4 +286,6 @@ if [[ ${errors} -gt 0 ]]; then
     echo "${errors} problem(s) in ${dir}" >&2
     exit 1
 fi
-echo "Release files in ${dir} verified (${#names[@]} files)."
+kind="Release"
+[[ "${dev}" == false ]] || kind="Development-preview"
+echo "${kind} files in ${dir} verified (${#names[@]} files)."
