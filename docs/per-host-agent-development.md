@@ -227,7 +227,9 @@ nothing is read from it until the agent is restarted. Until then:
 - A question about an operation or a VM, and an authority grant, gets no signed
   answer. For the manager, an operation in flight on the host has no answer, not
   an outcome. After a restart, the agent answers these from the quarantined
-  store when it can be read.
+  store when it can be read. Until then a force-delete of a VM with an operation in
+  flight waits longer than on a host that is down
+  ([how long](operation-grants-manager.md#a-host-whose-operation-store-was-lost)).
 
 ### The clock floor
 

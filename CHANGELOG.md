@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/journal/store.go`: a failed anchor log append names its cause (a full disk, for example) in the returned error and in the quarantine event. The events of a failed commit, anchor rotation and marker write name theirs too.
 - `docs/per-host-agent-development.md`, `docs/host-agent-enrolment.md`, `docs/fencing-recovery-requests.md`, `docs/fencing-authority-log.md`: a quarantine is not lifted in place, and enrolling the same state directory again does not lift it. The guides said that enrolling the host again was enough. They now also say what a host answers after a failed write, and that a revocation is not a way to enrol a host again.
 
+### Changed
+- `docs/operation-grants-manager.md`: a force-delete waits longer on a host whose store was lost while its agent runs than on a silent host, because the host now signs answers about itself but none about the operation: 24 hours for a Create in flight and 1 hour for a power operation or Reconfigure (about 20 minutes before this change), and without a time limit in fencing mode while the manager's term does not cover the operation. A Delete still waits 20 minutes, except in that last case. The guide says when a restart of the agent shortens the wait and when only `orphan-on-delete` ends it; the manager's behaviour is unchanged.
+
 ### Why
 After a failed write the manager could not tell a quarantined host from one that was down, and the service status said that the host was ready.
 

@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
@@ -154,6 +155,72 @@ func TestDecideForceDelete(t *testing.T) {
 			assert.Equal(t, forceRelease, v.action)
 			assert.Equal(t, f.running, v.why == vmLeftOperationExecuting)
 		})
+	}
+}
+
+// When a force-delete is honoured for an attempt in flight on a host whose
+// operation store was lost while its agent ran. The agent then signs
+// QUARANTINED about the host, so AgentAnswerVerified stays True, and gives no
+// answer about the operation: the host is not silent, and there is no evidence.
+// A silent host (one that is down) and an agent restarted on the quarantined
+// store, which signs QUARANTINED about the operation too, are there to compare.
+// docs/operation-grants-manager.md has this table. A power operation or a
+// Reconfigure that the term covers is superseded before this decision once its
+// host signed QUARANTINED about it (supersedableByDelete), so its restarted row
+// is only what the decision alone says.
+func TestDecideForceDelete_LostStoreHost(t *testing.T) {
+	sent := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	const (
+		atOnce = time.Duration(0)
+		never  = time.Duration(-1)
+	)
+	host := func(verified metav1.ConditionStatus) *infravirtrigaudiov1beta1.Host {
+		h := &infravirtrigaudiov1beta1.Host{}
+		h.Status.Conditions = []metav1.Condition{{Type: HostConditionAgentAnswer, Status: verified, LastTransitionTime: metav1.NewTime(sent)}}
+		return h
+	}
+	for _, tc := range []struct {
+		kind infravirtrigaudiov1beta1.OperationAttemptKind
+		// term: the manager's fencing term does not cover the attempt.
+		term                    bool
+		lost, silent, restarted time.Duration
+	}{
+		{attemptCreate, false, ForceReleaseCap, ForceReleaseHostGoneAfter, atOnce},
+		{attemptDelete, false, ForceReleaseDeleteAfter, ForceReleaseDeleteAfter, atOnce},
+		{attemptPowerOff, false, sentAttemptDeadline, ForceReleaseHostGoneAfter, sentAttemptDeadline},
+		{attemptReconfig, false, sentAttemptDeadline, ForceReleaseHostGoneAfter, sentAttemptDeadline},
+		{attemptCreate, true, never, ForceReleaseHostGoneAfter, atOnce},
+		{attemptDelete, true, never, ForceReleaseHostGoneAfter, atOnce},
+		{attemptPowerOff, true, never, ForceReleaseHostGoneAfter, never},
+		{attemptReconfig, true, never, ForceReleaseHostGoneAfter, never},
+	} {
+		for name, c := range map[string]struct {
+			verified metav1.ConditionStatus
+			evidence holdEvidence
+			want     time.Duration
+		}{
+			"store lost while running": {metav1.ConditionTrue, "", tc.lost},
+			"silent":                   {metav1.ConditionUnknown, "", tc.silent},
+			"restarted quarantined":    {metav1.ConditionTrue, evidenceSignedQuarantine, tc.restarted},
+		} {
+			t.Run(fmt.Sprintf("%s, uncovered %t, %s", tc.kind, tc.term, name), func(t *testing.T) {
+				f := forceFacts{kind: tc.kind, inFlight: true, delivered: true, since: sent, watchedSince: sent.Add(-time.Hour),
+					silentSince: hostSilentSince(host(c.verified)), hold: holdEvidenceClasses[c.evidence]}
+				if tc.term {
+					f.term = "its host has not activated this manager's term yet"
+				}
+				at := func(d time.Duration) forceAction { f.now = sent.Add(d); return decideForceDelete(f).action }
+				switch c.want {
+				case atOnce:
+					assert.Equal(t, forceRelease, at(0))
+				case never:
+					assert.Equal(t, forceWait, at(1000*time.Hour))
+				default:
+					assert.Equal(t, forceWait, at(c.want-time.Second))
+					assert.Equal(t, forceRelease, at(c.want))
+				}
+			})
+		}
 	}
 }
 
