@@ -63,7 +63,7 @@ func ZeroLeafPage(t testing.TB, path, bucket string) {
 		page = binary.LittleEndian.Uint64(raw[page*size+pageHeaderSize+branchElemChild:])
 	}
 	clear(raw[page*size : (page+1)*size])
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := os.WriteFile(path, raw, 0o600); err != nil { // #nosec G703 -- a test's own file
 		t.Fatal(err)
 	}
 }
