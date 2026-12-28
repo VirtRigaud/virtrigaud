@@ -185,6 +185,11 @@ const ReasonStoreSetAside = "StoreSetAside"
 // start uses the store if the disk reads again.
 const ReasonStoreUnreadable = "StoreUnreadable"
 
+// ReasonStoreNotAccessible is the start refusal reason for a store without a
+// quarantine record whose file cannot be opened: its owner or mode, or a limit
+// of the unit or the host. Nothing is recorded.
+const ReasonStoreNotAccessible = "StoreNotAccessible"
+
 // ReasonStorageConfig is the start refusal reason for a fakestorage executor
 // whose local storage configuration cannot be read (development builds
 // only).
@@ -949,6 +954,9 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 			d.log.Error(err, "start refused: the disk fails to read the operation store, which has no quarantine record. Check the disk; if the error stays, see Damaged pages in docs/per-host-agent-development.md",
 				"reason", ReasonStoreUnreadable)
 			return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStoreUnreadable, err)
+		case errors.Is(err, journal.ErrStoreAccess):
+			d.log.Error(err, "start refused: the operation store cannot be opened; nothing is recorded, and it may be sound", "reason", ReasonStoreNotAccessible)
+			return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStoreNotAccessible, err)
 		case errors.Is(err, journal.ErrLocked):
 			d.log.Error(err, "another agent holds the state directory")
 		case errors.Is(err, journal.ErrSchemaTooNew):

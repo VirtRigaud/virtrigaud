@@ -76,6 +76,29 @@ const (
 // not the store, is at fault. It says nothing about what is in the file.
 var ErrUnreadable = errors.New("a file of the store cannot be read from the disk")
 
+// ErrStoreAccess reports that the store file could not be opened, read or
+// mapped for a reason that is neither the store's nor the disk's: its owner or
+// mode, or a limit of this process or of the host. It says nothing about what is
+// in the file.
+var ErrStoreAccess = errors.New("the store file cannot be opened")
+
+// systemError tells an error of the operating system on the store file at
+// path, which says nothing about the content, from one of bbolt about the
+// content (invalid, another version, a wrong checksum, too small a file): it
+// returns ErrUnreadable or ErrStoreAccess with err, or nil for the latter.
+func systemError(path string, err error) error {
+	var no syscall.Errno
+	switch {
+	case !errors.As(err, &no) || no == syscall.EISDIR:
+		return nil
+	case diskError(err):
+		return fmt.Errorf("%w: %w", ErrUnreadable, err)
+	case no == syscall.EACCES || no == syscall.EPERM:
+		return fmt.Errorf("%w: %w; check the owner and the mode of %s: it must belong to the agent's user, with mode 0600", ErrStoreAccess, err, path)
+	}
+	return fmt.Errorf("%w: %w; check the limits of the agent's unit and the free memory of the host", ErrStoreAccess, err)
+}
+
 // A read that fails is tried again: an error that goes away says nothing.
 const (
 	pageReadTries = 3
@@ -114,7 +137,7 @@ func (r retryReader) ReadAt(p []byte, off int64) (n int, err error) {
 
 // diskError reports whether err, of opening or reading a file, is the disk's:
 // not a file that is missing, is not one, or may not be opened, and not a limit
-// of this process.
+// of this process or the host.
 func diskError(err error) bool {
 	var no syscall.Errno
 	if !errors.As(err, &no) {
@@ -122,7 +145,9 @@ func diskError(err error) bool {
 	}
 	switch no {
 	case syscall.ENOENT, syscall.ENOTDIR, syscall.EISDIR, syscall.ELOOP, syscall.EACCES, syscall.EPERM,
-		syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM, syscall.EINTR, syscall.EINVAL:
+		syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM, syscall.EINTR, syscall.EINVAL,
+		syscall.EAGAIN, syscall.ENOLCK, syscall.ENODEV, syscall.ENOSYS, syscall.EOPNOTSUPP, syscall.EOVERFLOW,
+		syscall.EROFS, syscall.ETXTBSY, syscall.ENOSPC, syscall.EDQUOT, syscall.EFBIG, syscall.ENAMETOOLONG:
 		return false
 	}
 	return true

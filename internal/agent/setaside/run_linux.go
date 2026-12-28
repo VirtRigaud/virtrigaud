@@ -215,13 +215,14 @@ func (o Options) syncDone() error {
 const unitNote = "check that the agent's unit is stopped: systemctl is-active vrtg-agent must not say active or activating. An agent that still waits for its signer does not hold the lock, and is not seen here"
 
 // restoredNote says what no file on the host can show.
-const restoredNote = "this quarantine can mean that the state directory is an older copy that was restored. Its files then all agree and know nothing of enrolments made after the copy. Go on only with a certificate from a re-key made after the quarantine"
+const restoredNote = "the state directory may be an older copy that was restored: this quarantine can mean that, and for a store that the disk fails to read it was not checked. The files of a restored copy all agree and know nothing of enrolments made after the copy. Go on only with a certificate from a re-key made after the quarantine"
 
 // mayBeRestored reports whether a store lost for reason can be a restored
-// older copy: it went back, or it does not fit what the manager knows.
+// older copy: it went back, it does not fit what the manager knows, or it was
+// never checked.
 func mayBeRestored(reason journal.LostReason) bool {
 	switch reason {
-	case journal.LostRolledBack, journal.LostInconsistentStore:
+	case journal.LostRolledBack, journal.LostInconsistentStore, ReasonUnreadable:
 		return true
 	case journal.LostAdminQuarantine:
 		return false
@@ -248,6 +249,8 @@ func notQuarantined(st journal.OfflineState) string {
 	switch {
 	case !st.Exists:
 		return "there is no operation store here"
+	case errors.Is(st.StoreErr, journal.ErrStoreAccess):
+		return fmt.Sprintf("it has no quarantine record, and its file cannot be opened (%v). Correct that and start the agent: the store may be sound", st.StoreErr)
 	case st.Unreadable != nil:
 		return fmt.Sprintf("it has no quarantine record, and the disk fails to read it now (%v). Check the disk first, and start the agent once more: if it reads again, the store is used. If the error stays, run this command again with %s", st.Unreadable, UnreadableFlag)
 	}

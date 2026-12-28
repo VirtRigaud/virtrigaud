@@ -137,7 +137,9 @@ limitations under the License.
 //     nothing about the store. With a quarantine record in the marker file or
 //     the anchor log the store opens lost with that reason and its database
 //     closed; without one the open is refused (ErrUnreadable) and nothing is
-//     recorded. Only a block that fails later, on bbolt's mapping, is still
+//     recorded. The same holds for a store file that cannot be opened or mapped
+//     for its owner or mode, or for a limit of the process or the host
+//     (ErrStoreAccess). Only a block that fails later, on bbolt's mapping, is still
 //     taken for a corrupt store (below).
 //   - bbolt is never opened without fsync; a corrupt store surfaces as
 //     journal_corrupt, never as a panic of the caller. A memory fault on

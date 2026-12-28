@@ -555,7 +555,7 @@ func (s *Store) open(ctx context.Context) error {
 	// unfinished anchor rotation is cleaned up. The same look finds a file whose
 	// pages are damaged: bbolt must not follow them.
 	if dbExists {
-		if err := s.examineFile(); errors.Is(err, ErrUnreadable) {
+		if err := s.examineFile(); errors.Is(err, ErrUnreadable) || errors.Is(err, ErrStoreAccess) {
 			return s.openUnreadable(err)
 		} else if err != nil {
 			return fmt.Errorf("open journal: %w", err)
@@ -618,8 +618,10 @@ func (s *Store) open(ctx context.Context) error {
 		}
 		return nil
 	}
-	if err := s.openBolt(); err != nil {
-		return err
+	if err := s.openBolt(); errors.Is(err, ErrUnreadable) || errors.Is(err, ErrStoreAccess) {
+		return s.openUnreadable(err)
+	} else if err != nil {
+		return fmt.Errorf("open journal: %w", err)
 	}
 	if s.db == nil {
 		return nil // lost{journal_corrupt}
@@ -727,11 +729,12 @@ func (s *Store) open(ctx context.Context) error {
 	return nil
 }
 
-// openUnreadable ends an open whose disk failed to read a file of the store
-// (cause, which wraps ErrUnreadable), after the read was tried again. A
+// openUnreadable ends an open that could not get at a file of the store: the
+// disk failed to read it, after the read was tried again (cause wraps
+// ErrUnreadable), or it cannot be opened (ErrStoreAccess). A
 // quarantine that is recorded beside the store holds whatever is in the store
 // file: the store is lost with that reason, and nothing of it is read. Without
-// one the open is refused and nothing is recorded: the disk may read again, and
+// one the open is refused and nothing is recorded: the cause may go away, and
 // the store may be sound.
 func (s *Store) openUnreadable(cause error) error {
 	_ = s.closeFiles()
@@ -1047,8 +1050,9 @@ func checkDirMode(dir string) error {
 // and the free list.
 //
 // Its error is a store that needs a newer agent (ErrSchemaTooNew) or that
-// another process holds (ErrLocked), or a disk that cannot be read
-// (ErrUnreadable), which says nothing about the store: openUnreadable goes on. A damaged file is no error: fileDamage then says
+// another process holds (ErrLocked), or a file that cannot be read or opened
+// (ErrUnreadable, ErrStoreAccess), which says nothing about the store:
+// openUnreadable goes on. A damaged file is no error: fileDamage then says
 // what is wrong, the writable handle is not opened, and the read-only one stays
 // open in s.db as long as the root, the journal's own buckets and
 // Options.HostBuckets are whole.
@@ -1085,6 +1089,9 @@ func (s *Store) examineFile() (err error) {
 	case errors.Is(err, berrors.ErrTimeout):
 		return ErrLocked
 	case err != nil:
+		if serr := systemError(path, err); serr != nil {
+			return serr
+		}
 		s.fileDamage = err.Error()
 		return nil
 	}
@@ -1180,18 +1187,14 @@ func (s *Store) refuseNewer(btx *bolt.Tx) error {
 }
 
 // probeFile reads the start of the store file, which bbolt reads before anything
-// else, and reports whether the file is empty. Its error is a disk that cannot
-// be read (ErrUnreadable) or a limit of this process; what else is wrong with
-// the file is bbolt's to find.
+// else, and reports whether the file is empty. Its error says nothing about the
+// content (ErrUnreadable, ErrStoreAccess); what is wrong with that is bbolt's to
+// find.
 func probeFile(fsys FS, path string) (empty bool, err error) {
 	f, err := os.Open(path) // #nosec G304 -- the store file of the state directory
 	switch {
-	case err != nil && diskError(err):
-		return false, fmt.Errorf("%w: %w", ErrUnreadable, err)
-	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE), errors.Is(err, syscall.ENOMEM):
-		return false, err
 	case err != nil:
-		return false, nil
+		return false, systemError(path, err)
 	}
 	defer func() { _ = f.Close() }()
 	n, err := pageReader(fsys, f).ReadAt(make([]byte, 64<<10), 0)
@@ -1204,8 +1207,10 @@ func probeFile(fsys FS, path string) (empty bool, err error) {
 	return false, nil
 }
 
-// openBolt opens the bbolt store. A failure to open is lost{journal_corrupt},
-// except a lock timeout, which is ErrLocked.
+// openBolt opens the bbolt store. What bbolt finds wrong with the content is
+// lost{journal_corrupt}. A lock timeout is ErrLocked, and an error of the
+// operating system ErrStoreAccess or ErrUnreadable: neither says anything about
+// the content.
 func (s *Store) openBolt() error {
 	bo := &bolt.Options{Timeout: s.opts.OpenTimeout}
 	if testBoltOptions != nil {
@@ -1228,7 +1233,10 @@ func (s *Store) openBolt() error {
 	if err != nil {
 		s.boltFile = nil
 		if errors.Is(err, berrors.ErrTimeout) {
-			return fmt.Errorf("open journal: %w", ErrLocked)
+			return ErrLocked
+		}
+		if serr := systemError(s.path(StoreFile), err); serr != nil {
+			return serr
 		}
 		s.setLost(LostJournalCorrupt)
 		return nil
@@ -1236,7 +1244,7 @@ func (s *Store) openBolt() error {
 	if db.NoSync && !guard.Off(guard.RefuseNoSync) {
 		_ = db.Close()
 		s.boltFile = nil
-		return fmt.Errorf("open journal: %w", ErrNoSync)
+		return ErrNoSync
 	}
 	s.db = db
 	return nil
@@ -1250,7 +1258,7 @@ func (s *Store) initFresh() error {
 		return fmt.Errorf("open journal: store id: %w", err)
 	}
 	if err := s.openBolt(); err != nil {
-		return err
+		return fmt.Errorf("open journal: %w", err)
 	}
 	if s.db == nil {
 		return errors.New("open journal: cannot create the store")

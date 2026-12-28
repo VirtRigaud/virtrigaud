@@ -307,8 +307,8 @@ func TestSetAsideUnreadableStore(t *testing.T) {
 		d := failing(e)
 		res, err := Run(e.o)
 		must(t, err)
-		if res.Reason != string(journal.LostIOError) {
-			t.Errorf("reason %q", res.Reason)
+		if res.Reason != string(journal.LostIOError) || slices.Contains(res.Notes, restoredNote) {
+			t.Errorf("reason %q, notes %q", res.Reason, res.Notes)
 		}
 		d.Fails.Store(0)
 		e.checkSetAside(res.Archive, want)
@@ -323,6 +323,9 @@ func TestSetAsideUnreadableStore(t *testing.T) {
 		e.o.AcceptUnreadable = true
 		res, err := Run(e.o)
 		must(t, err)
+		if !slices.Contains(res.Notes, restoredNote) {
+			t.Error("a store that could not be checked may be a restored one, and the notes do not say so")
+		}
 		e.checkSetAside(res.Archive, want)
 	})
 }
@@ -375,6 +378,24 @@ func TestSetAsideUnreadableStoreCrash(t *testing.T) {
 			if err := e.start(e.o.Staged); err != nil {
 				t.Errorf("crash at %d: start: %v", at, err)
 			}
+		}
+	}
+}
+
+// TestSetAsideStoreFileMode: a store file that may not be opened is neither
+// quarantined nor unreadable: the refusal says what to correct.
+func TestSetAsideStoreFileMode(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	e := newEnv(t)
+	path := filepath.Join(e.dir, journal.StoreFile)
+	must(t, os.Chmod(path, 0))
+	defer func() { _ = os.Chmod(path, 0o600) }()
+	for _, accept := range []bool{false, true} {
+		e.o.AcceptUnreadable = accept
+		if _, err := Run(e.o); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "owner and the mode") || strings.Contains(err.Error(), UnreadableFlag) {
+			t.Errorf("accept %v: %v", accept, err)
 		}
 	}
 }

@@ -81,7 +81,8 @@ type OfflineState struct {
 	// read. That alone proves nothing: a damaged store may still open.
 	// StoreErr says why it could not be read: ErrLocked while an agent runs
 	// it, fs.ErrNotExist when there is none, ErrPages when its pages are
-	// damaged.
+	// damaged, ErrStoreAccess when it cannot be opened, ErrUnreadable when the
+	// disk fails.
 	StoreRead bool
 	StoreErr  error
 	// Verified is set when the store passed the checks Open makes, whatever
@@ -206,6 +207,8 @@ func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostRe
 	if err != nil {
 		if errors.Is(err, berrors.ErrTimeout) {
 			err = ErrLocked
+		} else if serr := systemError(s.path(StoreFile), err); serr != nil {
+			err = serr
 		}
 		out.StoreErr = fmt.Errorf("open the store file: %w", err)
 		return nil
