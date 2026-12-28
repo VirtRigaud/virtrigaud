@@ -5572,10 +5572,12 @@ uses the pools, the project ids and the label map; the leaf limits are
 validated and stored for later verbs. `vmScope.stateMount` names the mount
 point of the file system that holds the agent's state directory (`/` when it
 is on the root file system), and `vmScope.stateFSUUID` its filesystem UUID.
-**If the state directory has a file system of its own, set `vmScope.stateMount` to
-that mount point.** The sample's `/` is then wrong, and nothing reports it: the scope
-checks and waits for the wrong mount, so at a host shutdown the state directory can be
-unmounted while VMs still run.
+**If the state directory is on a volume of its own, set both to that volume.** The
+mount point must be that of the whole file system: when a subdirectory of the volume is
+bind mounted on the state directory, name the volume's own mount point, not
+`/var/lib/virtrigaud-agent`. The `scope` role refuses a bind mount of a subdirectory
+and then creates no scope, so no VM starts. An XFS volume needs this layout, because the
+role cannot prove the UUID of an XFS file system whose root only the agent's user can read.
 The sample leaves each pool's `fsUUID` empty and ships the placeholder
 `00000000-0000-0000-0000-000000000000` for `vmScope.stateFSUUID`: **set each
 to the real filesystem UUID** (`blkid` or `findmnt -no UUID <mount point>`).
@@ -7519,10 +7521,9 @@ reboot the units stop in this order, each only after the one before it:
    `/var/lib/virtrigaud-agent`: `local-fs.target` orders nothing once it is
    inactive, and stopping any mount it requires (`/boot/efi`, for example) makes it
    so. Without that order the state directory could be unmounted first, the stop
-   action would fail, and the guests would be killed with the VM scope. If the state
-   directory is on a file system mounted by some other unit, such as a parent
-   directory reached by a bind mount, that unit must be ordered before the state
-   directory's own mount unit (`x-systemd.requires-mounts-for=` in `/etc/fstab`).
+   action would fail, and the guests would be killed with the VM scope. A bind
+   mount on the state directory has a mount unit of its own, so it is covered. The VM
+   scope waits for the volume of `vmScope.stateMount` only, not for such a bind mount.
 3. The host helpers (each is `Before=vrtg-vm-shutdown.service`, so it stops
    after the VMs are stopped; the network helper is also
    `After=network.target`) and the signer.

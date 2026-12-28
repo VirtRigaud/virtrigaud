@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Fixed
-- `packaging/systemd/vrtg-vm-shutdown.service`: the unit is ordered after the mount units that can hold the state directory (`/var`, `/var/lib` and `/var/lib/virtrigaud-agent`). Before, it relied on `local-fs.target` alone. When that target was inactive at the shutdown, which stopping any mount it requires causes, a state directory with a mount of its own could be unmounted first. The stop action then failed, and the guests were killed when the VM scope's stop timed out.
+- `packaging/systemd/vrtg-vm-shutdown.service`: the unit is ordered after the mount units that can hold the state directory (`/var`, `/var/lib` and `/var/lib/virtrigaud-agent`). Before, it relied on `local-fs.target` for the state directory. When that target was inactive at the shutdown, which stopping any mount it requires causes, a state directory with a mount of its own could be unmounted first. The stop action then failed, and the guests were killed when the VM scope's stop timed out.
 - `hack/verify-systemd-units.sh`, `cmd/vrtg-agent/units_test.go`: both check the order, and that it is an order only (no `RequiresMountsFor=`).
-- `docs/per-host-agent-development.md`: the shutdown order names these mounts, and the helper configuration says to set `vmScope.stateMount` when the state directory has a file system of its own.
+- `docs/per-host-agent-development.md`: the shutdown order names these mounts, and the helper configuration says which mount point `vmScope.stateMount` takes when the state directory is on a volume of its own.
 
 ### Why
 A reboot of a test host killed its running guests instead of shutting them down. Nothing showed the problem before the reboot: the unit was loaded and active.

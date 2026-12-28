@@ -53,8 +53,8 @@
 # units that can hold /var/lib/virtrigaud-agent. After= on a mount unit that
 # does not exist does nothing. It is not RequiresMountsFor=: its Requires=
 # would stop this unit with the mount, and start it again without end while
-# the mount fails (Upholds=). A host that mounts the state directory's
-# file system at another path above it needs a drop-in with that mount unit.
+# the mount fails (Upholds=). The VM scope does not hold the state directory
+# either when that is a bind mount: it waits for the volume's own mount.
 [Unit]
 Description=VirtRigaud: stop the per-host agent's VMs at host shutdown (development builds only)
 Documentation=https://github.com/projectbeskar/virtrigaud/blob/main/docs/per-host-agent-development.md
