@@ -489,6 +489,14 @@ esac
 			}
 		})
 	}
+	// A snapshot that cannot be read records nothing.
+	for _, f := range []string{"before/release.json", "before/latest.json"} {
+		r := setup(t)
+		put(t, r.dir, f, "not JSON")
+		if out, _, ok := r.step("check-release", "Record its state", ""); ok {
+			t.Errorf("an unreadable %s was recorded: %q", f, out)
+		}
+	}
 	// verify-upload refuses another file set or another "before".
 	r := setup(t)
 	const step = "Check that these are the files and the release that were checked"

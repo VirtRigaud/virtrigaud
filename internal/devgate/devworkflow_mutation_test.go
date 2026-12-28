@@ -175,6 +175,7 @@ var ruleMutations = map[string]devMutation{
 	"the token for prepare's check":    after("prepare", "      - name: Check that it is a published prerelease and not the latest release\n        env:\n", "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "has the token"),
 	// Shell lines, checkouts and artefacts.
 	"an input in a shell line":      {"build-a", mutBuild + ` "${TAG}"`, mutBuild + ` "${{ inputs.tag }}"`, "an expression in a shell line"},
+	"a failure hidden in an echo":   {"assemble", `echo "checksums=${sum}"`, `echo "checksums=$(cat x)"`, "hides a failure"},
 	"a Python step":                 after("compare", "      - name: Record the images' digests\n", "        shell: python", "sets a shell"),
 	"credentials left behind":       {"build-a", "persist-credentials: false", "persist-credentials: true", "persist-credentials"},
 	"a checkout of another ref":     after("build-a", "          persist-credentials: false\n", "          ref: main", "the run's own commit"),

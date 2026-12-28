@@ -72,7 +72,8 @@ jobs:
           bash hack/release-checksums.sh --dev "${files}"
           CHECK_BINARIES=1 bash hack/verify-release-artifacts.sh --dev "${files}"
           cat "${files}/checksums-dev.txt"
-          echo "checksums=$(sha256sum "${files}/checksums-dev.txt" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          sum="$(sha256sum "${files}/checksums-dev.txt" | cut -d' ' -f1)"
+          echo "checksums=${sum}" >> "${GITHUB_OUTPUT}"
       - name: Keep the files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -362,10 +363,13 @@ jobs:
       - id: state
         name: Record its state
         run: |
+          release_id="$(jq -er .id before/release.json)"
+          latest_id="$(jq -er .id before/latest.json)"
+          state="$(jq -cS 'del(.updated_at, .reactions, .mentions_count, .author) | .assets |= (map({id, name, size, digest, state, updated_at}) | sort_by(.id))' before/release.json | sha256sum | cut -d' ' -f1)"
           {
-            echo "release_id=$(jq -er .id before/release.json)"
-            echo "latest_id=$(jq -er .id before/latest.json)"
-            echo "state=$(jq -cS 'del(.updated_at, .reactions, .mentions_count, .author) | .assets |= (map({id, name, size, digest, state, updated_at}) | sort_by(.id))' before/release.json | sha256sum | cut -d' ' -f1)"
+            echo "release_id=${release_id}"
+            echo "latest_id=${latest_id}"
+            echo "state=${state}"
             echo 'snapshot<<END'
             (cd before && sha256sum -- *)
             echo 'END'
@@ -576,7 +580,8 @@ jobs:
               --type slsaprovenance1 --certificate-identity "${IDENTITY}" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com "${f}"
           done
-          echo "provenance=$(sha256sum provenance-dev.sigstore.json | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          sum="$(sha256sum provenance-dev.sigstore.json | cut -d' ' -f1)"
+          echo "provenance=${sum}" >> "${GITHUB_OUTPUT}"
       - name: Keep the provenance
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -737,7 +742,8 @@ jobs:
           cosign sign-blob --yes --bundle checksums-dev.txt.bundle dev-files/checksums-dev.txt
           cosign verify-blob --bundle checksums-dev.txt.bundle --certificate-identity "${IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com dev-files/checksums-dev.txt
-          echo "bundle=$(sha256sum checksums-dev.txt.bundle | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          sum="$(sha256sum checksums-dev.txt.bundle | cut -d' ' -f1)"
+          echo "bundle=${sum}" >> "${GITHUB_OUTPUT}"
       - name: Keep the signature
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

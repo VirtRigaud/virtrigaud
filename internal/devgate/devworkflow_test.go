@@ -55,7 +55,8 @@ import (
 //     a write scope or an OIDC token check the repository out or run anything
 //     but the shell's own and the installed commands, or give a token to a step
 //     that runs repository code;
-//   - put an expression in a shell line, condition a step or continue on error;
+//   - put an expression in a shell line, condition a step, continue on error or
+//     hide a failure inside an echo;
 //   - use an action that is not pinned by commit SHA (the SLSA generator for
 //     images excepted, which its README wants by release tag), or fetch an
 //     artefact of another run or replace one;
@@ -436,6 +437,10 @@ func runsCode(script string) string {
 	return strings.TrimSpace(repoCodeRE.FindString(script) + programRE.FindString(script))
 }
 
+// maskedRE matches a command substitution in an echo: the shell ignores its
+// failure, and the step would go on with an empty value.
+var maskedRE = regexp.MustCompile(`\becho\s[^\n]*\$\(`)
+
 // commandRE matches a use of cosign or skopeo, and its subcommand.
 var commandRE = regexp.MustCompile(`\b(cosign|skopeo)\s+(\S+)[^\n]*`)
 
@@ -549,6 +554,9 @@ func checkDevJob(name string, job devJob, bad func(string, ...any)) {
 		}
 		if strings.Contains(s.Run, "${{") {
 			bad("job %s puts an expression in a shell line; pass it through env", name)
+		}
+		if maskedRE.MatchString(s.Run) {
+			bad("job %s: the step %q hides a failure inside echo; assign the value first", name, s.Name)
 		}
 		action, _, _ := strings.Cut(s.Uses, "@")
 		if s.Uses != "" && !shaPinnedRE.MatchString(s.Uses) {
