@@ -47,7 +47,7 @@
 #
 # local-fs.target alone does not keep the state directory mounted: when the
 # target is not active at the shutdown (stopping any mount it requires, such
-# as /boot/efi, stops it, and nothing starts it again), it orders nothing.
+# as /boot/efi, stops it until something starts it again), it orders nothing.
 # The stop action would then find the state directory unmounted and fail, and
 # the VMs would be killed with their scope. So the unit also names the mount
 # units that can hold /var/lib/virtrigaud-agent. After= on a mount unit that

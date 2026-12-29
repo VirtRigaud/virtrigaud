@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/per-host-agent-development.md`: the shutdown order names these mounts, and the helper configuration says which mount point `vmScope.stateMount` takes when the state directory is on a volume of its own.
 
 ### Why
-A reboot of a test host killed its running guests instead of shutting them down. Nothing showed the problem before the reboot: the unit was loaded and active.
+A reboot of a test host killed its running guests instead of shutting them down. Nothing showed the problem before the reboot: the unit was loaded and active. The changed unit itself has not run on a host yet; an equivalent drop-in was tried once, on a nested test host.
 
 ### Impact
 - [ ] Breaking change
