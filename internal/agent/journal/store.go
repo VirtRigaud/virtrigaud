@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -145,6 +147,14 @@ type Options struct {
 	// Buckets are the client buckets. They are created with a new store, and
 	// a missing one is created by the migration transaction.
 	Buckets []string
+	// HostBuckets are the client buckets that every answer about the host itself
+	// is read from. When their pages, or those of the journal's own buckets,
+	// are damaged, nothing of the store is read. Setting them also says that
+	// absence matters to the client: of any other bucket whose pages are
+	// damaged, no read is served at all (it fails with ErrCorruptRecord).
+	// Without them a record that is found on an undamaged page is still
+	// returned.
+	HostBuckets []string
 	// AppendBuckets names the client buckets (of Buckets) whose keys are
 	// only ever written in increasing order, such as a commit sequence: a
 	// write transaction fills their pages completely before it splits them
@@ -289,6 +299,14 @@ type Store struct {
 	// pendingAnchor is used only when the AnchorBeforeAck guard is off (a
 	// mutation test): the record is appended at the next commit.
 	pendingAnchor []byte
+
+	// fileDamage says what Open found wrong with the pages of the store file
+	// ("" for nothing). The store is then lost, and s.db is a read-only handle
+	// (readOnly) or nil; damaged names the buckets that are not whole. None of
+	// them changes after Open.
+	fileDamage string
+	readOnly   bool
+	damaged    map[string]bucketPages
 }
 
 func (s *Store) path(name string) string { return filepath.Join(s.opts.Dir, name) }
@@ -431,7 +449,7 @@ func (s *Store) recordOpenLoss() {
 			errs = append(errs, err)
 		}
 	}
-	if persist && !s.had.store && s.db != nil && storeWriteSafe(reason) {
+	if persist && !s.had.store && s.db != nil && !s.readOnly && storeWriteSafe(reason) {
 		if err := s.writeStoreQuarantine(reason, "recorded when the store was opened"); err != nil {
 			errs = append(errs, err)
 		}
@@ -534,16 +552,13 @@ func (s *Store) open(ctx context.Context) error {
 	// A store that needs a newer reader is refused before anything is written
 	// to the state directory: its minimum reader version is read through a
 	// read-only handle, before the store is opened for writing and before an
-	// unfinished anchor rotation is cleaned up.
+	// unfinished anchor rotation is cleaned up. The same look finds a file whose
+	// pages are damaged: bbolt must not follow them.
 	if dbExists {
-		if min, foreign, ok := s.peekMinReader(); ok {
-			if min > s.opts.ReaderMax {
-				return fmt.Errorf("open journal: %w: the store requires agent schema >= %d, this agent reads up to %d",
-					ErrSchemaTooNew, min, s.opts.ReaderMax)
-			}
-			if foreign != "" {
-				return s.foreignBucketError(foreign)
-			}
+		if err := s.examineFile(); errors.Is(err, ErrUnreadable) || errors.Is(err, ErrStoreAccess) {
+			return s.openUnreadable(err)
+		} else if err != nil {
+			return fmt.Errorf("open journal: %w", err)
 		}
 	}
 	anchorExists, err := s.fsys.Exists(s.path(AnchorFile))
@@ -573,6 +588,9 @@ func (s *Store) open(ctx context.Context) error {
 	}
 	if anchorExists {
 		raw, _, err := s.readAnchor()
+		if err != nil && diskError(err) {
+			return s.openUnreadable(fmt.Errorf("%w: %w", ErrUnreadable, err))
+		}
 		if err != nil {
 			return err
 		}
@@ -590,8 +608,20 @@ func (s *Store) open(ctx context.Context) error {
 		return s.initFresh()
 	}
 
-	if err := s.openBolt(); err != nil {
-		return err
+	if s.fileDamage != "" {
+		// The store is not opened for writing. What the read-only handle still
+		// serves was checked page by page.
+		s.lossDetail = "the store file is damaged: " + s.fileDamage
+		s.setLost(LostJournalCorrupt)
+		if s.db != nil {
+			s.readDamaged()
+		}
+		return nil
+	}
+	if err := s.openBolt(); errors.Is(err, ErrUnreadable) || errors.Is(err, ErrStoreAccess) {
+		return s.openUnreadable(err)
+	} else if err != nil {
+		return fmt.Errorf("open journal: %w", err)
 	}
 	if s.db == nil {
 		return nil // lost{journal_corrupt}
@@ -615,7 +645,7 @@ func (s *Store) open(ctx context.Context) error {
 			ErrSchemaTooNew, meta.GetMinReaderVersion(), s.opts.ReaderMax)
 	}
 	if foreign := s.foreignBucket(); foreign != "" {
-		return s.foreignBucketError(foreign)
+		return fmt.Errorf("open journal: %w", foreignBucketError(foreign))
 	}
 	copy(s.storeID[:], meta.GetStoreId())
 	s.seq, s.head = pos.Seq, pos.Head
@@ -642,7 +672,10 @@ func (s *Store) open(ctx context.Context) error {
 		return s.restartFresh(anchorExists)
 	}
 	if markerExists {
-		if err := s.readMarker(); err != nil {
+		if err := s.readMarker(); err != nil && s.state != StateLost {
+			if diskError(err) {
+				err = fmt.Errorf("%w: %w", ErrUnreadable, err)
+			}
 			return err
 		}
 		if s.marker == nil || !bytes.Equal(s.marker.GetStoreId(), s.storeID[:]) {
@@ -693,6 +726,78 @@ func (s *Store) open(ctx context.Context) error {
 		}
 	}
 	s.state = StateUnattested
+	return nil
+}
+
+// openUnreadable ends an open that could not get at a file of the store: the
+// disk failed to read it, after the read was tried again (cause wraps
+// ErrUnreadable), or it cannot be opened (ErrStoreAccess). A
+// quarantine that is recorded beside the store holds whatever is in the store
+// file: the store is lost with that reason, and nothing of it is read. Without
+// one the open is refused and nothing is recorded: the cause may go away, and
+// the store may be sound.
+func (s *Store) openUnreadable(cause error) error {
+	_ = s.closeFiles()
+	if q, ok := s.readQuarantineFile(); ok {
+		s.setLost(q)
+		s.had.file = true
+	}
+	if raw, _, err := s.readAnchor(); err == nil {
+		if q, ok := s.scanAnchorQuarantine(raw); ok {
+			s.setLost(q)
+			s.had.anchor = true
+		}
+	}
+	if s.state != StateLost {
+		return fmt.Errorf("open journal: %w", cause)
+	}
+	if err := s.readMarker(); err == nil {
+		copy(s.storeID[:], s.marker.GetStoreId())
+	}
+	s.lossDetail = cause.Error()
+	return nil
+}
+
+// readDamaged reads the identity and the position of a store whose file is
+// damaged through the read-only handle that examineFile left open, and closes
+// it unless the position is the one the anchor log records: an answer about
+// the host is made from it.
+func (s *Store) readDamaged() {
+	meta, pos, quarantine, _, err := s.readMeta()
+	if err == nil {
+		copy(s.storeID[:], meta.GetStoreId())
+		s.had.store = quarantine != nil
+		var prevHead [32]byte
+		if err = s.dbView(s.db, func(btx *bolt.Tx) (verr error) {
+			prevHead, verr = verifyChain(btx, pos)
+			return verr
+		}); err == nil {
+			err = s.anchorAgrees(pos, prevHead)
+		}
+	}
+	if err != nil {
+		s.lossDetail += "; nothing of it is read: " + err.Error()
+		_ = s.db.Close()
+		s.db, s.boltFile = nil, nil
+		return
+	}
+	s.seq, s.head = pos.Seq, pos.Head
+}
+
+// anchorAgrees compares the position pos with the anchor log, whatever
+// quarantine it records, and changes nothing.
+func (s *Store) anchorAgrees(pos Position, prevHead [32]byte) error {
+	raw, bounded, err := s.readAnchor()
+	if err != nil {
+		return err
+	}
+	l, err := ParseAnchorLog(raw)
+	if err != nil || !bounded {
+		return errors.New("the anchor log cannot be read")
+	}
+	if _, _, reason := compareAnchor(l.Records, s.storeID, pos, prevHead); reason != "" {
+		return fmt.Errorf("the store and its anchor log do not agree: %s", reason)
+	}
 	return nil
 }
 
@@ -938,11 +1043,27 @@ func checkDirMode(dir string) error {
 	return nil
 }
 
-// peekMinReader reads min_reader_version from the store file through a
-// read-only bbolt handle, which writes nothing, and closes it. ok is false
-// when it cannot be read: the regular open then decides what that means. A
-// panic on the way (a damaged file) releases the descriptor and its lock.
-func (s *Store) peekMinReader() (min uint32, foreign string, ok bool) {
+// examineFile looks at the store file through a read-only bbolt handle, which
+// writes nothing, before anything else opens it. It walks the pages (pageCheck)
+// before it reads anything through bbolt: the root and the store's meta bucket
+// first, then, once the store is known not to need a newer agent, the others
+// and the free list.
+//
+// Its error is a store that needs a newer agent (ErrSchemaTooNew) or that
+// another process holds (ErrLocked), or a file that cannot be read or opened
+// (ErrUnreadable, ErrStoreAccess), which says nothing about the store:
+// openUnreadable goes on. A damaged file is no error: fileDamage then says
+// what is wrong, the writable handle is not opened, and the read-only one stays
+// open in s.db as long as the root, the journal's own buckets and
+// Options.HostBuckets are whole.
+func (s *Store) examineFile() (err error) {
+	path := s.path(StoreFile)
+	if guard.Off(guard.OpenPagesChecked) {
+		return nil
+	}
+	if empty, err := probeFile(s.fsys, path); err != nil || empty {
+		return err // an empty file is one that bbolt never filled
+	}
 	var f *os.File
 	defer func() {
 		if r := recover(); r != nil {
@@ -950,10 +1071,11 @@ func (s *Store) peekMinReader() (min uint32, foreign string, ok bool) {
 				unlockFile(f)
 				_ = f.Close()
 			}
-			min, foreign, ok = 0, "", false
+			s.db, s.boltFile = nil, nil
+			s.fileDamage, err = "reading it failed", nil
 		}
 	}()
-	db, err := bolt.Open(s.path(StoreFile), 0o600, &bolt.Options{
+	db, err := bolt.Open(path, 0o600, &bolt.Options{
 		Timeout: s.opts.OpenTimeout, ReadOnly: true,
 		OpenFile: func(name string, flag int, perm os.FileMode) (*os.File, error) {
 			file, oerr := os.OpenFile(name, flag, perm)
@@ -963,28 +1085,132 @@ func (s *Store) peekMinReader() (min uint32, foreign string, ok bool) {
 			return file, oerr
 		},
 	})
-	if err != nil {
-		return 0, "", false
-	}
-	defer func() { _ = db.Close() }()
-	verr := db.View(func(btx *bolt.Tx) error {
-		foreign = s.foreignBucketIn(btx)
-		m := btx.Bucket([]byte(bucketMeta))
-		if m == nil {
-			return errors.New("no meta bucket")
+	switch {
+	case errors.Is(err, berrors.ErrTimeout):
+		return ErrLocked
+	case err != nil:
+		if serr := systemError(path, err); serr != nil {
+			return serr
 		}
-		meta := &journalpb.StoreMeta{}
-		if err := proto.Unmarshal(m.Get(keyStoreMeta), meta); err != nil {
-			return err
-		}
-		min = meta.GetMinReaderVersion()
+		s.fileDamage = err.Error()
 		return nil
+	}
+	keep := false
+	err = db.View(func(btx *bolt.Tx) error {
+		var verr error
+		keep, verr = s.examinePages(f, btx)
+		return verr
 	})
-	return min, foreign, verr == nil
+	if err == nil && keep {
+		s.db, s.boltFile, s.readOnly = db, f, true
+		return nil
+	}
+	_ = db.Close()
+	return err
 }
 
-// openBolt opens the bbolt store. A failure to open is lost{journal_corrupt},
-// except a lock timeout, which is ErrLocked.
+// examinePages does the work of examineFile in btx. keep reports that the
+// file is damaged and that what is whole of it can still be read.
+func (s *Store) examinePages(f *os.File, btx *bolt.Tx) (keep bool, err error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	damaged := func(err error) (bool, error) {
+		if errors.Is(err, ErrUnreadable) {
+			return false, err
+		}
+		s.fileDamage = err.Error()
+		return false, nil
+	}
+	c, err := newPageCheck(pageReader(s.fsys, f), fi.Size(), btx)
+	if err != nil {
+		return damaged(err)
+	}
+	meta := slices.IndexFunc(c.buckets, func(b bucketTree) bool { return b.name == bucketMeta })
+	if meta >= 0 {
+		if err := c.bucket(meta); err != nil {
+			return damaged(err)
+		}
+		if c.buckets[meta].pages == pagesWhole {
+			if err := s.refuseNewer(btx); err != nil {
+				return false, err
+			}
+		}
+	}
+	for i := range c.buckets {
+		if i != meta {
+			if err := c.bucket(i); err != nil {
+				return damaged(err)
+			}
+		}
+	}
+	if err := c.freelist(btx); err != nil {
+		return damaged(err)
+	}
+	need := map[string]bool{bucketMeta: true, bucketChain: true, bucketCheckpoints: true}
+	for _, b := range s.opts.HostBuckets {
+		need[b] = true
+	}
+	keep = true
+	s.damaged = map[string]bucketPages{}
+	var errs []error
+	for _, b := range c.buckets {
+		if b.pages != pagesWhole {
+			s.damaged[b.name] = b.pages
+			errs = append(errs, b.err)
+			keep = keep && !need[b.name]
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		s.fileDamage = strings.ReplaceAll(err.Error(), "\n", "; ")
+		return keep, nil
+	}
+	return false, nil
+}
+
+// refuseNewer refuses a store that needs a newer reader, or that holds the
+// buckets of a feature this open did not enable. A store meta that does not
+// decode is the regular open's to judge.
+func (s *Store) refuseNewer(btx *bolt.Tx) error {
+	meta := &journalpb.StoreMeta{}
+	if err := proto.Unmarshal(btx.Bucket([]byte(bucketMeta)).Get(keyStoreMeta), meta); err != nil {
+		return nil
+	}
+	if min := meta.GetMinReaderVersion(); min > s.opts.ReaderMax {
+		return fmt.Errorf("%w: the store requires agent schema >= %d, this agent reads up to %d", ErrSchemaTooNew, min, s.opts.ReaderMax)
+	}
+	if foreign := s.foreignBucketIn(btx); foreign != "" {
+		return foreignBucketError(foreign)
+	}
+	return nil
+}
+
+// probeFile reads the start of the store file, which bbolt reads before anything
+// else, and reports whether the file is empty. Its error says nothing about the
+// content (ErrUnreadable, ErrStoreAccess); what is wrong with that is bbolt's to
+// find.
+func probeFile(fsys FS, path string) (empty bool, err error) {
+	f, err := os.Open(path) // #nosec G304 -- the store file of the state directory
+	switch {
+	case err != nil:
+		return false, systemError(path, err)
+	}
+	defer func() { _ = f.Close() }()
+	n, err := pageReader(fsys, f).ReadAt(make([]byte, 64<<10), 0)
+	switch {
+	case errors.Is(err, io.EOF):
+		return n == 0, nil
+	case err != nil && !errors.Is(err, syscall.EISDIR):
+		return false, fmt.Errorf("%w: %w", ErrUnreadable, err)
+	}
+	return false, nil
+}
+
+// openBolt opens the bbolt store. What bbolt finds wrong with the content is
+// lost{journal_corrupt}. A lock timeout is ErrLocked, and an error of the
+// operating system ErrStoreAccess or ErrUnreadable: neither says anything about
+// the content.
 func (s *Store) openBolt() error {
 	bo := &bolt.Options{Timeout: s.opts.OpenTimeout}
 	if testBoltOptions != nil {
@@ -1007,7 +1233,10 @@ func (s *Store) openBolt() error {
 	if err != nil {
 		s.boltFile = nil
 		if errors.Is(err, berrors.ErrTimeout) {
-			return fmt.Errorf("open journal: %w", ErrLocked)
+			return ErrLocked
+		}
+		if serr := systemError(s.path(StoreFile), err); serr != nil {
+			return serr
 		}
 		s.setLost(LostJournalCorrupt)
 		return nil
@@ -1015,7 +1244,7 @@ func (s *Store) openBolt() error {
 	if db.NoSync && !guard.Off(guard.RefuseNoSync) {
 		_ = db.Close()
 		s.boltFile = nil
-		return fmt.Errorf("open journal: %w", ErrNoSync)
+		return ErrNoSync
 	}
 	s.db = db
 	return nil
@@ -1029,7 +1258,7 @@ func (s *Store) initFresh() error {
 		return fmt.Errorf("open journal: store id: %w", err)
 	}
 	if err := s.openBolt(); err != nil {
-		return err
+		return fmt.Errorf("open journal: %w", err)
 	}
 	if s.db == nil {
 		return errors.New("open journal: cannot create the store")
@@ -1532,7 +1761,7 @@ func (s *Store) quarantineLocked(reason LostReason, detail string) {
 		// The same policy as at open: no write into a store kept as evidence,
 		// unless neither the marker file nor the anchor log took the record:
 		// then the store record is the only one that can keep the loss.
-		if s.db != nil && reason != LostIOError && (storeWriteSafe(reason) || fileFailed && anchorFailed) {
+		if s.db != nil && !s.readOnly && reason != LostIOError && (storeWriteSafe(reason) || fileFailed && anchorFailed) {
 			if err := s.writeStoreQuarantine(reason, detail); err != nil {
 				errs = append(errs, err)
 			}
@@ -1625,7 +1854,7 @@ func (s *Store) viewDB(db *bolt.DB, storeID [16]byte, fn func(tx *Tx) error) (er
 				seq = p.Seq
 			}
 		}
-		tx = &Tx{btx: btx, storeID: storeID}
+		tx = &Tx{btx: btx, storeID: storeID, damaged: s.damaged, wholeOnly: len(s.opts.HostBuckets) != 0}
 		return fn(tx)
 	})
 	if tx != nil && tx.bad != nil {
@@ -1782,7 +2011,7 @@ func (s *Store) BucketStats() (out map[string]BucketStat) {
 	out = map[string]BucketStat{}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.db == nil {
+	if s.db == nil || s.state == StateLost {
 		return out
 	}
 	defer panicOnFault()()
@@ -1954,6 +2183,6 @@ func (s *Store) foreignBucket() string {
 // foreignBucketError refuses a store that holds a bucket of a feature this
 // open did not enable. It wraps ErrSchemaTooNew: the remedy is the same, an
 // agent that has the feature.
-func (s *Store) foreignBucketError(bucket string) error {
-	return fmt.Errorf("open journal: %w: the store holds the %q bucket of a feature this agent does not enable", ErrSchemaTooNew, bucket)
+func foreignBucketError(bucket string) error {
+	return fmt.Errorf("%w: the store holds the %q bucket of a feature this agent does not enable", ErrSchemaTooNew, bucket)
 }

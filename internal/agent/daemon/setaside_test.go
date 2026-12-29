@@ -89,7 +89,7 @@ func TestEnrolmentNeedsItsStartEpochRecorded(t *testing.T) {
 	if err := r.stop(); err != nil {
 		t.Fatal(err)
 	}
-	_, hist, err := opstore.InspectOffline(h.stateDir)
+	_, hist, err := opstore.InspectOffline(nil, h.stateDir)
 	if err != nil || hist.LastStartEpoch != 0 || len(hist.IDs) != 0 {
 		t.Fatalf("the store was enrolled at an epoch that is not recorded: %+v %v", hist, err)
 	}

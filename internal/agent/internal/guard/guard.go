@@ -2349,6 +2349,18 @@ const (
 	// SetAsideStoreVerified: the old store proves its enrolments only when it
 	// passes the checks the agent makes when it opens it.
 	SetAsideStoreVerified Name = "set-aside-store-verified"
+	// OpenPagesChecked: Open walks the store file's pages before anything is read
+	// through bbolt, whose cursors never end on a damaged tree.
+	OpenPagesChecked Name = "open-pages-checked"
+	// StaleTreesFound: a page tree with a page on the free list is an older one;
+	// nothing is read from its bucket, or, for the root, from the store.
+	StaleTreesFound Name = "stale-trees-found"
+	// SetAsideUnreadableAsked: a store without a quarantine record whose files
+	// the disk cannot read is set aside only when the operator asks for it.
+	SetAsideUnreadableAsked Name = "set-aside-unreadable-asked"
+	// SetAsideUnreadableOnly: asking for that changes nothing for a store whose
+	// files can be read.
+	SetAsideUnreadableOnly Name = "set-aside-unreadable-only"
 	// OfflinePagesChecked: the offline look at a store walks its pages before
 	// anything is read through bbolt, whose cursors never end on a damaged tree.
 	OfflinePagesChecked Name = "offline-pages-checked"
@@ -2642,7 +2654,7 @@ func All() []Name {
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
 		StepRetryNotReadyDurable, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
 		SetAsideLock, SetAsideQuarantinedOnly, SetAsideScopeEmpty, SetAsideScopeReadable, SetAsideNewEnrolment,
-		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideIDsKnown, SetAsideStoreVerified, OfflinePagesChecked, SetAsideScopeTwice, EnrolEpochRecordedFirst, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
+		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideIDsKnown, SetAsideStoreVerified, OpenPagesChecked, StaleTreesFound, SetAsideUnreadableAsked, SetAsideUnreadableOnly, OfflinePagesChecked, SetAsideScopeTwice, EnrolEpochRecordedFirst, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
 		SetAsideStartFinished, SetAsideStartNewEnrolment, SetAsideInstallQuarantined,
 	}
 }

@@ -81,7 +81,8 @@ type OfflineState struct {
 	// read. That alone proves nothing: a damaged store may still open.
 	// StoreErr says why it could not be read: ErrLocked while an agent runs
 	// it, fs.ErrNotExist when there is none, ErrPages when its pages are
-	// damaged.
+	// damaged, ErrStoreAccess when it cannot be opened, ErrUnreadable when the
+	// disk fails.
 	StoreRead bool
 	StoreErr  error
 	// Verified is set when the store passed the checks Open makes, whatever
@@ -91,6 +92,11 @@ type OfflineState struct {
 	// failed. Both are set only when fn was given.
 	Verified  bool
 	VerifyErr error
+	// Unreadable is set when the disk fails, now, to read a file that the store
+	// cannot be opened without: the store file, the anchor log or the marker. It
+	// wraps ErrUnreadable. Nothing is known then of what is in that file, a
+	// quarantine record included.
+	Unreadable error
 }
 
 // Inspect reads what the files in dir say about the store there. It changes
@@ -98,12 +104,17 @@ type OfflineState struct {
 // verified (OfflineState.Verified) and fn run, in one read transaction. fn runs
 // for a store that fails too: what it reads is then a hint, never a proof. Its
 // error, or a panic on a damaged page, leaves Verified false. An error is
-// returned only when a file that could hold a
-// quarantine record cannot be read, so that it is unknown whether there is
-// one.
-func Inspect(dir string, fn func(tx *Tx) error) (OfflineState, error) {
+// returned only when it cannot be told whether a file holds a quarantine
+// record, for another reason than a disk that fails (OfflineState.Unreadable).
+//
+// fsys is the file system of every file but the store file, as Options.FS; nil
+// uses OSFS.
+func Inspect(fsys FS, dir string, fn func(tx *Tx) error) (OfflineState, error) {
 	var out OfflineState
-	s := &Store{opts: Options{Dir: dir, OpenTimeout: offlineLockWait}, fsys: OSFS{}}
+	if fsys == nil {
+		fsys = OSFS{}
+	}
+	s := &Store{opts: Options{Dir: dir, OpenTimeout: offlineLockWait}, fsys: fsys}
 	exists := map[string]bool{}
 	for _, name := range StoreFiles() {
 		_, err := os.Lstat(s.path(name))
@@ -119,7 +130,9 @@ func Inspect(dir string, fn func(tx *Tx) error) (OfflineState, error) {
 	}
 	if exists[AnchorFile] {
 		raw, _, err := s.readAnchor()
-		if err != nil {
+		if err != nil && diskError(err) {
+			out.Unreadable = fmt.Errorf("%w: %w", ErrUnreadable, err)
+		} else if err != nil {
 			return out, fmt.Errorf("inspect the store: %w", err)
 		}
 		if r, ok := s.scanAnchorQuarantine(raw); ok && !out.Quarantined {
@@ -127,9 +140,13 @@ func Inspect(dir string, fn func(tx *Tx) error) (OfflineState, error) {
 		}
 	}
 	if exists[MarkerFile] {
-		if err := s.readMarker(); err == nil && s.marker != nil {
+		err := s.readMarker()
+		switch {
+		case err == nil && s.marker != nil:
 			out.Marker, out.MarkerRead = s.Marker(), true
 			copy(out.StoreID[:], s.marker.GetStoreId())
+		case err != nil && diskError(err):
+			out.Unreadable = fmt.Errorf("%w: %w", ErrUnreadable, err)
 		}
 	}
 	if !exists[StoreFile] {
@@ -137,6 +154,9 @@ func Inspect(dir string, fn func(tx *Tx) error) (OfflineState, error) {
 		return out, nil
 	}
 	q := s.readOffline(&out, fn)
+	if errors.Is(out.StoreErr, ErrUnreadable) {
+		out.Unreadable = out.StoreErr
+	}
 	if q != nil && !out.Quarantined {
 		out.Quarantined, out.Reason = true, *q
 	}
@@ -172,6 +192,10 @@ func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostRe
 			out.Verified, out.VerifyErr = false, err
 		}
 	}()
+	if _, err := probeFile(s.fsys, s.path(StoreFile)); err != nil {
+		out.StoreErr = err
+		return nil
+	}
 	db, err := bolt.Open(s.path(StoreFile), 0o600, &bolt.Options{Timeout: s.opts.OpenTimeout, ReadOnly: true,
 		OpenFile: func(name string, flag int, perm os.FileMode) (*os.File, error) {
 			file, oerr := os.OpenFile(name, flag|noFollow, perm) // #nosec G304 -- the store file of the state directory
@@ -183,6 +207,8 @@ func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostRe
 	if err != nil {
 		if errors.Is(err, berrors.ErrTimeout) {
 			err = ErrLocked
+		} else if serr := systemError(s.path(StoreFile), err); serr != nil {
+			err = serr
 		}
 		out.StoreErr = fmt.Errorf("open the store file: %w", err)
 		return nil
@@ -194,7 +220,7 @@ func (s *Store) readOffline(out *OfflineState, fn func(tx *Tx) error) (q *LostRe
 		if err != nil {
 			return err
 		}
-		_, err = checkPages(f, fi.Size(), btx)
+		_, err = checkPages(pageReader(s.fsys, f), fi.Size(), btx)
 		return err
 	}); err != nil && !guard.Off(guard.OfflinePagesChecked) {
 		out.StoreErr = fmt.Errorf("check the store file: %w", err)
@@ -239,16 +265,8 @@ func (s *Store) verifyOffline(tx *Tx, meta *journalpb.StoreMeta, pos Position, h
 	if err != nil {
 		return fmt.Errorf("the chain does not verify: %w", err)
 	}
-	raw, bounded, err := s.readAnchor()
-	if err != nil {
+	if err := s.anchorAgrees(pos, prevHead); err != nil {
 		return err
-	}
-	l, err := ParseAnchorLog(raw)
-	if err != nil || !bounded {
-		return errors.New("the anchor log cannot be read")
-	}
-	if _, _, reason := compareAnchor(l.Records, s.storeID, pos, prevHead); reason != "" {
-		return fmt.Errorf("the store and its anchor log do not agree: %s", reason)
 	}
 	return tx.scan(context.Background())
 }

@@ -55,7 +55,7 @@ func InChild(t *testing.T, limit time.Duration) bool {
 	if os.Getenv(childEnv) == t.Name() {
 		debug.SetMemoryLimit(childHeap)
 		debug.SetMaxStack(childStack)
-		if err := limitAddressSpace(childAddressSpace); err != nil {
+		if err := LimitAddressSpace(childAddressSpace, 0); err != nil {
 			t.Fatalf("limit the child's memory: %v", err)
 		}
 		return true
@@ -85,9 +85,9 @@ func InChild(t *testing.T, limit time.Duration) bool {
 	return false
 }
 
-// limitAddressSpace limits this process to the address space it has plus
-// more. (The race detector maps far more at its start than any fixed limit.)
-func limitAddressSpace(more uint64) error {
+// LimitAddressSpace limits this process to the address space it has plus
+// more, up to hard (0: the same limit). (The race detector maps far more at its start than any fixed limit.)
+func LimitAddressSpace(more, hard uint64) error {
 	b, err := os.ReadFile("/proc/self/statm")
 	if err != nil {
 		return err
@@ -97,5 +97,8 @@ func limitAddressSpace(more uint64) error {
 		return errors.Join(errors.New("no address space size"), err)
 	}
 	l := pages*uint64(os.Getpagesize()) + more // #nosec G115 -- a page size is positive
-	return unix.Setrlimit(unix.RLIMIT_AS, &unix.Rlimit{Cur: l, Max: l})
+	if hard == 0 {
+		hard = l
+	}
+	return unix.Setrlimit(unix.RLIMIT_AS, &unix.Rlimit{Cur: min(l, hard), Max: hard})
 }

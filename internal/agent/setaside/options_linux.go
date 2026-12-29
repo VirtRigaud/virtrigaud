@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 )
 
@@ -44,6 +45,13 @@ type Options struct {
 	MountOf func(path string) (hostcheck.Mount, error)
 	// Now is the clock.
 	Now func() time.Time
+	// AcceptUnreadable also sets a store aside that has no quarantine record,
+	// when the disk fails now to read one of its files. It changes nothing for
+	// any other store.
+	AcceptUnreadable bool
+	// JournalFS is the file system the store's files are looked at through, as
+	// journal.Options.FS; nil uses the system's.
+	JournalFS journal.FS
 	// DryRun makes every check and changes nothing.
 	DryRun bool
 

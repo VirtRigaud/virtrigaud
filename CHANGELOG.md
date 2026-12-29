@@ -5,6 +5,30 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 16:50] - An agent that starts on a store file with damaged pages quarantines the host instead of crashing (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/journal/store.go`, `internal/agent/journal/pages.go`: the agent walks the pages of the store file, and its free list, before it reads anything from it. Before, a damaged page that referred to itself, or a damaged count in the free list, made the agent use up its memory at every start, and no quarantine was recorded, so `vrtg-agent store set-aside` refused the store. The store now opens as lost (`journal_corrupt`), recorded in the `quarantine` file and the anchor log only. The file is not written to.
+- `internal/agent/journal/tx.go`, `internal/agent/opstore/store.go`: such a store serves reads only from the buckets in whose pages no damage was found. The agent signs nothing about an operation or a VM from another one, and nothing at all when the root or a bucket that the host's answer about itself needs is damaged.
+- `internal/agent/journal/pages.go`: a page tree of an earlier state, brought back by a damaged reference, is found: its pages are on the free list. Nothing is read from its bucket, or from the store when it is the root's or when the free list is damaged itself. Before, the host could answer that it does not know an operation it has.
+
+### Added
+- `internal/agent/setaside`, `cmd/vrtg-agent/store.go`: `vrtg-agent store set-aside --accept-unreadable-store` also sets a store aside that has no quarantine record, if the disk fails to read it at that moment. All other checks stay. Without the flag the command refuses and names it.
+
+### Changed
+- `internal/agent/journal/store.go`, `internal/agent/daemon/daemon.go`: a disk that fails to read a file of the store, three times in a row, no longer counts as a damaged store. A store that is quarantined already comes up with its reason. Any other refuses the agent's start (`StoreUnreadable`) and records nothing, so an error that goes away costs nothing. A store file that cannot be opened for its owner or mode, or for a limit of the unit or the host, refuses the start too (`StoreNotAccessible`). Before, it quarantined a sound host for good.
+- `docs/per-host-agent-development.md`: the start-up order, a new section on damaged pages and disks that fail to read, and what to do when the disk must be replaced.
+
+### Why
+A host with one damaged page crashed at every start, showed no reason, and could not be recovered with the documented command.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 14:26] - Recovery of a quarantined host: a command that sets the old operation store aside, and a guide (development builds)
 **Author:** @wrkode (William Rizzo)
 

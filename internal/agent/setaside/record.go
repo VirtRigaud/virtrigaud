@@ -79,6 +79,13 @@ const Command = "vrtg-agent store set-aside"
 // Guide names the section of the guide an operator follows, for messages.
 const Guide = "docs/per-host-agent-development.md, Recovering a quarantined host"
 
+// UnreadableFlag is the flag that asks for a store without a quarantine record
+// that the disk fails to read to be set aside (Options.AcceptUnreadable).
+const UnreadableFlag = "--accept-unreadable-store"
+
+// ReasonUnreadable is the reason a record gives for such a store.
+const ReasonUnreadable = "store_unreadable"
+
 // Errors.
 var (
 	// ErrRefused is wrapped by every refusal of Run; nothing was changed.
@@ -112,7 +119,7 @@ type Record struct {
 	Phase   string `json:"phase"`
 	// Archive is the archive directory's name inside ArchiveRoot.
 	Archive string `json:"archive"`
-	// Reason is the quarantine's reason.
+	// Reason is the quarantine's reason, or ReasonUnreadable.
 	Reason string `json:"reason"`
 	// StoreID is the old store's identity, hexadecimal, when it was readable.
 	StoreID string `json:"storeID,omitempty"`
@@ -189,9 +196,9 @@ func CheckStart(stateDir string, uid uint32, cert hostidentity.Record) error {
 // CheckInstall is the check vrtg-agent enroll install makes before it installs
 // a certificate: it refuses on a quarantined store, on which a certificate of
 // another enrolment leaves the host without signed answers, and while a
-// set-aside is not finished. The store of a running agent is not opened: the
+// set-aside is not finished, or on a store the disk fails to read. The store of a running agent is not opened: the
 // quarantine file and the anchor log are read.
-func CheckInstall(stateDir string, uid uint32) error {
+func CheckInstall(fsys journal.FS, stateDir string, uid uint32) error {
 	rec, found, err := ReadRecord(stateDir, uid)
 	if err != nil {
 		return err
@@ -199,9 +206,13 @@ func CheckInstall(stateDir string, uid uint32) error {
 	if found && rec.Phase != phaseMoved {
 		return fmt.Errorf("%w: run %q again until it reports success, then install the certificate", ErrIncomplete, Command)
 	}
-	st, err := journal.Inspect(stateDir, nil)
+	st, err := journal.Inspect(fsys, stateDir, nil)
 	if err != nil {
 		return err
+	}
+	if !st.Quarantined && st.Unreadable != nil {
+		return fmt.Errorf("the agent cannot start on this store: %w. Check the disk first; if the error stays, set the store aside with %q and %s (%s)",
+			st.Unreadable, Command, UnreadableFlag, Guide)
 	}
 	if st.Quarantined && !guard.Off(guard.SetAsideInstallQuarantined) {
 		return fmt.Errorf("%w (%s): a certificate installed on it would leave the host without signed answers. Set the store aside first with %q, on a host that runs no VM (%s)",

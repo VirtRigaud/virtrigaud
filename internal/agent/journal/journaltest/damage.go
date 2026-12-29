@@ -17,7 +17,9 @@ limitations under the License.
 package journaltest
 
 import (
+	"bytes"
 	"encoding/binary"
+	"hash/fnv"
 	"math/rand"
 	"os"
 	"testing"
@@ -92,4 +94,92 @@ func DamageFile(rng *rand.Rand, b []byte, page int) []byte {
 		b = b[:rng.Intn(len(b))]
 	}
 	return b
+}
+
+// SelfReference makes the root page of bucket, or with "" the page that holds
+// the store's buckets, a branch page whose only child is itself, in the closed
+// store file at path. A cursor of bbolt descends such a tree until the memory
+// or the stack is used up: read the file only in a child process (InChild).
+func SelfReference(t testing.TB, path, bucket string) {
+	t.Helper()
+	root, size := RootPage(t, path, bucket), uint64(os.Getpagesize()) // #nosec G115 -- a page size is positive
+	f, err := os.OpenFile(path, os.O_RDWR, 0)                         // #nosec G304 -- a test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := make([]byte, size)
+	binary.NativeEndian.PutUint64(page, root)
+	binary.NativeEndian.PutUint16(page[pageFlagsOffset:], branchPageFlag)
+	binary.NativeEndian.PutUint16(page[pageFlagsOffset+2:], 1)
+	binary.NativeEndian.PutUint32(page[pageHeaderSize:], 16) // its empty key, behind the element
+	binary.NativeEndian.PutUint64(page[pageHeaderSize+branchElemChild:], root)
+	_, err = f.WriteAt(page, int64(root*size)) // #nosec G115 -- within the file
+	if cerr := f.Close(); err != nil || cerr != nil {
+		t.Fatal(err, cerr)
+	}
+}
+
+// RootPage returns the root page of bucket, or with "" of the tree that holds
+// the store's buckets, in the closed store file at path.
+func RootPage(t testing.TB, path, bucket string) uint64 {
+	t.Helper()
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root uint64
+	err = db.View(func(tx *bolt.Tx) error {
+		if root = uint64(tx.Cursor().Bucket().Root()); bucket != "" {
+			root = uint64(tx.Bucket([]byte(bucket)).Root())
+		}
+		return nil
+	})
+	if cerr := db.Close(); err != nil || cerr != nil {
+		t.Fatal(err, cerr)
+	}
+	if root == 0 {
+		t.Fatalf("bucket %s has no page of its own: write more records", bucket)
+	}
+	return root
+}
+
+// StaleRoot makes the closed store file at path name an older root page, old
+// (RootPage before the last commit), for bucket, or with "" for the tree that
+// holds the store's buckets: a whole tree of an earlier state, whose pages
+// the file no longer uses.
+func StaleRoot(t testing.TB, path, bucket string, old uint64) {
+	t.Helper()
+	now := RootPage(t, path, bucket)
+	if now == old {
+		t.Fatal("the root did not move since")
+	}
+	b, err := os.ReadFile(path) // #nosec G304 -- a test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	ne, size := binary.NativeEndian, uint64(os.Getpagesize()) // #nosec G115 -- a page size is positive
+	if bucket == "" {
+		// The newer meta page, with the checksum bbolt wants.
+		const root, txid, checksum = 16, 48, 56
+		m := b[pageHeaderSize:]
+		if o := b[size+pageHeaderSize:]; ne.Uint64(o[txid:]) > ne.Uint64(m[txid:]) {
+			m = o
+		}
+		ne.PutUint64(m[root:], old)
+		h := fnv.New64a()
+		_, _ = h.Write(m[:checksum])
+		ne.PutUint64(m[checksum:], h.Sum64())
+	} else {
+		// The bucket's entry: its name, then its root page.
+		page := b[RootPage(t, path, "")*size:][:size]
+		entry := ne.AppendUint64([]byte(bucket), now)
+		at := bytes.Index(page, entry)
+		if at < 0 || bytes.Contains(page[at+1:], entry) {
+			t.Fatal("the bucket's entry was not found")
+		}
+		ne.PutUint64(page[at+len(bucket):], old)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil { // #nosec G703 -- a test's own file
+		t.Fatal(err)
+	}
 }

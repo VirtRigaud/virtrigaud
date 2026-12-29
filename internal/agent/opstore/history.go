@@ -36,13 +36,14 @@ type EnrolmentHistory struct {
 	LastStartEpoch uint64
 }
 
-// InspectOffline is journal.Inspect on the operation store in dir, with the
+// InspectOffline is journal.Inspect on the operation store in dir (fsys as
+// there), with the
 // store's enrolment history. It changes nothing in dir, and no agent may run
 // the store: the file of a running one is reported journal.ErrLocked in
 // StoreErr.
-func InspectOffline(dir string) (journal.OfflineState, EnrolmentHistory, error) {
+func InspectOffline(fsys journal.FS, dir string) (journal.OfflineState, EnrolmentHistory, error) {
 	var h EnrolmentHistory
-	st, err := journal.Inspect(dir, func(tx *journal.Tx) error {
+	st, err := journal.Inspect(fsys, dir, func(tx *journal.Tx) error {
 		// Each read goes on when the other fails: what can be found counts.
 		m, merr := readAgentMeta(tx)
 		h.LastStartEpoch = m.GetLastStartEpoch()

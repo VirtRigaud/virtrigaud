@@ -105,6 +105,10 @@ func TestStoreSetAsideThenInstall(t *testing.T) {
 	assert.Contains(t, msg, "nothing was changed")
 	assert.FileExists(t, filepath.Join(h.stateDir, journal.StoreFile))
 
+	code, msg = h.store(h.setAsideArgs("--dry-run", setaside.UnreadableFlag))
+	require.Equal(t, 0, code, msg)
+	assert.Contains(t, msg, setaside.UnreadableFlag+" changed nothing", "the flag exists and is no use here")
+
 	code, msg = h.store(h.setAsideArgs())
 	require.Equal(t, 0, code, msg)
 	assert.NoFileExists(t, filepath.Join(h.stateDir, journal.StoreFile))

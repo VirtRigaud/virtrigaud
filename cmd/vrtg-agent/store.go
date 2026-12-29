@@ -47,6 +47,10 @@ no lock, and this command does not see it.
 
   --csr, --certificate, --uri or --uris-file   as for enroll install
   --dry-run                                    make every check, change nothing
+  --accept-unreadable-store                    also accept a store without a
+                                               quarantine record that the disk
+                                               fails to read now; changes nothing
+                                               for any other store
 
 It refuses while an agent runs on the state directory, when the store is not
 quarantined, while a process lives in the VM scope or the scope cannot be read,
@@ -87,6 +91,7 @@ func storeWith(args []string, log logr.Logger, stdout, stderr io.Writer, deps en
 	fs.SetOutput(stderr)
 	c := registerIssued(fs)
 	dryRun := fs.Bool("dry-run", false, "make every check and report it; change nothing")
+	accept := fs.Bool(strings.TrimPrefix(setaside.UnreadableFlag, "--"), false, "also set aside a store without a quarantine record, if the disk fails to read it now")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -98,7 +103,7 @@ func storeWith(args []string, log logr.Logger, stdout, stderr io.Writer, deps en
 		log.Error(err, "invalid configuration")
 		return 2
 	}
-	res, err := setStoreAside(c, *dryRun, deps, scopeEmpty)
+	res, err := setStoreAside(c, *dryRun, *accept, deps, scopeEmpty)
 	printSetAside(stdout, res, *dryRun, err)
 	if err != nil {
 		log.Error(err, "store set-aside")
@@ -113,7 +118,7 @@ func storeWith(args []string, log logr.Logger, stdout, stderr io.Writer, deps en
 // setStoreAside makes the checks of enroll install on the host and on the new
 // certificate, those the agent makes at start on the state directory and the
 // cgroup tree, and then sets the store aside.
-func setStoreAside(c *issuedFlags, dryRun bool, deps enrollDeps, scopeEmpty func() error) (setaside.Result, error) {
+func setStoreAside(c *issuedFlags, dryRun, acceptUnreadable bool, deps enrollDeps, scopeEmpty func() error) (setaside.Result, error) {
 	cfg, probe := c.cfg, deps.probe
 	fail := func(err error) (setaside.Result, error) {
 		return setaside.Result{}, fmt.Errorf("%w: %w", setaside.ErrRefused, err)
@@ -140,7 +145,7 @@ func setStoreAside(c *issuedFlags, dryRun bool, deps enrollDeps, scopeEmpty func
 		return fail(err)
 	}
 	return setaside.Run(setaside.Options{StateDir: cfg.StateDir, PKIDir: cfg.PKIDir(), UID: o.UID, HostURI: cert.HostURI,
-		Staged: cert.Record, ScopeEmpty: scopeEmpty, MountOf: probe.MountOf, Now: deps.now, DryRun: dryRun})
+		Staged: cert.Record, ScopeEmpty: scopeEmpty, MountOf: probe.MountOf, Now: deps.now, DryRun: dryRun, AcceptUnreadable: acceptUnreadable})
 }
 
 // printSetAside tells the operator what was checked, what was moved where, and

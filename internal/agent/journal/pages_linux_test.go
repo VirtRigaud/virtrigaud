@@ -70,7 +70,7 @@ func pagedStore(t *testing.T, n, size int) string {
 func inspect(t *testing.T, dir string) (journal.OfflineState, int) {
 	t.Helper()
 	n := 0
-	st, err := journal.Inspect(dir, func(tx *journal.Tx) error {
+	st, err := journal.Inspect(nil, dir, func(tx *journal.Tx) error {
 		return tx.ForEach("a", nil, func(_, _ []byte) error { n++; return nil })
 	})
 	if err != nil {
@@ -118,6 +118,8 @@ func TestInspectHealthyStore(t *testing.T) {
 	}
 }
 
+var ne = binary.NativeEndian
+
 // Offsets of the bbolt page layout, for the crafted pages.
 const (
 	pgHeader, pgFlags, pgCount, pgOverflow = 16, 8, 10, 12
@@ -155,7 +157,6 @@ func TestInspectDamagedPageTree(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ne := binary.NativeEndian
 	page := func(b []byte, id uint64) []byte { return b[id*size : (id+1)*size] }
 	if ne.Uint16(page(healthy, a)[pgFlags:]) != branchFlag {
 		t.Fatal("bucket a has no branch page")
@@ -206,7 +207,7 @@ func TestInspectDamagedPageTree(t *testing.T) {
 			if !st.MarkerRead {
 				t.Error("the marker beside the store was not read")
 			}
-			if _, err := journal.Inspect(dir, nil); err != nil {
+			if _, err := journal.Inspect(nil, dir, nil); err != nil {
 				t.Error(err)
 			}
 		})
