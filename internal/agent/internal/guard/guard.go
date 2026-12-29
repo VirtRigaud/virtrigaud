@@ -2322,6 +2322,57 @@ const (
 	// AdminDeleteRunningAudited: a placement delete refused vm_running is
 	// recorded durably in the store's audit bucket.
 	AdminDeleteRunningAudited Name = "admin-delete-running-audited"
+	// SetAsideLock: the store set-aside holds the state directory's
+	// single-writer lock from its first check to its last write.
+	SetAsideLock Name = "set-aside-lock"
+	// SetAsideQuarantinedOnly: only a store with a durable quarantine record is
+	// set aside.
+	SetAsideQuarantinedOnly Name = "set-aside-quarantined-only"
+	// SetAsideScopeEmpty: a store is not set aside while a process lives in the
+	// VM scope.
+	SetAsideScopeEmpty Name = "set-aside-scope-empty"
+	// SetAsideScopeReadable: a VM scope that cannot be read refuses the
+	// set-aside; only a scope shown to be absent counts as empty.
+	SetAsideScopeReadable Name = "set-aside-scope-readable"
+	// SetAsideNewEnrolment: the staged certificate names no enrolment the old
+	// store had.
+	SetAsideNewEnrolment Name = "set-aside-new-enrolment"
+	// SetAsideEpochAhead: the staged certificate starts after every start epoch
+	// the host has used.
+	SetAsideEpochAhead Name = "set-aside-epoch-ahead"
+	// SetAsideEpochKnown: a set-aside is refused when nothing readable says
+	// which enrolments and start epochs the host has used.
+	SetAsideEpochKnown Name = "set-aside-epoch-known"
+	// SetAsideIDsKnown: a set-aside is refused when neither the verified store
+	// nor its marker names the enrolments the store had.
+	SetAsideIDsKnown Name = "set-aside-ids-known"
+	// SetAsideStoreVerified: the old store proves its enrolments only when it
+	// passes the checks the agent makes when it opens it.
+	SetAsideStoreVerified Name = "set-aside-store-verified"
+	// OfflinePagesChecked: the offline look at a store walks its pages before
+	// anything is read through bbolt, whose cursors never end on a damaged tree.
+	OfflinePagesChecked Name = "offline-pages-checked"
+	// SetAsideScopeTwice: the VM scope is checked again right before the move.
+	SetAsideScopeTwice Name = "set-aside-scope-twice"
+	// EnrolEpochRecordedFirst: the start epoch of an enrolment is recorded
+	// beside the certificate before the store starts it.
+	EnrolEpochRecordedFirst Name = "enrol-epoch-recorded-first"
+	// SetAsideRecordFirst: the set-aside record is durable before the first
+	// file moves.
+	SetAsideRecordFirst Name = "set-aside-record-first"
+	// SetAsideStoreFilesLast: the store's own files move last, in the order in
+	// which what is left never opens as a fresh store.
+	SetAsideStoreFilesLast Name = "set-aside-store-files-last"
+	// SetAsideNoReplace: a move never replaces an entry of the archive.
+	SetAsideNoReplace Name = "set-aside-no-replace"
+	// SetAsideStartFinished: the agent does not start while a set-aside is not
+	// finished.
+	SetAsideStartFinished Name = "set-aside-start-finished"
+	// SetAsideStartNewEnrolment: after a set-aside the agent starts only with
+	// a later enrolment than the old store's.
+	SetAsideStartNewEnrolment Name = "set-aside-start-new-enrolment"
+	// SetAsideInstallQuarantined: enroll install refuses a quarantined store.
+	SetAsideInstallQuarantined Name = "set-aside-install-quarantined"
 )
 
 // All lists every guard, in a fixed order.
@@ -2590,5 +2641,8 @@ func All() []Name {
 		HelperNetForwardingConfiguredBridge, HelperNetBridgeNameExact, HelperNetBridgeIdentity, HelperNetForwardingBridgeIdentity, HelperNetUpChecksMTU, NetReportBridgeIdentity,
 		NetBridgeIdentityAttach, NetActivateMTUChecked, NetPlanMTUDrift, CHUIDClaimsReadableGate,
 		StepRetryNotReadyDurable, StepRetryNotReadyDirtyDelete, StorageNotReadyRetryable,
+		SetAsideLock, SetAsideQuarantinedOnly, SetAsideScopeEmpty, SetAsideScopeReadable, SetAsideNewEnrolment,
+		SetAsideEpochAhead, SetAsideEpochKnown, SetAsideIDsKnown, SetAsideStoreVerified, OfflinePagesChecked, SetAsideScopeTwice, EnrolEpochRecordedFirst, SetAsideRecordFirst, SetAsideStoreFilesLast, SetAsideNoReplace,
+		SetAsideStartFinished, SetAsideStartNewEnrolment, SetAsideInstallQuarantined,
 	}
 }

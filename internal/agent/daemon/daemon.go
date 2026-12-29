@@ -145,6 +145,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/runner"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
+	"github.com/projectbeskar/virtrigaud/internal/agent/setaside"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/storage"
 	"github.com/projectbeskar/virtrigaud/internal/agent/systemd"
@@ -172,6 +173,12 @@ const ReasonSignerUnavailable = "SignerUnavailable"
 // storage records, or an enrolment has an operation that is not terminal (a
 // development build only; a release build runs no executor).
 const ReasonExecutorChanged = "ExecutorChanged"
+
+// ReasonStoreSetAside is the start refusal reason after "vrtg-agent store
+// set-aside": it was interrupted and must be run again, or the installed host
+// certificate is not later than the store that was set aside (see package
+// setaside).
+const ReasonStoreSetAside = "StoreSetAside"
 
 // ReasonStorageConfig is the start refusal reason for a fakestorage executor
 // whose local storage configuration cannot be read (development builds
@@ -887,7 +894,10 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 	deadlines := stor.stepDeadlines(d.o.StepDeadlines)
 	st, err := opstore.Open(ctx, opstore.Options{
 		Journal: scopeJournalOptions(d.o.Config.DevHostHelper, stor.journalOptions(journal.Options{Dir: d.o.Config.StateDir, FS: d.o.JournalFS, Events: d.journalEvent,
-			Hooks: hooks, AnchorRotateBytes: rotate, LedgerRetention: config.DevBuild})),
+			Hooks: hooks, AnchorRotateBytes: rotate, LedgerRetention: config.DevBuild,
+			// Never a fresh store beside a part of one that is being set
+			// aside, or under an enrolment that one had.
+			BeforeOpen: func() error { return setaside.CheckStart(d.o.Config.StateDir, d.uid, creds.Identity.Record) }})),
 		Executor: d.o.Executor,
 		BeforeDiscard: stor.beforeDiscard(func() *journal.Store {
 			if opened == nil {
@@ -927,6 +937,9 @@ func (d *daemon) run(ctx context.Context, reload <-chan struct{}) error {
 			return nil
 		}
 		switch {
+		case errors.Is(err, setaside.ErrIncomplete), errors.Is(err, setaside.ErrOldEnrolment), errors.Is(err, setaside.ErrRecord):
+			d.log.Error(err, "start refused", "reason", ReasonStoreSetAside)
+			return fmt.Errorf("%w: %s: %v", ErrStartRefused, ReasonStoreSetAside, err)
 		case errors.Is(err, journal.ErrLocked):
 			d.log.Error(err, "another agent holds the state directory")
 		case errors.Is(err, journal.ErrSchemaTooNew):
@@ -1818,6 +1831,9 @@ func (d *daemon) syncEnrolment(ctx context.Context, st *opstore.Store, id *trust
 		} else if !config.DevBuild {
 			return errNotEnrolled
 		}
+		if err := d.recordEpochFirst(e.StartEpoch); err != nil {
+			return err
+		}
 		if err := st.Enrol(ctx, e); err != nil {
 			return fmt.Errorf("enrol: %w", err)
 		}
@@ -1836,6 +1852,9 @@ func (d *daemon) syncEnrolment(ctx context.Context, st *opstore.Store, id *trust
 	if e.StartEpoch <= v.LastStartEpoch && !guard.Off(guard.ReenrolEpochAhead) {
 		return fmt.Errorf("%w: the certificate starts at epoch %d and the store's last start epoch is %d", errEpochNotAhead,
 			e.StartEpoch, v.LastStartEpoch)
+	}
+	if err := d.recordEpochFirst(e.StartEpoch); err != nil {
+		return err
 	}
 	if err := st.Reenrol(ctx, e); err != nil {
 		return fmt.Errorf("re-enrol: %w", err)
@@ -1874,9 +1893,23 @@ func (d *daemon) recordStartEpoch(ctx context.Context, st *opstore.Store) {
 	if err != nil || v.LastStartEpoch == 0 {
 		return
 	}
-	if err := enrol.WriteStartEpoch(d.o.Config.PKIDir(), v.LastStartEpoch); err != nil {
+	if err := enrol.RaiseStartEpoch(d.o.Config.PKIDir(), v.LastStartEpoch, trust.KeyFileReader(d.uid)); err != nil {
 		d.log.Error(err, "the store's last start epoch could not be recorded for enroll install")
 	}
+}
+
+// recordEpochFirst records the start epoch of an enrolment before the store
+// starts it, and refuses the enrolment when it cannot be: the recorded epoch is
+// then never behind the store's, and stands in for it once the store is
+// damaged (vrtg-agent store set-aside).
+func (d *daemon) recordEpochFirst(epoch uint64) error {
+	if guard.Off(guard.EnrolEpochRecordedFirst) {
+		return nil
+	}
+	if err := enrol.RaiseStartEpoch(d.o.Config.PKIDir(), epoch, trust.KeyFileReader(d.uid)); err != nil {
+		return fmt.Errorf("record start epoch %d before the store starts it: %w", epoch, err)
+	}
+	return nil
 }
 
 // storeOwnerMismatch reports whether a store belongs to a host other than

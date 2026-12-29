@@ -39,6 +39,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/config"
 	"github.com/projectbeskar/virtrigaud/internal/agent/enrol"
 	"github.com/projectbeskar/virtrigaud/internal/agent/hostcheck"
+	"github.com/projectbeskar/virtrigaud/internal/agent/setaside"
 	"github.com/projectbeskar/virtrigaud/internal/agent/signer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
@@ -267,6 +268,42 @@ func writeCSR(path string, csr []byte, stdout io.Writer) error {
 	return nil
 }
 
+// issuedFlags are the flags that name an issued certificate and what it was
+// issued for: those of enroll install and store set-aside.
+type issuedFlags struct {
+	cfg                         *config.Config
+	csrFile, certFile, urisFile string
+	uris                        uriList
+}
+
+// registerIssued registers the flags on fs.
+func registerIssued(fs *flag.FlagSet) *issuedFlags {
+	c := &issuedFlags{cfg: config.Register(fs)}
+	fs.StringVar(&c.csrFile, "csr", "", "the request file that was submitted (written by enroll csr)")
+	fs.StringVar(&c.certFile, "certificate", "", "the issued certificate, PEM, host certificate first")
+	fs.StringVar(&c.urisFile, "uris-file", "", "a file with the Host's current request URIs, one per line (status.agent.requestURIs)")
+	fs.Var(&c.uris, "uri", "a current request URI of the Host (repeatable): its status.agent.requestURIs; the request file must carry exactly these")
+	return c
+}
+
+// complete reads --uris-file and checks the parsed flags.
+func (c *issuedFlags) complete(deps enrollDeps) error {
+	if c.urisFile != "" {
+		more, err := readLines(c.urisFile, trust.HandoffFileReader(deps.probe.EUID()))
+		if err != nil {
+			return fmt.Errorf("read --uris-file: %w", err)
+		}
+		c.uris = append(c.uris, more...)
+	}
+	if err := c.cfg.Validate(); err != nil {
+		return err
+	}
+	if c.csrFile == "" || c.certFile == "" || len(c.uris) == 0 {
+		return errors.New("--csr, --certificate and the Host's current request URIs (--uri or --uris-file) are required")
+	}
+	return nil
+}
+
 // enrollInstall checks and installs the issued certificate. It runs as the
 // agent's user, never root, and asks the running signer for its public key:
 // the key file is not read, and the step refuses to run when the agent's user
@@ -274,33 +311,16 @@ func writeCSR(path string, csr []byte, stdout io.Writer) error {
 func enrollInstall(args []string, log logr.Logger, stdout, stderr io.Writer, deps enrollDeps) int {
 	fs := flag.NewFlagSet("enroll install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	cfg := config.Register(fs)
-	csrFile := fs.String("csr", "", "the request file that was submitted (written by enroll csr)")
-	certFile := fs.String("certificate", "", "the issued certificate, PEM, host certificate first")
+	c := registerIssued(fs)
 	replace := fs.Bool("replace", false, "replace an installed certificate (a re-enrolment: the certificate must name another enrolment)")
-	urisFile := fs.String("uris-file", "", "a file with the Host's current request URIs, one per line (status.agent.requestURIs)")
-	var uris uriList
-	fs.Var(&uris, "uri", "a current request URI of the Host (repeatable): its status.agent.requestURIs; the request file must carry exactly these")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *urisFile != "" {
-		more, err := readLines(*urisFile, trust.HandoffFileReader(deps.probe.EUID()))
-		if err != nil {
-			log.Error(err, "read --uris-file")
-			return 2
-		}
-		uris = append(uris, more...)
-	}
-	if err := cfg.Validate(); err != nil {
+	if err := c.complete(deps); err != nil {
 		log.Error(err, "invalid configuration")
 		return 2
 	}
-	if *csrFile == "" || *certFile == "" || len(uris) == 0 {
-		log.Error(errors.New("--csr, --certificate and the Host's current request URIs (--uri or --uris-file) are required"), "invalid configuration")
-		return 2
-	}
-	res, err := installCertificate(cfg, *csrFile, *certFile, uris, *replace, deps)
+	res, err := installCertificate(c.cfg, c.csrFile, c.certFile, c.uris, *replace, deps)
 	if err != nil {
 		log.Error(err, "the certificate was not installed")
 		return 1
@@ -314,67 +334,87 @@ func enrollInstall(args []string, log logr.Logger, stdout, stderr io.Writer, dep
 }
 
 // installCertificate runs the host checks, loads what enrol.Install needs
-// and installs.
+// and installs. A quarantined store refuses it (setaside.CheckInstall).
 func installCertificate(cfg *config.Config, csrFile, certFile string, uris []string, replace bool, deps enrollDeps) (enrol.Result, error) {
+	o, err := installOptions(cfg, csrFile, certFile, uris, deps, func() error {
+		return setaside.CheckInstall(cfg.StateDir, deps.probe.EUID())
+	})
+	if err != nil {
+		return enrol.Result{}, err
+	}
+	o.Replace = replace
+	return enrol.Install(o)
+}
+
+// installOptions runs the host checks and loads what checking or installing
+// an issued certificate needs. storeCheck, when not nil, runs once the state
+// directory is known to be persistent, before any file is read.
+func installOptions(cfg *config.Config, csrFile, certFile string, uris []string, deps enrollDeps, storeCheck func() error) (enrol.InstallOptions, error) {
+	fail := func(err error) (enrol.InstallOptions, error) { return enrol.InstallOptions{}, err }
 	probe := deps.probe
 	uid := probe.EUID()
 	if err := hostcheck.CheckNotRoot(probe); err != nil {
-		return enrol.Result{}, err
+		return fail(err)
 	}
 	// An identity is never installed on a host the agent will refuse to
 	// start on.
 	if err := hostcheck.CheckKernelFloor(probe); err != nil {
-		return enrol.Result{}, fmt.Errorf("enrol: %w", err)
+		return fail(fmt.Errorf("enrol: %w", err))
 	}
 	// Before anything is written: an identity installed on state that a
 	// reboot loses is lost with it.
 	if err := hostcheck.CheckEnrolStatePersistent(probe, cfg.StateDir, cfg.PKIDir()); err != nil {
-		return enrol.Result{}, fmt.Errorf("agent state: %w", err)
+		return fail(fmt.Errorf("agent state: %w", err))
+	}
+	if storeCheck != nil {
+		if err := storeCheck(); err != nil {
+			return fail(err)
+		}
 	}
 	signerUID, err := signer.ResolveUID(cfg.SignerUser)
 	if err != nil {
-		return enrol.Result{}, fmt.Errorf("signer user: %w", err)
+		return fail(fmt.Errorf("signer user: %w", err))
 	}
 	if signerUID == 0 || (signerUID == uid && !deps.allowSignerSameUser) {
-		return enrol.Result{}, fmt.Errorf("the signer's user (uid %d) must be neither root nor the user running this step", signerUID)
+		return fail(fmt.Errorf("the signer's user (uid %d) must be neither root nor the user running this step", signerUID))
 	}
 	trustDir := deps.trustDir
 	if trustDir == "" {
 		if trustDir, err = cfg.TrustDir(); err != nil {
-			return enrol.Result{}, err
+			return fail(err)
 		}
 	}
 	if err := hostcheck.CheckPKI(probe, cfg.PKIDir(), uid); err != nil {
-		return enrol.Result{}, err
+		return fail(err)
 	}
 	// The agent's user must be refused the host key: the key is the signer's.
 	if err := hostcheck.CheckHostKeyUnreadable(probe, cfg.PKIDir(), cfg.SignerKeyFile); err != nil {
-		return enrol.Result{}, err
+		return fail(err)
 	}
 	if err := hostcheck.CheckTrustDir(probe, trustDir); err != nil {
-		return enrol.Result{}, err
+		return fail(err)
 	}
 	csr, err := readEnrolFile(csrFile, uid)
 	if err != nil {
-		return enrol.Result{}, fmt.Errorf("read --csr: %w", err)
+		return fail(fmt.Errorf("read --csr: %w", err))
 	}
 	cert, err := readEnrolFile(certFile, uid)
 	if err != nil {
-		return enrol.Result{}, fmt.Errorf("read --certificate: %w", err)
+		return fail(fmt.Errorf("read --certificate: %w", err))
 	}
 	tc, err := trust.LoadConfig(trustDir, trust.TrustFileReader(deps.trustOwner))
 	if err != nil {
-		return enrol.Result{}, err
+		return fail(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), signerConnectTimeout)
 	defer cancel()
 	sg, err := signer.Connect(ctx, signer.ClientOptions{Socket: cfg.SignerSocket, ServerUID: signerUID, Lifetime: context.Background()})
 	if err != nil {
-		return enrol.Result{}, fmt.Errorf("reach the signer at %s (start it after enroll csr has made the key): %w", cfg.SignerSocket, err)
+		return fail(fmt.Errorf("reach the signer at %s (start it after enroll csr has made the key): %w", cfg.SignerSocket, err))
 	}
-	return enrol.Install(enrol.InstallOptions{
-		PKIDir: cfg.PKIDir(), UID: uid, CSR: csr, RequestURIs: uris, Certificate: cert, Trust: tc, Signer: sg, Now: deps.now(), Replace: replace,
-	})
+	return enrol.InstallOptions{
+		PKIDir: cfg.PKIDir(), UID: uid, CSR: csr, RequestURIs: uris, Certificate: cert, Trust: tc, Signer: sg, Now: deps.now(),
+	}, nil
 }
 
 // readEnrolFile reads a file handed over by an administrator (see

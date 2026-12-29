@@ -57,6 +57,7 @@ VM. Neither build links Kubernetes or the VirtRigaud API packages.
 | `vrtg-agent boot-start` | Development builds only (a release build prints that it is not available and exits 1). Starts the agent at most once per boot (a soft reboot counts as a boot), while `vrtg-agent.service` is enabled: the action of `vrtg-agent-boot-start.service` (see [Units](#systemd-units)). `--runtime-dir` (default `$RUNTIME_DIRECTORY`, then `/run/vrtg-agent-boot-start`) holds the once-per-boot markers. |
 | `vrtg-agent enroll csr` / `enroll install` | Development builds only (a release build prints that it is not available and exits 1). The two steps of host enrolment: `csr`, run as the signer's user, creates the host key and writes the certificate signing request; `install`, run as the agent's user, checks and installs the issued certificate (see [Enrolment](#enrolment)). |
 | `vrtg-agent pool register` / `reregister` / `adopt` / `ack-fault` / `resume-grow` / `status` | Development builds only (a release build prints that it is not available and exits 1). Local storage pool administration, run as root, through the running agent's root-only admin socket (see [Storage pools](#storage-pools-development-builds)). |
+| `vrtg-agent store set-aside` | Development builds only (a release build prints that it is not available and exits 1). Run as the agent's user on a stopped agent: moves a quarantined operation store, whole, into an archive, for a fresh store under a new enrolment (see [Recovering a quarantined host](#recovering-a-quarantined-host)). |
 | `vrtg-agent version` | Prints the version. |
 
 `run` and `shutdown-vms` take the same flags:
@@ -138,6 +139,7 @@ starts on such a host.
 |------|-------------|---------|
 | `/var/lib/virtrigaud-agent/` | agent user, `0700` | State directory, on persistent block-device-backed storage. |
 | `…/state.db`, `anchor.log`, `store.marker`, `state.db.lock`, `quarantine`, `witness/` | agent user | The operation store (journal, anchor log, markers, witness files). |
+| `…/set-aside-stores/`, `store-set-aside.json` | agent user, `0700` and `0600` | Only after a recovery: the operation stores that were set aside, and the record the agent checks at start (see [Recovering a quarantined host](#recovering-a-quarantined-host)). Keep both. |
 | `…/host-id` | agent user, `0600` | Provisioning marker: the host's URI identity, `spiffe://<trust domain>/virtrigaud/host/<namespace>/<host>`, written when the host is provisioned. |
 | `…/pki/` | agent user, `0700` | `host.crt` only: the host identity certificate, PEM, the leaf only, `0600`. The host private key is **not** here, and the agent refuses to start when a file of that name is. |
 | `/var/lib/virtrigaud-signer/` | signer user, `0700` | The signer's state directory. `host.key`: the host private key, ECDSA P-256, PEM, PKCS #8 or SEC 1, `0600`, owned by the signer's user. The agent's user cannot read it. Never put it in a backup. |
@@ -185,7 +187,7 @@ the host's URI identity and, under the same trust domain,
 | Step | What happens | On failure |
 |------|--------------|------------|
 | 0 | Host checks (below); the signer is reached and its public key fetched (if the signer is not there yet, the agent waits for it without a time limit, serving nothing (no listener, no store opened), and sends `READY=1` with `STATUS=waiting for the host key signer`, so that a signer that is down for minutes neither holds up the boot (`multi-user.target`) nor `systemctl start`, nor uses up the agent's start rate limit; here "ready" means started and waiting, and every call fails until the signer arrives; `READY=1` follows again, with the trust state, when start-up ends; a stop during the wait exits 0); then the trust configuration and the host identity are loaded, the host certificate must certify the signer's key, and the provisioning marker must name the host. | The start is refused (exit 1) with a reason; nothing on the host changes. |
-| 1 | The store's single-writer lock. | A second agent on the same state directory exits. |
+| 1 | The store's single-writer lock. Then, before any file of the store is looked at, the record of a [store set-aside](#recovering-a-quarantined-host), if there is one. | A second agent on the same state directory exits. A set-aside that is not finished, or a certificate that is not later than the store that was set aside, refuses the start (reason `StoreSetAside`). |
 | 2 | The store opens with full fsync and checks its schema. Every build refuses a store that holds a storage bucket it did not enable, and a store that holds storage records while its executor does not keep them; a development build also checks the executor it was started with against the one the store remembers (see [Storage records](#storage-records-development-builds)). | A store written for a newer agent, or one that holds the buckets of a feature this agent does not enable, refuses the start, naming what it needs. A store that holds storage records, or an operation that is not terminal under another executor, refuses the start (exit 1, reason `ExecutorChanged`). A check that cannot read the store refuses it too (reason `ExecutorUnverified`) and records nothing. |
 | 3 | Local continuity checks: chain, anchor log, store marker, quarantine record. | The store is quarantined: every mutation is refused. Reads still answer when the store file can be opened and read. |
 | 4 | The clock floor record is read from the store and raised in memory from the host's own clocks. Nothing is written. | A missing floor for an enrolled store, or an unreadable one, quarantines the store (`inconsistent_store`); clocks the floor cannot use refuse the start. |
@@ -206,8 +208,8 @@ of a new enrolment is refused (`ReenrolmentRefused`), and an agent that starts
 with such a certificate on the quarantined store signs no answer, because the
 store's active enrolment is not the one the certificate names. The host takes
 operations again only with a fresh store under a new enrolment, and a fresh
-store must not be used on a host that still runs VMs (see
-[Store size](#store-size)). Do not remove the `quarantine` file: the anchor log
+store must not be used on a host that still runs VMs: see
+[Recovering a quarantined host](#recovering-a-quarantined-host). Do not remove the `quarantine` file: the anchor log
 normally holds the reason too, and the next start writes the file again.
 
 A quarantine whose record could not be written (a full disk, for example) does
@@ -1806,7 +1808,7 @@ million deleted VMs (more than three years at 1,000 a day), fewer while the curr
 share it. A store filled by VM tombstones stays full after a re-key. It is
 recovered with a fresh store, as for a host whose disk was reinstalled:
 once no VM is left on the host, the operation store is replaced by a fresh one
-and the Host is re-keyed with a new key
+(`vrtg-agent store set-aside` does this only for a quarantined store) and the Host is re-keyed with a new key
 ([Re-keying an enrolled Host](host-agent-enrolment.md#re-keying-an-enrolled-host)).
 The agent enrols a fresh store under the certificate it finds when it starts, so
 a fresh store that is started with the old certificate belongs to the old
@@ -1852,6 +1854,290 @@ so a sequence naming only the plain point is unaffected. A qualifier that names 
 operation runs never fires. The agent's own unit tests are in
 `internal/agent/opstore/stepcrash_test.go` and
 `internal/agent/daemon/devhooks_dev_internal_test.go`.
+
+### Recovering a quarantined host
+
+> **Not yet run as a whole on a host.** The steps below use existing commands.
+> `vrtg-agent store set-aside`, the refusals around it and the start of a fresh
+> store under the new enrolment are covered by automated tests. The whole
+> sequence, with real VMs, pools and a manager, has not been run yet.
+
+A quarantined host has one supported way back: stop every VM on it, set its
+operation store aside, and start a fresh store under a new enrolment. The
+quarantine is never lifted in place, and the old store is archived, never
+deleted.
+
+**What is lost and what stays**
+
+| | |
+|---|---|
+| Running VMs | Must stop. The fresh store does not know them and cannot take them over. |
+| Disks | Lost for VirtRigaud. The last step moves everything in the storage pool to its trash, which is emptied later. Copy what you need first (step 4). |
+| IP and MAC addresses of the VMs | Stay reserved. Their claims become `Orphaned`, and only a signed `DELETED` from the host releases them. A quarantined host cannot sign it, and the fresh store answers `NO_RECORD` ([limitations](network-address-claims.md#known-limitations)). |
+| Operations in flight | Their outcome cannot be learned from the host any more. They are never sent again. |
+| The old store | Kept whole in the archive on the host. It uses as much space as before. |
+| The Host object, `host-id`, `pki/` | Kept. The host gets a new key and a new enrolment. |
+
+**What to back up first:** the data inside the guests, and any disk image you want
+to keep. Keep the archive afterwards: it is the only record of what ran on the
+host. Do not back up the host key.
+
+**Steps**
+
+`<ns>` and `<host>` are the Host's namespace and name.
+
+1. **Remove the cause, then check whether the store is really quarantined.** For a
+   full disk, free some space, but never delete anything in the state directory.
+   Restart the agent (`systemctl restart vrtg-agent`) and look at
+   `systemctl status vrtg-agent`. A quarantine whose record could not be written
+   (a full disk, for example) may be gone after the restart. The store has then
+   passed every check and is sound: **if the agent becomes `READY`, stop here,
+   nothing else is needed.** If it shows `AGENT_STATE_QUARANTINED`, go on. Never
+   remove the `quarantine` file by hand.
+2. **Cordon the Host, move the workloads and back up the data.**
+
+   ```sh
+   kubectl -n <ns> patch hosts.infra.virtrigaud.io <host> --type merge -p '{"spec":{"schedulable":false}}'
+   ```
+
+   Move the workloads at the application level: a VM of this host cannot be
+   deleted, stopped or moved by VirtRigaud any more. The VMs keep running and stay
+   on the network until step 3. After a restart of the agent nothing repairs
+   their network interfaces.
+3. **Stop every VM: reboot the host.** `vrtg-vm-shutdown.service` presses each
+   guest's power button and does not need the operation store, but it needs its
+   drop-in ([Cloud Hypervisor executor](#cloud-hypervisor-executor-development-builds)).
+   Shutting the guests down from inside first is safer. After the reboot nothing
+   starts the VMs again.
+4. **Copy the disks you need out of the storage pool.** Step 9 discards them. Use a
+   plain `cp`, which does not keep the access entries of the old VMs' users: a new VM
+   may get the same user id.
+5. **Delete the VirtualMachine objects of this host, before the re-key.** Note
+   their addresses first: they stay reserved. Set
+   `virtrigaud.io/force-delete=true` on each and delete it. While the restarted
+   agent still signs that it is quarantined, a Create or a Delete in flight is
+   released at once; other cases wait about 20 minutes, and in host-scoped fencing
+   a power operation may need `virtrigaud.io/orphan-on-delete=true`
+   ([details](operation-grants-manager.md#a-host-whose-operation-store-was-lost)).
+   Once the agent is stopped in step 6, the host signs nothing until it has its
+   new enrolment, and these waits get longer.
+6. **Re-key the Host with a new key.**
+   1. Open the re-key window while the agent still runs:
+      `vrtg -n <ns> host rekey --host <host>`. For a Host in fencing mode, file an
+      approved `reenrol` request instead
+      ([Host actions](fencing-recovery-requests.md#host-actions)). That request is
+      carried out only at a signed answer of the host, so it never completes if the
+      agent is stopped first. The window stays open for one hour.
+   2. Stop the agent: `systemctl stop vrtg-agent`. Do not start it before step 8.
+      If the host reboots meanwhile, stop it again. `systemctl is-active vrtg-agent`
+      must not say `active` or `activating`: an agent that still waits for the signer
+      holds no lock on the state directory, so step 7 cannot see it.
+   3. Make the new key and the request, restart the signer and have the
+      certificate issued, up to `--certificate-out`, as in steps 2 to 4 of
+      [Enrolment](#enrolment) and in
+      [Re-keying an enrolled Host](host-agent-enrolment.md#re-keying-an-enrolled-host).
+      The old `host.key` must be removed first. A host with a
+      [host answer key](#host-answer-signer-development-builds) must bind one again.
+   4. Put the request, the certificate and the request URIs in the hand-off
+      directory, not in the state directory. **Do not install the certificate
+      yet:** `enroll install` refuses it on a quarantined store.
+7. **Set the old store aside,** as the agent's user, first as a dry run:
+
+   ```sh
+   sudo -u virtrigaud-agent /usr/lib/virtrigaud/vrtg-agent store set-aside --dry-run \
+       --csr /run/vrtg-enrol/host.csr --certificate /run/vrtg-enrol/host-cert.pem \
+       --uris-file /run/vrtg-enrol/request-uris
+   ```
+
+   It prints every check, and what would move where. Read the notes too. Run it again
+   without `--dry-run`. It prints the archive directory and what to do next.
+8. **Install the new certificate and start the agent.**
+
+   ```sh
+   sudo -u virtrigaud-agent /usr/lib/virtrigaud/vrtg-agent enroll install --replace \
+       --csr /run/vrtg-enrol/host.csr --certificate /run/vrtg-enrol/host-cert.pem \
+       --uris-file /run/vrtg-enrol/request-uris
+   systemctl start vrtg-agent
+   ```
+
+   With the old certificate the agent refuses to start (`StoreSetAside`). If it
+   was started too often meanwhile, `systemctl reset-failed vrtg-agent` first.
+   If the agent runs with `--dev-enrolment-file`, remove that flag first: the file is
+   for the old enrolment, and the fresh store would not enrol.
+9. **Give the storage pools to the fresh store.** This discards everything on them.
+   For each pool, as root:
+
+   ```sh
+   /usr/lib/virtrigaud/vrtg-agent pool adopt --name <pool> --purge
+   ```
+
+   Run it again if it reports skipped bindings ([Storage pools](#storage-pools-development-builds)).
+10. **Clear the user ids of the old VMs,** as root, while the Host is still cordoned.
+    The `vmm` host helper still binds each old VM to its user id, in
+    `/var/lib/virtrigaud-helper-vmm/vm-uids.json`, and nothing in VirtRigaud releases
+    these bindings: only the agent that lost its store could. Each one uses up one of
+    the host's `vmLeaves.maxVMLeaves` for good, so a host that was full takes no new
+    VM, and a new VM that draws a bound user id is refused at every try.
+
+    **Do this only when all of the following hold.** A file of an old VM that is left
+    would be open to a new VM that gets its user id.
+
+    - Every pool this host ever used is adopted (step 9) without skipped bindings.
+    - Their trash is empty. The agent empties it once an hour. For each pool, this must
+      print nothing:
+      `find <pool>/vms <pool>/staging <pool>/trash <pool>/snaps -mindepth 1 -print -quit`
+    - No VM was placed on the host since step 3, and none runs:
+      `cat /sys/fs/cgroup/vrtg.slice/vrtg-vms.scope/vms/cgroup.events` says
+      `populated 0`.
+
+    Then stop the agent and the helper with its socket, move the file aside (do not
+    delete it), and start them again:
+
+    ```sh
+    systemctl stop vrtg-agent vrtg-helper-vmm.socket vrtg-helper-vmm.service
+    mv -n /var/lib/virtrigaud-helper-vmm/vm-uids.json \
+        /var/lib/virtrigaud-helper-vmm/vm-uids.json.$(date -u +%Y%m%dT%H%M%SZ)
+    systemctl start vrtg-helper-vmm.socket vrtg-agent
+    ```
+
+    Never do this on a host that has VMs: it would let two VMs share a user id. If one
+    of the conditions cannot be met, leave the file: the host then takes fewer VMs.
+11. **Check, then uncordon.** On the Host: `status.agent.enrolmentID` is the new
+    enrolment, `status.agentLedger.storeIDPrefix` has changed, `AgentLedgerHeld` is
+    `False` and `StorageReady` is `True`. On the host, `vm-uids.json` is not there, or
+    `jq '.bindings | length'` of it prints `0`. If it prints more, the host has that
+    many places less for VMs (step 10). Then set `spec.schedulable` to `true`.
+
+A VirtualMachine object that you did not delete in step 5 reports that its VM is
+missing on the host; the VM is not created again. Revoking the Host
+(`spec.revoked`) is no shortcut: a revocation cannot be cleared, and it does not
+stop the VMs.
+
+#### What `store set-aside` does
+
+It moves every entry of the state directory, except `host-id`, `pki/`, the lock
+file, `lost+found` and its own two entries, into
+`set-aside-stores/<time>-<store id>/` in the same directory. That is the store, its
+witness files and the executor's records. Each entry is moved by a rename, so
+nothing is copied, owners and modes stay, and a symbolic link moves as a link. It
+deletes nothing and never writes into an existing archive. The archive is inside the
+state directory because only that place is always on the same file system,
+persistent, and private to the agent's user.
+
+It refuses, and changes nothing, when:
+
+- an agent holds the state directory;
+- the store has no quarantine record (or there is no store). It is not for a store
+  that is only full;
+- a process lives in the VM scope, other than the scope's anchor, or the scope
+  cannot be read. It looks twice, the second time just before the move. A scope that does not exist holds no process: that is the normal
+  case after a reboot, since a quarantined agent does not create it;
+- `enroll install` would refuse the certificate, or its enrolment is one this host
+  had before, or its start epoch is not later than every one before. It reads those
+  from the old store, its marker, `pki/start-epoch` and the installed certificate;
+- nothing on the host says which enrolments it had
+  ([below](#when-nothing-proves-the-hosts-enrolments));
+- it does not run as the agent's user, or the host fails the agent's checks of the
+  state directory;
+- an entry cannot be moved by a rename (a mount point, another file system, another
+  owner), or less than 1 MiB is free.
+
+**Interrupted, or the disk is full.** Before it moves anything it writes
+`store-set-aside.json` in the state directory, and it syncs after each rename. If it
+stops half way, nothing is lost: every entry is either in the state directory or in
+the archive. The agent then refuses to start (`StoreSetAside`) until you run the
+command again and it reports success; it goes on with the same archive. If the disk
+is full, first free some space outside the state directory. Do not move the rest by
+hand.
+
+`store-set-aside.json` stays afterwards. The agent checks it at every start and refuses
+a certificate that is not later than the old store, so an old certificate put back by
+mistake cannot start the fresh store. Do not remove it. An agent from before this
+check does not know the file: do not roll the agent back during the recovery.
+
+#### When nothing proves the host's enrolments
+
+A fresh store must never start under an enrolment the old store had. The files on the
+host say which ones it had only when the old store passes every check the agent makes
+when it opens it (the marker, the chain, the anchor log and each record), apart from
+its quarantine, and when the pages of its file are whole. A store lost to a failed write (`io_error`) normally passes. For a store
+that does not pass, the command needs both of these, and refuses otherwise:
+
+- the store's marker (`store.marker`), which names the last enrolment;
+- `pki/start-epoch`, which holds the last start epoch. The agent writes it before the
+  store starts an epoch, and refuses the enrolment when it cannot, so it is never
+  behind the store.
+
+A store that names no enrolment proves nothing either.
+
+**A restored copy looks sound.** When the whole state directory was put back from an
+older copy, all its files agree, and none of them knows an enrolment made after the
+copy. Only the manager can tell, and the quarantine then has a reason such as
+`rolled_back`, `inconsistent_store` or `ledger_ahead`. For these reasons the command
+prints a note: go on only with a certificate from a re-key made **after** the
+quarantine, as in step 6. The manager draws every new enrolment after all earlier ones.
+
+If the command says *it cannot be shown that the new certificate is later*, look first
+whether one of the two files is there but cannot be read (it must belong to the agent's
+user, mode `0600`), and correct that. Never write, edit or copy in either of them by
+hand: that would switch the check off. Another re-key does not help, because no
+certificate can show what the old store had.
+
+What is left is to give up the host's identity and treat the machine as a replaced one.
+This has not been tried as a whole:
+
+1. Do steps 1 to 5 above, then stop the agent.
+2. Revoke the old Host (`spec.revoked: true`), which cannot be undone.
+3. As root, move the whole directory `/var/lib/virtrigaud-agent` to another name on
+   persistent storage and keep it. It is the evidence now. Do not start the agent on it
+   again. If the directory is a mount of its own, `mv` fails (`Device or resource
+   busy`). Then unmount it and, for a volume, mount that volume somewhere else and a
+   new, empty persistent volume in its place. For a bind mount, rename the source
+   directory, make a new empty one under the old name and mount it again. Change
+   `/etc/fstab` or the mount unit to match.
+   A new ext4 volume has a `lost+found` directory that belongs to root, and the setup
+   unit then refuses the state directory: remove it first (`rmdir`), or use a
+   subdirectory of the volume.
+   Then run `systemctl restart vrtg-agent-setup.service`: it creates the state directory
+   and its `pki/` again, with the right owner and mode. This also restarts the signers
+   and host helpers that are running, because they require that unit.
+4. Provision the machine as a new host: a new Host object **with another name** and a
+   new `spec.identity`, a new `host-id`, a new host key and a first enrolment
+   ([Enrolment](#enrolment)). With another name no old certificate fits the new
+   `host-id`.
+5. Adopt each pool, as root ([Storage pools](#storage-pools-development-builds)):
+
+   ```sh
+   /usr/lib/virtrigaud/vrtg-agent pool adopt --name <pool> --purge \
+       --take-over-from-host <old host> --confirm-host-down
+   ```
+
+   Then go on with step 10 above.
+
+#### When the record cannot be used
+
+`the record of a store set-aside cannot be used` means that `store-set-aside.json` is
+there but cannot be read or understood. The agent does not start and the command
+refuses, because the record may say that the move is not finished. Do not delete it.
+With the agent stopped:
+
+1. If the message says that the agent does not understand it, a newer agent wrote it:
+   use that agent.
+2. Check that it is a regular file of the agent's user with mode `0600`, and correct
+   that.
+3. If its content is damaged, put a copy in its place. Next to each archive,
+   `set-aside-stores/<archive>.json` is a copy of the record. Take the newest one:
+
+   ```sh
+   cd /var/lib/virtrigaud-agent
+   sudo -u virtrigaud-agent mv -n store-set-aside.json store-set-aside.json.damaged
+   sudo -u virtrigaud-agent install -m 0600 set-aside-stores/<archive>.json store-set-aside.json
+   ```
+
+   If the newest archive directory has no copy, it is empty: nothing had moved yet.
+   Use the newest copy there is, or, if there is none at all, go on without the file.
+4. Run `store set-aside` again, as in step 7, before you start the agent. It finishes
+   the move, or says that there is nothing left to do.
 
 ### Long-history tests of the store
 
@@ -8286,7 +8572,11 @@ manager side (see [`host-agent-enrolment.md`](host-agent-enrolment.md)):
 
    Only the host certificate is kept (`host.crt` holds one certificate); anything
    after it in the file is ignored. An installed certificate is replaced only
-   with `--replace`, and never with the same enrolment.
+   with `--replace`, and never with the same enrolment. On a quarantined store
+   the step refuses and names `vrtg-agent store set-aside`: a new certificate on
+   it would leave the host without signed answers (see
+   [Recovering a quarantined host](#recovering-a-quarantined-host)). The store of a
+   running agent is judged by its `quarantine` file and its anchor log.
 6. **The agent starts, or reloads (SIGHUP).** The state directory's provisioning
    marker (`host-id`) must name the same host; `install` does not check it, the
    agent does at start.
@@ -8341,7 +8631,9 @@ store's active enrolment is then brought to it:
   in the state directory (`host-id`) is what ties a disk to a host.
 
 The daemon records its store's last start epoch in the key material
-directory (`pki/start-epoch`, mode 0600), and `vrtg-agent enroll install`
+directory (`pki/start-epoch`, mode 0600). It does so before the store starts the
+epoch, and refuses the enrolment when it cannot, so the file is never behind the
+store. `vrtg-agent enroll install`
 refuses a certificate whose start epoch is not after it, or after the
 installed certificate's, with an error that names the epochs and the Host
 annotation (`enrolment.virtrigaud.io/start-epoch-floor`) that makes the

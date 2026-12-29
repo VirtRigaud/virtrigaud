@@ -83,7 +83,8 @@ type InstallOptions struct {
 // FileStartEpoch is the file in the agent's key material directory where
 // the daemon records its store's last start epoch (decimal), so that Install
 // can refuse a certificate the daemon would refuse, without opening the
-// store.
+// store. The daemon records an epoch before the store starts it, so the file
+// is never behind the store; it may be ahead of it, when an enrolment failed.
 const FileStartEpoch = "start-epoch"
 
 // ErrEpoch is wrapped by the refusal of a certificate whose start epoch is
@@ -94,6 +95,16 @@ var ErrEpoch = errors.New("the certificate's start epoch is not after this host'
 // (mode 0600, written atomically).
 func WriteStartEpoch(pkiDir string, epoch uint64) error {
 	return writeAtomic(filepath.Join(pkiDir, FileStartEpoch), []byte(strconv.FormatUint(epoch, 10)+"\n"))
+}
+
+// RaiseStartEpoch records epoch as the host's last start epoch unless pkiDir
+// holds the same or a later one already, read with read. A recorded epoch that
+// cannot be read is replaced.
+func RaiseStartEpoch(pkiDir string, epoch uint64, read func(string) ([]byte, error)) error {
+	if have, found, err := ReadStartEpoch(pkiDir, read); err == nil && found && have >= epoch {
+		return nil
+	}
+	return WriteStartEpoch(pkiDir, epoch)
 }
 
 // ReadStartEpoch reads the host's last start epoch from pkiDir, read with
@@ -153,15 +164,54 @@ type Result struct {
 // The enrolment record is not stored anywhere else: the daemon derives it
 // from the installed certificate at start and on reload.
 func Install(o InstallOptions) (Result, error) {
+	leafPEM, issued, hostURI, err := validate(o)
+	if err != nil {
+		return Result{}, err
+	}
+	return install(o, leafPEM, issued, hostURI)
+}
+
+// Check makes the checks of Install that do not depend on what is installed
+// now, and writes nothing: that the certificate is the one that was issued
+// for the request, the signer's key and the Host's current enrolment record.
+// Result.Replaced is not set.
+func Check(o InstallOptions) (Result, error) {
+	_, issued, hostURI, err := validate(o)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{HostURI: hostURI, Record: issued.Record, KeyPin: issued.KeyPin, NotAfter: issued.Leaf.NotAfter}, nil
+}
+
+// InstalledRecord returns the enrolment record of the installed host
+// certificate of the host hostURI. present is false when none is installed;
+// a certificate that cannot be read, or that names no record of the host, is
+// present with a zero record and readable false.
+func InstalledRecord(pkiDir string, uid uint32, hostURI string) (rec hostidentity.Record, present, readable bool, err error) {
+	b, present, err := readInstalled(filepath.Join(pkiDir, trust.FileHostCert), uid)
+	if err != nil || !present {
+		return hostidentity.Record{}, false, false, err
+	}
+	rec, readable = installedRecord(b, hostURI)
+	return rec, true, readable, nil
+}
+
+// validate is the part of Install that checks the certificate itself. It
+// returns the host certificate alone, PEM, what it certifies and the host's
+// URI identity.
+func validate(o InstallOptions) (leafPEM []byte, issued hostidentity.Issued, hostURI string, err error) {
+	fail := func(err error) ([]byte, hostidentity.Issued, string, error) {
+		return nil, hostidentity.Issued{}, "", err
+	}
 	if o.Trust == nil || o.Trust.HostCAPool == nil || o.Signer == nil || o.PKIDir == "" {
-		return Result{}, fmt.Errorf("%w: incomplete options", ErrInstall)
+		return fail(fmt.Errorf("%w: incomplete options", ErrInstall))
 	}
 	csr, err := hostidentity.ParseCSR(o.CSR)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: the request file: %v", ErrInstall, err)
+		return fail(fmt.Errorf("%w: the request file: %v", ErrInstall, err))
 	}
 	if err := csr.CheckSignature(); err != nil {
-		return Result{}, fmt.Errorf("%w: the request file's signature does not verify", ErrInstall)
+		return fail(fmt.Errorf("%w: the request file's signature does not verify", ErrInstall))
 	}
 	uris := make([]string, 0, len(csr.URIs))
 	for _, u := range csr.URIs {
@@ -169,7 +219,7 @@ func Install(o InstallOptions) (Result, error) {
 	}
 	parsed, hostURI, err := ParseURIs(uris)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: the request file: %v", ErrInstall, err)
+		return fail(fmt.Errorf("%w: the request file: %v", ErrInstall, err))
 	}
 	// The request may add one host answer key URI to the Host's request URIs
 	// (development builds); RecordFromURIs below allows at most one.
@@ -180,43 +230,43 @@ func Install(o InstallOptions) (Result, error) {
 		}
 	}
 	if len(o.RequestURIs) == 0 || !sameSet(drawn, o.RequestURIs) {
-		return Result{}, fmt.Errorf("%w: the request file does not carry exactly the Host's current request URIs (status.agent.requestURIs)", ErrInstall)
+		return fail(fmt.Errorf("%w: the request file does not carry exactly the Host's current request URIs (status.agent.requestURIs)", ErrInstall))
 	}
 	rec, err := hostidentity.RecordFromURIs(parsed, hostURI)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: the request file: %v", ErrInstall, err)
+		return fail(fmt.Errorf("%w: the request file: %v", ErrInstall, err))
 	}
 	name, err := HostName(hostURI)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrInstall, err)
+		return fail(fmt.Errorf("%w: %v", ErrInstall, err))
 	}
 	pub, ok := o.Signer.Public().(*ecdsa.PublicKey)
 	if !ok || pub.Curve != elliptic.P256() {
-		return Result{}, fmt.Errorf("%w: the signer's key is not ECDSA P-256", ErrInstall)
+		return fail(fmt.Errorf("%w: the signer's key is not ECDSA P-256", ErrInstall))
 	}
 	signerPin, err := hostidentity.SPKIPin(pub)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrInstall, err)
+		return fail(fmt.Errorf("%w: %v", ErrInstall, err))
 	}
 	csrPin, err := hostidentity.SPKIPin(csr.PublicKey)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: the request file: %v", ErrInstall, err)
+		return fail(fmt.Errorf("%w: the request file: %v", ErrInstall, err))
 	}
 	if csrPin != signerPin && !guard.Off(guard.EnrolRequestKey) {
-		return Result{}, fmt.Errorf("%w: the request file was made with a key other than the signer's", ErrInstall)
+		return fail(fmt.Errorf("%w: the request file was made with a key other than the signer's", ErrInstall))
 	}
 	certs, err := hostidentity.ParseCertificates(o.Certificate)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: the certificate file: %v", ErrInstall, err)
+		return fail(fmt.Errorf("%w: the certificate file: %v", ErrInstall, err))
 	}
-	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certs[0].Raw})
-	issued, err := hostidentity.ValidateIssued(hostidentity.Authorisation{
+	leafPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certs[0].Raw})
+	issued, err = hostidentity.ValidateIssued(hostidentity.Authorisation{
 		HostName: name, HostURI: hostURI, Record: rec, KeyPin: signerPin,
 	}, leafPEM, o.Trust.HostCAPool, o.Now)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: %w", ErrInstall, err)
+		return fail(fmt.Errorf("%w: %w", ErrInstall, err))
 	}
-	return install(o, leafPEM, issued, hostURI)
+	return leafPEM, issued, hostURI, nil
 }
 
 // install writes leafPEM as host.crt and confirms it with the daemon's

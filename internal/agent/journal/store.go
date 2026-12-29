@@ -189,6 +189,10 @@ type Options struct {
 	// not be changed afterwards. An error leaves nothing to remember and does
 	// not fail the commit.
 	Summary func(tx *Tx) (any, error)
+	// BeforeOpen, when set, is called by Open once the single-writer lock is
+	// held and before any file of the store is looked at or created. Its
+	// error refuses the open: nothing in the state directory is changed.
+	BeforeOpen func() error
 }
 
 // State is the trust state of an open store.
@@ -358,6 +362,12 @@ func Open(ctx context.Context, opts Options) (st *Store, err error) {
 			return nil, fmt.Errorf("open journal: %w", err)
 		}
 		s.lock = l
+	}
+	if opts.BeforeOpen != nil {
+		if err := opts.BeforeOpen(); err != nil {
+			_ = s.lock.release()
+			return nil, fmt.Errorf("open journal: %w", err)
+		}
 	}
 	if err := s.fsys.MkdirAll(opts.Dir, 0o700); err != nil {
 		_ = s.lock.release()
@@ -839,50 +849,16 @@ func (s *Store) checkAnchor(pos Position) error {
 		s.setLost(LostAnchorCorrupt)
 		return nil
 	}
-	var last AnchorRecord
-	haveCommit := false
-	for _, r := range log.Records {
-		if r.StoreID != s.storeID {
-			s.setLost(LostInconsistentStore)
-			return nil
-		}
-		if r.Type == AnchorQuarantine {
-			s.setLost(r.Reason)
-			s.had.anchor = true
-			continue
-		}
-		// Commit records only move forward.
-		if haveCommit && r.Seq <= last.Seq {
-			s.setLost(LostAnchorCorrupt)
-			return nil
-		}
-		last, haveCommit = r, true
+	last, quarantine, reason := compareAnchor(log.Records, s.storeID, pos, s.prevHead)
+	if quarantine != "" {
+		s.setLost(quarantine)
+		s.had.anchor = true
+	}
+	if reason != "" {
+		s.setLost(reason)
 	}
 	if s.state == StateLost {
 		return nil
-	}
-	if !haveCommit {
-		s.setLost(LostAnchorCorrupt)
-		return nil
-	}
-	switch {
-	case pos.Seq < last.Seq:
-		s.setLost(LostRolledBack)
-		return nil
-	case pos.Seq > last.Seq+1:
-		s.setLost(LostInconsistentStore)
-		return nil
-	case pos.Seq == last.Seq && pos.Head != last.Head:
-		s.setLost(LostInconsistentStore)
-		return nil
-	case pos.Seq == last.Seq+1:
-		// The store committed and the process died before the anchor append:
-		// that commit was never acknowledged. Accept it only when the head
-		// before it, as the chain check recomputed it, matches the anchor.
-		if s.prevHead != last.Head {
-			s.setLost(LostInconsistentStore)
-			return nil
-		}
 	}
 	f, err := s.fsys.OpenFile(s.path(AnchorFile), os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
@@ -907,6 +883,47 @@ func (s *Store) checkAnchor(pos Position) error {
 		}
 	}
 	return nil
+}
+
+// compareAnchor compares the store position pos, and the chain head before it
+// (prevHead, as the chain check recomputed it), with the records of its anchor
+// log. It returns the last commit record, the reason of the first quarantine
+// record ("" for none) and, when the store and the log do not agree, why ("" when
+// they do).
+func compareAnchor(records []AnchorRecord, storeID [16]byte, pos Position, prevHead [32]byte) (last AnchorRecord, quarantine, reason LostReason) {
+	haveCommit := false
+	for _, r := range records {
+		if r.StoreID != storeID {
+			return last, quarantine, LostInconsistentStore
+		}
+		if r.Type == AnchorQuarantine {
+			if quarantine == "" {
+				quarantine = r.Reason
+			}
+			continue
+		}
+		// Commit records only move forward.
+		if haveCommit && r.Seq <= last.Seq {
+			return last, quarantine, LostAnchorCorrupt
+		}
+		last, haveCommit = r, true
+	}
+	switch {
+	case !haveCommit:
+		return last, quarantine, LostAnchorCorrupt
+	case pos.Seq < last.Seq:
+		return last, quarantine, LostRolledBack
+	case pos.Seq > last.Seq+1:
+		return last, quarantine, LostInconsistentStore
+	case pos.Seq == last.Seq && pos.Head != last.Head:
+		return last, quarantine, LostInconsistentStore
+	case pos.Seq == last.Seq+1 && prevHead != last.Head:
+		// The store committed and the process died before the anchor append:
+		// that commit was never acknowledged. It is accepted only when the
+		// head before it matches the anchor.
+		return last, quarantine, LostInconsistentStore
+	}
+	return last, quarantine, ""
 }
 
 // checkDirMode refuses a state directory that others may write.
