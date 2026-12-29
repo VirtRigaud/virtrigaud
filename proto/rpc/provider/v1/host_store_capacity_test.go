@@ -32,15 +32,24 @@ import (
 const (
 	storeCapacityMessageName = "provider.v1.StoreCapacity"
 	storeLevelEnumName       = "provider.v1.StoreLevel"
+	stateDiskMessageName     = "provider.v1.StateDisk"
+	stateDiskLevelEnumName   = "provider.v1.StateDiskLevel"
 )
 
 func fullStoreCapacity() *StoreCapacity {
-	return &StoreCapacity{LiveBytes: 200 << 20, ThresholdBytes: 256 << 20, Level: StoreLevel_STORE_LEVEL_WARNING, RequestedVersion: 1, Version: 1}
+	return &StoreCapacity{LiveBytes: 200 << 20, ThresholdBytes: 256 << 20, Level: StoreLevel_STORE_LEVEL_WARNING, RequestedVersion: 2, Version: 2,
+		StateDisk: fullStateDisk()}
+}
+
+func fullStateDisk() *StateDisk {
+	return &StateDisk{FreeBytes: 200 << 20, TotalBytes: 4 << 30, ReserveBytes: 128 << 20, FreeInodes: 20_000, TotalInodes: 262_144,
+		ReserveInodes: 16_384, Level: StateDiskLevel_STATE_DISK_LEVEL_NEARLY_LOW}
 }
 
 func TestStoreCapacity_RoundTrip(t *testing.T) {
 	c := fullStoreCapacity()
 	assertEveryFieldSet(t, c)
+	assertEveryFieldSet(t, c.StateDisk)
 	if got := roundTrip(t, c); !proto.Equal(got, c) {
 		t.Errorf("round trip = %v, want %v", got, c)
 	}
@@ -65,7 +74,24 @@ func TestStoreCapacity_FieldNumbersPinned(t *testing.T) {
 		{"level", 3, protoreflect.EnumKind, storeLevelEnumName, false},
 		{"requested_version", 4, protoreflect.Uint32Kind, "", false},
 		{"version", 5, protoreflect.Uint32Kind, "", false},
+		{"state_disk", 6, protoreflect.MessageKind, stateDiskMessageName, false},
 	}, true)
+	checkFields(t, (&StateDisk{}).ProtoReflect().Descriptor(), []fieldSpec{
+		{"free_bytes", 1, protoreflect.Uint64Kind, "", false},
+		{"total_bytes", 2, protoreflect.Uint64Kind, "", false},
+		{"reserve_bytes", 3, protoreflect.Uint64Kind, "", false},
+		{"free_inodes", 4, protoreflect.Uint64Kind, "", false},
+		{"total_inodes", 5, protoreflect.Uint64Kind, "", false},
+		{"reserve_inodes", 6, protoreflect.Uint64Kind, "", false},
+		{"level", 7, protoreflect.EnumKind, stateDiskLevelEnumName, false},
+	}, true)
+	checkEnum(t, StateDiskLevel(0).Descriptor(), []protoreflect.Name{
+		"STATE_DISK_LEVEL_UNSPECIFIED",
+		"STATE_DISK_LEVEL_OK",
+		"STATE_DISK_LEVEL_NEARLY_LOW",
+		"STATE_DISK_LEVEL_LOW",
+		"STATE_DISK_LEVEL_NOT_MEASURED",
+	})
 	if got := string((&StoreCapacity{}).ProtoReflect().Descriptor().FullName()); got != storeCapacityMessageName {
 		t.Errorf("StoreCapacity full name = %q", got)
 	}
@@ -109,7 +135,10 @@ func TestStoreCapacity_InSignedBody(t *testing.T) {
 		func(c *StoreCapacity) { c.ThresholdBytes-- },
 		func(c *StoreCapacity) { c.Level = StoreLevel_STORE_LEVEL_OK },
 		func(c *StoreCapacity) { c.RequestedVersion = 0 },
-		func(c *StoreCapacity) { c.Version = 2 },
+		func(c *StoreCapacity) { c.Version = 1 },
+		func(c *StoreCapacity) { c.StateDisk = nil },
+		func(c *StoreCapacity) { c.StateDisk.FreeBytes++ },
+		func(c *StoreCapacity) { c.StateDisk.Level = StateDiskLevel_STATE_DISK_LEVEL_OK },
 	} {
 		m := proto.CloneOf(with)
 		mutate(m.StoreCapacity)
@@ -120,5 +149,19 @@ func TestStoreCapacity_InSignedBody(t *testing.T) {
 		if bytes.Equal(signed, b) {
 			t.Error("a changed capacity left the signed body unchanged")
 		}
+	}
+}
+
+// TestStoreCapacity_Version1Unchanged: a version 1 capacity encodes without
+// the version 2 field, so its bytes are what an older agent signs and an
+// older manager, which refuses unknown fields, accepts.
+func TestStoreCapacity_Version1Unchanged(t *testing.T) {
+	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(&StoreCapacity{LiveBytes: 1, ThresholdBytes: 2, Level: StoreLevel_STORE_LEVEL_OK,
+		RequestedVersion: 1, Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []byte{0x08, 1, 0x10, 2, 0x18, 1, 0x20, 1, 0x28, 1}; !bytes.Equal(b, want) {
+		t.Errorf("version 1 encodes as %x, want %x", b, want)
 	}
 }

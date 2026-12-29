@@ -1156,7 +1156,7 @@ action it does not know) and changes nothing. The journal changes are additive (
 the operation record and the index bucket): an earlier agent opening the store finishes an
 admitted Delete through recovery and never admits the request again (its replay is
 `grant_invalid` there). Update the Cloud Hypervisor Providers before the agents: a
-Provider of version 12 routes agents of versions 12 and 11, and no older one.
+Provider of version 13 routes agents of versions 13 and 12, and no older one.
 
 ## Operations
 
@@ -1644,27 +1644,73 @@ step. Do not mount another filesystem inside the state directory's `witness/`.
 - **What a VirtualMachine shows.** With the ledger, `Ready=False`, reason
   `OperationAnswerUnverified`, and a message with "the host refused its retirement
   (store_busy)". A VM that has been waiting for its deletion for two minutes shows
-  `OperationStillExecuting` instead, although the host runs nothing. `store_busy`
-  has other causes too, so check the free space on the host. No Host condition
-  shows this state yet. The manager's log quotes the refusal of the operation.
+  `OperationStillExecuting` instead. Once the host has signed that it holds no record
+  of the operation, and either the Host condition below shows that it refuses new
+  operations or the host signed `store_busy`, that message says that the host had
+  not taken the operation when it last answered, gives the cause and what to do about
+  it, and warns against the two annotations below instead of offering them. For
+  `store_busy` alone, which has other causes too, it names the Host's conditions to
+  check. Once the host signs a record of the operation, or that its store is
+  quarantined, the message no longer says so. The manager's log quotes the refusal of the operation.
 - **Do not force-delete or orphan a VM in this state.** A refused Delete counts as
   sent, so `virtrigaud.io/force-delete=true` releases the VirtualMachine about 20
   minutes after that, and `virtrigaud.io/orphan-on-delete=true` at once. The host
   never took the Delete: the guest keeps running, nobody manages it, and its
-  address claims stay `Orphaned`. The message of `OperationStillExecuting` names
-  both annotations; do not use them here. Free space, and the Delete goes on by
-  itself.
+  address claims stay `Orphaned`. The manager honours both annotations here as
+  anywhere: only its message warns. Free space, and the Delete goes on by itself.
 - **What the host's log says.** One line when the state changes, not one for each
   refusal: an error when space is low or cannot be measured (with the numbers,
   or the error), and a line when new operations are accepted again. The state is
-  measured at start and when an operation asks, so that last line comes with the
-  next operation. The agent does not remember across a restart that space was
+  measured at start, when an operation asks, and for each heartbeat of a manager
+  that asks for it. The agent does not remember across a restart that space was
   low: it then accepts again at the reserve itself, not at twice the reserve.
 - **What to do.** Free space on that filesystem, or make it larger.
   **Neither a compaction nor a re-key gives disk space back**: the store file never
   shrinks, only the space inside it is used again. (A re-key does free inodes, once its
   discard has removed the predecessor's witness files.) A Delete through
   VirtRigaud cannot free the space either, because it is refused.
+
+**What the Host shows.** From agent API version 13 the agent puts the same
+measurement in its signed answer to each heartbeat, and the manager sets the Host
+condition `AgentStateDiskPressure` from it. It is another measure than
+`AgentStorePressure` (above), with another cure, so it is a condition of its own,
+and both can be `True` at once:
+
+| The agent reports | Condition | Meaning |
+|-------|-----------|---------|
+| `OK` | `False`, reason `StateDiskOK` | at least four times the reserve is free, in bytes and in inodes |
+| `OK` | `True`, reason `StateDiskNearlyLow` | after a `True` only: less than five times the reserve is free (the manager's hysteresis, so that free space near four times the reserve does not flap) |
+| `NEARLY_LOW` | `True`, reason `StateDiskNearlyLow` | less than four times the reserve is free (512 MiB or 65,536 inodes by default); new operations are still accepted |
+| `LOW` | `True`, reason `StateDiskLow` | the agent refuses new operations, until twice the reserve is free |
+| `NOT_MEASURED` by a ready agent that measures its store | `Unknown`, reason `StateDiskNotMeasured` | the measurement fails, and the agent refuses new operations until one succeeds; the agent's log names the error |
+| `NOT_MEASURED` otherwise | `Unknown`, reason `StateDiskNotMeasured` | the agent accepts no operation for another reason: its store is quarantined or not ready yet, or it is a release build. The message tells the two apart |
+
+The message gives the free space, the size and the reserve, in MiB and in inodes, and
+what to do; it never names a path. A `Warning` event with the condition's reason
+marks each rise in severity, and the start of a failing measurement. While the
+measurement fails on and off, the manager repeats each of these events at most once
+an hour; an event held back for that is told once the hour is over if the state still
+lasts. The other rules are those of `AgentStorePressure`: a
+heartbeat without a verified answer keeps a `True` and turns a `False` into
+`Unknown`, reason `StateDiskStale`; an answer of an older agent leaves the
+condition absent, or `Unknown`, reason `StateDiskNotReported`, once a report was
+seen; and the condition is removed in the same cases. The gauges
+`virtrigaud_host_agent_state_disk_*` and two alerts follow it
+([Host state filesystem](clustered-observability.md#host-state-filesystem)).
+Nothing is scheduled, refused or released by this condition: the refusal is the
+agent's own.
+
+```sh
+# Hosts whose state filesystem is low, nearly low or not known.
+kubectl get hosts -A -o json | jq -r '.items[] | .metadata as $m
+  | .status.conditions[]? | select(.type == "AgentStateDiskPressure" and .status != "False")
+  | "\($m.namespace)/\($m.name)\t\(.reason)\t\(.message)"'
+```
+
+**Upgrade order.** Update the Cloud Hypervisor Providers before the agents: a Provider
+of version 12 does not route an agent of version 13. The manager can be updated
+before or after both. An older agent answers a newer manager without this report, and
+an agent of version 13 answers an older manager as before.
 
 A filesystem without a fixed number of inodes (Btrfs reports 0) is judged by its
 free space only. A user quota is not seen: do not set one on the agent's user.

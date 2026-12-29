@@ -628,6 +628,16 @@ func (a *agentState) StoreCapacity() opstore.Capacity {
 	return a.store.Capacity()
 }
 
+// StateDisk implements server.Agent: the state filesystem as admission sees
+// it, in a development build; not measured in a release build, which runs no
+// operation.
+func (a *agentState) StateDisk() opstore.StateDiskState {
+	if !config.DevBuild {
+		return opstore.StateDiskState{Level: opstore.StateDiskUnmeasured}
+	}
+	return a.store.MeasureStateDisk()
+}
+
 // UnattestedCause implements server.Agent: why a ready store still refuses
 // operations, or "".
 func (a *agentState) UnattestedCause() string {

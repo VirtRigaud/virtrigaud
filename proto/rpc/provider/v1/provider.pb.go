@@ -4715,8 +4715,8 @@ type GetHostInfoRequest struct {
 	RenewalVersion uint32 `protobuf:"varint,5,opt,name=renewal_version,json=renewalVersion,proto3" json:"renewal_version,omitempty"`
 	// store_capacity_version asks the host's per-host agent to put how full
 	// its operation store is in the signed answer (HostAnswer.store_capacity):
-	// the highest version of StoreCapacity the caller implements (1), or 0 for
-	// none. Set only together with answer_nonce. No built-in provider reads
+	// the highest version of StoreCapacity the caller implements (1 or 2), or 0
+	// for none. Set only together with answer_nonce. No built-in provider reads
 	// it. Additive and backward-compatible.
 	StoreCapacityVersion uint32 `protobuf:"varint,6,opt,name=store_capacity_version,json=storeCapacityVersion,proto3" json:"store_capacity_version,omitempty"`
 	// ledger_version asks the host's per-host agent for its ledger state in

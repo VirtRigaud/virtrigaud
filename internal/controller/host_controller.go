@@ -164,6 +164,11 @@ type HostReconciler struct {
 	// to use.
 	ledgerUnconfirmed sync.Map
 
+	// stateDiskEvents is, per Host (a client.ObjectKey), the stateDiskTold of
+	// the Warning events about its state filesystem. In-memory only: after a
+	// restart an event may be told again, and one held back is not told.
+	stateDiskEvents sync.Map
+
 	// leftoverGone is when each placement held by an operation was first
 	// found to be of a VirtualMachine that is gone, per Host
 	// (namespace/name to map[string]time.Time; hostLeftovers). It is kept in
@@ -211,6 +216,8 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resul
 			metrics.ForgetHostResidue(req.String())
 			r.leftoverGone.Delete(req.String())
 			metrics.DeleteHostAgentStore(req.Namespace, req.Name)
+			metrics.DeleteHostAgentStateDisk(req.Namespace, req.Name)
+			r.stateDiskEvents.Delete(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		metrics.RecordError(errReasonHostGet, metrics.ComponentManager)

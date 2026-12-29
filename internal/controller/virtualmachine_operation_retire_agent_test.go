@@ -29,6 +29,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
@@ -507,4 +509,77 @@ func TestAgentIdentity_StateDiskLow(t *testing.T) {
 	for _, ef := range effects {
 		assert.NotContains(t, []string{create.OpID, del.OpID}, ef.OpID, "a refused operation never ran")
 	}
+}
+
+// A Delete its host refused because its state filesystem is low, seen by an
+// operator: the VM says that the host has not taken it, from the host's signed
+// answers alone (here no Host condition says why), then names the filesystem
+// once the Host condition does; it does not offer to release the VM, and it
+// writes no status while nothing changes. An honoured force-delete keeps its
+// time and still releases the VM then: only the message differs.
+func TestUnended_NotTakenAgent(t *testing.T) {
+	e := newAgentEnv(t)
+	ctx := context.Background()
+	e.waitCreated(t)
+	e.markDeleted(t)
+	require.NoError(t, e.host.SetStateDiskLow(true))
+	host := &infravirtrigaudiov1beta1.Host{}
+	hostKey := client.ObjectKey{Namespace: e.provider.Namespace, Name: agentHost}
+	waitMessage := func(want string) string {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			e.step(t, 1)
+			vm := e.vm(t)
+			require.NotNil(t, vm, "not released")
+			return readyReason(vm) == k8s.ReasonOperationStillExecuting && strings.Contains(readyMessage(vm), want)
+		}, 30*time.Second, 500*time.Millisecond, want)
+		return readyMessage(e.vm(t))
+	}
+
+	// sentAgo makes the Delete one that was sent ago.
+	sentAgo := func(ago time.Duration) {
+		t.Helper()
+		vm := e.vm(t)
+		for i := range vm.Status.OperationAttempts {
+			if a := &vm.Status.OperationAttempts[i]; a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindDelete {
+				require.Equal(t, infravirtrigaudiov1beta1.OperationAttemptPhaseSent, a.Phase)
+				a.LastTransitionTime = metav1.NewTime(time.Now().Add(-ago))
+				require.NoError(t, e.r.Status().Update(ctx, vm))
+				return
+			}
+		}
+		t.Fatal("no Delete attempt")
+	}
+	e.step(t, 1)
+	sentAgo(3 * time.Minute)
+
+	msg := waitMessage("store_busy")
+	assert.Contains(t, msg, "Its host had not taken it when it last answered")
+	assert.Contains(t, msg, "Do not set "+forceDeleteAnnotation+"=true")
+	assert.NotContains(t, msg, "To release the VirtualMachine without waiting")
+
+	require.NoError(t, e.r.Get(ctx, hostKey, host))
+	hostCond(host, HostConditionAgentStateDiskPressure, metav1.ConditionTrue, reasonStateDiskLow)
+	require.NoError(t, e.r.Update(ctx, host))
+	waitMessage("Host condition " + HostConditionAgentStateDiskPressure)
+	version := e.vm(t).ResourceVersion
+	time.Sleep(time.Second) // the agent's answer rate
+	e.step(t, 1)
+	assert.Equal(t, version, e.vm(t).ResourceVersion, "an unchanged wait writes nothing")
+
+	vm := e.vm(t)
+	vm.Annotations = map[string]string{forceDeleteAnnotation: "true"}
+	require.NoError(t, e.r.Update(ctx, vm))
+	msg = waitMessage("is set; it is honoured at ")
+	assert.Contains(t, msg, "Its host had not taken it when it last answered")
+	assert.Contains(t, msg, "to keep it managed, remove "+forceDeleteAnnotation)
+
+	// Past the bound the force-delete is honoured as ever.
+	sentAgo(ForceReleaseDeleteAfter + time.Minute)
+	watched := time.Now().Add(-2 * ForceReleaseCap)
+	e.r.deletionsWatchedSince.Store(&watched)
+	require.Eventually(t, func() bool {
+		e.step(t, 1)
+		return e.vm(t) == nil
+	}, 30*time.Second, 500*time.Millisecond, "released at its bound")
 }

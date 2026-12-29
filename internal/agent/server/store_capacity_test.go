@@ -86,3 +86,27 @@ func TestGetHostInfoStoreCapacity(t *testing.T) {
 		assert.Nil(t, verifyAnswer(t, e, s.GetHostAnswer()).GetStoreCapacity())
 	})
 }
+
+// TestGetHostInfoStateDisk: a request of store capacity version 2 measures the
+// state filesystem once and gets it signed; one of version 1, or none, neither
+// measures it nor gets it.
+func TestGetHostInfoStateDisk(t *testing.T) {
+	e := newEnv(t)
+	pc := providerv1.NewProviderClient(e.dial(e.provider(), 0))
+	e.agent.setDisk(opstore.StateDiskState{Level: opstore.StateDiskLow, ReserveBytes: 100, ReserveInodes: 10,
+		Space: opstore.DiskSpace{FreeBytes: 150, TotalBytes: 10_000}})
+	e.agent.setCapacity(opstore.Capacity{LiveBytes: 10, MaxBytes: 1000})
+	for version, reads := range []int{0, 0, 1} {
+		info, err := pc.GetHostInfo(ctx(t), &providerv1.GetHostInfoRequest{AnswerNonce: nonce(3), StoreCapacityVersion: uint32(version)})
+		require.NoError(t, err)
+		c := verifyAnswer(t, e, info.GetHostAnswer()).GetStoreCapacity()
+		assert.EqualValues(t, version, c.GetVersion())
+		assert.Equal(t, reads, e.agent.diskReads, "version %d", version)
+		if version < 2 {
+			assert.Nil(t, c.GetStateDisk())
+			continue
+		}
+		assert.Equal(t, providerv1.StateDiskLevel_STATE_DISK_LEVEL_LOW, c.GetStateDisk().GetLevel())
+		assert.EqualValues(t, 150, c.GetStateDisk().GetFreeBytes())
+	}
+}

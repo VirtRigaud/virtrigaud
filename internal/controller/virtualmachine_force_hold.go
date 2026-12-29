@@ -156,6 +156,13 @@ type attemptAnswer struct {
 	// noRecordSince is since when it signs that it holds no record of the
 	// attempt, with nothing delivered to it in between.
 	noRecordSince time.Time
+	// noRecord: its last signed answer says that it holds no record of the
+	// attempt, also right after a delivery. For the message only.
+	noRecord bool
+	// storeBusy: it also signed, with nothing delivered in between, that it
+	// does not retire the attempt because its store takes nothing now
+	// (store_busy). For the message only.
+	storeBusy bool
 }
 
 // attemptAnswersKept is how long the record of an attempt is kept after the
@@ -193,7 +200,35 @@ func (t *attemptAnswers) delivered(opID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if e, ok := t.byOp[opID]; ok {
-		e.noRecordSince = time.Time{}
+		e.noRecordSince, e.noRecord, e.storeBusy = time.Time{}, false, false
+		t.byOp[opID] = e
+	}
+}
+
+// holdsRecord records whether the host's last signed answer about opID, which
+// answered recorded, shows a record of it.
+func (t *attemptAnswers) holdsRecord(opID string, record bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.byOp[opID]; ok {
+		e.noRecord, e.storeBusy = !record, e.storeBusy && !record
+		t.byOp[opID] = e
+	}
+}
+
+// forgetNotTaken drops what the message about an operation its host has not
+// taken rests on (notTaken): the host signed something that ends it, such as a
+// quarantine, which proves nothing about opID any more. It changes nothing a
+// release rests on.
+func (t *attemptAnswers) forgetNotTaken(opID string) { t.holdsRecord(opID, true) }
+
+// refusedBusy records that the host signed that it does not retire opID,
+// store_busy.
+func (t *attemptAnswers) refusedBusy(opID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.byOp[opID]; ok {
+		e.storeBusy = true
 		t.byOp[opID] = e
 	}
 }

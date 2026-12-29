@@ -809,7 +809,9 @@ const (
 	// waits for has been running on its host for longer than usual (it may
 	// wait for something on the host, such as a host helper that does not
 	// answer), or a force-delete waits for it. The message says since when, what the VM's Host reports,
-	// and when a force-delete is honoured.
+	// and when a force-delete is honoured; or, when the host signed that it
+	// holds no record of the operation and takes no new one, that the host has
+	// not taken it and why, and that the VM must not be released.
 	ReasonOperationStillExecuting = "OperationStillExecuting"
 	// ReasonOperationRetryBackoff: the last attempt of an operation was
 	// not performed (Retired, FailedClean, Cancelled or Rejected); a new

@@ -300,6 +300,20 @@ const (
 	// than residueStaleAfter makes HostResidue Unknown and drops the host
 	// from the residue metric.
 	guardResidueSnapshotStale mutationGuard = "residue-snapshot-stale"
+	// guardStateDiskStale: a heartbeat that gets no verified answer makes a
+	// False AgentStateDiskPressure Unknown (an old "OK" is never presented as
+	// current).
+	guardStateDiskStale mutationGuard = "state-disk-stale-unknown"
+	// guardStateDiskQuarantined: a state filesystem report from a quarantined
+	// agent never makes AgentStateDiskPressure False.
+	guardStateDiskQuarantined mutationGuard = "state-disk-quarantined-unknown"
+	// guardStateDiskFailedReady: only a ready agent that measures its store
+	// is shown and alerted on as failing to measure its state filesystem.
+	guardStateDiskFailedReady mutationGuard = "state-disk-failed-ready-only"
+	// guardNotTakenVerified: the message about an operation its host has not
+	// taken rests on the host's signed NO_RECORD, never on a condition of the
+	// Host or a refused call alone.
+	guardNotTakenVerified mutationGuard = "not-taken-verified"
 )
 
 // mutationGuards lists every manager mutation guard.
@@ -323,5 +337,6 @@ func mutationGuards() []mutationGuard {
 		guardMultiNICAgentLabel, guardNICSegmentVerified, guardResidueUnchangedKeepsMirror, guardResidueStatusPlacements,
 		guardResidueNotMeasuredUnknown, guardResidueWithdrawnUnknown, guardResidueStaleUnknown, guardResidueSnapshotStale,
 		guardPlacementDeliverFencingMode, guardPlacementDeliverAPIVersion, guardPlacementDeliverActivated, guardPlacementDeliverSession,
-		guardPlacementResentAdopts, guardAdoptionCheckSentBefore, guardLeftoverStoppedOnly, guardLeftoverSettledSnapshot}
+		guardPlacementResentAdopts, guardAdoptionCheckSentBefore, guardLeftoverStoppedOnly, guardLeftoverSettledSnapshot,
+		guardStateDiskStale, guardStateDiskQuarantined, guardStateDiskFailedReady, guardNotTakenVerified}
 }

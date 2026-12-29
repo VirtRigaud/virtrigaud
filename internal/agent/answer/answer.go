@@ -139,8 +139,11 @@ const (
 	// (hostidentity.PlacementDeleteAgentAPIVersion); version 12 (development
 	// builds) also ends, on an operation_release that carries the record of a
 	// gone VirtualMachine, an accepted or executing operation the epoch fence
-	// has stopped (hostidentity.StoppedReleaseAgentAPIVersion).
-	AgentAPIVersion uint32 = 12
+	// has stopped (hostidentity.StoppedReleaseAgentAPIVersion); version 13
+	// adds the free space of the state filesystem to the store capacity
+	// (version 2 of it, to a request that asks for it;
+	// hostidentity.StateDiskAgentAPIVersion).
+	AgentAPIVersion uint32 = 13
 	// GrantVersion is the one operation grant version the agent implements:
 	// the host ledger protocol's.
 	GrantVersion = grantverify.LedgerGrantVersion
@@ -398,6 +401,11 @@ type Host struct {
 	// whatever the caller passed, as NOT_MEASURED when it was not measured
 	// (MaxBytes 0).
 	StoreCapacity opstore.Capacity
+	// StateDisk is what admission makes of the state filesystem's free space
+	// (opstore.Store.MeasureStateDisk); it is put in the answer only when
+	// StoreCapacityRequested is at least 2, as NOT_MEASURED when it holds no
+	// measurement or the store is quarantined.
+	StateDisk opstore.StateDiskState
 	// StorageRequested is the request's storage_version; 0 when it asked for
 	// none.
 	StorageRequested uint32
@@ -501,6 +509,9 @@ func HostAnswer(h Host) (*providerv1.HostAnswer, error) {
 		a.PendingRenewal = proto.CloneOf(h.PendingRenewal)
 	}
 	a.StoreCapacity = storeCapacity(h.StoreCapacityRequested, h.StoreCapacity)
+	if v := a.StoreCapacity.GetVersion(); v >= hostidentity.StateDiskCapacityVersion || v > 0 && guard.Off(guard.StateDiskReportVersion) {
+		a.StoreCapacity.StateDisk = stateDisk(h)
+	}
 	st, err := hostStorage(h.StorageRequested, h.StoragePools)
 	if err != nil {
 		return nil, err
@@ -614,6 +625,32 @@ func storeCapacity(requested uint32, c opstore.Capacity) *providerv1.StoreCapaci
 	live, limit := uint64(c.LiveBytes), uint64(c.MaxBytes)
 	return &providerv1.StoreCapacity{LiveBytes: live, ThresholdBytes: limit, Level: hostidentity.StoreLevelOf(live, limit),
 		RequestedVersion: requested, Version: version}
+}
+
+// stateDisk is the state filesystem report of h: the measurement and whether
+// admission refuses new operations for it. It is NOT_MEASURED when the
+// measurement failed, when there is none (the zero state), and while the store
+// is quarantined: the agent then accepts no operation, and free space on its
+// disk must not read as fine. The report is for operators only, so numbers
+// that break the contract's rules (hostidentity.VerifyStateDisk) are not
+// signed and do not cost the host its answer: they are NOT_MEASURED too.
+func stateDisk(h Host) *providerv1.StateDisk {
+	st := h.StateDisk
+	notMeasured := &providerv1.StateDisk{Level: providerv1.StateDiskLevel_STATE_DISK_LEVEL_NOT_MEASURED}
+	if (h.State == providerv1.AgentState_AGENT_STATE_QUARANTINED || h.View.Lost != "") && !guard.Off(guard.StateDiskReportLost) {
+		return notMeasured
+	}
+	if st.Level == opstore.StateDiskUnmeasured {
+		return notMeasured
+	}
+	d := &providerv1.StateDisk{FreeBytes: min(st.Space.FreeBytes, st.Space.TotalBytes), TotalBytes: st.Space.TotalBytes,
+		ReserveBytes: st.ReserveBytes, FreeInodes: min(st.Space.FreeInodes, st.Space.TotalInodes), TotalInodes: st.Space.TotalInodes,
+		ReserveInodes: st.ReserveInodes}
+	d.Level = hostidentity.StateDiskLevelOf(d, st.Level == opstore.StateDiskLow && !guard.Off(guard.StateDiskReportRefusing))
+	if hostidentity.VerifyStateDisk(d) != nil {
+		return notMeasured
+	}
+	return d
 }
 
 // answerContext builds the AnswerContext of h, enforcing when an answer may

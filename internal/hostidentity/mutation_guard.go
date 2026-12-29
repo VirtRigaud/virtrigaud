@@ -78,6 +78,12 @@ const (
 	// binds a host answer key is verified under that key only, never under
 	// the certificate's key.
 	guardAnswerKeyOnly mutationGuard = "answer-key-only"
+	// guardAnswerStateDiskRules: a state filesystem report holds only numbers
+	// in their range, and a level that fits them.
+	guardAnswerStateDiskRules mutationGuard = "answer-state-disk-rules"
+	// guardAnswerStateDiskWhenAsked: an agent of StateDiskAgentAPIVersion or
+	// later answers a request for store capacity version 2 with that version.
+	guardAnswerStateDiskWhenAsked mutationGuard = "answer-state-disk-when-asked"
 )
 
 // mutationGuards lists every host answer verifier mutation guard.
@@ -86,5 +92,5 @@ func mutationGuards() []mutationGuard {
 		guardAnswerFencingStatePresence, guardAnswerStorageStrip, guardAnswerStorageReasons, guardAnswerClockAlarms,
 		guardAnswerCeremonyDigest, guardVMNetworkVLANRange, guardAnswerResidueOnlyWhenAsked, guardAnswerResidueBounded,
 		guardAnswerResidueNotMeasuredEmpty, guardAnswerResidueOwnerShape, guardAnswerResidueAnsweredWhenAsked,
-		guardAnswerKeyOnly}
+		guardAnswerKeyOnly, guardAnswerStateDiskRules, guardAnswerStateDiskWhenAsked}
 }

@@ -24,17 +24,18 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // TestReleaseBuildMeasuresNoStoreCapacity: a release build never measures
-// its store: to a request that asks for the capacity it answers NOT_MEASURED,
+// its store or its state filesystem: to a request that asks for the capacity it answers NOT_MEASURED,
 // with no sizes, and to any other request nothing, as before.
 func TestReleaseBuildMeasuresNoStoreCapacity(t *testing.T) {
 	h := newHost(t)
 	r, _ := h.run()
 	info, err := providerv1.NewProviderClient(r.conn()).GetHostInfo(callCtx(t),
-		&providerv1.GetHostInfoRequest{AnswerNonce: bytes.Repeat([]byte{7}, 16), StoreCapacityVersion: 1})
+		&providerv1.GetHostInfoRequest{AnswerNonce: bytes.Repeat([]byte{7}, 16), StoreCapacityVersion: hostidentity.StoreCapacityVersion})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,8 @@ func TestReleaseBuildMeasuresNoStoreCapacity(t *testing.T) {
 	}
 	c := a.GetStoreCapacity()
 	if c.GetLevel() != providerv1.StoreLevel_STORE_LEVEL_NOT_MEASURED || c.GetLiveBytes() != 0 || c.GetThresholdBytes() != 0 ||
-		c.GetRequestedVersion() != 1 {
+		c.GetRequestedVersion() != hostidentity.StoreCapacityVersion || c.GetStateDisk().GetTotalBytes() != 0 ||
+		c.GetStateDisk().GetLevel() != providerv1.StateDiskLevel_STATE_DISK_LEVEL_NOT_MEASURED {
 		t.Fatalf("a release build's answer carries a measured store capacity: %v", c)
 	}
 	plain, err := providerv1.NewProviderClient(r.conn()).GetHostInfo(callCtx(t),

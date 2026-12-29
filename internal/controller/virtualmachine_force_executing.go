@@ -22,6 +22,7 @@ import (
 	"slices"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -112,7 +113,9 @@ func (r *VirtualMachineReconciler) sayUnended(ctx context.Context, ia identityAt
 // attempt a has not ended: OperationStillExecuting, with when a force-delete
 // is honoured. The message is the same whether the host answered this
 // time or not, and changes only with its facts, so a missed answer neither
-// changes the time an operator reads nor writes a status.
+// changes the time an operator reads nor writes a status. When the host has
+// signed that it holds no record of a and refuses new operations (notTaken),
+// the message says so and does not offer to release the VM.
 func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infravirtrigaudiov1beta1.VirtualMachine,
 	a *infravirtrigaudiov1beta1.OperationAttempt, f *forceHold) {
 	in, h := f.facts(ctx, vm, a.Kind)
@@ -125,7 +128,12 @@ func (r *VirtualMachineReconciler) reportUnended(ctx context.Context, vm *infrav
 			msg += fmt.Sprintf(". Host %s is not Ready: %s", a.HostID, cause)
 		}
 	}
-	msg += forceBound(in).message(f.force)
+	bound := forceBound(in)
+	if cause := r.notTaken(a, in, h); cause != (refusalCause{}) && bound.never == "" {
+		msg += notTakenMessage(cause, bound, f.force)
+	} else {
+		msg += bound.message(f.force)
+	}
 	k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonOperationStillExecuting, msg, vm.Generation)
 	r.updateStatus(ctx, vm)
 }
@@ -145,6 +153,74 @@ func unendedMessage(a *infravirtrigaudiov1beta1.OperationAttempt) string {
 	}
 	return fmt.Sprintf("%s attempt %d was recorded at %s; whether it was sent is not recorded, and its host has not reported its end",
 		a.Kind, a.Attempt, at)
+}
+
+// notTaken is why a's host had not taken a when it last answered, and what
+// cures it, when the manager can say so from what the host signed: its last
+// answer about a holds no record of it, no
+// receipt of a is recorded, and the host refuses new operations by its last
+// verified answer (the Host's conditions) or signed that it does not retire a
+// because its store takes nothing now. It is empty otherwise: an unsigned
+// refusal of the delivery, or a Host condition alone, says nothing about a. A
+// Create is left out: a release loses no guest then. While no answer of the
+// host verifies it is empty too, because what it signed before may be over.
+//
+// It is for the Ready message only: when a VM is released does not depend on it.
+func (r *VirtualMachineReconciler) notTaken(a *infravirtrigaudiov1beta1.OperationAttempt, in forceFacts,
+	h *infravirtrigaudiov1beta1.Host) refusalCause {
+	if h == nil || !in.silentSince.IsZero() || a.Kind == infravirtrigaudiov1beta1.OperationAttemptKindCreate ||
+		a.Phase != infravirtrigaudiov1beta1.OperationAttemptPhaseSent || a.Receipt != nil {
+		return refusalCause{}
+	}
+	last := r.attemptAnswers.of(a.OpID)
+	if !last.noRecord && !mutationOff(guardNotTakenVerified) {
+		return refusalCause{}
+	}
+	const (
+		refuses = "it refuses new operations because "
+		of      = " (Host condition "
+	)
+	store := meta.FindStatusCondition(h.Status.Conditions, HostConditionAgentStorePressure)
+	disk := meta.FindStatusCondition(h.Status.Conditions, HostConditionAgentStateDiskPressure)
+	switch {
+	case store != nil && store.Reason == reasonStoreFull:
+		return refusalCause{why: refuses + "its operation store is above its size threshold" + of + HostConditionAgentStorePressure + ")",
+			cure: "Resolve the operations that are open on the host, then re-key the Host (" + storeRecoveryDoc + ")"}
+	case disk != nil && disk.Reason == reasonStateDiskLow:
+		return refusalCause{why: refuses + "the filesystem of its agent's state directory is low on free space" + of +
+			HostConditionAgentStateDiskPressure + ")", cure: "Free or add space on that filesystem (" + stateDiskDoc + ")"}
+	case stateDiskMeasurementFailed(disk):
+		return refusalCause{why: refuses + "it cannot measure the free space of its agent's state directory" + of +
+			HostConditionAgentStateDiskPressure + ")", cure: "Repair what the agent's log on the host names (" + stateDiskDoc + ")"}
+	case store != nil && store.Reason == reasonStoreCapacityNotMeasured, disk != nil && disk.Reason == reasonStateDiskNotMeasured:
+		// The agent takes nothing for another reason, such as a quarantine,
+		// which no cure below ends.
+		return refusalCause{}
+	case last.storeBusy:
+		return refusalCause{why: "its operation store takes nothing now (store_busy)", cure: "Look at the Host's conditions " +
+			HostConditionAgentStorePressure + " and " + HostConditionAgentStateDiskPressure + ", and at the agent's log on the host, for the cause"}
+	}
+	return refusalCause{}
+}
+
+// refusalCause is why a host takes no new operation, and what an operator does
+// about it; empty when neither is known.
+type refusalCause struct{ why, cure string }
+
+// notTakenMessage is the end of a Ready message about an attempt its host had
+// not taken (c: notTaken). It does not offer the annotations that release the
+// VirtualMachine: nothing at the host would delete the VM then. It speaks of
+// the host's last answer, because a delivery may still be on its way.
+func notTakenMessage(c refusalCause, bound forceTime, force bool) string {
+	orphan := infravirtrigaudiov1beta1.VirtualMachineOrphanOnDeleteAnnotation
+	msg := ". Its host had not taken it when it last answered: it signed that it holds no record of it, and " + c.why + ". " + c.cure +
+		"; the deletion goes on by itself once the host takes operations again"
+	if force {
+		return msg + bound.message(true) + ". Either release leaves the VM on its host, running if it runs now and managed by nobody; " +
+			"to keep it managed, remove " + forceDeleteAnnotation
+	}
+	return msg + fmt.Sprintf(". Do not set %s=true or %s=true: either releases the VirtualMachine and leaves the VM on its host, "+
+		"running if it runs now and managed by nobody", forceDeleteAnnotation, orphan)
 }
 
 // termState is what the manager's fencing term means for an attempt.

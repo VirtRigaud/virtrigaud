@@ -69,6 +69,23 @@ type fakeAgent struct {
 	floorState clockfloor.StateKind
 	cause      string
 	capacity   opstore.Capacity
+	disk       opstore.StateDiskState
+	// diskReads counts the measurements of the state filesystem.
+	diskReads int
+}
+
+// StateDisk reports the state filesystem a test set; none by default.
+func (f *fakeAgent) StateDisk() opstore.StateDiskState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.diskReads++
+	return f.disk
+}
+
+func (f *fakeAgent) setDisk(d opstore.StateDiskState) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.disk = d
 }
 
 // StoreCapacity reports the capacity a test set; not measured by default.
