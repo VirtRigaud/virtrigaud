@@ -27,7 +27,9 @@
 #    still there; none of them opts out of the default shutdown
 #    dependencies (DefaultDependencies=no keeps a unit from being stopped at
 #    the shutdown); the boot-start unit starts after the shutdown unit and the
-#    helper sockets.
+#    helper sockets. The shutdown unit also names the mounts that can hold
+#    the state directory, because local-fs.target orders nothing while it is
+#    inactive, and by After= only;
 #  - the host helper units (development builds only) deny the calls their
 #    capabilities make dangerous by name (open_by_handle_at first), keep
 #    journald's rate limit (never 0), and the vmm and fs roles are cut off
@@ -238,6 +240,18 @@ fi
 for want in local-fs.target remote-fs.target network.target; do
 	if ! lists "${shutdown_unit}" After "${want}"; then
 		problem "vrtg-vm-shutdown.service: not ordered After=${want}: the VMs could be stopped after it went away"
+	fi
+done
+# When local-fs.target is not active at the shutdown it orders nothing, so the
+# unit names the mounts that can hold the state directory itself.
+for want in var.mount var-lib.mount 'var-lib-virtrigaud\x2dagent.mount'; do
+	if ! value "${shutdown_unit}" After | tr ' ' '\n' | grep -qxF -e "${want}"; then
+		problem "vrtg-vm-shutdown.service: not ordered After=${want}: with local-fs.target inactive the state directory could be unmounted before the VMs are stopped"
+	fi
+done
+for key in RequiresMountsFor BindsTo; do
+	if [ -n "$(value "${shutdown_unit}" "${key}")" ]; then
+		problem "vrtg-vm-shutdown.service: ${key}= set: a mount that fails would stop this upheld unit and start it again without end"
 	fi
 done
 for key in After Before Requires Wants BindsTo PartOf; do

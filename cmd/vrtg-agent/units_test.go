@@ -26,6 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/projectbeskar/virtrigaud/internal/agent/hostsup/layout"
 )
 
 // unitDir holds the reference systemd units.
@@ -330,6 +332,16 @@ func TestShutdownUnitProperties(t *testing.T) {
 		if !slices.Contains(u.unitNames("Unit", "After"), want) {
 			t.Errorf("the shutdown unit is not ordered After=%s", want)
 		}
+	}
+	// local-fs.target orders nothing while it is inactive, so the unit names
+	// every mount that can hold the state directory itself, by ordering only.
+	for p := "/var/lib/virtrigaud-agent"; p != "/"; p = filepath.Dir(p) {
+		if want := layout.MountUnit(p); !slices.Contains(u.unitNames("Unit", "After"), want) {
+			t.Errorf("the shutdown unit is not ordered After=%s: the state directory could be unmounted before the VMs are stopped", want)
+		}
+	}
+	if v := u["Unit"]["RequiresMountsFor"]; len(v) != 0 {
+		t.Errorf("RequiresMountsFor=%v is set on the shutdown unit", v)
 	}
 }
 
