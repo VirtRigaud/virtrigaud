@@ -213,14 +213,20 @@ func rules(s Spec, ff, v4, v6 string) []rule {
 	case strict && len(s.IPv6) == 0:
 		// No IPv6 address is authorised: no IPv6 at all, link-local,
 		// neighbour discovery, router solicitation, duplicate address
-		// detection and multicast listener reports included. Link-local
-		// addresses are not bound to the NIC, so a Strict NIC that may
-		// send them could claim another's on its segment.
+		// detection and multicast listener reports included.
 		add("meta protocol ip6 drop", "ip6-other")
 	case strict:
-		add("icmpv6 type nd-neighbor-advert icmpv6 taddr != fe80::/10 icmpv6 taddr != @"+v6+" drop", "na-target")
+		// The one link-local address of the NIC is the one its MAC gives.
+		// A read-back compares the rules' comments, not their matches, so
+		// these comments differ from those of the helpers that accepted any
+		// link-local address ("na-target", "link-local"): a filter such a
+		// helper installed is not intact and is installed again. Give a
+		// rule another comment whenever its match changes.
+		ll := LinkLocal(s.MAC).String()
+		add("icmpv6 type nd-neighbor-advert icmpv6 taddr != "+ll+" icmpv6 taddr != @"+v6+" drop", "na-target-own")
+		add("ip6 saddr :: icmpv6 type nd-neighbor-solicit icmpv6 taddr != "+ll+" icmpv6 taddr != @"+v6+" drop", "dad-target-own")
 		add("ip6 saddr :: icmpv6 type { nd-neighbor-solicit, mld2-listener-report, mld-listener-report } accept", "dad-mld")
-		add("ip6 saddr fe80::/10 accept", "link-local")
+		add("ip6 saddr "+ll+" accept", "link-local-own")
 		add("ip6 saddr @"+v6+" accept", "ip6")
 		add("meta protocol ip6 drop", "ip6-other")
 	default:

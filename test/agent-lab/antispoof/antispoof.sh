@@ -238,7 +238,7 @@ check)
   rc=0
   # The entry is IPv4-only Strict: every IPv6 frame the earlier rules leave
   # (a global or link-local source, a neighbour advertisement) is dropped by
-  # ip6-other; na-target exists only on a NIC with an IPv6 address.
+  # ip6-other; na-target-own exists only on a NIC with an IPv6 address.
   for tag in mac arp-sha arp-spa tagged dhcp4-server ra-redirect ip4-other ip6-other frag-first other-ethertypes; do
     n=$(awk -v t="$tag" '$1 == t { print $2 }' "$OUT/attacker-counters.txt")
     if [ "${n:-0}" -gt 0 ]; then log "attack dropped by rule $tag ($n frames)"; else log "FAIL: rule $tag counted nothing"; rc=1; fi

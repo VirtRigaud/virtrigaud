@@ -418,6 +418,75 @@ func TestFilterDriftAndRestart(t *testing.T) {
 	}
 }
 
+// TestFilterUpgradeBindsLinkLocal: a helper that starts on a host where one
+// of an earlier version filtered a running dual-stack NIC (any link-local
+// address accepted) installs the current filter on it, with the same
+// allow-set, and the TAP stays up; when it cannot, the TAP is set down.
+func TestFilterUpgradeBindsLinkLocal(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		b, f, nft := filterBackend(t)
+		a := testAttachment(1)
+		name, _ := a.TapName()
+		if o := b.ensure(filteredEnsure(b, a)); o.status != pb.Status_OK {
+			t.Fatal(o.err)
+		}
+		if o := b.setState(filterUpReq(a, strictFilter(a))); o.status != pb.Status_OK {
+			t.Fatal(o.err)
+		}
+		own := netfilter.LinkLocal(a.MAC).String()
+		changed := 0
+		nft.nf.Mutate(func(ts map[string]*nfttest.Table) {
+			c := ts["netdev vrtg"].Chains[netfilter.ChainName(name)]
+			var rs []nfttest.Rule
+			for _, r := range c.Rules {
+				if strings.Contains(r.Text, own) {
+					changed++
+					if r.Comment == "dad-target-own" {
+						continue
+					}
+					r.Text = strings.Replace(r.Text, own, "fe80::/10", 1)
+					r.Comment = strings.TrimSuffix(r.Comment, "-own")
+				}
+				rs = append(rs, r)
+			}
+			c.Rules = rs
+		})
+		if changed != 3 {
+			t.Fatalf("changed %d rules, want 3", changed)
+		}
+		b2 := &netBackend{cfg: b.cfg, ops: f}
+		if fail {
+			b2.initFilters(&failInstall{fakeNft: nft, name: name})
+			if tapUp(f, name) {
+				t.Error("a TAP that keeps the earlier filter is still up")
+			}
+			continue
+		}
+		f.writes = nil
+		b2.initFilters(nft)
+		in := installed(t, nft, name)
+		if !in.Intact || !in.Spec.Active || len(in.Spec.IPv4) != 1 || len(in.Spec.IPv6) != 1 {
+			t.Errorf("the filter after the upgrade: %+v", in)
+		}
+		if !tapUp(f, name) || slices.Contains(f.writes, "down "+name) {
+			t.Errorf("the running TAP was set down (writes %v)", f.writes)
+		}
+	}
+}
+
+// failInstall is an nft that cannot change the filter of TAP name.
+type failInstall struct {
+	*fakeNft
+	name string
+}
+
+func (n *failInstall) run(script string, check bool) error {
+	if strings.Contains(script, netfilter.ChainName(n.name)+" ") {
+		return errors.New("nft: netlink error")
+	}
+	return n.fakeNft.run(script, check)
+}
+
 // TestFilterProbe: an nft that cannot load the filter expressions makes the
 // helper filter nothing (and say so).
 func TestFilterProbe(t *testing.T) {

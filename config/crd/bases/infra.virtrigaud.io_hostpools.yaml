@@ -167,7 +167,7 @@ spec:
                         which provides no isolation, nor on an entry of a segment (the same
                         physicalNetwork and segmentation) that holds an antiSpoof Strict entry
                         with ipv6 prefixes (that entry included) or entries of more than one
-                        antiSpoof mode: Strict does not bind IPv6 link-local addresses to the
+                        antiSpoof mode: an older host does not bind IPv6 link-local addresses to the
                         NIC and MACOnly binds no IP address, so the tenant boundary is the
                         segment (a selector stored before this rule existed grants no other
                         namespace).
@@ -378,10 +378,11 @@ spec:
                 - message: 'an entry on the same physicalNetwork and segmentation
                     as an antiSpoof Strict entry with ipv6 prefixes (that entry included),
                     or as an entry of another antiSpoof mode, may not be granted to
-                    other namespaces: Strict does not bind IPv6 link-local addresses
-                    to the NIC, and MACOnly binds no IP address, so a VM could claim
-                    another namespace''s addresses on the segment; remove consumerNamespaceSelector,
-                    or move one of the entries to another segment'
+                    other namespaces: an older host does not bind IPv6 link-local
+                    addresses to the NIC, and MACOnly binds no IP address, so a VM
+                    could claim another namespace''s addresses on the segment; remove
+                    consumerNamespaceSelector, or move one of the entries to another
+                    segment'
                   rule: self.all(x, !has(x.physicalNetwork) || !has(x.consumerNamespaceSelector)
                     || !self.exists(y, has(y.physicalNetwork) && y.physicalNetwork
                     == x.physicalNetwork && y.segmentation == x.segmentation && (y.antiSpoof

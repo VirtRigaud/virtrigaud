@@ -102,13 +102,15 @@ const (
 	// claimed IPv6 address: no IPv6 at all is sent (link-local, neighbour
 	// discovery, duplicate address detection and multicast listener reports
 	// included). IPv6, for a NIC with a claimed IPv6 address: only its claimed
-	// static addresses may be the source of IPv6 packets (apart from
-	// link-local fe80::/10 sources, and :: for duplicate address detection and
-	// multicast listener reports) and the target of neighbour advertisements
-	// outside fe80::/10. IPv6 link-local addresses are NOT bound to the NIC:
-	// any fe80::/10 source and any fe80::/10 neighbour-advertisement target
-	// passes, so such a VM can claim the link-local address of another VM or
-	// of the gateway on its segment. The tenant boundary is therefore the
+	// static addresses and the one link-local address its MAC gives (modified
+	// EUI-64) may be the source of IPv6 packets (apart from :: for duplicate
+	// address detection and multicast listener reports) and the target of
+	// neighbour advertisements and duplicate address detection. A guest that
+	// makes its link-local address another way (stable privacy or random)
+	// cannot use that address. A host whose net helper is of an earlier
+	// version still lets such a VM use any link-local address, another VM's
+	// or the gateway's included, and its report does not say so. The tenant
+	// boundary is therefore the
 	// layer 2 segment, not the entry: entries of a segment (the same
 	// physicalNetwork and segmentation) may be granted to other namespaces
 	// only when every entry of the segment is Strict without ipv6 prefixes
@@ -224,7 +226,7 @@ type PoolNetworkRef struct {
 	// which provides no isolation, nor on an entry of a segment (the same
 	// physicalNetwork and segmentation) that holds an antiSpoof Strict entry
 	// with ipv6 prefixes (that entry included) or entries of more than one
-	// antiSpoof mode: Strict does not bind IPv6 link-local addresses to the
+	// antiSpoof mode: an older host does not bind IPv6 link-local addresses to the
 	// NIC and MACOnly binds no IP address, so the tenant boundary is the
 	// segment (a selector stored before this rule existed grants no other
 	// namespace).
@@ -372,7 +374,7 @@ type HostPoolSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=128
 	// +kubebuilder:validation:XValidation:rule="self.filter(x, has(x.physicalNetwork)).all(x, self.filter(y, y.name == x.name).size() == 1)",message="catalogue entry names must be unique in spec.networks"
-	// +kubebuilder:validation:XValidation:rule="self.all(x, !has(x.physicalNetwork) || !has(x.consumerNamespaceSelector) || !self.exists(y, has(y.physicalNetwork) && y.physicalNetwork == x.physicalNetwork && y.segmentation == x.segmentation && (y.antiSpoof != x.antiSpoof || (y.antiSpoof == 'Strict' && has(y.ipv6) && has(y.ipv6.prefixes) && size(y.ipv6.prefixes) > 0))))",message="an entry on the same physicalNetwork and segmentation as an antiSpoof Strict entry with ipv6 prefixes (that entry included), or as an entry of another antiSpoof mode, may not be granted to other namespaces: Strict does not bind IPv6 link-local addresses to the NIC, and MACOnly binds no IP address, so a VM could claim another namespace's addresses on the segment; remove consumerNamespaceSelector, or move one of the entries to another segment"
+	// +kubebuilder:validation:XValidation:rule="self.all(x, !has(x.physicalNetwork) || !has(x.consumerNamespaceSelector) || !self.exists(y, has(y.physicalNetwork) && y.physicalNetwork == x.physicalNetwork && y.segmentation == x.segmentation && (y.antiSpoof != x.antiSpoof || (y.antiSpoof == 'Strict' && has(y.ipv6) && has(y.ipv6.prefixes) && size(y.ipv6.prefixes) > 0))))",message="an entry on the same physicalNetwork and segmentation as an antiSpoof Strict entry with ipv6 prefixes (that entry included), or as an entry of another antiSpoof mode, may not be granted to other namespaces: an older host does not bind IPv6 link-local addresses to the NIC, and MACOnly binds no IP address, so a VM could claim another namespace's addresses on the segment; remove consumerNamespaceSelector, or move one of the entries to another segment"
 	// +kubebuilder:validation:XValidation:rule="oldSelf.all(o, !has(o.physicalNetwork) || self.all(n, n.name != o.name || (has(n.physicalNetwork) && n.physicalNetwork == o.physicalNetwork && n.segmentation == o.segmentation && n.mtu == o.mtu && n.antiSpoof == o.antiSpoof)))",message="a catalogue entry's physicalNetwork, segmentation, mtu and antiSpoof are immutable; add a new entry and move VMs to it"
 	Networks []PoolNetworkRef `json:"networks,omitempty"`
 

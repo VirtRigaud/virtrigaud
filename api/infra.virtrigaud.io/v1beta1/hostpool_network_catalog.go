@@ -84,7 +84,7 @@ const (
 	// prefixes; the segment's entries may be shared.
 	SegmentSharable SegmentSharing = ""
 	// SegmentStrictIPv6: an entry of the segment is Strict with ipv6
-	// prefixes. Strict does not bind IPv6 link-local addresses to the NIC.
+	// prefixes. An older host does not bind IPv6 link-local addresses to the NIC.
 	SegmentStrictIPv6 SegmentSharing = "StrictIPv6"
 	// SegmentMixedModes: the segment holds entries of more than one
 	// antiSpoof mode. A NIC of a MACOnly (or None) entry is checked for no IP
@@ -137,7 +137,7 @@ func UnsharableSegment(networks []PoolNetworkRef, e *PoolNetworkRef) SegmentShar
 // entry of an unsharable segment (the CRD rule has the same message).
 const msgSegmentNotShared = "an entry on the same physicalNetwork and segmentation as an antiSpoof Strict entry " +
 	"with ipv6 prefixes (that entry included), or as an entry of another antiSpoof mode, may not be granted to " +
-	"other namespaces: Strict does not bind IPv6 link-local addresses to the NIC, and MACOnly binds no IP address, " +
+	"other namespaces: an older host does not bind IPv6 link-local addresses to the NIC, and MACOnly binds no IP address, " +
 	"so a VM could claim another namespace's addresses on the segment; remove consumerNamespaceSelector, or move " +
 	"one of the entries to another segment"
 

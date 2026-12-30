@@ -56,8 +56,8 @@ func TestRenderStrictWithoutIPv6(t *testing.T) {
 		t.Fatal(err)
 	}
 	rs := baseRules(s)
-	for _, no := range []string{"fe80::/10 counter accept", "ip6 saddr ::", "_v6 counter accept", "icmpv6 taddr",
-		`comment "link-local"`, `comment "dad-mld"`, `comment "na-target"`, `comment "ip6"`, "ip6-any"} {
+	for _, no := range []string{"fe80::11:22ff:fe33:4455", "ip6 saddr ::", "_v6 counter accept", "icmpv6 taddr",
+		`comment "link-local-own"`, `comment "dad-target-own"`, `comment "dad-mld"`, `comment "na-target-own"`, `comment "ip6"`, "ip6-any"} {
 		for _, r := range rs {
 			if strings.Contains(r, no) {
 				t.Errorf("IPv4-only Strict renders %q: %s", no, r)
@@ -80,13 +80,13 @@ func TestRenderStrictWithoutIPv6(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, keep := range []string{`ip6 saddr fe80::/10 counter accept comment "link-local"`, `comment "dad-mld"`, `comment "na-target"`} {
+	for _, keep := range []string{`counter accept comment "link-local-own"`, `comment "dad-target-own"`, `comment "dad-mld"`, `comment "na-target-own"`} {
 		if !strings.Contains(full, keep) {
 			t.Errorf("dual-stack Strict lost %q", keep)
 		}
 	}
 	// The check-mode probe still exercises the dual-stack rules.
-	if p := netfilter.Probe(); !strings.Contains(p, `comment "link-local"`) || !strings.Contains(p, `comment "na-target"`) {
+	if p := netfilter.Probe(); !strings.Contains(p, `comment "link-local-own"`) || !strings.Contains(p, `comment "dad-target-own"`) || !strings.Contains(p, `comment "na-target-own"`) {
 		t.Error("the probe no longer exercises the IPv6 rules of a dual-stack Strict filter")
 	}
 }

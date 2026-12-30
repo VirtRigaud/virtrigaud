@@ -136,7 +136,7 @@ type Grant struct {
 // a segment whose entries may not be shared (infrav1beta1.UnsharableSegment:
 // a Strict entry with IPv6 prefixes on it, or entries of more than one
 // antiSpoof mode) grants only the HostPool's own namespace, whatever
-// selector it carries: Strict does not bind IPv6 link-local addresses to the
+// selector it carries: an older host does not bind IPv6 link-local addresses to the
 // NIC and MACOnly binds no IP address, so a VM on such a segment could claim
 // an address of another namespace's VM or of the gateway (fail closed for a
 // selector stored before the HostPool admission rules refused it).
@@ -408,7 +408,7 @@ func Resolve(req Request) Decision {
 // placed VM keeps running (a refusal never stops a VM) and is not started
 // again on it.
 func refuseSegmentShared(e *infrav1beta1.PoolNetworkRef, n NIC, i int, placed bool, why infrav1beta1.SegmentSharing) Decision {
-	cause := "it is on a network segment that carries an antiSpoof Strict entry with IPv6 prefixes, and Strict does " +
+	cause := "it is on a network segment that carries an antiSpoof Strict entry with IPv6 prefixes, and an older host does " +
 		"not bind IPv6 link-local addresses to the NIC"
 	if why == infrav1beta1.SegmentMixedModes {
 		cause = "it is on a network segment that holds entries of more than one antiSpoof mode, and a MACOnly NIC is " +

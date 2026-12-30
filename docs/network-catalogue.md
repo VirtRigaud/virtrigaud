@@ -77,7 +77,7 @@ and removed; a descriptive item can become a catalogue entry.
 |------|-----------------------------------------------------|
 | `None` | Nothing. **It provides no isolation**, not even between VMs of one namespace: a VM can send frames with any source MAC or IP address and impersonate any other VM or host on the segment. Do not use it where isolation matters. Allowed only on an entry with no `consumerNamespaceSelector` (the Provider's namespace only), so it is never granted to tenants. |
 | `MACOnly` | The source MAC and the ARP sender MAC are the NIC's; drops DHCP and DHCPv6 server messages, router advertisements, redirects and router renumbering from the VM, VLAN-tagged frames, and every ethertype other than ARP, IPv4 and IPv6. **IPv4 and IPv6**: IP source addresses are not checked, so a VM can claim any IPv4 or IPv6 address on its segment, link-local included: on a segment shared between namespaces, `MACOnly` gives **no inter-tenant anti-spoofing protection**. See [What the host enforces](#what-the-host-enforces). |
-| `Strict` | `MACOnly` plus IP source addresses. **IPv4**: only the VM's claimed static addresses may be the source of IPv4 packets and the sender address of ARP messages (apart from a DHCPv4 discovery from `0.0.0.0` and an ARP probe). **IPv6, for a NIC with no claimed IPv6 address**: no IPv6 at all passes, link-local, neighbour discovery, router solicitation, duplicate address detection and multicast listener reports included. **IPv6, for a NIC with a claimed IPv6 address**: only its claimed static addresses may be the source of IPv6 packets and the target of neighbour advertisements, **except link-local ones**: any `fe80::/10` source and any `fe80::/10` neighbour-advertisement target passes (and `::` for duplicate address detection and multicast listener reports). Needs at least one `ipv4` or `ipv6` prefix. A VM with no static address cannot send IP traffic other than DHCPv4 discovery. |
+| `Strict` | `MACOnly` plus IP source addresses. **IPv4**: only the VM's claimed static addresses may be the source of IPv4 packets and the sender address of ARP messages (apart from a DHCPv4 discovery from `0.0.0.0` and an ARP probe). **IPv6, for a NIC with no claimed IPv6 address**: no IPv6 at all passes, link-local, neighbour discovery, router solicitation, duplicate address detection and multicast listener reports included. **IPv6, for a NIC with a claimed IPv6 address**: only its claimed static addresses and the **one link-local address its MAC gives** ([below](#the-link-local-address-of-a-strict-nic)) may be the source of IPv6 packets (apart from `::` for duplicate address detection and multicast listener reports) and the target of neighbour advertisements and duplicate address detection. Needs at least one `ipv4` or `ipv6` prefix. A VM with no static address cannot send IP traffic other than DHCPv4 discovery. |
 
 ### Sharing a segment between namespaces
 
@@ -92,7 +92,7 @@ impersonate depends on its own NIC's mode, not on its neighbours':
 |---|---|
 | `MACOnly` NIC | any IPv4 address (gratuitous ARP) and any IPv6 address, link-local included (neighbour advertisement): another VM's, whatever entry or mode it is on, or the gateway's |
 | `Strict` NIC with no claimed IPv6 address | nothing: IPv4 sources and ARP sender addresses are bound, and it sends no IPv6 |
-| `Strict` NIC with a claimed IPv6 address | no IPv4 or global IPv6 address of another NIC, but **any IPv6 link-local address** (link-local addresses are not bound to the NIC; binding them is planned) |
+| `Strict` NIC with a claimed IPv6 address | nothing, on a host whose net helper binds link-local addresses. A helper of v0.5.0-beta.1 or earlier lets it claim **any IPv6 link-local address**, and the manager cannot tell which one a host runs |
 
 So entries of a segment may be granted to other namespaces only when that
 protects them from each other. **Every entry of a segment is usable only by
@@ -185,25 +185,52 @@ of a NIC's filter is one `nft` transaction, applied whole or not at all.
 | IPv4 from an address outside the NIC's addresses (other than a DHCPv4 discovery from `0.0.0.0` to `255.255.255.255`) | passes | dropped |
 | Any IPv6, on a NIC with no claimed IPv6 address (link-local, neighbour discovery, router solicitation, duplicate address detection and multicast listener reports included) | passes | dropped |
 | IPv6 from a global address outside the NIC's addresses | passes | dropped |
-| IPv6 from a link-local address, or from `::` for duplicate address detection and multicast listener reports, on a NIC with a claimed IPv6 address | passes | passes |
-| An IPv6 neighbour advertisement for a target outside the NIC's addresses and outside `fe80::/10` | passes | dropped |
+| On a NIC with a claimed IPv6 address: IPv6 from the link-local address its MAC gives, or a multicast listener report from `::` | passes | passes |
+| On a NIC with a claimed IPv6 address: IPv6 from any other link-local address | passes | dropped |
+| On a NIC with a claimed IPv6 address: a neighbour advertisement, or duplicate address detection from `::`, for an address that is neither one of the NIC's addresses nor the link-local address its MAC gives | passes | dropped |
 | Any other ethertype (STP, LLDP, ...) | dropped | dropped |
 
-What it does **not** do:
+#### The link-local address of a `Strict` NIC
+
+A `Strict` NIC with a claimed IPv6 address may use exactly one link-local
+address: `fe80::/64` with the interface identifier that its MAC gives
+(modified EUI-64, RFC 4291). For the MAC `02:11:22:33:44:55` it is
+`fe80::11:22ff:fe33:4455`. Nothing configures it, and no field changes it.
+
+The guest must form its link-local address the same way. Many systems use a
+stable-privacy or random address instead. On a `Strict` NIC the host drops
+what such a guest sends from that address and its answers for it, so **the
+guest can lose IPv6, its global addresses included**. In the guest, set:
+
+| Guest | Setting |
+|---|---|
+| systemd-networkd | `IPv6LinkLocalAddressGenerationMode=eui64` in `[Network]` (the default, unless a stable secret is configured) |
+| NetworkManager | `ipv6.addr-gen-mode eui64` on the connection |
+| Linux without either | sysctl `net.ipv6.conf.<interface>.addr_gen_mode=0` |
+| Windows | `netsh interface ipv6 set global randomizeidentifiers=disabled` |
+
+The cloud-init network configuration the host gives the guest does not set
+this. To see on the host whether a guest is affected, compare the counters of
+the rules `ip6-other` and `na-target-own` in the NIC's chain (`nft list table
+netdev vrtg`): they grow while the guest tries.
+
+What the host's filter does **not** do:
 
 - It is not a firewall and isolates nothing between VMs of the same segment
   beyond these source checks: a VM can still send any traffic, from its own
   MAC and addresses, to any other VM or host on the segment. Isolation
   between segments is the VLAN's.
-- IPv6 link-local addresses are not bound to the NIC: a VM of a `MACOnly`
-  NIC, or of a `Strict` NIC with a claimed IPv6 address, can claim the
-  link-local address of another VM or of the gateway on its segment
-  (neighbour-discovery spoofing of link-local next hops), whatever entry
-  each is on. The neighbour-discovery link-layer address option is not
-  checked. This is why no entry of a segment that carries a `Strict` entry
-  with `ipv6` prefixes is shared between namespaces (see
-  [Sharing a segment between namespaces](#sharing-a-segment-between-namespaces));
-  binding link-local addresses is planned.
+- `MACOnly` binds no IP address: such a VM can claim the link-local address
+  of another VM or of the gateway on its segment (neighbour-discovery
+  spoofing of link-local next hops), whatever entry each is on. So can a VM
+  of a `Strict` NIC with a claimed IPv6 address on a host whose net helper is
+  of v0.5.0-beta.1 or earlier. A host's report does not say which helper it
+  runs, and the binding has not been tested between VMs on a host yet, so
+  still no entry of a segment that carries a `Strict` entry with `ipv6`
+  prefixes is shared between namespaces (see
+  [Sharing a segment between namespaces](#sharing-a-segment-between-namespaces)).
+- The neighbour-discovery link-layer address option is not checked in either
+  mode.
 - The allow-set is only what the manager signed (the claimed static
   addresses). Nothing is learned from observed traffic, DHCP leases are not
   authorised, and SLAAC or temporary IPv6 addresses do not pass `Strict`.
