@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `internal/agent/server/reads.go`: on a quarantined host, a `Describe` that cannot read the VM's network state is refused with the reason `QUARANTINED`, like one that cannot read the store. Before, the Provider and the manager counted it as a host that cannot be reached.
 
 ### Changed
-- `docs/per-host-agent-development.md`: the guide to recover a quarantined host was run a second time. It now says where a VM's disk is and to note the UIDs before the objects are deleted, how to delete them without waiting, how to read the request URIs, and that the hand-off directory is made before it is used.
+- `docs/per-host-agent-development.md`: the guide to recover a quarantined host was run a second time. It now says where a VM's disk is, how to list the UIDs of the host's VMs in all namespaces before the objects are deleted, how to delete them without waiting, and how to read the request URIs. It also says to wait for the pending enrolment before the agent is stopped, since a `reenrol` request is not carried out afterwards, and to make the hand-off directory before it is used.
 
 ### Why
 Both faults were seen when the recovery was run again on a nested test host.

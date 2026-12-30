@@ -144,8 +144,8 @@ func TestProviderFailureDetail(t *testing.T) {
 }
 
 // TestProviderFailureDetail_Quarantined: a question that a quarantined host
-// answered Unavailable is shown as the host's answer, and is still handled as
-// a call without an outcome (a snapshot revert is sent again after it).
+// answered Unavailable is shown as the host's answer, and is still classified
+// as a call without an outcome.
 func TestProviderFailureDetail_Quarantined(t *testing.T) {
 	answer := func(domain string) error {
 		st, err := status.New(codes.Unavailable, "the host's operation store cannot be read").WithDetails(

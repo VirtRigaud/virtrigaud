@@ -53,7 +53,7 @@ const providerNotReachedDetail = "the provider could not be reached or did not a
 // operation store is quarantined (QUARANTINED, which then travels as
 // Unavailable).
 const hostQuarantinedDetail = "the VM's host answered, but its operation store is quarantined, so it can say nothing about the VM " +
-	"(the Host's conditions have the reason)"
+	"(the Host's conditions show the quarantine, the agent's log and status on the host the reason)"
 
 // providerFailureDetail renders a failed provider call's err for a
 // VirtualMachine condition: providerNotReachedDetail when the provider was

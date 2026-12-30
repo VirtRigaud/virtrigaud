@@ -1985,12 +1985,13 @@ host. Do not back up the host key.
    plain `cp`, which does not keep the access entries of the old VMs' users: a new VM
    may get the same user id. A VM's root disk is
    `<pool>/vms/<vm-uid>/<binding>/disk.raw`. The UIDs are gone after step 5, so note
-   them now:
+   them now. The VMs of a host can be in several namespaces:
 
    ```sh
-   kubectl -n <ns> get virtualmachines.infra.virtrigaud.io \
-       -o custom-columns=NAME:.metadata.name,UID:.metadata.uid
+   kubectl get virtualmachines.infra.virtrigaud.io -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid,HOST:.status.placement.host,PENDING:.status.placement.pendingHost
    ```
+
+   Only the rows that name this host, under `HOST` or `PENDING`, are its VMs.
 5. **Delete the VirtualMachine objects of this host, before the re-key.** Note
    their addresses first: they stay reserved. Set
    `virtrigaud.io/force-delete=true` on each and delete it, with `--wait=false`:
@@ -2012,6 +2013,19 @@ host. Do not back up the host key.
       from the store: [Damaged pages](#damaged-pages)) cannot complete it either: open
       the window with `vrtg host rekey`, which works in both modes. Such a host counts
       as silent, so step 5 takes longer.
+
+      **Wait until the Host shows `status.agent.pendingEnrolmentID` before you stop the
+      agent.** Then make a hand-off directory for the files of this re-key. Do not use
+      the state directory, and use one that a reboot keeps: a directory in `/run` is gone
+      after a reboot, and the Host stops publishing the request URIs once the re-key is
+      complete. As root on the host:
+      `install -d -m 0755 -o root -g root /var/lib/vrtg-enrol`. This prints the request
+      URIs, one per line; save them there as `request-uris`:
+
+      ```sh
+      kubectl -n <ns> get hosts.infra.virtrigaud.io <host> \
+          -o jsonpath='{range .status.agent.requestURIs[*]}{@}{"\n"}{end}'
+      ```
    2. Stop the agent: `systemctl stop vrtg-agent`. Do not start it before step 8.
       If the host reboots meanwhile, stop it again. `systemctl is-active vrtg-agent`
       must not say `active` or `activating`: an agent that still waits for the signer
@@ -2022,17 +2036,6 @@ host. Do not back up the host key.
       [Re-keying an enrolled Host](host-agent-enrolment.md#re-keying-an-enrolled-host).
       The old `host.key` must be removed first. A host with a
       [host answer key](#host-answer-signer-development-builds) must bind one again.
-      Use one hand-off directory for the files, not the state directory, and one that a
-      reboot keeps: a directory in `/run` is gone after a reboot, and the Host stops
-      publishing the request URIs once the re-key is complete. As root:
-      `install -d -m 0755 -o root -g root /var/lib/vrtg-enrol`. Once the Host shows
-      `status.agent.pendingEnrolmentID`, this prints the request URIs, one per line; save
-      them there as `request-uris`:
-
-      ```sh
-      kubectl -n <ns> get hosts.infra.virtrigaud.io <host> \
-          -o jsonpath='{range .status.agent.requestURIs[*]}{@}{"\n"}{end}'
-      ```
    4. Put the request, the certificate and the request URIs in the hand-off
       directory, as `host.csr`, `host-cert.pem` and `request-uris`. Make the certificate
       readable for the agent's user:
