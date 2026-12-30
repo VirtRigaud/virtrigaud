@@ -5,6 +5,27 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-28 21:56] - A quarantined host keeps its reason after a full disk, and is reported at once (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/agent/journal/store.go`, `internal/agent/journal/offline.go`: an empty `quarantine` file, which a full disk leaves behind, no longer turns the reason into `journal_corrupt`. The store stays quarantined. The reason comes from the anchor log, the store's own record or the start-up checks, and is then recorded. Without any of them the host shows `io_error`; that is not recorded, and nothing is written into the store file. The empty file is made durable, as far as the disk allows. A `quarantine` file that the disk fails to read is treated the same: before, one such start could write a record into a rolled-back store.
+- `internal/agent/setaside/run_linux.go`: `vrtg-agent store set-aside` also says that the store may be a restored copy when no reason was recorded.
+- `internal/agent/server/reads.go`: while the operation store is quarantined, `Describe` and `TaskStatus` that cannot read it are still refused `Unavailable`, now with the reason `QUARANTINED`. Before, the Provider counted these answers as a host that cannot be reached: after five of them its breaker also held back the host's signed answer, and the Host showed `ProviderUnavailable` for more than a minute instead of the quarantine. The manager counted them toward its breaker for the whole Provider, so one such host could also hold back calls for the others.
+
+### Changed
+- `docs/per-host-agent-development.md`, `docs/clustered-agent-provider-development.md`: a quarantine after a full disk normally survives a restart; what the refusal of a question says.
+- `docs/per-host-agent-development.md`: the guide to recover a quarantined host was run once as a whole on a test host, and is corrected. The certificate must be made readable for the agent's user (without that, setting the store aside failed), the hand-off directory must outlast a reboot, lost hand-off files can be made again, and the reasons an agent refuses to start with are the right ones.
+
+### Why
+Found when a host's state disk was really filled: the wrong reason stayed for good, and the quarantine reached the Host's status late.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 16:50] - An agent that starts on a store file with damaged pages quarantines the host instead of crashing (development builds)
 **Author:** @wrkode (William Rizzo)
 

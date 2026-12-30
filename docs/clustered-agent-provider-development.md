@@ -623,8 +623,9 @@ failure counts only when the agent could not be reached: no answer
 connection dropped, the Provider's own call deadline, an agent that went
 silent on an open connection), unless the caller gave up;
 or an answer of `Unavailable` without a reason of the agent contract. An
-answer with such a reason (`UNATTESTED`, `VM_BUSY`, `UNKNOWN_TO_AGENT`, the
-grant refusals and the other reasons in `contracts.PartAReasons`) and every
+answer with such a reason (`UNATTESTED`, `VM_BUSY`, `UNKNOWN_TO_AGENT`,
+`QUARANTINED` from a host whose operation store is lost, the grant refusals
+and the other reasons in `contracts.PartAReasons`) and every
 other answer never count. An agent's answer to an owner-filtered `ListVMs`
 never counts, whatever it is (see [Owner-filtered ListVMs](#owner-filtered-listvms)).
 An open breaker answers `HOST_UNAVAILABLE` (cause

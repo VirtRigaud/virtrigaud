@@ -302,6 +302,41 @@ func TestHelloVersionWindow(t *testing.T) {
 	})
 }
 
+// TestQuarantinedHostKeepsAnswering: a host whose operation store is lost
+// refuses every question about a VM. However many it refuses,
+// its breaker stays closed and its answer about itself reaches the caller. The
+// same refusal without the reason opens the breaker.
+func TestQuarantinedHostKeepsAnswering(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"with the reason": agentRefusal(codes.Unavailable, contracts.QuarantinedReason, ""),
+		"without":         status.Error(codes.Unavailable, "the host's operation store cannot be read"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPKI(t)
+			a := newFakeAgent(t, p, "host-a", fakeAgentOptions{})
+			a.setRespond(func(method string, raw []byte) (proto.Message, error) {
+				if method == providerv1.Provider_Describe_FullMethodName {
+					return nil, refusal
+				}
+				return defaultRespond(method, raw)
+			})
+			client := providerv1.NewProviderClient(served(t, newProvider(t, p, Options{}, a)))
+			for range 2 * DefaultBreakerThreshold {
+				_, err := client.Describe(ctx(t), &providerv1.DescribeRequest{TargetHostId: "host-a"})
+				require.Equal(t, codes.Unavailable, status.Code(err))
+			}
+			_, err := client.GetHostInfo(ctx(t), &providerv1.GetHostInfoRequest{HostId: "host-a"})
+			if name == "without" {
+				requireHostUnavailable(t, err, CauseBreakerOpen)
+				return
+			}
+			require.NoError(t, err)
+			_, err = client.Describe(ctx(t), &providerv1.DescribeRequest{TargetHostId: "host-a"})
+			assert.True(t, contracts.HasErrorInfoReason(err, contracts.QuarantinedReason), "relayed unchanged: %v", err)
+		})
+	}
+}
+
 // TestOneHostDownOthersUnaffected: a host whose agent is down is
 // unavailable, host-scoped, and its breaker opens without touching another
 // host's; answers with an agent-contract reason never open a breaker.

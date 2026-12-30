@@ -34,6 +34,7 @@ import (
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
+	"github.com/projectbeskar/virtrigaud/internal/providers/contracts"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
@@ -178,24 +179,35 @@ func TestLostStoreIsReportedByARunningAgent(t *testing.T) {
 	if code, reason := r.create(); code != codes.FailedPrecondition.String() || reason != opstore.ReasonQuarantined {
 		t.Fatalf("Create = %s %s", code, reason)
 	}
-	// Nothing is said about an operation or a VM: the store cannot be read. A
-	// release build runs no operation and answers neither question at all.
-	unread := codes.Unimplemented
+	// Nothing is said about an operation or a VM: the store cannot be read. The
+	// refusal names the quarantine, so that no breaker takes the host for one
+	// that cannot be reached. A release build runs no operation and answers
+	// neither question at all.
+	unread, breakerExempt := codes.Unimplemented, false
 	if config.DevBuild {
-		unread = codes.Unavailable
+		unread, breakerExempt = codes.Unavailable, true
+	}
+	wantUnread := func(call string, err error) {
+		t.Helper()
+		if status.Code(err) != unread || contracts.HasErrorInfoReason(err, contracts.QuarantinedReason) != breakerExempt ||
+			contracts.HasPartAReason(err) != breakerExempt {
+			t.Fatalf("%s: %v (%v)", call, err, status.Convert(err).Details())
+		}
 	}
 	pc := providerv1.NewProviderClient(r.conn())
 	id := bytes.Repeat([]byte{3}, 16)
 	ts, err := pc.TaskStatus(callCtx(t), &providerv1.TaskStatusRequest{AnswerNonce: id, OpId: id, OpEnrolmentId: h.pki.Record.EnrolmentID,
 		TargetHostId: trusttest.HostName})
-	if ts != nil || status.Code(err) != unread || len(status.Convert(err).Details()) != 0 {
-		t.Fatalf("TaskStatus = %v, %v", ts, err)
+	if ts != nil {
+		t.Fatalf("TaskStatus = %v", ts)
 	}
+	wantUnread("TaskStatus", err)
 	d, err := pc.Describe(callCtx(t), &providerv1.DescribeRequest{AnswerNonce: id, BindingId: id, TargetHostId: trusttest.HostName,
 		Owner: &providerv1.ObjectIdentity{Uid: "7d1e0000-0000-4000-8000-00000000000a"}})
-	if d != nil || status.Code(err) != unread || len(status.Convert(err).Details()) != 0 {
-		t.Fatalf("Describe = %v, %v", d, err)
+	if d != nil {
+		t.Fatalf("Describe = %v", d)
 	}
+	wantUnread("Describe", err)
 
 	if err := r.stop(); err != nil {
 		t.Fatal(err)

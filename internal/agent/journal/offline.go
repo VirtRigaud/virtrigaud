@@ -71,6 +71,10 @@ type OfflineState struct {
 	// rule Open applies; Reason is its reason.
 	Quarantined bool
 	Reason      LostReason
+	// ReasonUnrecorded is set when the quarantine file is empty, or cannot
+	// be read, and no other record names the reason: Reason is then a stand-in, and the store may be
+	// lost for any reason.
+	ReasonUnrecorded bool
 	// Marker is the store marker's binding, when MarkerRead.
 	Marker     MarkerBinding
 	MarkerRead bool
@@ -125,7 +129,8 @@ func Inspect(fsys FS, dir string, fn func(tx *Tx) error) (OfflineState, error) {
 			return out, fmt.Errorf("inspect the store: %w", err)
 		}
 	}
-	if r, ok := s.readQuarantineFile(); ok {
+	r, fileThere, _ := s.readQuarantineFile()
+	if fileThere && r != "" {
 		out.Quarantined, out.Reason = true, r
 	}
 	if exists[AnchorFile] {
@@ -138,6 +143,12 @@ func Inspect(fsys FS, dir string, fn func(tx *Tx) error) (OfflineState, error) {
 		if r, ok := s.scanAnchorQuarantine(raw); ok && !out.Quarantined {
 			out.Quarantined, out.Reason = true, r
 		}
+	}
+	// The marker file is empty or unreadable and the anchor log names no reason, as
+	// applyUnnamedQuarantine.
+	unnamed := fileThere && !out.Quarantined
+	if unnamed {
+		out.Quarantined, out.Reason, out.ReasonUnrecorded = true, LostIOError, true
 	}
 	if exists[MarkerFile] {
 		err := s.readMarker()
@@ -157,8 +168,8 @@ func Inspect(fsys FS, dir string, fn func(tx *Tx) error) (OfflineState, error) {
 	if errors.Is(out.StoreErr, ErrUnreadable) {
 		out.Unreadable = out.StoreErr
 	}
-	if q != nil && !out.Quarantined {
-		out.Quarantined, out.Reason = true, *q
+	if q != nil && (!out.Quarantined || unnamed) {
+		out.Quarantined, out.Reason, out.ReasonUnrecorded = true, *q, false
 	}
 	return out, nil
 }
