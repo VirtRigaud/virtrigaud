@@ -51,7 +51,7 @@ spec:
         reserved:
           - 10.120.0.1
           - 10.120.0.240/28
-      # No ipv6 here: Strict does not bind IPv6 link-local addresses to the
+      # No ipv6 here: an older host does not bind IPv6 link-local addresses to the
       # NIC, so no entry on a segment that carries a Strict entry with ipv6
       # prefixes may be granted to other namespaces (see infra-v130 below).
       # The VMs of this IPv4-only Strict entry send no IPv6 at all. It is

@@ -102,6 +102,18 @@ patches:
       failurePolicy: Fail
 ```
 
+## After v0.5.0-beta.1: IPv6 link-local addresses on `Strict` networks
+
+Development builds only. Release builds are not affected.
+
+| Change | Who is affected | What to do |
+|--------|-----------------|------------|
+| **A `Strict` NIC with a claimed IPv6 address may use only the link-local address its MAC gives.** Before, any link-local address passed. | Cloud Hypervisor VMs with an IPv6 address on a `Strict` catalogue entry whose guest makes its link-local address another way (stable privacy or random, as NetworkManager often does). They can lose IPv6. | **Before** you upgrade the host package, set the guests to EUI-64 link-local addresses: see [the settings](network-catalogue.md#the-link-local-address-of-a-strict-nic). |
+
+The new net helper changes the filters of running VMs when it starts, without
+a VM restart. Restart `vrtg-helper-net.service` after you install it: until
+then the old helper keeps the old filters. Which namespaces may share a segment does not change.
+
 ## Upgrading from v0.4.3 to v0.5.0-beta.1
 
 v0.5.0-beta.1 is a **prerelease** (see the

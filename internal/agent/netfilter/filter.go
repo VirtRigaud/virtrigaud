@@ -42,10 +42,14 @@ limitations under the License.
 //     discovery (0.0.0.0:68 to 255.255.255.255:67); every other IPv4 is
 //     dropped;
 //   - IPv6, when at least one IPv6 address is authorised: a source address
-//     in the authorised set, a link-local source (fe80::/10, not bound to
-//     the NIC), the unspecified source for duplicate address detection and
-//     multicast listener reports; a neighbour advertisement's target must
-//     be link-local or in the authorised set; every other IPv6 is dropped;
+//     in the authorised set, the NIC's own link-local address (LinkLocal:
+//     the one its MAC gives), the unspecified source for duplicate address
+//     detection and multicast listener reports; the target of a neighbour
+//     advertisement, and of duplicate address detection, must be that
+//     link-local address or in the authorised set, and neighbour discovery
+//     is never fragmented; every other IPv6 is dropped, a link-local
+//     address the guest made another way (a stable privacy or random one)
+//     included;
 //   - IPv6, when no IPv6 address is authorised: nothing. Every IPv6 frame
 //     is dropped, link-local, neighbour discovery, router solicitation,
 //     duplicate address detection and multicast listener reports included,
@@ -55,12 +59,12 @@ limitations under the License.
 // What it does not do: it is no stateful firewall and isolates nothing
 // between guests of the same segment beyond these source checks (a guest
 // may still send any traffic from its own addresses to any other guest);
-// it does not bind IPv6 link-local addresses (a guest of a Strict NIC with
-// an IPv6 address, or of a MACOnly NIC, can claim a link-local address
-// another guest or the gateway on its segment uses, which is why the
-// manager never shares a segment that carries a Strict catalogue entry with
-// IPv6 prefixes between namespaces); and it learns nothing from
-// observed traffic: the authorised set is the one the manager signed.
+// MACOnly binds no IP address, link-local included; and it learns nothing
+// from observed traffic: the authorised set is the one the manager signed.
+// The manager still never shares a segment that carries a Strict catalogue
+// entry with IPv6 prefixes between namespaces: a helper of an earlier
+// version accepts any link-local address, and the network report does not
+// tell the two apart.
 //
 // An inactive Spec (Active false) drops everything: an endpoint is filtered
 // deny-all before it ever forwards, and goes back to deny-all when its VM
@@ -124,7 +128,8 @@ const (
 	// CapabilityIPv4: IPv4 source and ARP sender address enforcement.
 	CapabilityIPv4 = "antispoof-ipv4"
 	// CapabilityIPv6: IPv6 source and neighbour advertisement target
-	// enforcement.
+	// enforcement. A helper that accepted any link-local address reported
+	// it too: it does not prove that link-local addresses are bound.
 	CapabilityIPv6 = "antispoof-ipv6"
 )
 
@@ -192,6 +197,19 @@ func guestMAC(m net.HardwareAddr) bool {
 	const multicastBit, localBit, hostSide = 0x01, 0x02, 0xfe
 	return len(m) == macLen && m[0]&multicastBit == 0 && m[0]&localBit != 0 && m[0] != hostSide &&
 		!slices.Equal([]byte(m), make([]byte, macLen))
+}
+
+// LinkLocal is the IPv6 link-local address of a NIC with MAC m: fe80::/64
+// with the modified EUI-64 interface identifier of m (RFC 4291, appendix A).
+// It is the only link-local address a Strict filter lets the NIC use. m is
+// a guest MAC (6 bytes); another length gives the zero Addr.
+func LinkLocal(m net.HardwareAddr) netip.Addr {
+	const localBit = 0x02
+	if len(m) != macLen {
+		return netip.Addr{}
+	}
+	return netip.AddrFrom16([16]byte{0: 0xfe, 1: 0x80,
+		8: m[0] ^ localBit, 9: m[1], 10: m[2], 11: 0xff, 12: 0xfe, 13: m[3], 14: m[4], 15: m[5]})
 }
 
 // checkAddrs checks one family's addresses. The error names an index only.

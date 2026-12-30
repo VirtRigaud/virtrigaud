@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-30 13:25] - `Strict` anti-spoofing binds the IPv6 link-local address to the NIC (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Security
+- `internal/agent/netfilter`: a `Strict` NIC with a claimed IPv6 address may now use only one link-local address, the one its MAC gives (modified EUI-64), as a source and as the target of a neighbour advertisement. Before, any link-local address passed, so a VM could claim the link-local address of another VM or of the gateway on its segment. Duplicate address detection for an address that is not the NIC's is dropped too, since it can keep another VM from using its address, and so is fragmented neighbour discovery, whose target the filter cannot read.
+- `internal/agent/netfilter/nft.go`: the changed rules have new names, so the net helper sees a filter of an earlier version as out of date and installs the current one when it starts, also for running VMs.
+
+### Changed
+- `api/infra.virtrigaud.io/v1beta1`, `internal/netcatalog`, `internal/k8s/conditions.go`: descriptions and messages now say that older hosts do not bind link-local addresses. A segment that carries a `Strict` entry with `ipv6` prefixes is still never shared between namespaces.
+- `docs/network-catalogue.md`, `docs/upgrading.md`: the binding, the guest settings it needs, and what to do before an upgrade.
+
+### Why
+IPv4 addresses and global IPv6 addresses were bound to the NIC, but link-local ones were not, which left neighbour discovery open to spoofing. A guest that makes its link-local address another way (stable privacy or random) can lose IPv6 on a `Strict` network until it is set to EUI-64.
+
+### Impact
+- [x] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-30 09:32] - Tests that open operation stores written by v0.5.0-beta.1
 **Author:** @wrkode (William Rizzo)
 
