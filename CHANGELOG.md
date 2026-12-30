@@ -5,6 +5,26 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-30 13:49] - A held or withdrawn resize no longer freezes a VM's conditions
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_reconfigure_result.go`, `internal/controller/virtualmachine_resize_gate.go`, `internal/controller/virtualmachine_controller.go`: while a resize is held or refused, the `Ready` and `Provisioning` conditions of the VM are kept up to date. Before, they stayed as they were, for example "PowerOff attempt 6 is in flight" long after the power-off had succeeded.
+- `internal/controller/virtualmachine_reconfigure_result.go`, `internal/controller/virtualmachine_resize_withdrawn.go`: a resize that was held because the Provider does not report `supportsHonestReconfigure`, and for which nothing was ever sent, ends when it is taken back (`Reconfiguring=False/ResizeWithdrawn`). Before, the hold stayed for good. A `Reconfigure` that was sent and has no confirmed result is still kept and sent again.
+- `internal/controller/virtualmachine_reconfigure_result.go`: the message of a held resize on a Cloud Hypervisor Provider (development builds only) says that resizing is not supported. Before, it said to upgrade the Provider image, which does not help.
+
+### Changed
+- `docs/reconfigure-results.md`, `docs/clustered-provider-inventory.md`: when a held resize ends once it is taken back.
+
+### Why
+A VM on a test host still showed an operation in flight minutes after it had ended, because a resize had been asked for and taken back.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-30 13:25] - `Strict` anti-spoofing binds the IPv6 link-local address to the NIC (development builds)
 **Author:** @wrkode (William Rizzo)
 

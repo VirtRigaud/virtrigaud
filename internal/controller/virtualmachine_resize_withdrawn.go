@@ -182,10 +182,11 @@ func withdrawnRefusalReason(reason string) bool {
 // The caller has established that vm is routed, needs no reconfigure and has
 // none due or waiting. It acts only when no resize reservation is stored, no
 // reconfigure task is outstanding, a size is recorded, and the condition is
-// False with a refusal reason (withdrawnRefusalReason): nothing was sent for
+// False with a refusal reason (withdrawnRefusalReason) or the capability hold
+// of a resize that was never sent (heldResizeNeverSent): nothing was sent for
 // the withdrawn resize, so nothing is retried. Any other condition — an unresolved outcome
 // (ProviderError, ResizePendingPowerOff, RestartRequired,
-// ProviderLacksHonestReconfigure, ResizeReserved, ResizeConfirmAsync), any
+// any other ProviderLacksHonestReconfigure, ResizeReserved, ResizeConfirmAsync), any
 // Reconfiguring=True, a success — is left exactly as it is. No provider call,
 // reservation or capacity assumption is made; the change is persisted with
 // the reconcile's status write.
@@ -198,7 +199,8 @@ func (r *VirtualMachineReconciler) retireWithdrawnRefusal(ctx context.Context, v
 		return
 	}
 	cond := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReconfiguring)
-	if cond == nil || cond.Status != metav1.ConditionFalse || !withdrawnRefusalReason(cond.Reason) {
+	if cond == nil || cond.Status != metav1.ConditionFalse ||
+		(!withdrawnRefusalReason(cond.Reason) && !heldResizeNeverSent(cond)) {
 		return
 	}
 	prev := cond.Reason

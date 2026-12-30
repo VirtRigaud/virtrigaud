@@ -270,6 +270,7 @@ func (r *VirtualMachineReconciler) deferClusteredShrink(
 	log.FromContext(ctx).Info("Deferring a clustered shrink until the VM is powered off",
 		"cpu", desired.CPU, "memoryMiB", desired.MemoryMiB, "currentCPU", current.CPU, "currentMemoryMiB", current.MemoryMiB)
 	setResizeRefused(vm, k8s.ReasonShrinkPendingPowerOff, msg)
+	settleReachedPowerState(vm)
 	r.updatePlacementStatus(ctx, vm)
 	return ctrl.Result{RequeueAfter: retryAfter}, true
 }
@@ -483,6 +484,7 @@ func (r *VirtualMachineReconciler) refuseResize(
 ) ctrl.Result {
 	log.FromContext(ctx).Info("Not applying the resize: "+msg, "reason", reason)
 	setResizeRefused(vm, reason, msg)
+	settleReachedPowerState(vm)
 	metrics.RecordError(errReasonPlacement, metrics.ComponentManager)
 	r.updatePlacementStatus(ctx, vm)
 	return ctrl.Result{RequeueAfter: retryAfter}

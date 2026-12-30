@@ -1246,12 +1246,14 @@ confirmation: **upgrade the clustered Providers before the manager**.
 A refusal of a resize that reserved nothing (no `resizeReservation` stored:
 `InsufficientHostCapacity`, `PlacementError`, `ShrinkPendingPowerOff`,
 `InheritedAdmissionOverCapacity` or `ValidationError`) needs no confirmation:
-nothing was sent. Once the resize is withdrawn, the next reconcile replaces it
-with `Reconfiguring=False`, reason `ResizeWithdrawn` ("the resize was
-withdrawn: ... nothing is retried"), without a provider call, a
+nothing was sent. The same holds for `ProviderLacksHonestReconfigure` when its
+message ends with "Nothing was sent to the provider for this resize". Once the
+resize is withdrawn, the next reconcile replaces it with `Reconfiguring=False`,
+reason `ResizeWithdrawn` ("the resize was withdrawn: ... nothing is retried"),
+without a provider call, a
 reservation or a capacity assumption; the VM's phase and `Ready` do not
 change. An unresolved outcome (`ProviderError`, `ResizePendingPowerOff`,
-`RestartRequired`, `ProviderLacksHonestReconfigure`, `ResizeReserved`,
+`RestartRequired`, any other `ProviderLacksHonestReconfigure`, `ResizeReserved`,
 `ResizeConfirmAsync`, any `Reconfiguring=True`) is never replaced this way.
 
 After a restart, a VM whose reservation covers its requested size has its

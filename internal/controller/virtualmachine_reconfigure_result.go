@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -156,13 +157,79 @@ func (r *VirtualMachineReconciler) holdResizeWithoutHonestReconfigure(
 			"provider", providerCR.Name)
 		return ctrl.Result{}, false
 	}
-	msg := fmt.Sprintf("the VM is not resized: its Provider %s does not report supportsHonestReconfigure (an older provider image), "+
-		"so a Reconfigure could report a change applied that was not, and the host's committed capacity would count a size the VM "+
-		"does not have. Upgrade the provider image; the VM keeps its current size until then", providerCR.Name)
+	msg := resizeHeldMessage(providerCR)
+	if resizeNeverSent(vm) {
+		msg += resizeNothingSentSentence
+	}
 	logger.Info("Holding a clustered resize: the Provider does not report the honest Reconfigure result", "provider", providerCR.Name)
 	setResizeRefused(vm, k8s.ReasonProviderLacksHonestReconfigure, msg)
+	settleReachedPowerState(vm)
 	r.updatePlacementStatus(ctx, vm)
 	return ctrl.Result{RequeueAfter: placementConfigRetryInterval}, true
+}
+
+// resizeNothingSentSentence ends the ProviderLacksHonestReconfigure message of
+// a held resize for which nothing was ever sent (resizeNeverSent). The same
+// reason also covers a Reconfigure whose outcome is unresolved — an unmarked
+// answer, or an earlier outcome the hold replaced — which must be sent again;
+// this sentence is what tells the two apart (heldResizeNeverSent). A condition
+// without it, such as one an earlier release wrote, counts as unresolved.
+const resizeNothingSentSentence = ". Nothing was sent to the provider for this resize"
+
+// resizeHeldMessage says why a resize of a VM on the clustered Provider
+// providerCR is held. A Cloud Hypervisor Provider does not resize VMs yet, so
+// no newer image is suggested for it; every other clustered Provider that does
+// not report the capability runs an image from before it existed.
+func resizeHeldMessage(providerCR *infravirtrigaudiov1beta1.Provider) string {
+	if providerCR.Spec.Type == infravirtrigaudiov1beta1.ProviderTypeCloudHypervisor {
+		return fmt.Sprintf("the VM is not resized: its Provider %s runs Cloud Hypervisor, for which this release does not support "+
+			"resizing a VM (it does not report supportsHonestReconfigure). The VM keeps its current size; to end this, set the "+
+			"requested CPU and memory back to it", providerCR.Name)
+	}
+	return fmt.Sprintf("the VM is not resized: its Provider %s does not report supportsHonestReconfigure (an older provider image), "+
+		"so a Reconfigure could report a change applied that was not, and the host's committed capacity would count a size the VM "+
+		"does not have. Upgrade the provider image; the VM keeps its current size until then", providerCR.Name)
+}
+
+// resizeNeverSent reports whether nothing was sent, reserved or left
+// unresolved for the resize vm's spec asks for, judged by what vm records
+// before the capability hold replaces its Reconfiguring condition: no resize
+// reservation, no reconfigure task, and a condition that is absent, settled, a
+// refusal recorded before anything was sent (withdrawnRefusalReason), or an
+// earlier hold that said the same. Anything else is an outcome a later
+// Reconfigure must settle.
+func resizeNeverSent(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
+	if pl := vm.Status.Placement; (pl != nil && pl.ResizeReservation != nil) || vm.Status.ReconfigureTaskRef != "" {
+		return false
+	}
+	cond := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReconfiguring)
+	return mayMarkPowerAdjusting(vm) || heldResizeNeverSent(cond) ||
+		(cond.Status == metav1.ConditionFalse && withdrawnRefusalReason(cond.Reason))
+}
+
+// heldResizeNeverSent reports whether cond is the capability hold of a resize
+// for which nothing was ever sent.
+func heldResizeNeverSent(cond *metav1.Condition) bool {
+	return cond != nil && cond.Status == metav1.ConditionFalse && cond.Reason == k8s.ReasonProviderLacksHonestReconfigure &&
+		strings.HasSuffix(cond.Message, resizeNothingSentSentence)
+}
+
+// settleReachedPowerState records that vm is ready and that no operation is in
+// flight, when the power state last observed is the one its spec asks for. A
+// reconcile that ends because the VM's resize is held or refused calls it
+// before it writes the status: the VM runs (or is off) as asked, and without
+// it the conditions of an earlier power operation would stay for as long as
+// the resize is held.
+func settleReachedPowerState(vm *infravirtrigaudiov1beta1.VirtualMachine) {
+	desired := vm.Spec.PowerState
+	if desired == "" {
+		desired = infravirtrigaudiov1beta1.PowerStateOn
+	}
+	if !powerStateSatisfied(desired, string(vm.Status.PowerState)) {
+		return
+	}
+	setVMReady(vm)
+	k8s.SetProvisioningCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonReconcileSuccess, vmProvisionedMessage, vm.Generation)
 }
 
 // recordUnmarkedResult records a Reconfigure of a clustered VM that the
@@ -288,10 +355,13 @@ func (r *VirtualMachineReconciler) recordReconfigureSuccess(vm *infravirtrigaudi
 //     due once the VM's reconfigureRetry backoff (5 s doubling to 5 min) has
 //     passed, or at once when the spec changed since — a spec.powerState: Off
 //     is such a change; otherwise wait (review H2).
-//   - anything else: not due.
+//   - anything else: not due. That includes the capability hold of a resize
+//     for which nothing was ever sent (heldResizeNeverSent): there is no
+//     outcome to settle, so only the spec decides whether a Reconfigure is
+//     needed.
 func (r *VirtualMachineReconciler) pendingReconfigureRecheck(vm *infravirtrigaudiov1beta1.VirtualMachine) (due bool, wait time.Duration) {
 	cond := meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReconfiguring)
-	if cond == nil {
+	if cond == nil || heldResizeNeverSent(cond) {
 		return false, 0
 	}
 	switch {
@@ -307,8 +377,9 @@ func (r *VirtualMachineReconciler) pendingReconfigureRecheck(vm *infravirtrigaud
 	case cond.Status == metav1.ConditionTrue && cond.Reason == k8s.ReasonRestartRequired,
 		cond.Status == metav1.ConditionFalse && cond.Reason == k8s.ReasonProviderLacksHonestReconfigure:
 		// A change pending a restart, or an answer without the honest-result
-		// marker (recordUnmarkedResult; the capability hold, which sends
-		// nothing, re-checks the capability first on every pass).
+		// marker (recordUnmarkedResult), or the capability hold over such an
+		// unresolved outcome (it sends nothing, and re-checks the capability
+		// first on every pass).
 		if cond.ObservedGeneration != vm.Generation || vm.Status.LastReconfigureTime == nil {
 			return true, 0
 		}

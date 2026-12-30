@@ -214,7 +214,12 @@ both. On a **clustered** Provider:
   at all — grow or shrink — because the committed-capacity accounting would
   trust a reply that may not be true: the VM keeps its size with
   `Reconfiguring=False`, reason `ProviderLacksHonestReconfigure`, re-checked
-  every 30 s;
+  every 30 s. If nothing was ever sent for the resize, the message says so, and
+  setting the spec back to the recorded size ends the hold
+  (`Reconfiguring=False/ResizeWithdrawn`). If an earlier `Reconfigure` is
+  unresolved, the hold stays until the provider confirms the size. A Cloud
+  Hypervisor Provider (development builds only) does not resize VMs yet, and no
+  image upgrade changes that;
 - with the capability but an answer without the marker (the capability is a
   snapshot the manager keeps if a later `GetCapabilities` fails, so a
   rolled-back provider can still look capable), the answer is not trusted —
