@@ -5,6 +5,25 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-30 02:17] - A VM on a quarantined host says so, and two gaps in the recovery guide are closed (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_status_messages.go`: while a host's operation store is quarantined, the conditions of its VMs say that the host answered and that its store is quarantined. Before, they said that the provider could not be reached or did not answer in time. Only the text changes; the calls are retried as before.
+- `internal/agent/server/reads.go`: on a quarantined host, a `Describe` that cannot read the VM's network state is refused with the reason `QUARANTINED`, like one that cannot read the store. Before, the Provider and the manager counted it as a host that cannot be reached.
+
+### Changed
+- `docs/per-host-agent-development.md`: the guide to recover a quarantined host was run a second time. It now says where a VM's disk is and to note the UIDs before the objects are deleted, how to delete them without waiting, how to read the request URIs, and that the hand-off directory is made before it is used.
+
+### Why
+Both faults were seen when the recovery was run again on a nested test host.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-28 21:56] - A quarantined host keeps its reason after a full disk, and is reported at once (development builds)
 **Author:** @wrkode (William Rizzo)
 

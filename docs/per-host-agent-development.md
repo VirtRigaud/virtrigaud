@@ -1917,9 +1917,9 @@ operation runs never fires. The agent's own unit tests are in
 
 ### Recovering a quarantined host
 
-> **Run once as a whole, on one nested host.** That host was in fencing mode, with
-> real VMs, one storage pool and a manager. The run started from a full state
-> filesystem and ended with new VMs on the fresh store. Not run: physical hardware,
+> **Run twice as a whole, each time on one nested host.** That host was in fencing
+> mode, with real VMs, one storage pool and a manager. Both runs started from a full
+> state filesystem and ended with a new VM on the fresh store. Not run: physical hardware,
 > identity mode, several pools, a host answer key, `--accept-unreadable-store` and a
 > replaced disk. Automated tests cover `vrtg-agent store set-aside`, the refusals
 > around it and the start of a fresh store under the new enrolment.
@@ -1983,10 +1983,18 @@ host. Do not back up the host key.
    one that ignored the power button is switched off. Check the disks you copy in step 4.
 4. **Copy the disks you need out of the storage pool.** Step 9 discards them. Use a
    plain `cp`, which does not keep the access entries of the old VMs' users: a new VM
-   may get the same user id.
+   may get the same user id. A VM's root disk is
+   `<pool>/vms/<vm-uid>/<binding>/disk.raw`. The UIDs are gone after step 5, so note
+   them now:
+
+   ```sh
+   kubectl -n <ns> get virtualmachines.infra.virtrigaud.io \
+       -o custom-columns=NAME:.metadata.name,UID:.metadata.uid
+   ```
 5. **Delete the VirtualMachine objects of this host, before the re-key.** Note
    their addresses first: they stay reserved. Set
-   `virtrigaud.io/force-delete=true` on each and delete it. While the restarted
+   `virtrigaud.io/force-delete=true` on each and delete it, with `--wait=false`:
+   `kubectl delete` otherwise waits until the object is gone. While the restarted
    agent still signs that it is quarantined, a Create or a Delete in flight is
    released at once; other cases wait about 20 minutes, and in host-scoped fencing
    a power operation may need `virtrigaud.io/orphan-on-delete=true`
@@ -2014,11 +2022,20 @@ host. Do not back up the host key.
       [Re-keying an enrolled Host](host-agent-enrolment.md#re-keying-an-enrolled-host).
       The old `host.key` must be removed first. A host with a
       [host answer key](#host-answer-signer-development-builds) must bind one again.
-   4. Put the request, the certificate and the request URIs in a hand-off
-      directory, not in the state directory. Use one that a reboot keeps, as root:
-      `install -d -m 0755 -o root -g root /var/lib/vrtg-enrol`. A directory in `/run` is
-      gone after a reboot, and the Host stops publishing the request URIs once the
-      re-key is complete. Make the certificate readable for the agent's user:
+      Use one hand-off directory for the files, not the state directory, and one that a
+      reboot keeps: a directory in `/run` is gone after a reboot, and the Host stops
+      publishing the request URIs once the re-key is complete. As root:
+      `install -d -m 0755 -o root -g root /var/lib/vrtg-enrol`. Once the Host shows
+      `status.agent.pendingEnrolmentID`, this prints the request URIs, one per line; save
+      them there as `request-uris`:
+
+      ```sh
+      kubectl -n <ns> get hosts.infra.virtrigaud.io <host> \
+          -o jsonpath='{range .status.agent.requestURIs[*]}{@}{"\n"}{end}'
+      ```
+   4. Put the request, the certificate and the request URIs in the hand-off
+      directory, as `host.csr`, `host-cert.pem` and `request-uris`. Make the certificate
+      readable for the agent's user:
       `chmod 0644 /var/lib/vrtg-enrol/host-cert.pem` (`vrtg host enroll` writes it with
       mode `0600`; it is not secret). **Do not install the certificate yet:**
       `enroll install` refuses it on a quarantined store.
@@ -2088,7 +2105,8 @@ host. Do not back up the host key.
     would be open to a new VM that gets its user id.
 
     - Every pool this host ever used is adopted (step 9) without skipped bindings.
-    - Their trash is empty. The agent empties it once an hour. For each pool, this must
+    - Their trash is empty. The agent empties it once an hour, so this can take about an
+      hour. For each pool, this must
       print nothing:
       `find <pool>/vms <pool>/staging <pool>/trash <pool>/snaps -mindepth 1 -print -quit`
     - No VM was placed on the host since step 3, and none runs:
