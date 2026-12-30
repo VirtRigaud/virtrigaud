@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-30 09:32] - Tests that open operation stores written by v0.5.0-beta.1
+**Author:** @wrkode (William Rizzo)
+
+### Added
+- `internal/agent/opstore/testdata/release-stores/v0.5.0-beta.1`: three small operation stores with made-up content, written by the code of the `v0.5.0-beta.1` tag, and what that release read from them.
+- `internal/agent/opstore/release_store_test.go`: opens copies of these stores with the current code. It checks the records, the operations after a power cut, the move to newer records, a quarantined store, and that code without the newer kinds of record refuses a store that has them, without changing it.
+- `internal/agent/opstore/release_store_write_test.go`: writes the stores of a later release. It is skipped unless `VRTG_WRITE_RELEASE_STORES` is set.
+- `docs/per-host-agent-development.md`, `RELEASING.md`: what these tests cover and how to add a release.
+
+### Why
+A host's operation store outlives the agent that wrote it, and nothing tested that a newer agent still reads it.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-30 02:17] - A VM on a quarantined host says so, and two gaps in the recovery guide are closed (development builds)
 **Author:** @wrkode (William Rizzo)
 

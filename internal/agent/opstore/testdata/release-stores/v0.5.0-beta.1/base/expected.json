@@ -1,0 +1,1688 @@
+{
+ "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+ "FrozenID": "TZSo8PRT9SD6UYnXQZOezw==",
+ "StoreID": "dd7FMsaaXXIyuYMgOD92Ow==",
+ "Head": "C0TAxDIyPbQqzzPYyl2YR1+NyRbZuYO8Cp7IXCC9kmI=",
+ "Seq": 98,
+ "Schema": 2,
+ "MinReader": 2,
+ "Lost": "",
+ "Ops": {
+  "accepted/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "NH1Ilr1WKegRoc1XNIG6gg==",
+    "VMUID": "vm-accepted",
+    "BindingID": "1BCTHuTkxuQH9dQpgDFs8w==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "p8XtP/yTeg+z6OyaD4Vj6KM52ut7sF3nzNm9mavdlX0=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-accepted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "NH1Ilr1WKegRoc1XNIG6gg=="
+    },
+    "VMUID": "vm-accepted",
+    "BindingID": "1BCTHuTkxuQH9dQpgDFs8w==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "p8XtP/yTeg+z6OyaD4Vj6KM52ut7sF3nzNm9mavdlX0=",
+    "AcceptedSeq": 58
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "NH1Ilr1WKegRoc1XNIG6gg=="
+    },
+    "VMUID": "vm-accepted",
+    "BindingID": "1BCTHuTkxuQH9dQpgDFs8w==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "p8XtP/yTeg+z6OyaD4Vj6KM52ut7sF3nzNm9mavdlX0=",
+    "AcceptedSeq": 58
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "NH1Ilr1WKegRoc1XNIG6gg=="
+    },
+    "VMUID": "vm-accepted",
+    "BindingID": "1BCTHuTkxuQH9dQpgDFs8w==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "p8XtP/yTeg+z6OyaD4Vj6KM52ut7sF3nzNm9mavdlX0=",
+    "AcceptedSeq": 58
+   }
+  },
+  "accepted/off": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "ajc5DVW+bThL6pPFkpiaRA==",
+    "VMUID": "vm-accepted",
+    "BindingID": "1BCTHuTkxuQH9dQpgDFs8w==",
+    "Kind": 4,
+    "Attempt": 1,
+    "IntentDigest": "053KvtQDoCb7zMncGZSQq0eY5dZSmWFBG++2sZpwatY=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-accepted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "ajc5DVW+bThL6pPFkpiaRA=="
+    },
+    "VMUID": "vm-accepted",
+    "BindingID": "1BCTHuTkxuQH9dQpgDFs8w==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 1,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": "053KvtQDoCb7zMncGZSQq0eY5dZSmWFBG++2sZpwatY=",
+    "AcceptedSeq": 64
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "ajc5DVW+bThL6pPFkpiaRA=="
+    },
+    "VMUID": "vm-accepted",
+    "BindingID": "1BCTHuTkxuQH9dQpgDFs8w==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "053KvtQDoCb7zMncGZSQq0eY5dZSmWFBG++2sZpwatY=",
+    "AcceptedSeq": 64
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "ajc5DVW+bThL6pPFkpiaRA=="
+    },
+    "VMUID": "vm-accepted",
+    "BindingID": "1BCTHuTkxuQH9dQpgDFs8w==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "053KvtQDoCb7zMncGZSQq0eY5dZSmWFBG++2sZpwatY=",
+    "AcceptedSeq": 64
+   }
+  },
+  "before/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "TZSo8PRT9SD6UYnXQZOezw==",
+    "OpID": "hb29tz/HXhN/b+f779dNGQ==",
+    "VMUID": "vm-before",
+    "BindingID": "w1PTxOsEi0yeE0rHaz4b7w==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "Cy0p65m6/Kz0AYReJL4i3S192loec+mcEaaiUqrvC7E=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-before"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "TZSo8PRT9SD6UYnXQZOezw==",
+     "OpID": "hb29tz/HXhN/b+f779dNGQ=="
+    },
+    "VMUID": "vm-before",
+    "BindingID": "w1PTxOsEi0yeE0rHaz4b7w==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "Cy0p65m6/Kz0AYReJL4i3S192loec+mcEaaiUqrvC7E=",
+    "AcceptedSeq": 0
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "TZSo8PRT9SD6UYnXQZOezw==",
+     "OpID": "hb29tz/HXhN/b+f779dNGQ=="
+    },
+    "VMUID": "vm-before",
+    "BindingID": "w1PTxOsEi0yeE0rHaz4b7w==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "Cy0p65m6/Kz0AYReJL4i3S192loec+mcEaaiUqrvC7E=",
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "TZSo8PRT9SD6UYnXQZOezw==",
+     "OpID": "hb29tz/HXhN/b+f779dNGQ=="
+    },
+    "VMUID": "vm-before",
+    "BindingID": "w1PTxOsEi0yeE0rHaz4b7w==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "Cy0p65m6/Kz0AYReJL4i3S192loec+mcEaaiUqrvC7E=",
+    "AcceptedSeq": 0
+   }
+  },
+  "before/off": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "TZSo8PRT9SD6UYnXQZOezw==",
+    "OpID": "WBD9pltCPMI290EYQWMD1A==",
+    "VMUID": "vm-before",
+    "BindingID": "w1PTxOsEi0yeE0rHaz4b7w==",
+    "Kind": 4,
+    "Attempt": 1,
+    "IntentDigest": "/M8tS88QmdVW39h6rDpvEnBy/wfGpdvkE8tOkK+CYPc=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-before"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "TZSo8PRT9SD6UYnXQZOezw==",
+     "OpID": "WBD9pltCPMI290EYQWMD1A=="
+    },
+    "VMUID": "vm-before",
+    "BindingID": "w1PTxOsEi0yeE0rHaz4b7w==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 7,
+    "Reason": "provider_changed",
+    "Irrev": false,
+    "Tombstoned": true,
+    "IntentDigest": "/M8tS88QmdVW39h6rDpvEnBy/wfGpdvkE8tOkK+CYPc=",
+    "AcceptedSeq": 0
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "TZSo8PRT9SD6UYnXQZOezw==",
+     "OpID": "WBD9pltCPMI290EYQWMD1A=="
+    },
+    "VMUID": "vm-before",
+    "BindingID": "w1PTxOsEi0yeE0rHaz4b7w==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 7,
+    "Reason": "provider_changed",
+    "Irrev": false,
+    "Tombstoned": true,
+    "IntentDigest": "/M8tS88QmdVW39h6rDpvEnBy/wfGpdvkE8tOkK+CYPc=",
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "TZSo8PRT9SD6UYnXQZOezw==",
+     "OpID": "WBD9pltCPMI290EYQWMD1A=="
+    },
+    "VMUID": "vm-before",
+    "BindingID": "w1PTxOsEi0yeE0rHaz4b7w==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 7,
+    "Reason": "provider_changed",
+    "Irrev": false,
+    "Tombstoned": true,
+    "IntentDigest": "/M8tS88QmdVW39h6rDpvEnBy/wfGpdvkE8tOkK+CYPc=",
+    "AcceptedSeq": 0
+   }
+  },
+  "compacted/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "3aKgiBncMOD/o/72t6Dj+g==",
+    "VMUID": "vm-compacted",
+    "BindingID": "UegHC6ZUJde5oLMYenZ/kg==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "wjUH4S8czx7H2ll9lvYV8nAE1hsKhosDRe5zbjcR59c=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-compacted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "3aKgiBncMOD/o/72t6Dj+g=="
+    },
+    "VMUID": "vm-compacted",
+    "BindingID": "UegHC6ZUJde5oLMYenZ/kg==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "wjUH4S8czx7H2ll9lvYV8nAE1hsKhosDRe5zbjcR59c=",
+    "AcceptedSeq": 0
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "3aKgiBncMOD/o/72t6Dj+g=="
+    },
+    "VMUID": "vm-compacted",
+    "BindingID": "UegHC6ZUJde5oLMYenZ/kg==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "wjUH4S8czx7H2ll9lvYV8nAE1hsKhosDRe5zbjcR59c=",
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "3aKgiBncMOD/o/72t6Dj+g=="
+    },
+    "VMUID": "vm-compacted",
+    "BindingID": "UegHC6ZUJde5oLMYenZ/kg==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "wjUH4S8czx7H2ll9lvYV8nAE1hsKhosDRe5zbjcR59c=",
+    "AcceptedSeq": 0
+   }
+  },
+  "compacted/delete": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "F85X2O/bS9dpDn24YEfcVA==",
+    "VMUID": "vm-compacted",
+    "BindingID": "UegHC6ZUJde5oLMYenZ/kg==",
+    "Kind": 2,
+    "Attempt": 1,
+    "IntentDigest": "VSPQ07ETwR9SLqtSedeu84qGvFEmXnUw+SD85LexTgY=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-compacted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "F85X2O/bS9dpDn24YEfcVA=="
+    },
+    "VMUID": "vm-compacted",
+    "BindingID": "UegHC6ZUJde5oLMYenZ/kg==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "VSPQ07ETwR9SLqtSedeu84qGvFEmXnUw+SD85LexTgY=",
+    "AcceptedSeq": 0
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "F85X2O/bS9dpDn24YEfcVA=="
+    },
+    "VMUID": "vm-compacted",
+    "BindingID": "UegHC6ZUJde5oLMYenZ/kg==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "VSPQ07ETwR9SLqtSedeu84qGvFEmXnUw+SD85LexTgY=",
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "F85X2O/bS9dpDn24YEfcVA=="
+    },
+    "VMUID": "vm-compacted",
+    "BindingID": "UegHC6ZUJde5oLMYenZ/kg==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "VSPQ07ETwR9SLqtSedeu84qGvFEmXnUw+SD85LexTgY=",
+    "AcceptedSeq": 0
+   }
+  },
+  "deleted/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "7HkXHKI7ptaAOjCivcesNA==",
+    "VMUID": "vm-deleted",
+    "BindingID": "lj78CkOnX6LPg+R8QO3dPA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "mz/F37i5pyJUi/imtXMIEpLpSUgUypcSR+mf7rbkOO8=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-deleted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "7HkXHKI7ptaAOjCivcesNA=="
+    },
+    "VMUID": "vm-deleted",
+    "BindingID": "lj78CkOnX6LPg+R8QO3dPA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "mz/F37i5pyJUi/imtXMIEpLpSUgUypcSR+mf7rbkOO8=",
+    "AcceptedSeq": 34
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "7HkXHKI7ptaAOjCivcesNA=="
+    },
+    "VMUID": "vm-deleted",
+    "BindingID": "lj78CkOnX6LPg+R8QO3dPA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "mz/F37i5pyJUi/imtXMIEpLpSUgUypcSR+mf7rbkOO8=",
+    "AcceptedSeq": 34
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "7HkXHKI7ptaAOjCivcesNA=="
+    },
+    "VMUID": "vm-deleted",
+    "BindingID": "lj78CkOnX6LPg+R8QO3dPA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "mz/F37i5pyJUi/imtXMIEpLpSUgUypcSR+mf7rbkOO8=",
+    "AcceptedSeq": 34
+   }
+  },
+  "deleted/delete": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "FpzRKXBTvmCHNB47Sm1UMg==",
+    "VMUID": "vm-deleted",
+    "BindingID": "lj78CkOnX6LPg+R8QO3dPA==",
+    "Kind": 2,
+    "Attempt": 1,
+    "IntentDigest": "nR2KZY8AP+qR9/QSPxcb41rULyJOKnLU5/agyNkNJP8=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-deleted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "FpzRKXBTvmCHNB47Sm1UMg=="
+    },
+    "VMUID": "vm-deleted",
+    "BindingID": "lj78CkOnX6LPg+R8QO3dPA==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "nR2KZY8AP+qR9/QSPxcb41rULyJOKnLU5/agyNkNJP8=",
+    "AcceptedSeq": 40
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "FpzRKXBTvmCHNB47Sm1UMg=="
+    },
+    "VMUID": "vm-deleted",
+    "BindingID": "lj78CkOnX6LPg+R8QO3dPA==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "nR2KZY8AP+qR9/QSPxcb41rULyJOKnLU5/agyNkNJP8=",
+    "AcceptedSeq": 40
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "FpzRKXBTvmCHNB47Sm1UMg=="
+    },
+    "VMUID": "vm-deleted",
+    "BindingID": "lj78CkOnX6LPg+R8QO3dPA==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "nR2KZY8AP+qR9/QSPxcb41rULyJOKnLU5/agyNkNJP8=",
+    "AcceptedSeq": 40
+   }
+  },
+  "irreversible/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "EndsRsnwE6KmSUNZJPnwcA==",
+    "VMUID": "vm-irreversible",
+    "BindingID": "N89zyc5RCufW5dc7SjqYGA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "xscS5n0DUdLwuLymv6KusH49dPMAlqtu40qR1s+rTbs=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-irreversible"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "EndsRsnwE6KmSUNZJPnwcA=="
+    },
+    "VMUID": "vm-irreversible",
+    "BindingID": "N89zyc5RCufW5dc7SjqYGA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "xscS5n0DUdLwuLymv6KusH49dPMAlqtu40qR1s+rTbs=",
+    "AcceptedSeq": 65
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "EndsRsnwE6KmSUNZJPnwcA=="
+    },
+    "VMUID": "vm-irreversible",
+    "BindingID": "N89zyc5RCufW5dc7SjqYGA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "xscS5n0DUdLwuLymv6KusH49dPMAlqtu40qR1s+rTbs=",
+    "AcceptedSeq": 65
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "EndsRsnwE6KmSUNZJPnwcA=="
+    },
+    "VMUID": "vm-irreversible",
+    "BindingID": "N89zyc5RCufW5dc7SjqYGA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "xscS5n0DUdLwuLymv6KusH49dPMAlqtu40qR1s+rTbs=",
+    "AcceptedSeq": 65
+   }
+  },
+  "irreversible/interrupted": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "Dnqfe8z9WsIWWMKdUiySAw==",
+    "VMUID": "vm-irreversible",
+    "BindingID": "N89zyc5RCufW5dc7SjqYGA==",
+    "Kind": 2,
+    "Attempt": 1,
+    "IntentDigest": "fwZ0mUtJJ8pFGM8j6nogrZtETQssK6j+LO2XuNa57tI=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-irreversible"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "Dnqfe8z9WsIWWMKdUiySAw=="
+    },
+    "VMUID": "vm-irreversible",
+    "BindingID": "N89zyc5RCufW5dc7SjqYGA==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 2,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "fwZ0mUtJJ8pFGM8j6nogrZtETQssK6j+LO2XuNa57tI=",
+    "AcceptedSeq": 89
+   },
+   "Running": "0e7a9f7bccfd5ac21658c29d522c9203/stop",
+   "RunningStep": "stop",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "Dnqfe8z9WsIWWMKdUiySAw=="
+    },
+    "VMUID": "vm-irreversible",
+    "BindingID": "N89zyc5RCufW5dc7SjqYGA==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "fwZ0mUtJJ8pFGM8j6nogrZtETQssK6j+LO2XuNa57tI=",
+    "AcceptedSeq": 89
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "Dnqfe8z9WsIWWMKdUiySAw=="
+    },
+    "VMUID": "vm-irreversible",
+    "BindingID": "N89zyc5RCufW5dc7SjqYGA==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 6,
+    "Reason": "goal_not_observed",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "fwZ0mUtJJ8pFGM8j6nogrZtETQssK6j+LO2XuNa57tI=",
+    "AcceptedSeq": 89
+   }
+  },
+  "kept/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "ZYnBraj5kZJnRRqwl9sK9A==",
+    "VMUID": "vm-kept",
+    "BindingID": "j2m4E7HN9K5o36lLkR1eXw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "vR4KWtBWXBxmSSCek1/LhtoKxXvqRkUT7uTs6a12XJk=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-kept"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "ZYnBraj5kZJnRRqwl9sK9A=="
+    },
+    "VMUID": "vm-kept",
+    "BindingID": "j2m4E7HN9K5o36lLkR1eXw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "vR4KWtBWXBxmSSCek1/LhtoKxXvqRkUT7uTs6a12XJk=",
+    "AcceptedSeq": 24
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "ZYnBraj5kZJnRRqwl9sK9A=="
+    },
+    "VMUID": "vm-kept",
+    "BindingID": "j2m4E7HN9K5o36lLkR1eXw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "vR4KWtBWXBxmSSCek1/LhtoKxXvqRkUT7uTs6a12XJk=",
+    "AcceptedSeq": 24
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "ZYnBraj5kZJnRRqwl9sK9A=="
+    },
+    "VMUID": "vm-kept",
+    "BindingID": "j2m4E7HN9K5o36lLkR1eXw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "vR4KWtBWXBxmSSCek1/LhtoKxXvqRkUT7uTs6a12XJk=",
+    "AcceptedSeq": 24
+   }
+  },
+  "kept/off": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "/71hWg23hrFWfSc0kxFzgg==",
+    "VMUID": "vm-kept",
+    "BindingID": "j2m4E7HN9K5o36lLkR1eXw==",
+    "Kind": 4,
+    "Attempt": 1,
+    "IntentDigest": "5azNx6UGN/fgPsKOrYBH0lE7GtGKyO5CNDTnuDkGcZM=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-kept"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "/71hWg23hrFWfSc0kxFzgg=="
+    },
+    "VMUID": "vm-kept",
+    "BindingID": "j2m4E7HN9K5o36lLkR1eXw==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "5azNx6UGN/fgPsKOrYBH0lE7GtGKyO5CNDTnuDkGcZM=",
+    "AcceptedSeq": 30
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "/71hWg23hrFWfSc0kxFzgg=="
+    },
+    "VMUID": "vm-kept",
+    "BindingID": "j2m4E7HN9K5o36lLkR1eXw==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "5azNx6UGN/fgPsKOrYBH0lE7GtGKyO5CNDTnuDkGcZM=",
+    "AcceptedSeq": 30
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "/71hWg23hrFWfSc0kxFzgg=="
+    },
+    "VMUID": "vm-kept",
+    "BindingID": "j2m4E7HN9K5o36lLkR1eXw==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "5azNx6UGN/fgPsKOrYBH0lE7GtGKyO5CNDTnuDkGcZM=",
+    "AcceptedSeq": 30
+   }
+  },
+  "later/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "E7Su5mJDR1+3TnSozNatFg==",
+    "VMUID": "vm-later",
+    "BindingID": "GLHWy7fa165mIs0XYq1ZgQ==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "0NJLyUF5PzJpH32irUtijoi0wVAU67UkdOVS2MOJQoM=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-later"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "E7Su5mJDR1+3TnSozNatFg=="
+    },
+    "VMUID": "vm-later",
+    "BindingID": "GLHWy7fa165mIs0XYq1ZgQ==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "0NJLyUF5PzJpH32irUtijoi0wVAU67UkdOVS2MOJQoM=",
+    "AcceptedSeq": 71
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "E7Su5mJDR1+3TnSozNatFg=="
+    },
+    "VMUID": "vm-later",
+    "BindingID": "GLHWy7fa165mIs0XYq1ZgQ==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "0NJLyUF5PzJpH32irUtijoi0wVAU67UkdOVS2MOJQoM=",
+    "AcceptedSeq": 71
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "E7Su5mJDR1+3TnSozNatFg=="
+    },
+    "VMUID": "vm-later",
+    "BindingID": "GLHWy7fa165mIs0XYq1ZgQ==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "0NJLyUF5PzJpH32irUtijoi0wVAU67UkdOVS2MOJQoM=",
+    "AcceptedSeq": 71
+   }
+  },
+  "later/interrupted": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "pE6wDc57DBuw3sqZjkYEUQ==",
+    "VMUID": "vm-later",
+    "BindingID": "GLHWy7fa165mIs0XYq1ZgQ==",
+    "Kind": 2,
+    "Attempt": 1,
+    "IntentDigest": "BLyQUPygSeV2OBFJdc0e9AddEn3HMELqZGpq/InSwu8=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-later"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "pE6wDc57DBuw3sqZjkYEUQ=="
+    },
+    "VMUID": "vm-later",
+    "BindingID": "GLHWy7fa165mIs0XYq1ZgQ==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 2,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "BLyQUPygSeV2OBFJdc0e9AddEn3HMELqZGpq/InSwu8=",
+    "AcceptedSeq": 91
+   },
+   "Running": "a44eb00dce7b0c1bb0deca998e460451/remove",
+   "RunningStep": "remove",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "pE6wDc57DBuw3sqZjkYEUQ=="
+    },
+    "VMUID": "vm-later",
+    "BindingID": "GLHWy7fa165mIs0XYq1ZgQ==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "BLyQUPygSeV2OBFJdc0e9AddEn3HMELqZGpq/InSwu8=",
+    "AcceptedSeq": 91
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "pE6wDc57DBuw3sqZjkYEUQ=="
+    },
+    "VMUID": "vm-later",
+    "BindingID": "GLHWy7fa165mIs0XYq1ZgQ==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 6,
+    "Reason": "witness_no_effect",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "BLyQUPygSeV2OBFJdc0e9AddEn3HMELqZGpq/InSwu8=",
+    "AcceptedSeq": 91
+   }
+  },
+  "once/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "szSNV3I/vwz5JOK3sFI1YA==",
+    "VMUID": "vm-once",
+    "BindingID": "znWS6fEIrhglaLB+mGe4aQ==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "fuiBU+QcH0EDA3D9TY6DLDHd8UoLzL9ZloRMPyRlIsE=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-once"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "szSNV3I/vwz5JOK3sFI1YA=="
+    },
+    "VMUID": "vm-once",
+    "BindingID": "znWS6fEIrhglaLB+mGe4aQ==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "fuiBU+QcH0EDA3D9TY6DLDHd8UoLzL9ZloRMPyRlIsE=",
+    "AcceptedSeq": 77
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "szSNV3I/vwz5JOK3sFI1YA=="
+    },
+    "VMUID": "vm-once",
+    "BindingID": "znWS6fEIrhglaLB+mGe4aQ==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "fuiBU+QcH0EDA3D9TY6DLDHd8UoLzL9ZloRMPyRlIsE=",
+    "AcceptedSeq": 77
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "szSNV3I/vwz5JOK3sFI1YA=="
+    },
+    "VMUID": "vm-once",
+    "BindingID": "znWS6fEIrhglaLB+mGe4aQ==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "fuiBU+QcH0EDA3D9TY6DLDHd8UoLzL9ZloRMPyRlIsE=",
+    "AcceptedSeq": 77
+   }
+  },
+  "once/interrupted": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "LjEavNZg2VO0kgEAol71nA==",
+    "VMUID": "vm-once",
+    "BindingID": "znWS6fEIrhglaLB+mGe4aQ==",
+    "Kind": 3,
+    "Attempt": 1,
+    "IntentDigest": "eNbYSl2ac2M0wZgaeWQYHF1f7pOIKjjZFBSPgg5wGGs=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-once"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "LjEavNZg2VO0kgEAol71nA=="
+    },
+    "VMUID": "vm-once",
+    "BindingID": "znWS6fEIrhglaLB+mGe4aQ==",
+    "Kind": 3,
+    "Attempt": 1,
+    "State": 2,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "eNbYSl2ac2M0wZgaeWQYHF1f7pOIKjjZFBSPgg5wGGs=",
+    "AcceptedSeq": 95
+   },
+   "Running": "2e311abcd660d953b4920100a25ef59c/power",
+   "RunningStep": "power",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "LjEavNZg2VO0kgEAol71nA=="
+    },
+    "VMUID": "vm-once",
+    "BindingID": "znWS6fEIrhglaLB+mGe4aQ==",
+    "Kind": 3,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "eNbYSl2ac2M0wZgaeWQYHF1f7pOIKjjZFBSPgg5wGGs=",
+    "AcceptedSeq": 95
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "LjEavNZg2VO0kgEAol71nA=="
+    },
+    "VMUID": "vm-once",
+    "BindingID": "znWS6fEIrhglaLB+mGe4aQ==",
+    "Kind": 3,
+    "Attempt": 1,
+    "State": 6,
+    "Reason": "witness_no_effect",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "eNbYSl2ac2M0wZgaeWQYHF1f7pOIKjjZFBSPgg5wGGs=",
+    "AcceptedSeq": 95
+   }
+  },
+  "refused/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "AeAA8Wm/Qpp4Qmkp7PJDZw==",
+    "VMUID": "vm-refused",
+    "BindingID": "R8GZQbDIXW6jt4LqhIf/LA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "2TH5L79+vr1ewup82a7ZlYjZgj5mO2fwTeFpGorelz4=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-refused"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "AeAA8Wm/Qpp4Qmkp7PJDZw=="
+    },
+    "VMUID": "vm-refused",
+    "BindingID": "R8GZQbDIXW6jt4LqhIf/LA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 4,
+    "Reason": "not_performed",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": "2TH5L79+vr1ewup82a7ZlYjZgj5mO2fwTeFpGorelz4=",
+    "AcceptedSeq": 46
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "AeAA8Wm/Qpp4Qmkp7PJDZw=="
+    },
+    "VMUID": "vm-refused",
+    "BindingID": "R8GZQbDIXW6jt4LqhIf/LA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 4,
+    "Reason": "not_performed",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": "2TH5L79+vr1ewup82a7ZlYjZgj5mO2fwTeFpGorelz4=",
+    "AcceptedSeq": 46
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "AeAA8Wm/Qpp4Qmkp7PJDZw=="
+    },
+    "VMUID": "vm-refused",
+    "BindingID": "R8GZQbDIXW6jt4LqhIf/LA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 4,
+    "Reason": "not_performed",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": "2TH5L79+vr1ewup82a7ZlYjZgj5mO2fwTeFpGorelz4=",
+    "AcceptedSeq": 46
+   }
+  },
+  "repeatable/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "2MYzAO2rdmfQ1zsuiLpAuA==",
+    "VMUID": "vm-repeatable",
+    "BindingID": "Bxy7VCYPtU/Njpsjvgr95A==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "Nr5pgjVe/I0hEqHaE7TRDaRoVk6iFjkFfOs1YPP1750=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-repeatable"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "2MYzAO2rdmfQ1zsuiLpAuA=="
+    },
+    "VMUID": "vm-repeatable",
+    "BindingID": "Bxy7VCYPtU/Njpsjvgr95A==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "Nr5pgjVe/I0hEqHaE7TRDaRoVk6iFjkFfOs1YPP1750=",
+    "AcceptedSeq": 83
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "2MYzAO2rdmfQ1zsuiLpAuA=="
+    },
+    "VMUID": "vm-repeatable",
+    "BindingID": "Bxy7VCYPtU/Njpsjvgr95A==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "Nr5pgjVe/I0hEqHaE7TRDaRoVk6iFjkFfOs1YPP1750=",
+    "AcceptedSeq": 83
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "2MYzAO2rdmfQ1zsuiLpAuA=="
+    },
+    "VMUID": "vm-repeatable",
+    "BindingID": "Bxy7VCYPtU/Njpsjvgr95A==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "Nr5pgjVe/I0hEqHaE7TRDaRoVk6iFjkFfOs1YPP1750=",
+    "AcceptedSeq": 83
+   }
+  },
+  "repeatable/interrupted": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "YyI1ZEiox7LfrhBbaDgD0g==",
+    "VMUID": "vm-repeatable",
+    "BindingID": "Bxy7VCYPtU/Njpsjvgr95A==",
+    "Kind": 7,
+    "Attempt": 1,
+    "IntentDigest": "nFTjqG+giSJ5HXvzUhm2dRm5svX0pSgXMxKiwuuDZis=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-repeatable"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "YyI1ZEiox7LfrhBbaDgD0g=="
+    },
+    "VMUID": "vm-repeatable",
+    "BindingID": "Bxy7VCYPtU/Njpsjvgr95A==",
+    "Kind": 7,
+    "Attempt": 1,
+    "State": 2,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": "nFTjqG+giSJ5HXvzUhm2dRm5svX0pSgXMxKiwuuDZis=",
+    "AcceptedSeq": 97
+   },
+   "Running": "6322356448a8c7b2dfae105b683803d2/apply",
+   "RunningStep": "apply",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "YyI1ZEiox7LfrhBbaDgD0g=="
+    },
+    "VMUID": "vm-repeatable",
+    "BindingID": "Bxy7VCYPtU/Njpsjvgr95A==",
+    "Kind": 7,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": "nFTjqG+giSJ5HXvzUhm2dRm5svX0pSgXMxKiwuuDZis=",
+    "AcceptedSeq": 97
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "YyI1ZEiox7LfrhBbaDgD0g=="
+    },
+    "VMUID": "vm-repeatable",
+    "BindingID": "Bxy7VCYPtU/Njpsjvgr95A==",
+    "Kind": 7,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": "nFTjqG+giSJ5HXvzUhm2dRm5svX0pSgXMxKiwuuDZis=",
+    "AcceptedSeq": 97
+   }
+  },
+  "unknown/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "hFyVhsHvDZsO77L/LwsO9w==",
+    "VMUID": "vm-unknown",
+    "BindingID": "x9q508GjeujJy7ybZSXoiA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "Z9ZuoxQVBdESsZlQtqkDvzSBd/dx6bboz6zcBMvalhc=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-unknown"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "hFyVhsHvDZsO77L/LwsO9w=="
+    },
+    "VMUID": "vm-unknown",
+    "BindingID": "x9q508GjeujJy7ybZSXoiA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "Z9ZuoxQVBdESsZlQtqkDvzSBd/dx6bboz6zcBMvalhc=",
+    "AcceptedSeq": 49
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "hFyVhsHvDZsO77L/LwsO9w=="
+    },
+    "VMUID": "vm-unknown",
+    "BindingID": "x9q508GjeujJy7ybZSXoiA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "Z9ZuoxQVBdESsZlQtqkDvzSBd/dx6bboz6zcBMvalhc=",
+    "AcceptedSeq": 49
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "hFyVhsHvDZsO77L/LwsO9w=="
+    },
+    "VMUID": "vm-unknown",
+    "BindingID": "x9q508GjeujJy7ybZSXoiA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "Z9ZuoxQVBdESsZlQtqkDvzSBd/dx6bboz6zcBMvalhc=",
+    "AcceptedSeq": 49
+   }
+  },
+  "unknown/on": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+    "OpID": "onh5D16kHpb9bXYNftIeuw==",
+    "VMUID": "vm-unknown",
+    "BindingID": "x9q508GjeujJy7ybZSXoiA==",
+    "Kind": 3,
+    "Attempt": 1,
+    "IntentDigest": "6x0Ogo6ct+cpwObnL7oFumNaOvlbL/WBsLIcI/7WO/8=",
+    "MintEpoch": {
+     "Counter": 3,
+     "Holder": "P7vDHqMNd7Xjsf5Pn7AMRg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": null,
+    "Session": null,
+    "FencingGeneration": 0,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-unknown"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "onh5D16kHpb9bXYNftIeuw=="
+    },
+    "VMUID": "vm-unknown",
+    "BindingID": "x9q508GjeujJy7ybZSXoiA==",
+    "Kind": 3,
+    "Attempt": 1,
+    "State": 6,
+    "Reason": "probe_error",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "6x0Ogo6ct+cpwObnL7oFumNaOvlbL/WBsLIcI/7WO/8=",
+    "AcceptedSeq": 55
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "onh5D16kHpb9bXYNftIeuw=="
+    },
+    "VMUID": "vm-unknown",
+    "BindingID": "x9q508GjeujJy7ybZSXoiA==",
+    "Kind": 3,
+    "Attempt": 1,
+    "State": 6,
+    "Reason": "probe_error",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "6x0Ogo6ct+cpwObnL7oFumNaOvlbL/WBsLIcI/7WO/8=",
+    "AcceptedSeq": 55
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": "2TTG4JMcWHw6dY8W15IHNg==",
+     "OpID": "onh5D16kHpb9bXYNftIeuw=="
+    },
+    "VMUID": "vm-unknown",
+    "BindingID": "x9q508GjeujJy7ybZSXoiA==",
+    "Kind": 3,
+    "Attempt": 1,
+    "State": 6,
+    "Reason": "probe_error",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "6x0Ogo6ct+cpwObnL7oFumNaOvlbL/WBsLIcI/7WO/8=",
+    "AcceptedSeq": 55
+   }
+  }
+ },
+ "Records": {
+  "admin_ops": {},
+  "attempts": {
+   "4d94a8f0f453f520fa5189d741939ecf0009766d2d6265666f726500000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "4d94a8f0f453f520fa5189d741939ecf0009766d2d6265666f726500000004": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d79207360007766d2d6b65707400000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d79207360007766d2d6b65707400000004": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d79207360007766d2d6f6e636500000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d79207360007766d2d6f6e636500000003": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d79207360008766d2d6c6174657200000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d79207360008766d2d6c6174657200000002": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000a766d2d64656c6574656400000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000a766d2d64656c6574656400000002": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000a766d2d7265667573656400000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000a766d2d756e6b6e6f776e00000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000a766d2d756e6b6e6f776e00000003": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000b766d2d616363657074656400000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000b766d2d616363657074656400000004": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000c766d2d636f6d70616374656400000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000c766d2d636f6d70616374656400000002": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000d766d2d72657065617461626c6500000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000d766d2d72657065617461626c6500000007": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000f766d2d697272657665727369626c6500000001": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19",
+   "d934c6e0931c587c3a758f16d7920736000f766d2d697272657665727369626c6500000002": "fb8da7eb5b1b399e7321179dac9e9f65773d7331e1e30554e3911e4325e1ef19"
+  },
+  "audit": {
+   "000000000000000200000000": "00c10597120d98fa1eaa7bdebb5d5ae74824f3d0a36542957b333cb4e5608fd9",
+   "000000000000000700000000": "c3365f1a10ab7b4a9f23ffd16940e90915993381d63b3d38c84d67ae83a0d884",
+   "000000000000000800000000": "74a8f9caeb20bf9158853ed851853be77e122108a30d3cec951989546261c996",
+   "000000000000000900000000": "417791f5e6207ff7d5ed73a1a4dead8f60bdde6c81771759ff85673bfffccbb9",
+   "000000000000000b00000000": "e057f2701c8ff60719b14f3c840201b984066f392e2c8d4986adc0c7c6a889f9",
+   "000000000000001000000000": "6773363ed9c4d3dd70bff0c631c16661acfb3c5416350229136967d948e11d62",
+   "000000000000001100000000": "4a3731e8a5d94a10d0b0ba8049a23dd80a3fa4d4cb579eb8ecc5e4f9ce1de235",
+   "000000000000001600000000": "371f1db1f90fc0e20bad503fdf83faaefa264e1ebb92bfd011330eb943890f75",
+   "000000000000001800000000": "f03bc81708d5dfdd8ae5bc1793d232fe66723a1debef95e704e619ae008e5af9",
+   "000000000000001d00000000": "b96bc846191bde76b410644b35c6c9fbbae47fc9f06b2919ad7491310d448de2",
+   "000000000000001e00000000": "bdee43e7c016ec78e107ef072d4df2b87403b2c49c72297c240c5cc6268509d1",
+   "000000000000002100000000": "24404735ecd1a1c43c9d516c225f1f3e73a76fe44f6163110c59072b116048a3",
+   "000000000000002200000000": "9e9c52efee8c2f115a73542f2ffa1c2357f452e4acceae9e4b9e6b1da6518ae8",
+   "000000000000002700000000": "7dd3257d0655d6aa34e1bd89f4668781a6166a9901880f227e697873fb20d1ae",
+   "000000000000002800000000": "e0b90668108077ba18ebcf7e7e6a51296976b118734083ddfddac14e0f2fdfe9",
+   "000000000000002d00000000": "56f09836bb730d7a6554e06bc6dc4f00df4e3325f3230d00a9aed9fa3f23a643",
+   "000000000000002e00000000": "9d96e2c37891af51c339da4c2d2b2fea7ebca2c6af23ac4487ab17a7fd1a2d00",
+   "000000000000003000000000": "fe9cda1dcdaeb9a41a8b22dd2213ce2a83035fce958733a5f7f2bb99df5d0ea1",
+   "000000000000003100000000": "4d6bbcae7739631abeba99f618665013c0ba79b6d664678c720bc10c1773e2a9",
+   "000000000000003600000000": "20d44c3d475c7e5d3431980694f957074bd4548990c0c420549a54e9262dd5b6",
+   "000000000000003700000000": "a5b0251f5bdce3b9e8ee0708519144ced49bb8ca8eabbdf08536508c2280f515",
+   "000000000000003900000000": "da11bc18d59113489fe979e96745ff6b499a2b35b3b12d0d1c0c2f3151f3ccd3",
+   "000000000000003a00000000": "629e22f989e007df68fc20d0880561542e2db7085b02286307ab7539a010b74c",
+   "000000000000003f00000000": "b09534f00a5e61f102da468576ae3e053d3e2ed0c3b91bc5f41fa40c617d911b",
+   "000000000000004000000000": "7f8eca556b4db5b3f50c434fd820453068259cd186124cfafe320dc10d2e3442",
+   "000000000000004100000000": "f104b611cd25773255aeebfcbea6f5289d28d479d6cd5929906565c5bcf83084",
+   "000000000000004600000000": "1f7e75b2b48c41052eca2f61ddb61e2bb2054ba33c563a61e33cf576eab432ec",
+   "000000000000004700000000": "3f149d3ee09f5e183054fc51d33ca793857d52c98cfd87758326de2f72258e69",
+   "000000000000004c00000000": "271fba6adf8b46e7b7180f053cc8892f01c81ef2f0da682283feb382699a4281",
+   "000000000000004d00000000": "7e49ddab2205364a6cd53358dd5d34eccda4955f1314328f684495e801769b0d",
+   "000000000000005200000000": "52afde8ce310645ef60c92321e93f4f6a27f84a6dad6569359fdb8fed9607526",
+   "000000000000005300000000": "b752e94b3aa7404f7c17cc3b5299fffceeffe66c27d0c6321cb47f3000f737c8",
+   "000000000000005800000000": "0ef6f516d38f8c5732b3ce7197ad0b630427a3f47ed05ea795a5be554412776d",
+   "000000000000005900000000": "f1b8b8016b83a30ce95eb9abe13872de5b6edaa748f59f6e14e31fc1f01e3d77",
+   "000000000000005b00000000": "6a2b40266bf9c202cc791eaf5a701602d0229678ac118490b449d8988c525932",
+   "000000000000005f00000000": "32e212273c4353a2998e910a5e86b7a2bc0f2e28c613db72f66549c9f35de85e",
+   "000000000000006100000000": "599eccfe0fa38ba5165156d3fe9538625f8a33c2c9d53b487c9d7032f0e57dc6"
+  },
+  "enrolments": {
+   "4d94a8f0f453f520fa5189d741939ecf": "958da8854b0278db0779b7fa360472a0ba12fdfa9df194c48369972355f436e3",
+   "d934c6e0931c587c3a758f16d7920736": "ec5152020e0bace4e248892edcd7198772749e07c748a8067d0ad6e87af6254d"
+  },
+  "meta": {
+   "6167656e74": "b349f9af202ceed523e18f8480de603bfc9ff4e9da095f17262d84531d7dce60"
+  },
+  "ops": {
+   "d934c6e0931c587c3a758f16d792073601e000f169bf429a78426929ecf24367": "289719d1436b8cb485bc72514f79175dccf9bc922c54b353d2cdd2bfed0d695b",
+   "d934c6e0931c587c3a758f16d79207360e7a9f7bccfd5ac21658c29d522c9203": "2a731cba9085418c7c84181fe41fe030b20e0e32a60091fb2471ed54c2941c6e",
+   "d934c6e0931c587c3a758f16d792073612776c46c9f013a2a649435924f9f070": "67f2c9854b89650e50d0162b5d4f2471246e86b18345bf4a554ee6535a2d7962",
+   "d934c6e0931c587c3a758f16d792073613b4aee66243475fb74e74a8ccd6ad16": "312f57c3a447f7c6aecef34feae5b846a712a8e5ff1783cc60ae61a9e9064628",
+   "d934c6e0931c587c3a758f16d7920736169cd1297053be6087341e3b4a6d5432": "894a06abcb9860154438df5c71fcee8ba5c3cae9f4007550a8794ade26b25af8",
+   "d934c6e0931c587c3a758f16d79207362e311abcd660d953b4920100a25ef59c": "0af46d93ba1cf8f0ff438b06928766c54a154d2bd18b4b20cf23ac72f985261c",
+   "d934c6e0931c587c3a758f16d7920736347d4896bd5629e811a1cd573481ba82": "d9e7bfbf07ea9bf93f94961c9b3b6f78fd37fe261ae2ceec8c54bd4a92f9c0e8",
+   "d934c6e0931c587c3a758f16d79207366322356448a8c7b2dfae105b683803d2": "fb79dfba7b180d87672b5224bf805f89bf6642f9f925aecd4a66c45e6af6e93f",
+   "d934c6e0931c587c3a758f16d79207366589c1ada8f9919267451ab097db0af4": "2146b25a90f8a69a19ccd887c390c82442cb49cf94c7f24daedcd095c1127b71",
+   "d934c6e0931c587c3a758f16d79207366a37390d55be6d384bea93c592989a44": "223418db21dde1dd31fe030554b7f9a243d8385679410054307b5d8472950045",
+   "d934c6e0931c587c3a758f16d7920736845c9586c1ef0d9b0eefb2ff2f0b0ef7": "0b5bb64bd7f65fcacdacd1d8fac70eea51434af7b569adf0a2951d719b3f5c8d",
+   "d934c6e0931c587c3a758f16d7920736a278790f5ea41e96fd6d760d7ed21ebb": "c56c6e788b09b418a5510eed3000d28504321aa644761f435710e3c8919b4cd6",
+   "d934c6e0931c587c3a758f16d7920736a44eb00dce7b0c1bb0deca998e460451": "e7507996fa9a782b631a3e9429535cc770a6bbed69d9a5e83637eb1a19280f57",
+   "d934c6e0931c587c3a758f16d7920736b3348d57723fbf0cf924e2b7b0523560": "781c00fe162c8d001cb399eb472e71c7385df4a24865e20cda5d99b979bc15c5",
+   "d934c6e0931c587c3a758f16d7920736d8c63300edab7667d0d73b2e88ba40b8": "1d66102decac0fc84e98a69ca4a611cd141c3b332d5d5c8bd4dd3971f53de7a0",
+   "d934c6e0931c587c3a758f16d7920736ec79171ca23ba6d6803a30a2bdc7ac34": "e29e316c641da3cff15cbdaa18a6beb99b67e54c4b95adfb0f584f170d32b8e2",
+   "d934c6e0931c587c3a758f16d7920736ffbd615a0db786b1567d273493117382": "6d31145930bd0f815db2aa6c5b6174251cd1824f1247bfc9177652ce67c48284"
+  },
+  "tombstones": {
+   "4d94a8f0f453f520fa5189d741939ecf5810fda65b423cc236f74118416303d4": "d1907ac133cbeb99116cd09850c07b0eb202556042dcc6dd3758ffd7c8f39587",
+   "4d94a8f0f453f520fa5189d741939ecf85bdbdb73fc75e137f6fe7fbefd74d19": "3d60f4c683ed60a5f53ddeb715d7f002753e9a751cac4933a498d35dc9ae00a5",
+   "d934c6e0931c587c3a758f16d792073601e000f169bf429a78426929ecf24367": "aa2cbe4825952624e2d694b1296822a24d87234a39df5f26e37f4661eb690c80",
+   "d934c6e0931c587c3a758f16d792073612776c46c9f013a2a649435924f9f070": "61b8d581b955fc115e71e88cc4b87e8a920f23b92f70af5c6b44dbd17797a92e",
+   "d934c6e0931c587c3a758f16d792073613b4aee66243475fb74e74a8ccd6ad16": "b7a7b0576ba555be8d38008dc7ef6ee92349f5136e3456c9c1bc25337c793806",
+   "d934c6e0931c587c3a758f16d7920736169cd1297053be6087341e3b4a6d5432": "1c8c119b0437de82f24a3a105769efb4aa843cebad982f13d2b0314ac282a2c7",
+   "d934c6e0931c587c3a758f16d792073617ce57d8efdb4bd7690e7db86047dc54": "d3faed804e6a2be3523beb555ccfeb90387b152e4deb722db2eedcfec162d99c",
+   "d934c6e0931c587c3a758f16d7920736347d4896bd5629e811a1cd573481ba82": "866085cab47da3713a1556e4de949e1b17a2b53bdf60a11fe57a9011d32da571",
+   "d934c6e0931c587c3a758f16d79207366589c1ada8f9919267451ab097db0af4": "53fc263bf19f3bff964556d0061ced49b6734f63971ba8ab96dc30ed3274ad96",
+   "d934c6e0931c587c3a758f16d7920736845c9586c1ef0d9b0eefb2ff2f0b0ef7": "0671f78df98f23258df8daec10944497739b6b178ccc37dc68a6990354d6fa83",
+   "d934c6e0931c587c3a758f16d7920736b3348d57723fbf0cf924e2b7b0523560": "e42b6fb7095ec18039e53b29617422b1e1e8ed8f0d9d983ab3b3e7e6a633f9a8",
+   "d934c6e0931c587c3a758f16d7920736d8c63300edab7667d0d73b2e88ba40b8": "6c5ca0287b64fb36cd4e086a17aadeabac6012b425d20d312b700c9d7b2e78a1",
+   "d934c6e0931c587c3a758f16d7920736dda2a08819dc30e0ffa3fef6b7a0e3fa": "1ec62d279f57aa6261d90795975d15c7dbd6f623bd47123149228bff4dedbd51",
+   "d934c6e0931c587c3a758f16d7920736ec79171ca23ba6d6803a30a2bdc7ac34": "fcd68a664bdbe3b40d35aac24023dadacc446d36436126c25d943e24e4f22c1e",
+   "d934c6e0931c587c3a758f16d7920736ffbd615a0db786b1567d273493117382": "d96d0cef6e13d2456c1f1a4db87a40483cf4cc69167def25ceadeaab209ac205"
+  },
+  "vm_tombstones": {
+   "000a766d2d64656c65746564963efc0a43a75fa2cf83e47c40eddd3c": "78f6f6cc83664f570c0565d93b476452038e0967062ad052c43c3778b8d7ba17",
+   "000c766d2d636f6d70616374656451e8070ba65425d7b9a0b3187a767f92": "1ead7bef5f5d49a03dedfd6a170cc444ac1568a7d41b8a5e6d79b492d28a770b"
+  },
+  "vms": {
+   "766d2d6163636570746564": "23e29fd3eecccf11c7fb8286113c1d82aab38a081397a744342abe18d362d395",
+   "766d2d6265666f7265": "f875ef534783b42e3aeaff3506ee0f328f3f8beff4a2053ad61fb890d3570f99",
+   "766d2d697272657665727369626c65": "f642755959568ceb296564040f9632fe33538dd82e7ff588ea5c3df5c69fcbef",
+   "766d2d6b657074": "7642ec1ecc1dbf243171303af796a671a84a7ff5f89a83227bdc17c80b3f1b40",
+   "766d2d6c61746572": "f9dcfd2f6ab842c02cb0ef29eeca3a3be448f9f262e2d5355a221a0dfac04980",
+   "766d2d6f6e6365": "8f60728da15f06a32dabd1d03f9a30b38b4ae40ce814faf9faa9dcafa5ba1f24",
+   "766d2d72657065617461626c65": "f869a55575689e51db5128f03d7014bec99c26fc2ee8c4359218e291b463d80d",
+   "766d2d756e6b6e6f776e": "04b0f5f3865231d86736b7e8185df4fc1d85a2078175a67de0e104bcc4f14595"
+  }
+ }
+}

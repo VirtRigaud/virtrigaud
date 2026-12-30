@@ -2358,6 +2358,30 @@ The default run is 24 simulated days per seed (also with `-short`, since fewer d
 `VIRTRIGAUD_AGEING_SEED` and `VIRTRIGAUD_AGEING_LIFECYCLES` change it). `make test-agent-ageing`
 runs 360 days on each seed, then the model with 1,000 events per history.
 
+### Stores of earlier releases
+
+`internal/agent/opstore/testdata/release-stores` holds small operation stores
+that the code of a released agent wrote, with made-up content. The tests
+`TestReleaseStore_*` open copies of them with the current code and check that:
+
+- the records, the operations and the store's position read as they did in
+  that release, and its audit events are replayed;
+- steps that were running at a power cut are resolved as that release would
+  have, and no once or irreversible step runs again;
+- what the release recorded still refuses new operations: on a deleted VM, on
+  one whose last outcome is unknown, with a used attempt number, or minted
+  before the enrolment;
+- a store without the newer records gets them and keeps the ones it had;
+- a quarantined store stays quarantined for the same reason;
+- the current code, opened without the newer kinds of record, refuses a store
+  that has them and does not change it.
+
+The host's side of the operations is simulated. The tests do not cover an
+agent package upgrade on a host, or going back to an older agent.
+
+After a release, add its stores as the `README.md` in that directory says.
+Never change the stores of an earlier release to make a test pass.
+
 ### Storage records (development builds)
 
 The store has a second set of records for local storage: pools, the image

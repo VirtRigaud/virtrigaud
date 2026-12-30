@@ -1,0 +1,860 @@
+{
+ "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+ "FrozenID": null,
+ "StoreID": "Bc6d45UXPj73gfKdRT8L4w==",
+ "Head": "jiZrV7NfmpcCYhmyXlxOnasY6hP+kXvUtqmFR6QwdD4=",
+ "Seq": 64,
+ "Schema": 5,
+ "MinReader": 5,
+ "Lost": "admin_quarantine",
+ "Ops": {
+  "compacted/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "MbIDVbyLS9jPeUukXMdgaA==",
+    "VMUID": "vm-compacted",
+    "BindingID": "KJPuwiJyGbehgdaPzCr0bw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "POJmY4gHKrOv6G0Dzq9v5hcV8Lv+dVpbv2bkM6VCkLw=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-compacted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "MbIDVbyLS9jPeUukXMdgaA=="
+    },
+    "VMUID": "vm-compacted",
+    "BindingID": "KJPuwiJyGbehgdaPzCr0bw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "POJmY4gHKrOv6G0Dzq9v5hcV8Lv+dVpbv2bkM6VCkLw=",
+    "AcceptedSeq": 0
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "compacted/delete": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "5neKS2urfFt+P1FmyNs2ZA==",
+    "VMUID": "vm-compacted",
+    "BindingID": "KJPuwiJyGbehgdaPzCr0bw==",
+    "Kind": 2,
+    "Attempt": 1,
+    "IntentDigest": "32fsj+Gnba81TFvrHyCZQd+NPIrmncvdZqaGvb9AK/w=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-compacted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "5neKS2urfFt+P1FmyNs2ZA=="
+    },
+    "VMUID": "vm-compacted",
+    "BindingID": "KJPuwiJyGbehgdaPzCr0bw==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": true,
+    "IntentDigest": "32fsj+Gnba81TFvrHyCZQd+NPIrmncvdZqaGvb9AK/w=",
+    "AcceptedSeq": 0
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "deleted/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "tMT/Q+X7e+nK0O7EjHTU8w==",
+    "VMUID": "vm-deleted",
+    "BindingID": "6Pf+EEQr+PCPFJB45sAwmw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "SPLxYT5qTMqhZEbLb7QtkxeQNX+HdD2AiV/q7lh+Plw=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-deleted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "tMT/Q+X7e+nK0O7EjHTU8w=="
+    },
+    "VMUID": "vm-deleted",
+    "BindingID": "6Pf+EEQr+PCPFJB45sAwmw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "SPLxYT5qTMqhZEbLb7QtkxeQNX+HdD2AiV/q7lh+Plw=",
+    "AcceptedSeq": 27
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "deleted/delete": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "c0vE55Jb0AZAJAHQ+7Z3UA==",
+    "VMUID": "vm-deleted",
+    "BindingID": "6Pf+EEQr+PCPFJB45sAwmw==",
+    "Kind": 2,
+    "Attempt": 1,
+    "IntentDigest": "SZ4KfUm6WU7PYM7Ji+CiQ9wKhPy6N9q+mc0HZMQ4dWY=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-deleted"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "c0vE55Jb0AZAJAHQ+7Z3UA=="
+    },
+    "VMUID": "vm-deleted",
+    "BindingID": "6Pf+EEQr+PCPFJB45sAwmw==",
+    "Kind": 2,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "SZ4KfUm6WU7PYM7Ji+CiQ9wKhPy6N9q+mc0HZMQ4dWY=",
+    "AcceptedSeq": 33
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "kept/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "MEZb7amszyF8Wz19bli4Iw==",
+    "VMUID": "vm-kept",
+    "BindingID": "aL8NfTGG7Ymrql9SFP3iAw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "Cd0LQDAMtyz8rpPtXRT4qVw1k9Vp83qUdad1xAY7CkM=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-kept"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "MEZb7amszyF8Wz19bli4Iw=="
+    },
+    "VMUID": "vm-kept",
+    "BindingID": "aL8NfTGG7Ymrql9SFP3iAw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "Cd0LQDAMtyz8rpPtXRT4qVw1k9Vp83qUdad1xAY7CkM=",
+    "AcceptedSeq": 17
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "kept/off": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "SFEekmWzTtQTzPNhgOiNnA==",
+    "VMUID": "vm-kept",
+    "BindingID": "aL8NfTGG7Ymrql9SFP3iAw==",
+    "Kind": 4,
+    "Attempt": 1,
+    "IntentDigest": "ffknY8HaL7Ku8eAHhdJ1lv3Zf57fU0cpoKh5LpBObj8=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-kept"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "SFEekmWzTtQTzPNhgOiNnA=="
+    },
+    "VMUID": "vm-kept",
+    "BindingID": "aL8NfTGG7Ymrql9SFP3iAw==",
+    "Kind": 4,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "ffknY8HaL7Ku8eAHhdJ1lv3Zf57fU0cpoKh5LpBObj8=",
+    "AcceptedSeq": 23
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "refused/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "YrWzvIiI6JvIUJntIwwK1w==",
+    "VMUID": "vm-refused",
+    "BindingID": "3Zs0J4QyeiWkWpwSaH04jw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "jaX3+q+kkao64IKkj1LMQ76tTpaKNaWxKBpsLbundXA=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-refused"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "YrWzvIiI6JvIUJntIwwK1w=="
+    },
+    "VMUID": "vm-refused",
+    "BindingID": "3Zs0J4QyeiWkWpwSaH04jw==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 4,
+    "Reason": "not_performed",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": "jaX3+q+kkao64IKkj1LMQ76tTpaKNaWxKBpsLbundXA=",
+    "AcceptedSeq": 39
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "released/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "Ri8tPQ/QQPOTfJzkwzV84g==",
+    "VMUID": "vm-released",
+    "BindingID": "S3ghdpdJs2hoMJvjCuhWuA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "oo732DK17f7ZlGmlA22C7S3DptZPqSZgw0HI52XgUD4=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-released"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "Ri8tPQ/QQPOTfJzkwzV84g=="
+    },
+    "VMUID": "vm-released",
+    "BindingID": "S3ghdpdJs2hoMJvjCuhWuA==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "oo732DK17f7ZlGmlA22C7S3DptZPqSZgw0HI52XgUD4=",
+    "AcceptedSeq": 51
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "released/on": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "+gKVJQmfx6g14ztCdVcwdg==",
+    "VMUID": "vm-released",
+    "BindingID": "S3ghdpdJs2hoMJvjCuhWuA==",
+    "Kind": 3,
+    "Attempt": 1,
+    "IntentDigest": "bDXTCQMVs50sHYlq7FiaMWEFTB6TnUG1x6lqPuJt/ks=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-released"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "+gKVJQmfx6g14ztCdVcwdg=="
+    },
+    "VMUID": "vm-released",
+    "BindingID": "S3ghdpdJs2hoMJvjCuhWuA==",
+    "Kind": 3,
+    "Attempt": 1,
+    "State": 5,
+    "Reason": "operation_release",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "bDXTCQMVs50sHYlq7FiaMWEFTB6TnUG1x6lqPuJt/ks=",
+    "AcceptedSeq": 57
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "unknown/create": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "VNWIRqM5M7DWoeLl8CDVPg==",
+    "VMUID": "vm-unknown",
+    "BindingID": "LPt+hB1pJwkwmz/3yfWo/A==",
+    "Kind": 1,
+    "Attempt": 1,
+    "IntentDigest": "rSH2dYqylmMlzsqDFm5J+/WfYCkz/ZuHI1lV67BrKbw=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-unknown"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "VNWIRqM5M7DWoeLl8CDVPg=="
+    },
+    "VMUID": "vm-unknown",
+    "BindingID": "LPt+hB1pJwkwmz/3yfWo/A==",
+    "Kind": 1,
+    "Attempt": 1,
+    "State": 3,
+    "Reason": "",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "rSH2dYqylmMlzsqDFm5J+/WfYCkz/ZuHI1lV67BrKbw=",
+    "AcceptedSeq": 42
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  },
+  "unknown/on": {
+   "Request": {
+    "ProviderUID": "provider-uid-1",
+    "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+    "OpID": "ccuHn+VUxdWV5qNyBuUO+A==",
+    "VMUID": "vm-unknown",
+    "BindingID": "LPt+hB1pJwkwmz/3yfWo/A==",
+    "Kind": 3,
+    "Attempt": 1,
+    "IntentDigest": "P5zGNNDsA2Nw5tWD/4eIVu4PoPjSfssHwotH4u+BBfQ=",
+    "MintEpoch": {
+     "Counter": 2,
+     "Holder": "nzNiQAwunZ1dnvvxWtCJAg=="
+    },
+    "Actor": "provider/test",
+    "ExpectKnown": false,
+    "RequestBytes": null,
+    "FencingEpoch": {
+     "Counter": 101,
+     "Holder": "AQEBAQEBAQEBAQEBAQEBAQ=="
+    },
+    "Session": "KHwi+FkHkoTq4Gtyn8bXLw==",
+    "FencingGeneration": 1,
+    "OwnerNamespace": "default",
+    "OwnerName": "vm-unknown"
+   },
+   "View": {
+    "Ref": {
+     "EnrolmentID": "zUx6nszEoUGP3f0Rf+4EjA==",
+     "OpID": "ccuHn+VUxdWV5qNyBuUO+A=="
+    },
+    "VMUID": "vm-unknown",
+    "BindingID": "LPt+hB1pJwkwmz/3yfWo/A==",
+    "Kind": 3,
+    "Attempt": 1,
+    "State": 6,
+    "Reason": "probe_error",
+    "Irrev": true,
+    "Tombstoned": false,
+    "IntentDigest": "P5zGNNDsA2Nw5tWD/4eIVu4PoPjSfssHwotH4u+BBfQ=",
+    "AcceptedSeq": 48
+   },
+   "Running": "",
+   "RunningStep": "",
+   "IfDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   },
+   "IfNotDone": {
+    "Ref": {
+     "EnrolmentID": null,
+     "OpID": null
+    },
+    "VMUID": "",
+    "BindingID": null,
+    "Kind": 0,
+    "Attempt": 0,
+    "State": 0,
+    "Reason": "",
+    "Irrev": false,
+    "Tombstoned": false,
+    "IntentDigest": null,
+    "AcceptedSeq": 0
+   }
+  }
+ },
+ "Records": null
+}
