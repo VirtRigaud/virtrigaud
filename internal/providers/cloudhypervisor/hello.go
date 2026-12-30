@@ -87,7 +87,7 @@ const APIVersion uint32 = 13
 //   - It is never above the agent version of the previous published release,
 //     prereleases included. It may be raised only once a later release with a
 //     newer agent is published and is the oldest release a host may be
-//     upgraded from (TestMinimumCoversThePublishedReleases fails otherwise).
+//     upgraded from (TestMinimumCoversTheLastPublishedRelease fails otherwise).
 //   - Every agent from it on is safe behind this Provider and the manager of
 //     the same release. A version that adds a request or an action must
 //     therefore have it refused by an older agent, or held back by the

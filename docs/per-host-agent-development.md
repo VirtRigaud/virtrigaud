@@ -4107,7 +4107,8 @@ executor is configured, so it stopped nothing and did not look for VMs, and a
 release build logs plain information that it has no executor. Neither says
 anything about guests. With this drop-in, two shutdowns of one nested host
 installed from the system extension image stopped every VM cleanly before the VM
-scope stopped. It has not been tested on a host installed from the tarball.
+scope stopped, and so did one shutdown of a nested host installed from the
+tarball.
 
 **The VMM interface.** The executor never starts or signals a process
 itself. It calls a narrow interface, which the agent wires to the host

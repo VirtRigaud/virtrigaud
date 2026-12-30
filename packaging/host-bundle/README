@@ -439,35 +439,51 @@ From a bundle older than this one, also:
 From an install without a bundle, such as one of v0.5.0-beta.1, whose files you
 put on the host by hand, do this before you install the bundle:
 
-  1. Remove the system extensions that carry the same components, if the host
+  1. First make sure that a shutdown of the host stops its VMs. v0.5.0-beta.1
+     did not ask for the drop-in of vrtg-vm-shutdown.service. Without it the
+     unit is active and the Host can be Ready, but a reboot kills every VM. This
+     must print a line that has "--executor cloudhypervisor":
+
+       systemctl show -p ExecStop vrtg-vm-shutdown.service
+
+     If it does not, add the drop-in now ("After installing" says where to find
+     it) and run "systemctl daemon-reload". The agent of v0.5.0-beta.1 takes the
+     same flags. Check again before you go on.
+     From step 2 until the bundle is installed and its units are loaded, do not
+     reboot the host and do not run "systemctl daemon-reload".
+  2. Move every change you made inside a unit file, in /etc/systemd/system or in
+     /usr/lib/systemd/system, into a drop-in: the ExecStart of
+     vrtg-agent.service, for example. The bundle replaces the unit files, and
+     without its flags the agent runs no executor and the host cannot be managed.
+  3. Remove the system extensions that carry the same components, if the host
      has them: cloud-hypervisor, virtrigaud-helper and virtrigaud-launcher in
      /var/lib/extensions. Then run "systemd-sysext refresh". While any extension
      is merged, /usr is read-only, and a merged file hides the one you install
      under it.
-  2. Remove the manifests of the four components from
+  4. Remove the manifests of the four components from
      /etc/virtrigaud/host-components.d/. The bundle brings its own, and two
      declarations of a component make its manifest invalid.
-  3. Remove the vrtg units, and the sysusers.d and tmpfiles.d files of
+  5. Remove the vrtg units, and the sysusers.d and tmpfiles.d files of
      virtrigaud, that you copied to /etc: a file there hides the bundle's file
      of the same name. Keep your drop-ins (the directories that end in
-     .service.d), the links that enable units, and the rest of /etc/virtrigaud/.
+     .service.d or .socket.d), the links that enable units, and the rest of /etc/virtrigaud/.
      A unit with a name of your own is not replaced by the bundle.
-  4. If programs or state are at other paths than the bundle's, stop: there is
+  6. If programs or state are at other paths than the bundle's, stop: there is
      no documented way to move them.
 
 "Changing the components of a host" in docs/per-host-agent-development.md has
 the whole order. Then install the bundle, restart as above, do the two points
 for an older bundle, and make the check below.
 
-After every upgrade, check that the unit that stops the VMs at a host shutdown
-has its drop-in. v0.5.0-beta.1 did not ask for one. Without it the unit is
-active and the Host can be Ready, but the next reboot or shutdown of the host
-stops no VM: each is killed. This must print a line that has "--executor
-cloudhypervisor":
+After every upgrade, before any reboot, check that both units still have their
+drop-ins. This must print a line with "--executor cloudhypervisor" for each:
 
+  systemctl show -p ExecStart vrtg-agent.service
   systemctl show -p ExecStop vrtg-vm-shutdown.service
 
-"After installing" says how to add it.
+Without the first the host cannot be managed. Without the second the next reboot
+or shutdown of the host stops no VM: each is killed. "After installing" says how
+to add them.
 
 Removal
 -------

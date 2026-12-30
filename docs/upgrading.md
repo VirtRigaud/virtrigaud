@@ -141,10 +141,11 @@ for production use.
    see [IPv6 link-local addresses](#after-v050-beta1-ipv6-link-local-addresses-on-strict-networks).
 4. **The hosts, one at a time.** A host of v0.5.0-beta.1 was installed by hand: read "From an
    install without a bundle" in the [host bundle's README](../packaging/host-bundle/README)
-   before you copy anything. **Check that `vrtg-vm-shutdown.service` has its drop-in.** The
-   v0.5.0-beta.1 guide did not ask for one, and without it the next reboot of the host kills its VMs
-   instead of stopping them ([the drop-in](per-host-agent-development.md#cloud-hypervisor-executor-development-builds)).
-   Wait until the Host is Ready before you start the next one.
+   before you copy anything. **First, before you change a file, check that
+   `vrtg-vm-shutdown.service` has its drop-in, and add it if it does not.** The v0.5.0-beta.1 guide
+   did not ask for one, and without it a reboot of the host kills its VMs instead of stopping them
+   ([the drop-in](per-host-agent-development.md#cloud-hypervisor-executor-development-builds)).
+   Do not reboot the host while you replace its files. Wait until the Host is Ready before you start the next one.
 5. **The managers, one at a time.**
 6. **The final allow-list**, when every host is done: step 4 of the same section as in step 2.
 
@@ -156,6 +157,7 @@ for production use.
 | Providers new, agent of a host still from v0.5.0-beta.1 | The host stays managed: the Provider accepts agents of API version 11 (v0.5.0-beta.1) to 13. |
 | Agent older than version 12 | The `operation_release` of a stopped operation of a deleted VirtualMachine waits; nothing is sent. |
 | Agent older than version 13 | The Host does not show the free space of the agent's state filesystem, and the agent does not refuse new operations when it is low. |
+| Net helper of a host still from v0.5.0-beta.1 | Its VMs with an IPv6 address on a `Strict` network can still use any link-local address, new VMs included. |
 | A host, from the change of its files until it is Ready again | Its VMs keep running. Creates and power-ons wait. A power-off or delete can wait too, until the agent and the helpers run again. |
 | **An agent newer than its Provider** | **The host cannot be managed at all**, so upgrade the Providers first. |
 
