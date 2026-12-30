@@ -199,19 +199,24 @@ func (p *providerService) TaskStatus(ctx context.Context, req *providerv1.TaskSt
 }
 
 // storeUnread logs err, a failed read of the operation store, and returns the
-// answer to a question about an operation or a VM that needed it: always
-// Unavailable, never an outcome. While the store is quarantined the answer
+// answer to a question about an operation or a VM that needed it (unread).
+func (s *Server) storeUnread(err error) error {
+	s.logNoAnswer(err, "the operation store cannot be read")
+	return s.unread("the host's operation store cannot be read")
+}
+
+// unread returns the answer to a question about an operation or a VM whose
+// state cannot be read, with what as its text: always Unavailable, never an
+// outcome. While the operation store is quarantined the answer
 // carries QUARANTINED, which says nothing about the operation or the VM. It
 // tells the Provider and the manager that the agent works, so that their
 // breakers do not count the host as unreachable, and the host's signed answer
 // about itself keeps reaching the manager.
-func (s *Server) storeUnread(err error) error {
-	s.logNoAnswer(err, "the operation store cannot be read")
-	const msg = "the host's operation store cannot be read"
+func (s *Server) unread(what string) error {
 	if state, _ := s.opts.Agent.TrustState(); state == providerv1.AgentState_AGENT_STATE_QUARANTINED {
-		return refusal(codes.Unavailable, opstore.ReasonQuarantined, msg+": it is quarantined")
+		return refusal(codes.Unavailable, opstore.ReasonQuarantined, what+": the operation store is quarantined")
 	}
-	return status.Error(codes.Unavailable, msg)
+	return status.Error(codes.Unavailable, what)
 }
 
 // checkDescribe applies the request rules of Describe: an owner UID, this
@@ -268,7 +273,7 @@ func (p *providerService) Describe(ctx context.Context, req *providerv1.Describe
 		cancel()
 		if err != nil {
 			s.logNoAnswer(err, "the VM's NICs cannot be read")
-			return nil, status.Error(codes.Unavailable, "the VM's network state cannot be read")
+			return nil, s.unread("the VM's network state cannot be read")
 		}
 	}
 	var view opstore.VMAnswerView

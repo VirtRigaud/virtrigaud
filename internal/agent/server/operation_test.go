@@ -39,6 +39,7 @@ import (
 
 	"github.com/projectbeskar/virtrigaud/internal/agent/answer"
 	"github.com/projectbeskar/virtrigaud/internal/agent/clockfloor"
+	"github.com/projectbeskar/virtrigaud/internal/agent/journal"
 	"github.com/projectbeskar/virtrigaud/internal/agent/opstore"
 	"github.com/projectbeskar/virtrigaud/internal/agent/server"
 	"github.com/projectbeskar/virtrigaud/internal/agent/trust/trusttest"
@@ -686,9 +687,16 @@ func TestOperation_DescribeNetwork(t *testing.T) {
 		t.Fatalf("not asked: %v %v (%d reads)", a.GetNetwork(), err, src.asks-asks)
 	}
 	src.err = errors.New("the net helper does not answer")
-	if _, err := describe(3, 1); status.Code(err) != codes.Unavailable {
+	if _, err := describe(3, 1); status.Code(err) != codes.Unavailable || reasonOf(err) != "" {
 		t.Fatalf("unreadable NIC state: %v", err)
 	}
+	// On a quarantined host the refusal names the quarantine, so that no
+	// breaker takes the host for one that cannot be reached.
+	e.agent.set(providerv1.AgentState_AGENT_STATE_QUARANTINED, string(journal.LostIOError))
+	if _, err := describe(5, 1); status.Code(err) != codes.Unavailable || reasonOf(err) != opstore.ReasonQuarantined {
+		t.Fatalf("unreadable NIC state on a quarantined host: %v", err)
+	}
+	e.agent.set(providerv1.AgentState_AGENT_STATE_READY, "")
 	if _, err := e.client().Describe(ctx(t), &providerv1.DescribeRequest{Owner: ownerOf("vm-1"), NetworkVersion: 1}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("unsigned Describe asking for the NIC state: %v", err)
 	}
