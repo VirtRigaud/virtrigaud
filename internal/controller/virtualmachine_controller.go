@@ -1220,6 +1220,7 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		logger.Error(rcErr, "Invalid spec.resources override")
 		k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonValidationError,
 			fmt.Sprintf("Invalid spec.resources override: %s", providerErrorMessage(rcErr)), vm.Generation)
+		settleReachedPowerState(vm)
 		r.updateStatus(ctx, vm)
 		return ctrl.Result{RequeueAfter: vmCreateInvalidSpecRetryInterval}, nil
 	}
@@ -1237,10 +1238,14 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	}
 	if (needsRC || recheckDue) && recheckIn == 0 {
 		desiredCPU, desiredMemoryMiB, _ := effectiveResources(vm, vmClass) // already validated above
-		if confirmWithdrawn {
+		switch {
+		case confirmWithdrawn:
 			logger.Info("Resize withdrawn while its reservation is held; confirming the recorded size with the provider",
 				"cpu", desiredCPU, "memoryMiB", desiredMemoryMiB)
-		} else {
+		case !needsRC:
+			logger.Info("The outcome of the last Reconfigure is not settled; reconfiguring VM at its recorded size",
+				"cpu", desiredCPU, "memoryMiB", desiredMemoryMiB)
+		default:
 			logger.Info("Effective resources changed, reconfiguring VM",
 				"currentCPU", r.getCurrentCPU(vm),
 				"desiredCPU", desiredCPU,
@@ -1270,7 +1275,7 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 
 	// VM is ready
 	setVMReady(vm)
-	k8s.SetProvisioningCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonReconcileSuccess, "VM provisioned", vm.Generation)
+	k8s.SetProvisioningCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonReconcileSuccess, vmProvisionedMessage, vm.Generation)
 	// A withheld disk growth stops being reported once the spec's sizes fit
 	// the limit again (lowered, or the limit raised): nothing would be
 	// withheld any more (clearDiskSizeWithinLimitWhenFits).
@@ -3734,6 +3739,7 @@ func (r *VirtualMachineReconciler) reconfigureVM(
 		if contracts.IsInvalidSpec(err) {
 			k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonValidationError,
 				fmt.Sprintf("Failed to build reconfigure request: %s", providerErrorMessage(err)), vm.Generation)
+			settleReachedPowerState(vm)
 			r.updateStatus(ctx, vm)
 			return ctrl.Result{RequeueAfter: vmCreateInvalidSpecRetryInterval}, nil
 		}

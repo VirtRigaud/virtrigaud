@@ -146,9 +146,10 @@ const (
 	ReasonResizeConfirmAsync = "ResizeConfirmAsync"
 	// ReasonProviderLacksHonestReconfigure is Reconfiguring=False on a VM of a
 	// clustered Provider that does not report supportsHonestReconfigure (an
-	// older provider image): its Reconfigure could report a change applied that
-	// was not, which the committed-capacity accounting would trust, so the
-	// resize — grow or shrink — is not sent until the provider is upgraded.
+	// older provider image, or a provider that does not resize VMs): its
+	// Reconfigure could report a change applied that was not, which the
+	// committed-capacity accounting would trust, so the resize — grow or
+	// shrink — is not sent until the provider reports it.
 	ReasonProviderLacksHonestReconfigure = "ProviderLacksHonestReconfigure"
 )
 

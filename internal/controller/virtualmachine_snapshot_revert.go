@@ -219,6 +219,10 @@ func applySnapshotRevertReadiness(vm *infravirtrigaudiov1beta1.VirtualMachine) {
 // vmReadyMessage is the message of Ready=True on a VirtualMachine.
 const vmReadyMessage = "VM is ready"
 
+// vmProvisionedMessage is the message of Provisioning=False on a
+// VirtualMachine whose observed state is the one its spec asks for.
+const vmProvisionedMessage = "VM provisioned"
+
 // setVMReady sets Ready=True on vm — unless a requested snapshot revert is
 // pending, in flight or failed (SnapshotReverted=False): Ready is then False
 // with the revert's reason and message.
