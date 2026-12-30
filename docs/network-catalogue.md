@@ -188,6 +188,7 @@ of a NIC's filter is one `nft` transaction, applied whole or not at all.
 | On a NIC with a claimed IPv6 address: IPv6 from the link-local address its MAC gives, or a multicast listener report from `::` | passes | passes |
 | On a NIC with a claimed IPv6 address: IPv6 from any other link-local address | passes | dropped |
 | On a NIC with a claimed IPv6 address: a neighbour advertisement, or duplicate address detection from `::`, for an address that is neither one of the NIC's addresses nor the link-local address its MAC gives | passes | dropped |
+| On a NIC with a claimed IPv6 address: a fragmented neighbour or router solicitation or neighbour advertisement | passes | dropped |
 | Any other ethertype (STP, LLDP, ...) | dropped | dropped |
 
 #### The link-local address of a `Strict` NIC
@@ -195,7 +196,7 @@ of a NIC's filter is one `nft` transaction, applied whole or not at all.
 A `Strict` NIC with a claimed IPv6 address may use exactly one link-local
 address: `fe80::/64` with the interface identifier that its MAC gives
 (modified EUI-64, RFC 4291). For the MAC `02:11:22:33:44:55` it is
-`fe80::11:22ff:fe33:4455`. Nothing configures it, and no field changes it.
+`fe80::11:22ff:fe33:4455`. It follows from the MAC only; no field sets it.
 
 The guest must form its link-local address the same way. Many systems use a
 stable-privacy or random address instead. On a `Strict` NIC the host drops
@@ -209,10 +210,14 @@ guest can lose IPv6, its global addresses included**. In the guest, set:
 | Linux without either | sysctl `net.ipv6.conf.<interface>.addr_gen_mode=0` |
 | Windows | `netsh interface ipv6 set global randomizeidentifiers=disabled` |
 
-The cloud-init network configuration the host gives the guest does not set
-this. To see on the host whether a guest is affected, compare the counters of
-the rules `ip6-other` and `na-target-own` in the NIC's chain (`nft list table
-netdev vrtg`): they grow while the guest tries.
+Then restart the guest, or set the interface down and up: a guest can keep its
+old address until then. On Linux, `ip -6 addr show scope link` must list only
+the address of the MAC. The cloud-init network configuration the host gives
+the guest does not set this.
+
+To see on the host whether a guest is affected, list the NIC's chain (`nft list
+table netdev vrtg`) twice: the counters of the rules `ip6-other`,
+`na-target-own` and `dad-target-own` grow while the guest tries.
 
 What the host's filter does **not** do:
 

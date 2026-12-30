@@ -50,8 +50,9 @@ func TestLinkLocal(t *testing.T) {
 
 // TestRenderStrictLinkLocalBound: a Strict NIC with an IPv6 address uses one
 // link-local address, the one its MAC gives. No rule but the two fragment
-// drops names all of fe80::/10, and the drops of a foreign advertisement or
-// duplicate address detection target come before every IPv6 accept.
+// drops names all of fe80::/10, and the drops of fragmented neighbour
+// discovery and of a foreign advertisement or duplicate address detection
+// target come before every IPv6 accept.
 func TestRenderStrictLinkLocalBound(t *testing.T) {
 	script, err := netfilter.Apply(strict(true))
 	if err != nil {
@@ -71,7 +72,7 @@ func TestRenderStrictLinkLocalBound(t *testing.T) {
 		}
 	}
 	firstAccept := min(at("dad-mld"), at("link-local-own"), at("ip6"))
-	for _, tag := range []string{"na-target-own", "dad-target-own"} {
+	for _, tag := range []string{"nd-fragment", "na-target-own", "dad-target-own"} {
 		if at(tag) > firstAccept {
 			t.Errorf("%s comes after an IPv6 accept", tag)
 		}
@@ -98,7 +99,7 @@ func unboundLinkLocal(t *testing.T, f *nfttest.Fake) {
 		var rs []nfttest.Rule
 		for _, r := range c.Rules {
 			switch r.Comment {
-			case "dad-target-own":
+			case "nd-fragment", "dad-target-own":
 				changed++
 				continue
 			case "na-target-own", "link-local-own":
@@ -110,8 +111,8 @@ func unboundLinkLocal(t *testing.T, f *nfttest.Fake) {
 		}
 		c.Rules = rs
 	})
-	if changed != 3 {
-		t.Fatalf("changed %d rules, want 3", changed)
+	if changed != 4 {
+		t.Fatalf("changed %d rules, want 4", changed)
 	}
 }
 

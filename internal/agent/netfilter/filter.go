@@ -46,9 +46,10 @@ limitations under the License.
 //     the one its MAC gives), the unspecified source for duplicate address
 //     detection and multicast listener reports; the target of a neighbour
 //     advertisement, and of duplicate address detection, must be that
-//     link-local address or in the authorised set; every other IPv6 is
-//     dropped, a link-local address the guest made another way (a stable
-//     privacy or random one) included;
+//     link-local address or in the authorised set, and neighbour discovery
+//     is never fragmented; every other IPv6 is dropped, a link-local
+//     address the guest made another way (a stable privacy or random one)
+//     included;
 //   - IPv6, when no IPv6 address is authorised: nothing. Every IPv6 frame
 //     is dropped, link-local, neighbour discovery, router solicitation,
 //     duplicate address detection and multicast listener reports included,

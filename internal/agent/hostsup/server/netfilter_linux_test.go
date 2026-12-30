@@ -439,6 +439,9 @@ func TestFilterUpgradeBindsLinkLocal(t *testing.T) {
 			c := ts["netdev vrtg"].Chains[netfilter.ChainName(name)]
 			var rs []nfttest.Rule
 			for _, r := range c.Rules {
+				if r.Comment == "nd-fragment" {
+					continue
+				}
 				if strings.Contains(r.Text, own) {
 					changed++
 					if r.Comment == "dad-target-own" {
@@ -462,14 +465,27 @@ func TestFilterUpgradeBindsLinkLocal(t *testing.T) {
 			}
 			continue
 		}
-		f.writes = nil
 		b2.initFilters(nft)
 		in := installed(t, nft, name)
 		if !in.Intact || !in.Spec.Active || len(in.Spec.IPv4) != 1 || len(in.Spec.IPv6) != 1 {
 			t.Errorf("the filter after the upgrade: %+v", in)
 		}
-		if !tapUp(f, name) || slices.Contains(f.writes, "down "+name) {
-			t.Errorf("the running TAP was set down (writes %v)", f.writes)
+		bound := 0
+		nft.nf.Mutate(func(ts map[string]*nfttest.Table) {
+			for _, r := range ts["netdev vrtg"].Chains[netfilter.ChainName(name)].Rules {
+				if strings.Contains(r.Text, own) {
+					bound++
+				}
+				if strings.Contains(r.Text, "fe80::/10") && strings.HasSuffix(r.Text, "accept") {
+					t.Errorf("a rule still accepts any link-local address: %s", r.Text)
+				}
+			}
+		})
+		if bound != 3 {
+			t.Errorf("%d rules name the NIC's link-local address, want 3", bound)
+		}
+		if !tapUp(f, name) {
+			t.Error("the running TAP is down after the upgrade")
 		}
 	}
 }

@@ -223,6 +223,10 @@ func rules(s Spec, ff, v4, v6 string) []rule {
 		// helper installed is not intact and is installed again. Give a
 		// rule another comment whenever its match changes.
 		ll := LinkLocal(s.MAC).String()
+		// A first fragment may end before the target, which the two target
+		// rules below then cannot read: neighbour discovery is never
+		// fragmented (RFC 6980).
+		add("exthdr frag exists icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } drop", "nd-fragment")
 		add("icmpv6 type nd-neighbor-advert icmpv6 taddr != "+ll+" icmpv6 taddr != @"+v6+" drop", "na-target-own")
 		add("ip6 saddr :: icmpv6 type nd-neighbor-solicit icmpv6 taddr != "+ll+" icmpv6 taddr != @"+v6+" drop", "dad-target-own")
 		add("ip6 saddr :: icmpv6 type { nd-neighbor-solicit, mld2-listener-report, mld-listener-report } accept", "dad-mld")

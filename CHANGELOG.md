@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Author:** @wrkode (William Rizzo)
 
 ### Security
-- `internal/agent/netfilter`: a `Strict` NIC with a claimed IPv6 address may now use only one link-local address, the one its MAC gives (modified EUI-64), as a source and as the target of a neighbour advertisement. Before, any link-local address passed, so a VM could claim the link-local address of another VM or of the gateway on its segment. Duplicate address detection for an address that is not the NIC's is dropped too, since it can keep another VM from using its address.
+- `internal/agent/netfilter`: a `Strict` NIC with a claimed IPv6 address may now use only one link-local address, the one its MAC gives (modified EUI-64), as a source and as the target of a neighbour advertisement. Before, any link-local address passed, so a VM could claim the link-local address of another VM or of the gateway on its segment. Duplicate address detection for an address that is not the NIC's is dropped too, since it can keep another VM from using its address, and so is fragmented neighbour discovery, whose target the filter cannot read.
 - `internal/agent/netfilter/nft.go`: the changed rules have new names, so the net helper sees a filter of an earlier version as out of date and installs the current one when it starts, also for running VMs.
 
 ### Changed

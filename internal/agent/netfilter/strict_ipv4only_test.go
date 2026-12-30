@@ -57,7 +57,7 @@ func TestRenderStrictWithoutIPv6(t *testing.T) {
 	}
 	rs := baseRules(s)
 	for _, no := range []string{"fe80::11:22ff:fe33:4455", "ip6 saddr ::", "_v6 counter accept", "icmpv6 taddr",
-		`comment "link-local-own"`, `comment "dad-target-own"`, `comment "dad-mld"`, `comment "na-target-own"`, `comment "ip6"`, "ip6-any"} {
+		`comment "link-local-own"`, `comment "nd-fragment"`, `comment "dad-target-own"`, `comment "dad-mld"`, `comment "na-target-own"`, `comment "ip6"`, "ip6-any"} {
 		for _, r := range rs {
 			if strings.Contains(r, no) {
 				t.Errorf("IPv4-only Strict renders %q: %s", no, r)

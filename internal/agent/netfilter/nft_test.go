@@ -142,6 +142,7 @@ func TestRenderPerMode(t *testing.T) {
 		`arp saddr ip != 0.0.0.0 arp saddr ip != @a_` + dev + `_v4 counter drop`,
 		`meta protocol ip ip saddr @a_` + dev + `_v4 counter accept`,
 		`meta protocol ip counter drop`,
+		`exthdr frag exists icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } counter drop`,
 		`icmpv6 type nd-neighbor-advert icmpv6 taddr != fe80::11:22ff:fe33:4455 icmpv6 taddr != @a_` + dev + `_v6 counter drop`,
 		`ip6 saddr :: icmpv6 type nd-neighbor-solicit icmpv6 taddr != fe80::11:22ff:fe33:4455 icmpv6 taddr != @a_` + dev + `_v6 counter drop`,
 		`ip6 saddr fe80::11:22ff:fe33:4455 counter accept`,
