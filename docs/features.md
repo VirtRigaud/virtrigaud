@@ -316,8 +316,9 @@ For the full metric catalog see [Observability](https://virtrigaud.io/docs/opera
 # Check if CRDs were skipped
 helm get values virtrigaud -n virtrigaud-system | grep skip-crds
 
-# Manually install CRDs
-kubectl apply -f charts/virtrigaud/crds/
+# Manually install CRDs, from a source checkout of the same version
+# (charts/virtrigaud/crds/ is empty there)
+kubectl apply --server-side -f config/crd/bases/
 
 # Or reinstall
 helm uninstall virtrigaud -n virtrigaud-system

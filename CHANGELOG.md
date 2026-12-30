@@ -5,6 +5,34 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-30 13:58] - Hosts stay managed during an upgrade from v0.5.0-beta.1 (development builds only)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/providers/cloudhypervisor/hello.go`: the Cloud Hypervisor Provider accepts agents from a fixed minimum API version, 11, up to its own version. The agent of v0.5.0-beta.1 has version 11. Before, the Provider accepted only its own version and the one before it, so it refused every host of v0.5.0-beta.1 until its agent was upgraded. An agent newer than the Provider is still refused.
+- `internal/providers/cloudhypervisor/route.go`: when the Provider refuses an agent because of its version, the message says the agent's version, the versions accepted and which side to upgrade. The Ready conditions of the Host and of a VM on it show it. The cause (`AgentIncompatible`) and the error code are the same as before.
+
+### Added
+- `internal/providers/cloudhypervisor/hello_version_test.go`: tests of the accepted versions, and a test that fails when the minimum no longer covers the agent of the last published release.
+- `internal/controller/agent_incompatible_dev_test.go`: a test that the Host and VM conditions name the versions.
+- `docs/upgrading.md`: how to upgrade the Cloud Hypervisor preview from v0.5.0-beta.1, what is unavailable meanwhile, and what was tested.
+- `packaging/host-bundle/README`: how to go from hosts installed by hand to the bundle, and a check of the drop-in of `vrtg-vm-shutdown.service`. Without that drop-in a reboot of the host kills its VMs.
+
+### Changed
+- `docs/per-host-agent-development.md`: one upgrade order instead of three that disagreed: Providers, then agents, then the manager.
+- `docs/clustered-agent-provider-development.md`, `docs/operation-grants-wire-shape.md`: the current API versions, and why an agent of version 11 is safe with this Provider.
+- `docs/upgrading.md`, `docs/features.md`, `charts/virtrigaud/README.md`: apply the CRDs from `config/crd/bases/`. `charts/virtrigaud/crds/` is empty in a source checkout.
+- `RELEASING.md`: add the agent's API version to the test's list after a release.
+
+### Why
+Version 12 of the agent was never released, so no order of upgrade from v0.5.0-beta.1 kept a host managed, and the conditions did not say why.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-30 13:49] - A held or withdrawn resize no longer freezes a VM's conditions
 **Author:** @wrkode (William Rizzo)
 

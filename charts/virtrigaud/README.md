@@ -648,12 +648,11 @@ Common issues:
 If automatic upgrades fail, manually apply CRDs:
 
 ```bash
-# Apply all CRDs
-kubectl apply -f charts/virtrigaud/crds/
-
-# Or apply with server-side apply (recommended)
-kubectl apply --server-side=true -f charts/virtrigaud/crds/
+# From a source checkout of the chart's version, with server-side apply
+kubectl apply --server-side=true -f config/crd/bases/
 ```
+
+In a source checkout `charts/virtrigaud/crds/` is empty until `make gen-helm-crds` fills it.
 
 ### Disable Automatic Upgrades Temporarily
 
