@@ -1,0 +1,4 @@
+# The files are compared byte by byte: no line-ending conversion.
+* -text
+README.md text
+expected.json linguist-generated
