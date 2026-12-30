@@ -61,7 +61,8 @@ import (
 const HostAuthorityAgentAPIVersion uint32 = 5
 
 // metadataAgentAPIVersion is the ErrorInfo metadata key of the agent's API
-// version in a HostAuthorityUnsupportedReason answer.
+// version in a HostAuthorityUnsupportedReason answer and in a
+// CauseAgentIncompatible refusal.
 const metadataAgentAPIVersion = "agentApiVersion"
 
 // authorityRoutes are the methods of the host authority service, each

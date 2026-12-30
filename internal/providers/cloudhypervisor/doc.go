@@ -58,8 +58,8 @@ limitations under the License.
 //
 // On every new connection to an agent the Provider calls agent.v1 Hello and
 // verifies the host-signed answer against the connection's certificate; an
-// agent whose API version is outside the Provider's version and the one
-// before it is not routed (HOST_UNAVAILABLE, cause AgentIncompatible).
+// agent whose API version is older than MinimumAgentAPIVersion or newer than
+// the Provider's is not routed (HOST_UNAVAILABLE, cause AgentIncompatible).
 //
 // Each host has its own circuit breaker. Only failures that say the host's
 // agent cannot be reached count: a call the agent answered counts only when

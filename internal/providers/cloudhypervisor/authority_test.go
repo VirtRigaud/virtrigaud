@@ -60,7 +60,7 @@ func authorityMethods(host string) map[string]proto.Message {
 func newAuthorityAgent(t *testing.T, p *pki, name string) *fakeAgent {
 	t.Helper()
 	a := newFakeAgent(t, p, name, fakeAgentOptions{})
-	a.apiVersion.Store(max(HostAuthorityAgentAPIVersion, APIVersion-1))
+	a.apiVersion.Store(max(HostAuthorityAgentAPIVersion, MinimumAgentAPIVersion))
 	return a
 }
 

@@ -250,9 +250,10 @@ func TestTaskReferences(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "a read names its host")
 }
 
-// TestHelloVersionWindow: an agent of the Provider's API version or the one
-// before it is routed; any other is refused AgentIncompatible and receives
-// no call. Hello is made once per connection.
+// TestHelloVersionWindow: the agent of this release is routed by a Provider
+// of its API version and by later ones; a Provider older than the agent
+// refuses it AgentIncompatible, and the agent receives no call. Hello is made
+// once per connection. TestHelloVersionBoundaries has the other boundaries.
 func TestHelloVersionWindow(t *testing.T) {
 	p := newPKI(t)
 	for _, tc := range []struct {
@@ -262,7 +263,7 @@ func TestHelloVersionWindow(t *testing.T) {
 	}{
 		{"same version", answer.AgentAPIVersion, true},
 		{"agent one version behind", answer.AgentAPIVersion + 1, true},
-		{"agent two versions behind", answer.AgentAPIVersion + 2, false},
+		{"agent two versions behind", answer.AgentAPIVersion + 2, true},
 		{"agent newer", answer.AgentAPIVersion - 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

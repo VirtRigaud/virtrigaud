@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -73,8 +74,9 @@ const (
 	// CauseNotFronted: the host is not in the Provider's inventory (unknown,
 	// removed, or its entry was refused).
 	CauseNotFronted = contracts.HostUnavailableCauseNotFronted
-	// CauseAgentIncompatible: the agent's API version is outside the
-	// Provider's version and the one before it.
+	// CauseAgentIncompatible: the agent's API version is older than
+	// MinimumAgentAPIVersion or newer than the Provider's. The refusal names
+	// the versions (agentIncompatible).
 	CauseAgentIncompatible = "AgentIncompatible"
 	// CauseAgentUnverified: the agent's Hello could not be verified (no or
 	// an invalid signed answer, or the agent refused the Provider).
@@ -115,6 +117,12 @@ func hostUnavailable(host string, fronted bool, cause string) error {
 		md[contracts.HostUnavailableHostKey] = host
 		msg = fmt.Sprintf("host %q is unavailable (%s)", host, cause)
 	}
+	return hostUnavailableStatus(msg, md)
+}
+
+// hostUnavailableStatus is Unavailable with msg and the HOST_UNAVAILABLE
+// ErrorInfo that carries md.
+func hostUnavailableStatus(msg string, md map[string]string) error {
 	st := status.New(codes.Unavailable, msg)
 	withInfo, err := st.WithDetails(&errdetails.ErrorInfo{Reason: contracts.HostUnavailableReason,
 		Domain: contracts.HostUnavailableErrorDomain, Metadata: md})
@@ -122,6 +130,36 @@ func hostUnavailable(host string, fronted bool, cause string) error {
 		return st.Err()
 	}
 	return withInfo.Err()
+}
+
+// ErrorInfo metadata keys of a CauseAgentIncompatible refusal, besides
+// metadataAgentAPIVersion (absent when the agent reports no version): the
+// oldest and the newest agent API version the Provider routes to.
+const (
+	metadataOldestAgentAPIVersion = "oldestAgentApiVersion"
+	metadataNewestAgentAPIVersion = "newestAgentApiVersion"
+)
+
+// agentIncompatible is the CauseAgentIncompatible refusal of a call to host,
+// whose agent has API version agent (0: it does not serve Hello, so it
+// reports none), by a Provider of version provider. It is a hostUnavailable
+// whose message, which the manager shows in the conditions of the Host and
+// of its VMs, also says the versions and which side to upgrade.
+func agentIncompatible(host string, agent, provider uint32) error {
+	oldest := oldestAgent(provider)
+	md := map[string]string{MetadataCause: CauseAgentIncompatible, contracts.HostUnavailableHostKey: host,
+		metadataOldestAgentAPIVersion: strconv.FormatUint(uint64(oldest), 10),
+		metadataNewestAgentAPIVersion: strconv.FormatUint(uint64(provider), 10)}
+	has, upgrade := "reports no API version", "upgrade the host's agent"
+	if agent != 0 {
+		md[metadataAgentAPIVersion] = strconv.FormatUint(uint64(agent), 10)
+		has = fmt.Sprintf("has API version %d", agent)
+	}
+	if agent > provider {
+		upgrade = "upgrade the Provider"
+	}
+	return hostUnavailableStatus(fmt.Sprintf("host %q is unavailable (%s): its agent %s and this Provider accepts %d to %d; %s",
+		host, CauseAgentIncompatible, has, oldest, provider, upgrade), md)
 }
 
 // identityRequired is the refusal of a mutating call without an operation

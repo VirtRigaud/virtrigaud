@@ -195,7 +195,7 @@ func TestOwnerList_LastingHostFailureFailsTheListing(t *testing.T) {
 		p := newPKI(t)
 		a := newFakeAgent(t, p, "host-a", fakeAgentOptions{})
 		answersList(a, &providerv1.ListVMsResponse{OwnerFilterApplied: true}, nil)
-		a.apiVersion.Store(APIVersion - 2)
+		a.apiVersion.Store(MinimumAgentAPIVersion - 1)
 		client := providerv1.NewProviderClient(served(t, newProvider(t, p, Options{}, a)))
 		_, err := client.ListVMs(ctx(t), ownerFilter)
 		requireCannotList(t, err, "host-a")
