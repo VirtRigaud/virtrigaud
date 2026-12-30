@@ -48,18 +48,30 @@ var providerResolveFailedMessage = fmt.Sprintf("The manager cannot reach this Vi
 // of a provider call that failed in transport (isProviderTransportFailure).
 const providerNotReachedDetail = "the provider could not be reached or did not answer in time (the manager log has the cause)"
 
+// hostQuarantinedDetail replaces, in a VirtualMachine condition, the text of a
+// question that the VM's host answered but could not decide, because its
+// operation store is quarantined (QUARANTINED, which then travels as
+// Unavailable).
+const hostQuarantinedDetail = "the VM's host answered, but its operation store is quarantined, so it can say nothing about the VM " +
+	"(the Host's conditions have the reason)"
+
 // providerFailureDetail renders a failed provider call's err for a
 // VirtualMachine condition: providerNotReachedDetail when the provider was
 // not reached or did not answer (isProviderTransportFailure), otherwise the
 // provider's own answer made safe for status (sanitizeProviderDetail: its
 // categorized message, URL userinfo removed, one line, bounded). An answer
 // that the Create was not performed (CREATE_NOT_PERFORMED, which travels as
-// Unavailable) is the provider's answer, and is shown as one.
+// Unavailable) is the provider's answer, and is shown as one. So is a
+// QUARANTINED that travels as Unavailable (hostQuarantinedDetail); only its
+// text differs, the callers still treat it as a call without an outcome.
 func providerFailureDetail(err error) string {
-	if isProviderTransportFailure(err) && !contracts.IsCreateNotPerformed(err) {
-		return providerNotReachedDetail
+	if !isProviderTransportFailure(err) || contracts.IsCreateNotPerformed(err) {
+		return sanitizeProviderDetail(err)
 	}
-	return sanitizeProviderDetail(err)
+	if contracts.HasErrorInfoReason(err, contracts.QuarantinedReason) {
+		return hostQuarantinedDetail
+	}
+	return providerNotReachedDetail
 }
 
 // isProviderTransportFailure reports whether err says that a provider call did

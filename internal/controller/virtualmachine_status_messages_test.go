@@ -24,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -140,4 +141,20 @@ func TestProviderFailureDetail(t *testing.T) {
 		})
 	}
 	assert.False(t, isProviderTransportFailure(nil))
+}
+
+// TestProviderFailureDetail_Quarantined: a question that a quarantined host
+// answered Unavailable is shown as the host's answer, and is still handled as
+// a call without an outcome (a snapshot revert is sent again after it).
+func TestProviderFailureDetail_Quarantined(t *testing.T) {
+	answer := func(domain string) error {
+		st, err := status.New(codes.Unavailable, "the host's operation store cannot be read").WithDetails(
+			&errdetails.ErrorInfo{Reason: contracts.QuarantinedReason, Domain: domain})
+		require.NoError(t, err)
+		return contracts.NewRetryableError("describe: "+st.Message(), st.Err())
+	}
+	err := answer(contracts.ErrorInfoDomain)
+	assert.Equal(t, hostQuarantinedDetail, providerFailureDetail(err))
+	assert.True(t, isProviderTransportFailure(err), "only the text differs")
+	assert.Equal(t, providerNotReachedDetail, providerFailureDetail(answer("example.org")), "a reason of another domain")
 }
