@@ -196,3 +196,45 @@ func TestHeldResize_Advice(t *testing.T) {
 	assert.NotContains(t, msg, "older")
 	assert.Contains(t, msg, "does not support resizing")
 }
+
+// TestHeldResize_ShrinkDoesNotKeepTheVMOff: a VM that is off is asked for a
+// smaller size and to be powered on. Its Provider does not support the
+// resize, so nothing is sent for it, and the VM is powered on at the size it
+// has.
+func TestHeldResize_ShrinkDoesNotKeepTheVMOff(t *testing.T) {
+	prov := reportingProvider(2, 4096)
+	prov.describeResp.PowerState = string(contracts.PowerStateOff)
+	r := resizeFixture(t, prov, wantsCPU(sized("app", 2), 1))
+	setHonestReconfigure(t, r, false)
+	reconcileApp(t, r, 1)
+	require.Len(t, prov.powerRefs, 1, "the VM is powered on as its spec asks")
+	assert.Empty(t, prov.reconfigureRefs)
+	got := getVM(t, r, "app")
+	assert.Equal(t, k8s.ReasonProviderLacksHonestReconfigure, reconfiguringCondition(got).Reason, "the resize is still shown as held")
+	assert.Equal(t, int32(2), *got.Status.CurrentResources.CPU, "the VM keeps its size")
+
+	// Once it runs, it is ready, the resize is still held, and it is not
+	// powered on again.
+	prov.describeResp.PowerState = string(contracts.PowerStateOn)
+	reconcileApp(t, r, 2)
+	got = getVM(t, r, "app")
+	assertPowerConditionsFresh(t, got)
+	assert.Equal(t, k8s.ReasonProviderLacksHonestReconfigure, reconfiguringCondition(got).Reason)
+	assert.Len(t, prov.powerRefs, 1)
+	assert.Empty(t, prov.reconfigureRefs)
+}
+
+// TestHeldResize_UnresolvedShrinkIsNotPoweredOn: a Reconfigure that may have
+// changed the VM comes before a power-on, also while its Provider does not
+// report the capability.
+func TestHeldResize_UnresolvedShrinkIsNotPoweredOn(t *testing.T) {
+	prov := reportingProvider(2, 4096)
+	prov.describeResp.PowerState = string(contracts.PowerStateOff)
+	vm := wantsCPU(sized("app", 2), 1)
+	k8s.SetReconfiguringCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonProviderError, "failed", vm.Generation)
+	r := resizeFixture(t, prov, vm)
+	setHonestReconfigure(t, r, false)
+	reconcileApp(t, r, 2)
+	assert.Empty(t, prov.powerRefs)
+	assert.Empty(t, prov.reconfigureRefs)
+}

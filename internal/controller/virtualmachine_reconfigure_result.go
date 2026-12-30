@@ -214,6 +214,16 @@ func heldResizeNeverSent(cond *metav1.Condition) bool {
 		strings.HasSuffix(cond.Message, resizeNothingSentSentence)
 }
 
+// observedPowerStateSatisfied reports whether the power state last observed of
+// vm is the one its spec asks for (On when the spec leaves it empty).
+func observedPowerStateSatisfied(vm *infravirtrigaudiov1beta1.VirtualMachine) bool {
+	desired := vm.Spec.PowerState
+	if desired == "" {
+		desired = infravirtrigaudiov1beta1.PowerStateOn
+	}
+	return powerStateSatisfied(desired, string(vm.Status.PowerState))
+}
+
 // settleReachedPowerState records that vm is ready and that no operation is in
 // flight, when the power state last observed is the one its spec asks for. A
 // reconcile that ends because the VM's resize is held or refused calls it
@@ -221,11 +231,7 @@ func heldResizeNeverSent(cond *metav1.Condition) bool {
 // it the conditions of an earlier power operation would stay for as long as
 // the resize is held.
 func settleReachedPowerState(vm *infravirtrigaudiov1beta1.VirtualMachine) {
-	desired := vm.Spec.PowerState
-	if desired == "" {
-		desired = infravirtrigaudiov1beta1.PowerStateOn
-	}
-	if !powerStateSatisfied(desired, string(vm.Status.PowerState)) {
+	if !observedPowerStateSatisfied(vm) {
 		return
 	}
 	setVMReady(vm)
