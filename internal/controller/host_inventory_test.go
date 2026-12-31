@@ -446,6 +446,25 @@ func TestHostInventory_UnsignedHealthOnlyRestricts(t *testing.T) {
 	requireCond(t, h, k8s.ConditionReady, metav1.ConditionFalse, reasonHostNotReady)
 }
 
+// A host whose agent signed that it is quarantined says so in its Ready
+// message, also when the Provider itself reports it not ready.
+func TestHostInventory_ReadyNamesTheAgentState(t *testing.T) {
+	for _, health := range []contracts.HostHealth{contracts.HostHealthNotReady, contracts.HostHealthReady} {
+		f := newInvFixture(t, testPolicy(t))
+		f.signed.hostHealth = health
+		f.signed.host.state = providerv1.AgentState_AGENT_STATE_QUARANTINED
+		h := f.reconcile(t)
+		assert.Equal(t, infravirtrigaudiov1beta1.HostHealthNotReady, h.Status.Health)
+		c := meta.FindStatusCondition(h.Status.Conditions, k8s.ConditionReady)
+		require.NotNil(t, c)
+		assert.Equal(t, metav1.ConditionFalse, c.Status)
+		assert.Contains(t, c.Message, "AGENT_STATE_QUARANTINED")
+		before := c.Message
+		f.clock.advance(time.Second)
+		assert.Equal(t, before, meta.FindStatusCondition(f.reconcile(t).Status.Conditions, k8s.ConditionReady).Message, "it does not grow")
+	}
+}
+
 // A digest that is not allow-listed makes the host not schedulable with
 // ComponentsReady=False/DigestNotAllowListed.
 func TestHostInventory_DigestNotAllowListed(t *testing.T) {

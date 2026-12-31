@@ -113,6 +113,21 @@ const (
 const msgPowerStateUnconfirmed = "the host's agent cannot report the VM's power state just now (for example while it restarts); " +
 	"the last known power state %s is kept for up to %s, and nothing is changed on the VM meanwhile"
 
+// Messages of a VM whose power state its host's agent reports Unknown while
+// the host's operation store is quarantined (HostAnswers.agentQuarantined).
+// That does not end by itself, so they name the quarantine and not a restart.
+const (
+	hostQuarantinedPowerCause = "the operation store of the VM's host is quarantined, so its agent cannot report the VM's power state " +
+		"(the Host's conditions show the quarantine, the agent's log and status on the host the reason)"
+	// msgPowerStateUnconfirmedQuarantined is msgPowerStateUnconfirmed for such
+	// a VM: its kept power state and the grace.
+	msgPowerStateUnconfirmedQuarantined = hostQuarantinedPowerCause +
+		"; the last known power state %s is kept for up to %s, and nothing is changed on the VM meanwhile"
+	// msgPowerStateUnknownQuarantined is its message after the grace.
+	msgPowerStateUnknownQuarantined = hostQuarantinedPowerCause +
+		"; the guest may still run, and nothing is changed on the VM"
+)
+
 // unconfirmedPower records, per VM UID, when its agent started reporting its
 // power state Unknown. The zero value is ready and it is safe for concurrent
 // use. In-process state is correct: a new leader starts the grace over, at
@@ -163,7 +178,12 @@ func (u *unconfirmedPower) size() int {
 }
 
 // powerUnconfirmedMessage is the Ready message of vm, whose power state is
-// unconfirmed (msgPowerStateUnconfirmed).
-func powerUnconfirmedMessage(vm *infravirtrigaudiov1beta1.VirtualMachine) string {
-	return fmt.Sprintf(msgPowerStateUnconfirmed, vm.Status.PowerState, powerUnconfirmedGrace)
+// unconfirmed (msgPowerStateUnconfirmed), and whose host's operation store is
+// quarantined or not.
+func powerUnconfirmedMessage(vm *infravirtrigaudiov1beta1.VirtualMachine, quarantined bool) string {
+	msg := msgPowerStateUnconfirmed
+	if quarantined {
+		msg = msgPowerStateUnconfirmedQuarantined
+	}
+	return fmt.Sprintf(msg, vm.Status.PowerState, powerUnconfirmedGrace)
 }

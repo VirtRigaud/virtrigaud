@@ -23,9 +23,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/k8s"
+	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
 
 // While a per-host agent briefly reports a VM's power state Unknown (it
@@ -102,4 +104,59 @@ func TestUnconfirmedPower_ForgottenOnDeletion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, r.unconfirmedPower.size(), "only the deleted VM's record goes")
 	assert.True(t, r.unconfirmedPower.keep(other, true, "Unknown", now), "the other VM keeps its grace")
+}
+
+// On a host whose operation store is quarantined, a VM whose power state the
+// agent cannot report names the quarantine, within the grace and after it. A
+// host that last signed something else, or too long ago, does not count.
+func TestAgentUnknownPower_NamesTheQuarantine(t *testing.T) {
+	stub := newIdentityStub()
+	r, req := createdIdentityVM(t, stub)
+	now := time.Unix(2_000_000, 0)
+	r.clock = func() time.Time { return now }
+	stub.describeResp.PowerState = "Off"
+	reconcileN(t, r, req, 1)
+
+	prov := &infravirtrigaudiov1beta1.Provider{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKey{Namespace: clusteredNS, Name: "prov-cluster"}, prov))
+	host := idVM(t, r).Status.Placement.Host
+	setState := func(state providerv1.AgentState, age time.Duration) {
+		h := r.HostAnswers
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.hosts == nil {
+			h.hosts = map[string]*hostAnswerState{}
+		}
+		s := h.hosts[hostAnswerKey(prov, host)]
+		if s == nil {
+			s = &hostAnswerState{}
+			h.hosts[hostAnswerKey(prov, host)] = s
+		}
+		s.hostAgentState, s.hostAnswerAt = state, h.now().Add(-age)
+	}
+
+	stub.describeResp.PowerState = "Unknown"
+	setState(providerv1.AgentState_AGENT_STATE_QUARANTINED, 0)
+	reconcileN(t, r, req, 1)
+	vm := idVM(t, r)
+	assert.Equal(t, k8s.ReasonPowerStateUnconfirmed, readyReason(vm))
+	assert.Contains(t, readyMsg(vm), "is quarantined")
+	assert.Contains(t, readyMsg(vm), "last known power state Off is kept")
+	assert.NotContains(t, readyMsg(vm), "restarts")
+
+	now = now.Add(powerUnconfirmedGrace + time.Second)
+	setState(providerv1.AgentState_AGENT_STATE_QUARANTINED, 0)
+	reconcileN(t, r, req, 1)
+	vm = idVM(t, r)
+	assert.Equal(t, k8s.ReasonPowerStateUnmanaged, readyReason(vm))
+	assert.Equal(t, msgPowerStateUnknownQuarantined, readyMsg(vm))
+	assert.Equal(t, infravirtrigaudiov1beta1.VirtualMachinePhaseFailed, vm.Status.Phase)
+
+	setState(providerv1.AgentState_AGENT_STATE_QUARANTINED, hostAnswerTTL+time.Second)
+	reconcileN(t, r, req, 1)
+	assert.NotContains(t, readyMsg(idVM(t, r)), "quarantined", "an answer that is too old")
+	setState(providerv1.AgentState_AGENT_STATE_READY, 0)
+	reconcileN(t, r, req, 1)
+	assert.NotContains(t, readyMsg(idVM(t, r)), "quarantined")
+	assert.False(t, (*HostAnswers)(nil).agentQuarantined(prov, host))
 }

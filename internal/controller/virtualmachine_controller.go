@@ -1157,11 +1157,14 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 	// a hard Off is required. An Unknown VM is left alone entirely: acting on a
 	// state nobody can classify is a guess.
 	if powerStateUnmanaged(desc.PowerState) {
+		// Only the text differs on a quarantined host.
+		quarantined := observedPowerState(desc.PowerState) == infravirtrigaudiov1beta1.ObservedPowerStateUnknown &&
+			agentHostGateApplies(provider) && r.HostAnswers.agentQuarantined(provider, ref.HostID)
 		if powerUnconfirmed {
 			logger.V(1).Info("The host's agent reports the VM's power state Unknown; keeping the last known one",
 				"powerState", vm.Status.PowerState)
 			k8s.SetReadyCondition(&vm.Status.Conditions, metav1.ConditionFalse, k8s.ReasonPowerStateUnconfirmed,
-				powerUnconfirmedMessage(vm), vm.Generation)
+				powerUnconfirmedMessage(vm, quarantined), vm.Generation)
 			r.updateStatus(ctx, vm)
 			return ctrl.Result{RequeueAfter: powerUnconfirmedRecheck}, nil
 		}
@@ -1175,6 +1178,9 @@ func (r *VirtualMachineReconciler) reconcileVM(ctx context.Context, vm *infravir
 		if suspended && desiredPowerState == infravirtrigaudiov1beta1.PowerStateOffGraceful {
 			msg = "the VM is suspended, and a suspended guest cannot shut down gracefully: spec.powerState OffGraceful is not applied. " +
 				"Set spec.powerState: Off to power it off (hard), or resume it on the hypervisor and it is then shut down gracefully"
+		}
+		if quarantined {
+			msg = msgPowerStateUnknownQuarantined
 		}
 		logger.Info("VM is suspended or in an unknown state; not adjusting its power state or size", "powerState", desc.PowerState,
 			"desired", desiredPowerState)

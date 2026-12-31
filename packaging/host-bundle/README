@@ -446,8 +446,15 @@ put on the host by hand, do this before you install the bundle:
 
        systemctl show -p ExecStop vrtg-vm-shutdown.service
 
-     If it does not, add the drop-in now ("After installing" says where to find
-     it) and run "systemctl daemon-reload". The agent of v0.5.0-beta.1 takes the
+     If it does not, write this drop-in to
+     /etc/systemd/system/vrtg-vm-shutdown.service.d/cloudhypervisor.conf, with
+     the path of your own storage configuration:
+
+       [Service]
+       ExecStop=
+       ExecStop=/usr/lib/virtrigaud/vrtg-agent shutdown-vms --executor cloudhypervisor --dev-storage-config /etc/virtrigaud/storage.json --dev-host-helper storage
+
+     Then run "systemctl daemon-reload". The agent of v0.5.0-beta.1 takes the
      same flags. Check again before you go on.
      From step 2 until the bundle is installed and its units are loaded, do not
      reboot the host and do not run "systemctl daemon-reload".
@@ -463,9 +470,11 @@ put on the host by hand, do this before you install the bundle:
   4. Remove the manifests of the four components from
      /etc/virtrigaud/host-components.d/. The bundle brings its own, and two
      declarations of a component make its manifest invalid.
-  5. Remove the vrtg units, and the sysusers.d and tmpfiles.d files of
-     virtrigaud, that you copied to /etc: a file there hides the bundle's file
-     of the same name. Keep your drop-ins (the directories that end in
+  5. Remove the units, and the sysusers.d and tmpfiles.d files, that you copied
+     to /etc and that the bundle has too: a file there hides the bundle's file
+     of the same name. SHA256SUMS lists the bundle's files. Remove no other vrtg
+     unit: on a machine that also runs the managers, vrtg-authority-signer.service
+     is theirs. Keep your drop-ins (the directories that end in
      .service.d or .socket.d), the links that enable units, and the rest of /etc/virtrigaud/.
      A unit with a name of your own is not replaced by the bundle.
   6. If programs or state are at other paths than the bundle's, stop: there is
@@ -616,7 +625,7 @@ of the with-upstream form: an upgrade from an install of v0.5.0-beta.1 made by
 hand, whose files were at the paths of the bundle.
 
   - the VM kept running, and the host was Ready about a minute after the restart
-    of the agent;
+    of the agent (103 seconds in a second run of this upgrade);
   - the first reboot killed the VM, because vrtg-vm-shutdown.service had no
     drop-in. With the drop-in, the next reboot stopped it cleanly.
 

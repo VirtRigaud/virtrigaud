@@ -110,7 +110,7 @@ Development builds only. Release builds are not affected.
 
 | Change | Who is affected | What to do |
 |--------|-----------------|------------|
-| **A `Strict` NIC with a claimed IPv6 address may use only the link-local address its MAC gives.** Before, any link-local address passed. | Cloud Hypervisor VMs with an IPv6 address on a `Strict` catalogue entry whose guest makes its link-local address another way (stable privacy or random, as NetworkManager often does). They can lose IPv6. | **Before** you upgrade the host package, set the guests to EUI-64 link-local addresses: see [the settings](network-catalogue.md#the-link-local-address-of-a-strict-nic). |
+| **A `Strict` NIC with a claimed IPv6 address may use only the link-local address its MAC gives.** Before, any link-local address passed, and on a host that reassembles bridged IPv6 fragments (`br_netfilter`, usual on a Kubernetes node) a VM could also claim another VM's global IPv6 address with a fragmented neighbour advertisement. | Cloud Hypervisor VMs with an IPv6 address on a `Strict` catalogue entry whose guest makes its link-local address another way (stable privacy or random, as NetworkManager often does). They can lose IPv6. | **Before** you upgrade the host package, set the guests to EUI-64 link-local addresses: see [the settings](network-catalogue.md#the-link-local-address-of-a-strict-nic). |
 
 The new net helper changes the filters of running VMs when it starts, without
 a VM restart. Restart `vrtg-helper-net.service` after you install it: until
@@ -157,7 +157,7 @@ for production use.
 | Providers new, agent of a host still from v0.5.0-beta.1 | The host stays managed: the Provider accepts agents of API version 11 (v0.5.0-beta.1) to 13. |
 | Agent older than version 12 | The `operation_release` of a stopped operation of a deleted VirtualMachine waits; nothing is sent. |
 | Agent older than version 13 | The Host does not show the free space of the agent's state filesystem, and the agent does not refuse new operations when it is low. |
-| Net helper of a host still from v0.5.0-beta.1 | Its VMs with an IPv6 address on a `Strict` network can still use any link-local address, new VMs included. |
+| Net helper of a host still from v0.5.0-beta.1 | Its VMs with an IPv6 address on a `Strict` network can still use any link-local address, new VMs included. Where the host reassembles bridged IPv6 fragments, they can also claim another VM's global IPv6 address. |
 | A host, from the change of its files until it is Ready again | Its VMs keep running. Creates and power-ons wait. A power-off or delete can wait too, until the agent and the helpers run again. |
 | **An agent newer than its Provider** | **The host cannot be managed at all**, so upgrade the Providers first. |
 
@@ -191,17 +191,16 @@ of record it does not know. This way back is not a supported procedure.
 
 ### What was tested
 
-One upgrade, on one nested virtual machine (KVM) that was both the control plane and the only
+Two upgrades, each on one nested virtual machine (KVM) that was both the control plane and the only
 host, with two managers in fencing mode, systemd 255 and the tarball of the host bundle:
 
-- A VM kept running from the start to the end of the upgrade. No operation ran twice.
-- The host was Ready about a minute after its agent was restarted.
+- The VMs kept running from the start to the end of the upgrade. No operation ran twice.
+- The host was Ready one to two minutes after its agent was restarted.
 - Without the drop-in of `vrtg-vm-shutdown.service`, a reboot of the host killed the running VM.
   With it, the VM shut down cleanly at the next reboot.
-- The Provider of that test did not yet accept the v0.5.0-beta.1 agent, so the host was not managed
-  between steps 3 and 4. Operations that waited ran by themselves afterwards. That the host stays
-  managed now is covered by automated tests with a stand-in for that agent, **not by a run on a
-  host**.
+- In the second upgrade, with the new Provider and the v0.5.0-beta.1 agent, the host stayed Ready,
+  and VMs were created, stopped, started and deleted, with old managers and with new ones.
+- VMs kept their traffic while the new net helper replaced their filters.
 
 Not tested: several hosts or Providers, the system extension image, a chart install, identity mode,
 `qcow2` images, an operation in flight while the agent is replaced, an upgrade that changes Cloud

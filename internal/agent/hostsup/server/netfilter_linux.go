@@ -946,7 +946,8 @@ func (b *netBackend) listFilters(ls []link) (states map[string]*pb.TapFilterStat
 		}
 		if want.Active && err == nil {
 			if ierr := b.install(want); ierr == nil {
-				b.log.Info("a filtered TAP's filter was changed by somebody else: installed again", "role", role.Net.String(), "target", l.Name)
+				b.log.Info("a filtered TAP did not have the filter this helper installs (an older helper installed it, as after an upgrade, "+
+					"or it was changed): installed again", "role", role.Net.String(), "target", l.Name, "found", in[l.Name].Detail)
 				if again, _, rerr := b.readFilters(); rerr == nil {
 					out[l.Name] = stateOf(again[l.Name])
 				}

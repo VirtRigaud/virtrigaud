@@ -36,6 +36,7 @@ import (
 	infravirtrigaudiov1beta1 "github.com/projectbeskar/virtrigaud/api/infra.virtrigaud.io/v1beta1"
 	"github.com/projectbeskar/virtrigaud/internal/hostidentity"
 	"github.com/projectbeskar/virtrigaud/internal/hostinventory"
+	"github.com/projectbeskar/virtrigaud/internal/k8s"
 	"github.com/projectbeskar/virtrigaud/internal/obs/metrics"
 	providerv1 "github.com/projectbeskar/virtrigaud/proto/rpc/provider/v1"
 )
@@ -564,6 +565,10 @@ func (r *HostReconciler) applyHostInventory(ctx context.Context, host *infravirt
 		host.Status.Health = infravirtrigaudiov1beta1.HostHealthNotReady
 		setHostReady(host, metav1.ConditionFalse, reasonAgentInventoryNotReady,
 			fmt.Sprintf("the Provider reports the host ready, but %s is False (%s): %s", failing, c.reason, c.message))
+	} else if c := meta.FindStatusCondition(host.Status.Conditions, k8s.ConditionReady); c != nil && c.Reason == reasonHostNotReady &&
+		v.components.reason == infravirtrigaudiov1beta1.HostReasonComponentsAgentNotReady {
+		// The Provider's answer has no cause; the signed one has.
+		setHostReady(host, metav1.ConditionFalse, reasonHostNotReady, c.Message+": "+v.components.message)
 	}
 	r.auditInventory(ctx, host, before, v, obs.refresh)
 }
