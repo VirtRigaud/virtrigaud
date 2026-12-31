@@ -125,10 +125,11 @@ func TestClusteredConformance(t *testing.T) {
 	}, clustered.WithExpectedFailures(chExpectedFailures))
 }
 
-// TestRealAgentVersionSkew: with real agent processes, an agent one API
-// version behind the Provider is routed, and one two versions behind is
-// refused AgentIncompatible without being routed to. The Provider stands for
-// a later release through its version override.
+// TestRealAgentVersionSkew: with real agent processes, an agent one or two API
+// versions behind the Provider is routed (from MinimumAgentAPIVersion on), and
+// one newer than the Provider is refused AgentIncompatible without being
+// routed to. The Provider stands for another release through its version
+// override.
 func TestRealAgentVersionSkew(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -136,7 +137,8 @@ func TestRealAgentVersionSkew(t *testing.T) {
 		routed   bool
 	}{
 		{"agent one version behind", answer.AgentAPIVersion + 1, true},
-		{"agent two versions behind", answer.AgentAPIVersion + 2, false},
+		{"agent two versions behind", answer.AgentAPIVersion + 2, true},
+		{"agent newer than the Provider", answer.AgentAPIVersion - 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tg, err := agenttarget.New(t, agenttarget.Config{Hosts: []string{"host-a", "host-b"}, ProviderAPIVersion: tc.provider})

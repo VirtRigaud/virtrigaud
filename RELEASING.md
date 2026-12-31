@@ -360,7 +360,7 @@ after a change to the release workflow.
 - [ ] Tag pushed and the release workflow succeeded
 - [ ] Release page complete, including `THIRD_PARTY_NOTICES`, `third-party-components.json`, `LICENSE` and `checksums.txt.bundle`
 - [ ] Images, image attribution and checksums verified as above
-- [ ] For a release with the per-host agent (v0.5.0 prereleases and later): its operation stores added, as [the stores' README](internal/agent/opstore/testdata/release-stores/README.md#adding-a-release) says
+- [ ] For a release with the per-host agent (v0.5.0 prereleases and later): its operation stores added, as [the stores' README](internal/agent/opstore/testdata/release-stores/README.md#adding-a-release) says, and its agent API version added to `publishedAgents` in `internal/providers/cloudhypervisor/hello_version_test.go`
 - [ ] Website updated
 - [ ] Maintenance branch changes merged back into `main` where they apply
 - [ ] Security advisory published, for a security release

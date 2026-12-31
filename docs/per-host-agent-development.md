@@ -584,7 +584,7 @@ A signed answer is made only for a request with a nonce, and only while the
 store's active enrolment is the one the host certificate names; otherwise the
 read answers without `host_answer`. Its body carries the nonce, the enrolment,
 the store's chain position, newest checkpoint and trust state (read together),
-the agent's API version (6), grant versions (`[2]`, or `[3]` for a host enrolled
+the agent's API version (13), grant versions (`[2]`, or `[3]` for a host enrolled
 in fencing mode), mode (`identity`, or `fencing`), store schema version, clock floor and, in a development build, the digest of a
 staged renewed certificate (`staged_certificate_sha256`). It is signed with the host key, by the signer process, over
 `"virtrigaud.host-signed.v1" 0x00 ‖ be16(len(body_type)) ‖ body_type ‖ be32(len(body)) ‖ body`
@@ -603,7 +603,11 @@ Against any other manager a development-build agent stays awaiting attestation a
 no operation (its VMs keep running). The wire rules are in
 [`operation-grants-wire-shape.md`](operation-grants-wire-shape.md#agent-attestation-development-builds).
 
-Order an upgrade as Providers, then agents, then the manager. Just before replacing the
+**Upgrade order: Providers, then agents, then the manager.** A Provider refuses an agent newer
+than itself, and accepts agents from the version of the last published release on
+(`MinimumAgentAPIVersion`, version 11, the agent of v0.5.0-beta.1). The steps are in
+[Upgrading the Cloud Hypervisor preview](upgrading.md#upgrading-the-cloud-hypervisor-preview-from-v050-beta1-development-builds).
+Just before replacing the
 manager, let the old one stop gracefully: a manager with host ledger keys persists every
 host's latest verified store position when it stops, so the new manager starts each
 host ledger from a fresh position. A store attested by an agent from before the
@@ -1218,7 +1222,7 @@ action it does not know) and changes nothing. The journal changes are additive (
 the operation record and the index bucket): an earlier agent opening the store finishes an
 admitted Delete through recovery and never admits the request again (its replay is
 `grant_invalid` there). Update the Cloud Hypervisor Providers before the agents: a
-Provider of version 13 routes agents of versions 13 and 12, and no older one.
+Provider of version 13 routes agents of versions 11 to 13, and no other.
 
 ## Operations
 
@@ -1769,10 +1773,11 @@ kubectl get hosts -A -o json | jq -r '.items[] | .metadata as $m
   | "\($m.namespace)/\($m.name)\t\(.reason)\t\(.message)"'
 ```
 
-**Upgrade order.** Update the Cloud Hypervisor Providers before the agents: a Provider
-of version 12 does not route an agent of version 13. The manager can be updated
-before or after both. An older agent answers a newer manager without this report, and
-an agent of version 13 answers an older manager as before.
+**Upgrade order.** As for every upgrade: Providers, then agents, then the manager
+([Host ledger attestation](#host-ledger-attestation)). A Provider of version 12 does not
+route an agent of version 13. This report does not depend on the manager's place in the
+order: an older agent answers a newer manager without it, and an agent of version 13
+answers an older manager as before.
 
 A filesystem without a fixed number of inodes (Btrfs reports 0) is judged by its
 free space only. A user quota is not seen: do not set one on the agent's user.
@@ -4102,7 +4107,8 @@ executor is configured, so it stopped nothing and did not look for VMs, and a
 release build logs plain information that it has no executor. Neither says
 anything about guests. With this drop-in, two shutdowns of one nested host
 installed from the system extension image stopped every VM cleanly before the VM
-scope stopped. It has not been tested on a host installed from the tarball.
+scope stopped, and so did one shutdown of a nested host installed from the
+tarball.
 
 **The VMM interface.** The executor never starts or signals a process
 itself. It calls a narrow interface, which the agent wires to the host
@@ -4800,11 +4806,13 @@ bridges must be isolated development networks.
    **Upgrade order and limits.** Only a development-build manager sends
    authorisations: catalogue mode is off in a release build, so a release
    manager never sends one, and an agent that requires one refuses every NIC
-   from it. Upgrade the manager first (a HostPool with a network catalogue
+   from it. Only for an upgrade from an agent older than API version 8, which
+   is older than any published release, upgrade the manager before the agents,
+   not after them (a HostPool with a network catalogue
    always sends an authorisation to an agent of API version 8 or later, a
    present zero-NIC one included), then the agents. Hosts of a HostPool with
    no catalogue need `"networkAuthorization": "legacy"` before or with the
-   agent upgrade. Turning `required` on does not stop VMs that already run
+   agent upgrade, whatever its version. Turning `required` on does not stop VMs that already run
    with a NIC realised without an authorisation: adoption and the network
    reconcile keep their TAPs up, and the VM's next power-on or reboot is
    refused. The agent logs a warning at start with the number of such VMs;

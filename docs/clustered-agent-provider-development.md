@@ -327,14 +327,29 @@ On every new connection the Provider first calls `agent.v1.AgentService/Hello`
 with a fresh nonce and its API version, and verifies the host-signed answer:
 a `HostAnswer` signed with the key of the certificate the handshake just
 verified (the signer certificate must be that certificate), echoing the nonce
-and naming the host. The Provider speaks API version 8 and routes to an agent
-of version 8 or 7 (version 7 answers the state of its local storage pools in a
-`GetHostInfo` that asks for it; version 8 also answers the state of its
-physical networks for VM NICs; both are relayed unchanged). Upgrade the
-Providers before their agents: an agent of version 6 is no longer routed by a
-Provider of version 8. An agent outside that window, or one that does not serve
-`Hello`, is not routed until its connection is replaced (cause
-`AgentIncompatible`); the Provider never adapts a request to an older agent.
+and naming the host. The Provider speaks API version 13 and routes to an agent
+of version 11, 12 or 13. The oldest version is a constant
+(`MinimumAgentAPIVersion` in `internal/providers/cloudhypervisor/hello.go`): the
+version of the agent in the last published release, v0.5.0-beta.1, so that its
+hosts stay managed while they are upgraded. A newer agent is refused, so upgrade
+the Providers before their agents
+([upgrade order](upgrading.md#upgrading-the-cloud-hypervisor-preview-from-v050-beta1-development-builds)).
+
+An agent outside that window, or one that does not serve `Hello`, is not routed
+until its connection is replaced: `HOST_UNAVAILABLE`, cause `AgentIncompatible`.
+The message, which the Ready conditions of the Host and of its VMs show, names the
+agent's version, the versions accepted and the side to upgrade. The same numbers are
+in the metadata, under `agentApiVersion` (absent for an agent without `Hello`),
+`oldestAgentApiVersion` and `newestAgentApiVersion`.
+
+The Provider never adapts a request to an older agent; it relays it unchanged.
+What versions 12 and 13 added is safe with an agent of version 11:
+
+| Added in | What | With an agent of version 11 |
+|---|---|---|
+| 12 | An `operation_release` that carries the record of a gone VirtualMachine | The manager does not send it to an agent before version 12, by the version in the agent's signed answer. Such an agent would refuse the grant (`grant_invalid`) and change nothing. |
+| 13 | Version 2 of the store capacity: the free space of the state filesystem | The agent answers version 1 without it. The manager shows it as not reported, never as enough space. |
+
 An answer that is missing or does not verify leaves the host unavailable
 (cause `AgentUnverified`), and the next call tries again. The agent signs at
 most 1 `Hello` answer per second (burst 5) for one Provider identity, apart
@@ -499,8 +514,8 @@ service. The Provider only routes it:
 - A request without a host, or that does not decode, is `InvalidArgument`; a
   host the Provider does not front is `HOST_UNAVAILABLE` (cause
   `HostNotFronted`, the id is not echoed). Neither dials an agent.
-- An agent whose `Hello` reported API version 4 (routed only by a Provider of
-  an older version) is not called: the Provider
+- An agent whose `Hello` reported API version 4 (no Provider since API version 6
+  routes one) is not called: the Provider
   answers `Unimplemented` with the `HOST_AUTHORITY_UNSUPPORTED` reason, the
   host under the `host` metadata key and the agent's version under
   `agentApiVersion`. A plain `Unimplemented` without that reason comes from an

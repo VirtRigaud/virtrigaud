@@ -41,7 +41,8 @@ import (
 )
 
 // APIVersion is the version of the agent.v1 service this Provider speaks. It
-// accepts an agent of this version and of the version before it. Version 3
+// accepts an agent of this version and of any earlier one from
+// MinimumAgentAPIVersion on. Version 3
 // relays renewed certificates (InstallRenewedCertificate); version 4 adds
 // nothing the Provider does (the agent answers the store capacity of a
 // GetHostInfo that asks for it, relayed unchanged); version 5 is the agent that
@@ -68,12 +69,37 @@ import (
 // unchanged on HostAuthority Admin); version 13 adds nothing the Provider does
 // (the agent answers the free space of its state filesystem in the store
 // capacity of a GetHostInfo that asks for version 2 of it, relayed unchanged).
-// This Provider therefore routes agents of versions 13 and 12 (update Providers
-// before agents). A Provider of
-// an older version, configured through Options.APIVersion, still answers the
-// host authority calls of an agent before HostAuthorityAgentAPIVersion
-// Unimplemented itself.
+// Update Providers before agents: an agent newer than the Provider is
+// refused. A Provider of an older version, configured through
+// Options.APIVersion, still answers the host authority calls of an agent
+// before HostAuthorityAgentAPIVersion Unimplemented itself.
 const APIVersion uint32 = 13
+
+// MinimumAgentAPIVersion is the oldest agent API version this Provider routes
+// to. It is the version of the agent in v0.5.0-beta.1, the last published
+// release that has one (version 12 was never released), so that the hosts of
+// that release stay managed from the Provider's upgrade until each host has
+// its new agent.
+//
+// It is a version of its own, not a distance from APIVersion, because a
+// release may raise APIVersion more than once. Two rules hold for it:
+//
+//   - It is never above the agent version of the previous published release,
+//     prereleases included. It may be raised only once a later release with a
+//     newer agent is published and is the oldest release a host may be
+//     upgraded from (TestMinimumCoversTheLastPublishedRelease fails otherwise).
+//   - Every agent from it on is safe behind this Provider and the manager of
+//     the same release. A version that adds a request or an action must
+//     therefore have it refused by an older agent, or held back by the
+//     manager on the version in the agent's signed answer: never dropped by
+//     the agent without a word.
+//
+// Of the versions after it, version 12 adds an operation_release that carries
+// a record: the manager sends it only to an agent of version 12 or later
+// (hostidentity.StoppedReleaseAgentAPIVersion), and an older agent refuses the
+// grant. Version 13 adds version 2 of the store capacity: an older agent
+// answers version 1 of it, which the manager reads as "not reported".
+const MinimumAgentAPIVersion uint32 = 11
 
 // The signed host answer, as a per-host agent signs it (internal/agent/answer;
 // a test pins the two together). The Provider verifies only the answer to its
@@ -89,10 +115,19 @@ const (
 	nonceLen = 16
 )
 
+// oldestAgent is the oldest agent API version a Provider of version provider
+// routes to: MinimumAgentAPIVersion. A Provider that stands for a release at
+// or before that version (Options.APIVersion) routes the version before its
+// own, as those releases did.
+func oldestAgent(provider uint32) uint32 {
+	return max(1, min(MinimumAgentAPIVersion, max(provider, 1)-1))
+}
+
 // compatible reports whether an agent of API version agent may be routed to
-// by a Provider of version provider: the same version, or the one before it.
+// by a Provider of version provider: from the oldest it routes to
+// (oldestAgent) up to its own version, never a newer one.
 func compatible(agent, provider uint32) bool {
-	return agent == provider || (provider > 1 && agent == provider-1)
+	return agent >= oldestAgent(provider) && agent <= provider
 }
 
 // signatureInput is the exact bytes a host signs for body of bodyType.
@@ -197,7 +232,7 @@ func (p *pool) helloed(ctx context.Context, e *hostEntry) error {
 	}
 	outcome := error(nil)
 	if err != nil {
-		outcome = hostUnavailable(e.id, true, CauseAgentIncompatible)
+		outcome = agentIncompatible(e.id, version, p.opts.APIVersion)
 	}
 	e.recordHello(gen, outcome, version)
 	return outcome
@@ -209,7 +244,7 @@ var errIncompatible = errors.New("the agent's API version is not supported")
 
 // hello calls Hello on e's connection and returns the agent's API version.
 // It returns errIncompatible for an agent that is too old or too new
-// (including one that does not serve Hello), and a host-scoped refusal when
+// (including one that does not serve Hello, with version 0), and a host-scoped refusal when
 // the Hello could not be made or its answer not verified.
 func (p *pool) hello(ctx context.Context, e *hostEntry) (version uint32, gen uint64, err error) {
 	nonce := make([]byte, nonceLen)
@@ -244,7 +279,7 @@ func (p *pool) hello(ctx context.Context, e *hostEntry) (version uint32, gen uin
 	v := ha.GetAgentApiVersion()
 	if !compatible(v, p.opts.APIVersion) {
 		p.log.Warn("agent API version outside the supported window; not routed", "host", e.id,
-			"agentAPIVersion", v, "providerAPIVersion", p.opts.APIVersion)
+			"agentAPIVersion", v, "oldestAgentAPIVersion", oldestAgent(p.opts.APIVersion), "providerAPIVersion", p.opts.APIVersion)
 		return v, gen, fmt.Errorf("%w: agent %d, Provider %d", errIncompatible, v, p.opts.APIVersion)
 	}
 	return v, gen, nil

@@ -747,7 +747,7 @@ The manager's durable ledger state is described in
 
 ### Agent attestation (development builds)
 
-A development-build agent reports agent API version 8 (version 8 adds the network
+A development-build agent reports agent API version 13 (version 8 adds the network
 state, see [Network state](#network-state); version 7 the storage state, see
 [Storage state](#storage-state); the ledger behaviour is that of version 6),
 grant versions `[2]` and host ledger version 2 (version 2 adds the store's attestation
@@ -1404,7 +1404,7 @@ without renumbering anything above.
   retry. Agent API version 12 marks an agent that, in a development build on a host in
   fencing mode, accepts an `operation_release` that carries a host action record and can end
   a stopped operation on it (below). The Cloud Hypervisor Provider speaks
-  agent API version 13 and routes agents of versions 13 and 12; update Providers before
+  agent API version 13 and routes agents of versions 11 to 13; update Providers before
   agents.
 - The placement delete (`HostAction.placement_delete`, `HostActionPlacementDelete`,
   the `placement_delete` action of a version 3 `ADMIN` grant) is additive in the same

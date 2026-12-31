@@ -7,7 +7,9 @@ below before you upgrade, then follow "Required upgrade order". If you are on a 
 release candidate, see [Upgrading from a v0.4.0 release candidate](#upgrading-from-a-v040-release-candidate).
 For v0.4.1, see [Upgrading from v0.4.0 to v0.4.1](#upgrading-from-v040-to-v041); for v0.4.2, see
 [Upgrading from v0.4.1 to v0.4.2](#upgrading-from-v041-to-v042); for v0.4.3, see
-[Upgrading from v0.4.2 to v0.4.3](#upgrading-from-v042-to-v043).
+[Upgrading from v0.4.2 to v0.4.3](#upgrading-from-v042-to-v043). For the Cloud Hypervisor preview
+of v0.5.0-beta.1, see
+[Upgrading the Cloud Hypervisor preview](#upgrading-the-cloud-hypervisor-preview-from-v050-beta1-development-builds).
 
 Each change below links to the in-tree page that documents it in full — this guide
 is the index and the sequencing, not a duplicate of that detail.
@@ -114,6 +116,97 @@ The new net helper changes the filters of running VMs when it starts, without
 a VM restart. Restart `vrtg-helper-net.service` after you install it: until
 then the old helper keeps the old filters. Which namespaces may share a segment does not change.
 
+## Upgrading the Cloud Hypervisor preview from v0.5.0-beta.1 (development builds)
+
+For a disposable cluster that runs the preview of v0.5.0-beta.1 and goes to the next prerelease
+or a later commit. A release-build install does not need this section. Development builds are not
+for production use.
+
+### Order
+
+1. **CRDs**, from a checkout of the new version. In a source checkout
+   `charts/virtrigaud/crds/` is empty until `make gen-helm-crds` fills it, so apply the committed
+   ones:
+
+   ```bash
+   kubectl apply --server-side -f config/crd/bases/
+   ```
+
+   With host-scoped fencing, also `kubectl apply --server-side -f charts/virtrigaud/files/dev-crds/`.
+2. **The component allow-list.** Give the managers you already run a list with the builds of both
+   versions, without `virtrigaud-helper` and `virtrigaud-launcher` in `required`: step 1 of
+   [Changing the components of a host](per-host-agent-development.md#changing-the-components-of-a-host-development-builds).
+3. **The Providers** ([how](#replacing-a-development-provider-and-manager)).
+   VMs with an IPv6 address on a `Strict` network may need a guest setting before the next step:
+   see [IPv6 link-local addresses](#after-v050-beta1-ipv6-link-local-addresses-on-strict-networks).
+4. **The hosts, one at a time.** A host of v0.5.0-beta.1 was installed by hand: read "From an
+   install without a bundle" in the [host bundle's README](../packaging/host-bundle/README)
+   before you copy anything. **First, before you change a file, check that
+   `vrtg-vm-shutdown.service` has its drop-in, and add it if it does not.** The v0.5.0-beta.1 guide
+   did not ask for one, and without it a reboot of the host kills its VMs instead of stopping them
+   ([the drop-in](per-host-agent-development.md#cloud-hypervisor-executor-development-builds)).
+   Do not reboot the host while you replace its files. Wait until the Host is Ready before you start the next one.
+5. **The managers, one at a time.**
+6. **The final allow-list**, when every host is done: step 4 of the same section as in step 2.
+
+### What is unavailable, and when
+
+| When | What to expect |
+|---|---|
+| Each Provider's restart | Its one pod is replaced, so its hosts and VMs cannot be managed for that time. The VMs keep running. |
+| Providers new, agent of a host still from v0.5.0-beta.1 | The host stays managed: the Provider accepts agents of API version 11 (v0.5.0-beta.1) to 13. |
+| Agent older than version 12 | The `operation_release` of a stopped operation of a deleted VirtualMachine waits; nothing is sent. |
+| Agent older than version 13 | The Host does not show the free space of the agent's state filesystem, and the agent does not refuse new operations when it is low. |
+| Net helper of a host still from v0.5.0-beta.1 | Its VMs with an IPv6 address on a `Strict` network can still use any link-local address, new VMs included. |
+| A host, from the change of its files until it is Ready again | Its VMs keep running. Creates and power-ons wait. A power-off or delete can wait too, until the agent and the helpers run again. |
+| **An agent newer than its Provider** | **The host cannot be managed at all**, so upgrade the Providers first. |
+
+A Provider that does not accept an agent's version sends it nothing. The Ready message of the Host
+and of a VM placed on it then has both versions, for example
+`host "host-a" is unavailable (AgentIncompatible): its agent has API version 14 and this Provider accepts 11 to 13; upgrade the Provider`.
+The host is managed again soon after the side that the message names is upgraded. Providers of
+v0.5.0-beta.1 accept versions 10 and 11 only and do not name the versions.
+
+### Replacing a development Provider and manager
+
+No development image is published for these versions: build the programs or images of the new
+commit yourself ([Build it yourself](dev-preview-artefacts.md#build-it-yourself)).
+
+- **Provider:** set the new image. The manager then replaces the Provider's one pod.
+
+  ```bash
+  kubectl -n <namespace> patch providers.infra.virtrigaud.io <provider> --type merge \
+    -p '{"spec":{"runtime":{"image":"<registry>/provider-cloudhypervisor:<tag>"}}}'
+  ```
+
+- **Managers:** stop one, replace its program or image, start it with the flags it had, and wait
+  until it is Ready before the next one. Stop it gracefully (SIGTERM, not a kill): a manager with
+  host ledger keys then stores the last position of every host.
+
+### Going back
+
+Go back in the reverse order: the agents before the Providers, because a v0.5.0-beta.1 Provider
+refuses a newer agent. A v0.5.0-beta.1 agent refuses to open an operation store that holds a kind
+of record it does not know. This way back is not a supported procedure.
+
+### What was tested
+
+One upgrade, on one nested virtual machine (KVM) that was both the control plane and the only
+host, with two managers in fencing mode, systemd 255 and the tarball of the host bundle:
+
+- A VM kept running from the start to the end of the upgrade. No operation ran twice.
+- The host was Ready about a minute after its agent was restarted.
+- Without the drop-in of `vrtg-vm-shutdown.service`, a reboot of the host killed the running VM.
+  With it, the VM shut down cleanly at the next reboot.
+- The Provider of that test did not yet accept the v0.5.0-beta.1 agent, so the host was not managed
+  between steps 3 and 4. Operations that waited ran by themselves afterwards. That the host stays
+  managed now is covered by automated tests with a stand-in for that agent, **not by a run on a
+  host**.
+
+Not tested: several hosts or Providers, the system extension image, a chart install, identity mode,
+`qcow2` images, an operation in flight while the agent is replaced, an upgrade that changes Cloud
+Hypervisor or the launcher, and physical hardware.
+
 ## Upgrading from v0.4.3 to v0.5.0-beta.1
 
 v0.5.0-beta.1 is a **prerelease** (see the
@@ -165,7 +258,8 @@ deploys.
 - The chart's pre-upgrade hook (`crdUpgrade.enabled`, on by default) applies
   the CRDs with server-side apply before the manager rolls. With the hook
   off, apply them yourself first, from the tag's checkout:
-  `kubectl apply --server-side -f charts/virtrigaud/crds/`.
+  `kubectl apply --server-side -f config/crd/bases/` (`charts/virtrigaud/crds/`
+  is empty in a source checkout until `make gen-helm-crds` fills it).
 - `--reset-then-reuse-values` (Helm 3.14 or newer) takes the new chart's
   defaults, including the `experimental.*` blocks, all off, and keeps your own
   values. With an older Helm, pass your values file instead of
