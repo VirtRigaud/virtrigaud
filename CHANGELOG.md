@@ -5,6 +5,24 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-30 18:11] - A resize the Provider cannot do no longer keeps a VM off
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_resize_gate.go`, `internal/controller/virtualmachine_reconfigure_result.go`: a VM on a clustered Provider that does not report `supportsHonestReconfigure`, which is off and is asked both for less CPU or memory and for `spec.powerState: On`, is powered on at the size it has. Before, the held resize ended every reconcile before the power step, so the VM stayed off for as long as the smaller size was requested. A VM whose earlier `Reconfigure` has no confirmed result is still not powered on before that is settled.
+
+### Changed
+- `docs/reconfigure-results.md`: what a held resize means for a VM that is off.
+
+### Why
+A Cloud Hypervisor Provider (development builds only) does not resize VMs yet, so there the hold would never have ended. A clustered libvirt Provider with an older image was affected in the same way until its upgrade.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-30 13:58] - Hosts stay managed during an upgrade from v0.5.0-beta.1 (development builds only)
 **Author:** @wrkode (William Rizzo)
 

@@ -282,6 +282,8 @@ func (r *VirtualMachineReconciler) deferClusteredShrink(
 // the same change still goes through the resize gate. It reports whether it
 // handled the reconcile; it does nothing unless the VM needs a reconfigure
 // that lowers CPU or memory.
+// A shrink held because its Provider cannot resize the VM, with nothing ever
+// sent for it, does not keep the VM off when its spec asks for it to run.
 func (r *VirtualMachineReconciler) applyPendingShrinkWhileOff(
 	ctx context.Context,
 	vm *infravirtrigaudiov1beta1.VirtualMachine,
@@ -303,6 +305,15 @@ func (r *VirtualMachineReconciler) applyPendingShrinkWhileOff(
 	// Not even while off through a Provider without the honest Reconfigure
 	// result (review H3).
 	if res, held := r.holdResizeWithoutHonestReconfigure(ctx, vm, ref, providerCR); held {
+		// Nothing was ever sent for this shrink, so the VM has its recorded
+		// size, and the hold may last for good (a Provider that cannot resize
+		// VMs): it does not keep a VM off whose spec asks for it to run. The
+		// VM is powered on at the size it has. An unresolved Reconfigure
+		// still goes first.
+		if heldResizeNeverSent(meta.FindStatusCondition(vm.Status.Conditions, k8s.ConditionReconfiguring)) &&
+			!observedPowerStateSatisfied(vm) {
+			return ctrl.Result{}, false, nil
+		}
 		return res, true, nil
 	}
 	// A failed or untrusted earlier attempt is re-sent on its own cadence

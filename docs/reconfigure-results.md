@@ -216,8 +216,11 @@ both. On a **clustered** Provider:
   `Reconfiguring=False`, reason `ProviderLacksHonestReconfigure`, re-checked
   every 30 s. If nothing was ever sent for the resize, the message says so, and
   setting the spec back to the recorded size ends the hold
-  (`Reconfiguring=False/ResizeWithdrawn`). If an earlier `Reconfigure` is
-  unresolved, the hold stays until the provider confirms the size. A Cloud
+  (`Reconfiguring=False/ResizeWithdrawn`). Such a hold does not keep a VM off:
+  if `spec.powerState` is `On`, the VM is powered on at the size it has. If an
+  earlier `Reconfigure` is unresolved, the hold stays until the provider
+  confirms the size, and a VM that is off with a smaller size requested is not
+  powered on until then. A Cloud
   Hypervisor Provider (development builds only) does not resize VMs yet, and no
   image upgrade changes that;
 - with the capability but an answer without the marker (the capability is a
