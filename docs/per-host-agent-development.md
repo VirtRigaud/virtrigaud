@@ -1967,7 +1967,8 @@ host. Do not back up the host key.
    The Host does not show the disk any more: once the host is quarantined,
    `AgentStateDiskPressure` is `Unknown`, also when a full disk was the cause. Look for
    an earlier `StateDiskLow` event of the Host, and at `df` and `df -i` on the host. A VM
-   may be shown as `Failed` with an unknown power state while its guest still runs.
+   may be shown as `Failed` with an unknown power state while its guest still runs; its
+   Ready message then names the quarantine.
 2. **Cordon the Host, move the workloads and back up the data.**
 
    ```sh

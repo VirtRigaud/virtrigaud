@@ -92,7 +92,7 @@ impersonate depends on its own NIC's mode, not on its neighbours':
 |---|---|
 | `MACOnly` NIC | any IPv4 address (gratuitous ARP) and any IPv6 address, link-local included (neighbour advertisement): another VM's, whatever entry or mode it is on, or the gateway's |
 | `Strict` NIC with no claimed IPv6 address | nothing: IPv4 sources and ARP sender addresses are bound, and it sends no IPv6 |
-| `Strict` NIC with a claimed IPv6 address | nothing, on a host whose net helper binds link-local addresses. A helper of v0.5.0-beta.1 or earlier lets it claim **any IPv6 link-local address**, and the manager cannot tell which one a host runs |
+| `Strict` NIC with a claimed IPv6 address | nothing, on a host whose net helper binds link-local addresses. A helper of v0.5.0-beta.1 or earlier lets it claim **any IPv6 link-local address** and, on a host that reassembles bridged IPv6 fragments (`br_netfilter`, usual on a Kubernetes node), **another VM's global IPv6 address** with a fragmented neighbour advertisement. The manager cannot tell which helper a host runs |
 
 So entries of a segment may be granted to other namespaces only when that
 protects them from each other. **Every entry of a segment is usable only by
@@ -229,9 +229,10 @@ What the host's filter does **not** do:
   of another VM or of the gateway on its segment (neighbour-discovery
   spoofing of link-local next hops), whatever entry each is on. So can a VM
   of a `Strict` NIC with a claimed IPv6 address on a host whose net helper is
-  of v0.5.0-beta.1 or earlier. A host's report does not say which helper it
-  runs, and the binding has not been tested between VMs on a host yet, so
-  still no entry of a segment that carries a `Strict` entry with `ipv6`
+  of v0.5.0-beta.1 or earlier; where `br_netfilter` reassembles fragments, that
+  VM can claim another VM's global IPv6 address too. A host's report does not
+  say which helper it runs, and the binding was tested between VMs only once,
+  on one nested host with two VMs of one namespace, so still no entry of a segment that carries a `Strict` entry with `ipv6`
   prefixes is shared between namespaces (see
   [Sharing a segment between namespaces](#sharing-a-segment-between-namespaces)).
 - The neighbour-discovery link-layer address option is not checked in either

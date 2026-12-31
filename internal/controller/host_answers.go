@@ -1180,6 +1180,20 @@ func (h *HostAnswers) grantReady(provider *infravirtrigaudiov1beta1.Provider, ho
 	return grantverify.GrantVersion, nil
 }
 
+// agentQuarantined reports whether the last verified host answer, younger than
+// hostAnswerTTL, said that the host's operation store is quarantined. It only
+// picks the text of a condition: nothing is signed, sent or held on it.
+func (h *HostAnswers) agentQuarantined(provider *infravirtrigaudiov1beta1.Provider, hostID string) bool {
+	if h == nil || provider == nil || hostID == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.hosts[hostAnswerKey(provider, hostID)]
+	return s != nil && !s.hostAnswerAt.IsZero() && h.now().Sub(s.hostAnswerAt) <= hostAnswerTTL &&
+		s.hostAgentState == providerv1.AgentState_AGENT_STATE_QUARANTINED
+}
+
 // RefreshHostAnswer asks the host for a signed host answer through reader
 // and, when it verifies, records it (what grantReady reads). It returns the
 // plain host information beside it (the Provider's unsigned claim), the

@@ -5,6 +5,29 @@ All notable changes to VirtRigaud will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-12-31 04:28] - A VM keeps naming its host's quarantine; corrected IPv6 notes for v0.5.0-beta.1 (development builds)
+**Author:** @wrkode (William Rizzo)
+
+### Fixed
+- `internal/controller/virtualmachine_controller.go`, `internal/controller/virtualmachine_power_observed.go`, `internal/controller/host_answers.go`: when a host's operation store is quarantined and its agent was restarted, the `Ready` message of its VMs names the quarantine and says that the guest may still run. Before, it only said that the power state could not be reported, for example during a restart. Reasons and phases are as before.
+- `internal/controller/host_inventory.go`: the `Ready` message of a Host whose agent is not ready includes the state that the agent signed, for example `AGENT_STATE_QUARANTINED`.
+- `internal/agent/hostsup/server/netfilter_linux.go`: after an upgrade, the net helper no longer logs that "somebody else" changed the filter of every TAP. The line now says that an older helper may have installed it, and what was found.
+
+### Security
+- `docs/network-catalogue.md`, `docs/upgrading.md`: the net helper of v0.5.0-beta.1 and earlier allows more than was documented. On a host that reassembles bridged IPv6 fragments (`br_netfilter`, usual on a Kubernetes node), a VM with a claimed IPv6 address on a `Strict` network can claim another VM's global IPv6 address with a fragmented neighbour advertisement. The current helper drops such packets.
+
+### Changed
+- `docs/upgrading.md`, `docs/network-catalogue.md`, `docs/per-host-agent-development.md`, `packaging/host-bundle/README`: results of a second upgrade test on a nested host; the drop-in that stops VMs at a host shutdown is printed where the upgrade needs it; which units to remove before installing the bundle.
+
+### Why
+Found in an upgrade and recovery test on a nested host.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-30 18:11] - A resize the Provider cannot do no longer keeps a VM off
 **Author:** @wrkode (William Rizzo)
 
